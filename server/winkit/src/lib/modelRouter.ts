@@ -1234,13 +1234,22 @@ const FLOOR: Record<RoutingTier, number> = { pro: 90, standard: 75, grunt: 45, c
 export function routeEstimate(ref: ModelRef, profile: { providerId?: string; baseUrl?: string }, tier: RoutingTier,
   opts: { contextTokens?: number; outputTokens?: number; confidence?: number; success?: number; measured?: MeasuredScore | null } = {}) {
   const price = listPriceForModel(ref.model ?? "");
-  const usage = { inputTokens: opts.contextTokens ?? 2048, outputTokens: opts.outputTokens ?? ({ pro: 2048, standard: 1024, grunt: 256, compactor: 512 })[tier] };
+  // Score inputs are untrusted (persisted settings, classifier output):
+  // NaN/negative token counts once produced NaN expected cost — silently
+  // swapping the selected model while claiming "price unknown" — or a
+  // fake $0. Invalid values fall back to the documented defaults.
+  const saneTokens = (v: number | undefined, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
+  const usage = { inputTokens: saneTokens(opts.contextTokens, 2048), outputTokens: saneTokens(opts.outputTokens, ({ pro: 2048, standard: 1024, grunt: 256, compactor: 512 })[tier]) };
   const cost = isFreeModel(ref, profile) ? 0 : price ? costForTokens(usage, price) : null;
   const score = capabilityScore(ref, opts.measured);
   // Explicit cold-start prior, not a benchmark. Conservative measured success
   // replaces this in opt-in mode. Independent retry model: E[cost] = c / p.
-  const prior = 0.8 + (score - FLOOR[tier]) / 200 - (1 - (opts.confidence ?? 1)) * 0.2;
-  const success = Math.max(0.01, Math.min(0.99, opts.success ?? prior));
+  const confidence = typeof opts.confidence === "number" && Number.isFinite(opts.confidence)
+    ? Math.min(1, Math.max(0, opts.confidence)) : 1;
+  const prior = 0.8 + (score - FLOOR[tier]) / 200 - (1 - confidence) * 0.2;
+  const success = Math.max(0.01, Math.min(0.99,
+    typeof opts.success === "number" && Number.isFinite(opts.success) ? opts.success : prior));
   return { cost, success, score, adequate: score >= FLOOR[tier], expected: cost === null ? Infinity : cost / success };
 }
 
@@ -1288,6 +1297,176 @@ export function selectTierModel(
   if (ranked[0].cooling) reasons.push("all candidates cooling; gateway admission required");
   return { ref, tier, reasons };
 }
+
+/* ── step 55: role-based routing (planner/editor/explorer/compactor/verifier) ──
+ * The tier engine above routes by task difficulty (pro/standard/grunt/
+ * compactor). Step 55 adds the five agent roles the formless morph moves
+ * through, each routable per model with explicit cost/latency/quality
+ * scoring and a disclosed explanation. Honesty rules, same as the rest of
+ * this file: unknown price/latency score 0 on that component and are
+ * disclosed as unknown — never invented cheap/fast; invalid (NaN/negative/
+ * infinite) score inputs fall back to documented defaults, never silently
+ * swap the chosen model; a verifier is never silently the producer model. */
+
+export type AgentRole = "planner" | "editor" | "explorer" | "compactor" | "verifier";
+export type RoleWeights = { quality: number; cost: number; latency: number };
+export type AgentRoleInfo = { id: AgentRole; label: string; tier: RoutingTier; weights: RoleWeights; description: string };
+
+export const AGENT_ROLES: AgentRoleInfo[] = [
+  { id: "planner", label: "Planner", tier: "pro", weights: { quality: 0.6, cost: 0.25, latency: 0.15 }, description: "Decompose the task, name done conditions and risks." },
+  { id: "editor", label: "Editor", tier: "standard", weights: { quality: 0.45, cost: 0.35, latency: 0.2 }, description: "Implement and edit with a capable mid-tier model." },
+  { id: "explorer", label: "Explorer", tier: "grunt", weights: { quality: 0.25, cost: 0.35, latency: 0.4 }, description: "Search, read and investigate fast and cheap in parallel." },
+  { id: "compactor", label: "Compactor", tier: "compactor", weights: { quality: 0.2, cost: 0.6, latency: 0.2 }, description: "Summarize, extract and classify on the cheapest adequate model." },
+  { id: "verifier", label: "Verifier", tier: "pro", weights: { quality: 0.65, cost: 0.2, latency: 0.15 }, description: "Independently check the output — never silently the producer model." },
+];
+
+const ROLE_TASK: Record<TaskKind, AgentRole> = {
+  plan: "planner", debug: "planner", review: "verifier",
+  edit: "editor", test: "editor", format: "editor",
+  summarize: "compactor", memory: "compactor", extract: "compactor",
+};
+export function agentRoleForTask(kind: string): AgentRole {
+  return ROLE_TASK[kind as TaskKind] ?? "editor";
+}
+
+/** Finite number in [min,max], else the fallback. NaN/Infinity never pass. */
+const saneNum = (v: unknown, fallback: number, min = -Infinity, max = Infinity): number =>
+  typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+
+/** Caller weights sanitized + normalized; any invalid set keeps role defaults. */
+function saneWeights(input: Partial<RoleWeights> | undefined, fallback: RoleWeights): RoleWeights {
+  if (!input) return fallback;
+  const w = { quality: saneNum(input.quality, NaN, 0), cost: saneNum(input.cost, NaN, 0), latency: saneNum(input.latency, NaN, 0) };
+  const sum = w.quality + w.cost + w.latency;
+  if (!Number.isFinite(sum) || sum <= 0) return fallback;
+  return { quality: w.quality / sum, cost: w.cost / sum, latency: w.latency / sum };
+}
+
+export type RoleCandidateScore = {
+  ref: ModelRef;
+  score: number;
+  components: RoleWeights;
+  quality: number;
+  expectedCostUsd: number | null;
+  costKnown: boolean;
+  latencyMs: number | null;
+  latencyKnown: boolean;
+  adequate: boolean;
+  cooling: boolean;
+  fits: boolean;
+  excluded: boolean;
+};
+export type RoleModelChoice = {
+  role: AgentRole; tier: RoutingTier; ref: ModelRef; score: number;
+  weights: RoleWeights; candidates: RoleCandidateScore[]; reasons: string[];
+};
+
+/**
+ * Scores every active model for one agent role and explains the pick.
+ * Components are bounded [0,1]: quality = capability/100, cost =
+ * 1/(1+expectedCostPerSuccess/$0.01) (free = 1, unknown price = 0 +
+ * disclosed), latency = 1/(1+measuredMs/1000) (unmeasured = 0 + disclosed).
+ * Cooling, context-misfit, below-floor and (verifier) producer-excluded
+ * candidates demote below eligible ones but stay disclosed in `candidates`
+ * (capped at 8). A user tier pin wins, with any verifier-independence
+ * conflict stated in the reasons instead of hidden.
+ */
+export function selectRoleModel(
+  settings: Pick<SettingsV2, "profiles"> & { routing?: RoutingConfig; health?: RoutingHealth },
+  role: AgentRole,
+  opts: { hasImages?: boolean; contextTokens?: number; outputTokens?: number; confidence?: number; now?: number;
+          excludeRefs?: ModelRef[]; weights?: Partial<RoleWeights>; measuredByModel?: Record<string, MeasuredScore>;
+          /** Effective tier after budget/escalation; defaults to the role's tier. */
+          tier?: RoutingTier;
+          /** Pro roles never silently outspend this model's capability (selectTierModel parity). */
+          baselineModel?: string | null } = {},
+): RoleModelChoice | null {
+  const info = AGENT_ROLES.find((r) => r.id === role) ?? AGENT_ROLES[1];
+  const tier = opts.tier && FLOOR[opts.tier] !== undefined ? opts.tier : info.tier;
+  const weights = saneWeights(opts.weights, info.weights);
+  let active = activeModelRefs(settings);
+  if (!active.length) return null;
+  if (opts.hasImages) {
+    const vision = active.filter((r) => isVisionModel(r.model ?? ""));
+    if (vision.length) active = vision;
+  }
+  const now = saneNum(opts.now, Date.now());
+  const excludedKeys = new Set((opts.excludeRefs ?? []).filter((r) => r?.profileId).map(routeKey));
+  const candidates: RoleCandidateScore[] = active.map((ref) => {
+    const est = routeEstimate(ref, settings.profiles[ref.profileId], tier,
+      { contextTokens: opts.contextTokens, outputTokens: opts.outputTokens, confidence: opts.confidence,
+        measured: opts.measuredByModel?.[String(ref.model ?? "").toLowerCase()] ?? null });
+    const rawLatency = settings.health?.[routeKey(ref)]?.latencyMs;
+    const latencyMs = typeof rawLatency === "number" && Number.isFinite(rawLatency) && rawLatency >= 0 ? rawLatency : null;
+    const costKnown = Number.isFinite(est.expected);
+    const components: RoleWeights = {
+      quality: saneNum(est.score, 0, 0, 100) / 100,
+      cost: costKnown ? 1 / (1 + est.expected / 0.01) : 0,
+      latency: latencyMs === null ? 0 : 1 / (1 + latencyMs / 1000),
+    };
+    const win = contextWindowForModel(ref.model ?? "");
+    const ctx = saneNum(opts.contextTokens, 0, 0);
+    return {
+      ref, components,
+      score: weights.quality * components.quality + weights.cost * components.cost + weights.latency * components.latency,
+      quality: est.score,
+      expectedCostUsd: costKnown ? est.expected : null,
+      costKnown, latencyMs, latencyKnown: latencyMs !== null,
+      adequate: est.adequate,
+      cooling: finiteCooldown(settings.health, routeKey(ref)) > now,
+      fits: !win || !ctx || win >= ctx,
+      excluded: excludedKeys.has(routeKey(ref)),
+    };
+  });
+  // Producer exclusion outweighs every other demotion: an inadequate but
+  // independent verifier beats an adequate self-verify. Then cooling,
+  // context fit, capability floor — in that order.
+  const baselineCap = tier === "pro" && opts.baselineModel
+    ? capabilityScore({ profileId: "", model: opts.baselineModel }) : null;
+  const overBaseline = (c: RoleCandidateScore) => baselineCap !== null && c.quality > baselineCap;
+  const demoted = (c: RoleCandidateScore) =>
+    Number(c.excluded) * 16 + Number(c.cooling) * 8 + Number(!c.fits) * 4
+    + Number(overBaseline(c)) * 2 + Number(!c.adequate);
+  candidates.sort((a, b) => demoted(a) - demoted(b) || b.score - a.score || routeKey(a.ref).localeCompare(routeKey(b.ref)));
+
+  const tierPinRole = tierRole(tier);
+  const pinned = settings.routing?.tiers?.[tierPinRole]
+    ? materializeRef(settings, settings.routing.tiers[tierPinRole] as ModelRef) : null;
+  const pinCandidate = pinned ? candidates.find((c) => routeKey(c.ref) === routeKey(pinned)) : undefined;
+  const winner = pinCandidate ?? candidates[0];
+  const reasons: string[] = [];
+  if (pinCandidate) {
+    reasons.push("user pin for " + tierPinRole + " wins");
+    if (winner.excluded) reasons.push("pin overrides verifier independence: pinned model is the producer — disclosed, not silent");
+  } else {
+    const w = winner.components;
+    reasons.push(info.label + " score " + winner.score.toFixed(3) +
+      " = quality " + w.quality.toFixed(2) + "×" + weights.quality.toFixed(2) +
+      " + cost " + w.cost.toFixed(2) + "×" + weights.cost.toFixed(2) +
+      " + latency " + w.latency.toFixed(2) + "×" + weights.latency.toFixed(2));
+    const runner = candidates.find((c) => c !== winner && demoted(c) === demoted(winner));
+    if (runner) {
+      const gains = (["quality", "cost", "latency"] as const)
+        .map((k) => ({ k, d: weights[k] * (winner.components[k] - runner.components[k]) }))
+        .sort((a, b) => b.d - a.d);
+      if (gains[0].d > 0) reasons.push("beats " + (runner.ref.model || runner.ref.profileId) + " mainly on " + gains[0].k);
+    }
+  }
+  if (!winner.costKnown) reasons.push("price unknown — cost component scored 0, never as cheap");
+  else reasons.push("estimated $" + (winner.expectedCostUsd as number).toFixed(6) + " per success");
+  if (!winner.latencyKnown) reasons.push("latency unmeasured — latency component scored 0, never as fast");
+  else reasons.push("measured latency " + Math.round(winner.latencyMs as number) + "ms");
+  if (winner.excluded && !pinCandidate)
+    reasons.push("verifier independence unavailable: only the producer model is connected/eligible — same-model verify disclosed");
+  else if (role === "verifier" && excludedKeys.size)
+    reasons.push("independent of producer model (" + [...excludedKeys].join(", ") + " excluded)");
+  if (baselineCap !== null && !overBaseline(winner)) reasons.push("capped at baseline model capability (no silent escalation spend)");
+  if (!winner.adequate) reasons.push("no adequate lane for " + tier + " floor; best available capability");
+  if (winner.cooling) reasons.push("all candidates cooling; gateway admission required");
+  if (!winner.fits) reasons.push("warning: known context window may be tight");
+  return { role: info.id, tier, ref: winner.ref, score: winner.score, weights, candidates: candidates.slice(0, 8), reasons };
+}
+/* ── /step 55 ── */
 
 /* ── Ollama measured capability → tier-role assignment ── */
 
@@ -1357,10 +1536,12 @@ export const budgetFromRouting = (routing: RoutingConfig | undefined | null): Ro
  * pinned; this helper only computes the effective tier + reason.
  */
 export function applyBudget(tier: RoutingTier, budget: RoutingBudget, state: BudgetState): { tier: RoutingTier; reasons: string[] } {
-  const frac = Math.max(
-    budget.perRunUsd ? state.spentRunUsd / budget.perRunUsd : 0,
-    budget.perDayUsd ? state.spentDayUsd / budget.perDayUsd : 0,
-  );
+  // NaN spend once fell through every comparison and downgraded the tier
+  // with a "budget NaN% consumed" reason; invalid spend counts as 0 here
+  // (the ledger, not this helper, owns spend truth).
+  const spentFrac = (spent: number, cap?: number) =>
+    cap && typeof spent === "number" && Number.isFinite(spent) && spent > 0 ? spent / cap : 0;
+  const frac = Math.max(spentFrac(state.spentRunUsd, budget.perRunUsd), spentFrac(state.spentDayUsd, budget.perDayUsd));
   if (frac < 0.7 || tier === "compactor" || tier === "grunt") return { tier, reasons: [] };
   if (frac >= 1) return { tier: "grunt", reasons: ["budget cap reached (" + Math.round(frac * 100) + "%) — downgraded to grunt"] };
   const down: RoutingTier = tier === "pro" ? "standard" : "grunt";

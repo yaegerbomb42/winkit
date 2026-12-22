@@ -24,7 +24,7 @@ import {
   type TasteRule,
 } from "./tasteLedger";
 import { FocusWatchdog, loadGraveyard, recordDeadEnd, type GraveyardEntry, type WatchdogVerdict } from "./focusWatchdog";
-import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, commitUsage, isFreeModel, recordUsageTurn, routeEstimate, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, ingestRouteOutcomeEvent, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectTierModel, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
+import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, commitUsage, isFreeModel, recordUsageTurn, routeEstimate, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, ingestRouteOutcomeEvent, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectRoleModel, agentRoleForTask, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type AgentRole, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
 import type { McpServerCandidate, SkillCandidate } from "./skillRouter";
 import type { SkillDef } from "./skills";
 import { EventOutbox, WinkitPersistenceClient, type StoredEvent, type StoredSession } from "./storage";
@@ -459,6 +459,8 @@ export async function extractAndPersistMemories(
 
 export type BrainRoute = {
   role: TierRole;
+  /** Step-55 agent role (planner/editor/explorer/compactor/verifier) for this turn. */
+  agentRole?: AgentRole;
   taskKind: TaskKind;
   /** Chosen primary, or null when no provider profile exists (legacy provider config). */
   primary: ModelRef | null;
@@ -491,7 +493,7 @@ const ROLE_TIER = { architect: "frontier", worker: "balanced", compactor: "fast"
  */
 export function resolveBrainRoute(
   v2: SettingsV2,
-  opts: { prompt: string; presetId?: string; hasImages?: boolean; explicit?: ModelRef | null; baselineModel?: string | null; escalationTier?: RoutingTier | null; fileCount?: number; contextTokens?: number },
+  opts: { prompt: string; presetId?: string; hasImages?: boolean; explicit?: ModelRef | null; baselineModel?: string | null; escalationTier?: RoutingTier | null; fileCount?: number; contextTokens?: number; excludeRefs?: ModelRef[] },
 ): BrainRoute {
   const cls = classifyTaskDetailed(opts.prompt, { hasImages: opts.hasImages, fileCount: opts.fileCount, contextTokens: opts.contextTokens });
   const taskKind = cls.kind;
@@ -542,7 +544,11 @@ export function resolveBrainRoute(
     decision.model = primary.model ?? ""; decision.source = "pool";
     return { role, taskKind, primary, candidates: mainPick.order, source: "pool", routing, baselineModel, rotation: rotation.style, pool: { ref: primary, order: mainPick.order, cursor: mainPick.cursor }, subAgent, decision, tier };
   }
-  const tierPick = selectTierModel(v2, tier, { confidence: cls.confidence, hasImages: opts.hasImages, contextTokens: opts.contextTokens, baselineModel });
+  // Step 55: the classified task maps to an agent role; the role router
+  // scores cost/latency/quality at the effective (budget/escalation) tier
+  // and explains the pick. Verifier turns exclude the producer model.
+  const agentRole = agentRoleForTask(taskKind);
+  const tierPick = selectRoleModel(v2, agentRole, { tier, confidence: cls.confidence, hasImages: opts.hasImages, contextTokens: opts.contextTokens, excludeRefs: agentRole === "verifier" ? opts.excludeRefs : undefined, baselineModel });
   const tierRouteResult = tierRoute(v2, role, { health: v2.health, hasImages: opts.hasImages });
   if (!tierRouteResult) { decision.source = "none"; return { role, taskKind, primary: null, candidates: [], source: "none", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier }; }
   const key0 = (r: ModelRef) => r.profileId + ":" + (r.model ?? "");
@@ -594,7 +600,7 @@ export function resolveBrainRoute(
       source = "routing";
     }
   } catch { /* shadow must never break routing */ }
-  return { role, taskKind, primary, candidates, source, routing, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier };
+  return { role, agentRole, taskKind, primary, candidates, source, routing, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier };
 }
 
 /** Installed-skill JIT candidates: custom skills (with bodies) + daemon library skills. */

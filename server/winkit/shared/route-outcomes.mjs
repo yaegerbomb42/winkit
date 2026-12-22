@@ -203,9 +203,15 @@ export function eligibility(candidate, req = {}) {
   const reasons = [];
   if (candidate.enabled === false) reasons.push("profile/model disabled");
   if (candidate.capabilityOk === false) reasons.push("capability incompatible");
-  if (req.contextTokens && candidate.contextWindow && candidate.contextWindow < req.contextTokens) reasons.push("context window too small");
+  // NaN requirements once waved every candidate through (all comparisons
+  // false): an invalid budget/context requirement is a hard stop with a
+  // named reason, never a silent pass.
+  const validReq = (v) => v == null || (typeof v === "number" && Number.isFinite(v) && v >= 0);
+  if (!validReq(req.contextTokens)) reasons.push("context requirement invalid (NaN/negative)");
+  else if (req.contextTokens && candidate.contextWindow && candidate.contextWindow < req.contextTokens) reasons.push("context window too small");
   if (candidate.estimatedCostUsd != null && !(typeof candidate.estimatedCostUsd === "number" && Number.isFinite(candidate.estimatedCostUsd) && candidate.estimatedCostUsd >= 0)) reasons.push("estimated cost invalid (unknown, never negative/$0-ranked)");
-  if (req.budgetUsd != null && candidate.estimatedCostUsd != null && candidate.estimatedCostUsd > req.budgetUsd) reasons.push("over budget");
+  if (!validReq(req.budgetUsd)) reasons.push("budget invalid (NaN/negative)");
+  else if (req.budgetUsd != null && candidate.estimatedCostUsd != null && candidate.estimatedCostUsd > req.budgetUsd) reasons.push("over budget");
   if (candidate.cooling) reasons.push("cooling down");
   return { eligible: reasons.length === 0, reasons };
 }
@@ -220,7 +226,8 @@ export function eligibility(candidate, req = {}) {
  * selects a candidate the deterministic policy would not consider eligible.
  */
 export function selectMeasured(candidates, posteriors, req = {}) {
-  const floor = req.reliabilityFloor ?? 0.5;
+  const floor = typeof req.reliabilityFloor === "number" && Number.isFinite(req.reliabilityFloor)
+    && req.reliabilityFloor > 0 && req.reliabilityFloor < 1 ? req.reliabilityFloor : 0.5;
   const scored = (candidates || []).map((c, i) => {
     const post = posteriors?.get ? posteriors.get(c.bucketKey) : posteriors?.[c.bucketKey];
     const elig = eligibility(c, req);
@@ -247,8 +254,15 @@ export function selectMeasured(candidates, posteriors, req = {}) {
     if (ea == null && eb != null) return 1;
     if (eb == null && ea != null) return -1;
     if (ea != null && eb != null && Math.abs(ea - eb) > 1e-12) return ea - eb;
-    const la = a.candidate.latencyMs ?? a.posterior.avgLatencyMs ?? Infinity;
-    const lb = b.candidate.latencyMs ?? b.posterior.avgLatencyMs ?? Infinity;
+    // NaN latency once made the comparator return NaN, leaving order to
+    // sort internals; unmeasured/invalid latency ranks last, disclosed by
+    // the posterior, never as fast.
+    const saneLatency = (s) => {
+      const v = s.candidate.latencyMs ?? s.posterior.avgLatencyMs;
+      return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : Infinity;
+    };
+    const la = saneLatency(a);
+    const lb = saneLatency(b);
     if (la !== lb) return la - lb;
     return a.index - b.index;
   });
