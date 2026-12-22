@@ -17,7 +17,7 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - [ ] Provisioning/isolation design before selling seats
 - [ ] Invite-only pilot plan
 ## Reliability / security
-- [ ] web.fetch DNS-rebinding IP pinning (flagged #181)
+- [x] web.fetch DNS-rebinding IP pinning (flagged #181) — claimed+shipped CEO1 runtime lane 2026-12-22 lane/runtime-webfetch-ssrf-0652: daemon/tools/pinned-fetch.mjs wired into web.fetch + URL watcher
 - [ ] Long-run chaos: 24h autonomous soak test
 - [x] Merge #188 — stale, closed/merged; verified 2026-12-20 18:31 CST
 - [ ] #360 runtime/bootstrap: MERGEABLE, CI green except Sonar FAILURE, held pending James execution-risk go-ahead (do not merge)

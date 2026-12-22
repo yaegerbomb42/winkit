@@ -34,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
 import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
 import { webFetch, webSearch, normalizeWebSecrets, validateWebUrl, isIpLiteralHost, resolvedAddressBlockReason } from "../shared/web-tools.mjs";
+import { pinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
 import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
@@ -6282,14 +6283,12 @@ export function connectorAuditEntry(connector, action, args, result, error, ms) 
 /** Host-side web tools: fetch needs no credential; search uses the optional Brave vault key. */
 async function webAction(action, args, { fetchImpl = fetch, bundle = {} } = {}) {
   if (action === "web.fetch") {
-    // With the real fetch, veto names that resolve to private addresses (tests inject
-    // fetchImpl and stay offline). IP literals are already checked by webFetch itself.
-    const resolveHost = fetchImpl === fetch
-      ? async (host) => (await dnsPromises.lookup(host, { all: true })).map((row) => row.address)
-      : null;
+    // Real network I/O goes through pinnedFetch: one DNS resolution, every
+    // answer validated, socket pinned to a validated address (no
+    // check-then-re-resolve TOCTOU), TLS authenticated against the
+    // hostname. Tests inject fetchImpl and stay offline.
     return webFetch(args.url, {
-      fetchImpl,
-      resolveHost,
+      fetchImpl: fetchImpl === fetch ? pinnedFetch : fetchImpl,
       allowHttp: args.allowHttp !== false,
       maxBytes: args.maxBytes,
       maxChars: args.maxChars,
@@ -13278,9 +13277,10 @@ export async function observeWatcher(watcher, store, { fetchImpl = fetch, resolv
     }
     // url — re-validate at observe time: a persisted watcher may predate
     // the normalize-time policy or have been tampered with in the store.
-    // Redirects stay manual (never followed into a private target), and a
-    // public name resolving to a private address is refused pre-fetch,
-    // mirroring web.fetch. Residual: DNS answers are checked, not pinned.
+    // Redirects stay manual (never followed into a private target). Real
+    // fetches use pinnedFetch (resolve once, validate all answers, pin
+    // the socket, TLS vs hostname), mirroring web.fetch; an injected
+    // resolveHost/fetchImpl (tests) keeps the check-then-fetch path.
     const checked = validateWebUrl(String(watcher.target || ""), { maxLength: 500 });
     if (!checked.ok) return { fingerprint: null, error: "url watcher target is blocked (" + checked.reason + ")" };
     const resolve = typeof resolveHost === "function"
@@ -13295,7 +13295,8 @@ export async function observeWatcher(watcher, store, { fetchImpl = fetch, resolv
       const reason = resolvedAddressBlockReason(list);
       if (reason) return { fingerprint: null, error: "url watcher target is blocked (resolved " + reason + ")" };
     }
-    const res = await fetchImpl(checked.url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    const effectiveFetch = fetchImpl === fetch && typeof resolveHost !== "function" ? pinnedFetch : fetchImpl;
+    const res = await effectiveFetch(checked.url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10_000) });
     const etag = res.headers.get("etag");
     let fingerprint;
     if (etag) {
