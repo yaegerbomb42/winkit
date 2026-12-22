@@ -25,6 +25,22 @@ const UNCERTAIN_CODES = new Set([
   "DOCKER_UNCERTAIN", "UNCERTAIN", "TRANSPORT_LOST", "LEDGER_UNCERTAIN",
 ]);
 
+// Canonical payload fingerprint: an idempotency key dedupes only the
+// SAME action+connector+args (as stored/redacted). Same key, different
+// payload is a conflict — silently returning the original as success
+// drops the intended action while the caller believes it queued.
+function payloadFingerprint(action, connector, args) {
+  const canonical = (v) => {
+    if (Array.isArray(v)) return v.map(canonical);
+    if (v && typeof v === "object")
+      return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]));
+    return v;
+  };
+  return crypto.createHash("sha256")
+    .update(JSON.stringify(canonical({ action, connector: connector ?? null, args: args ?? {} })))
+    .digest("hex");
+}
+
 const userKey = (userId) => crypto.createHash("sha256").update(String(userId)).digest("hex").slice(0, 32);
 
 function codedError(code, message) {
@@ -132,8 +148,17 @@ export class ApprovalQueue {
     const action = typeof input.action === "string" ? input.action.trim() : "";
     if (!action || action.length > 120) throw codedError("invalid_action", "action is required");
     const entries = this.readUser(userId);
+    const connector = typeof input.connector === "string" ? input.connector.slice(0, 60) : null;
+    const args = redactTelemetryValue(input.args && typeof input.args === "object" ? input.args : {});
+    const fingerprint = payloadFingerprint(action, connector, args);
     const existing = entries.find((e) => e.idempotencyKey === key);
-    if (existing) return { duplicate: true, entry: existing };
+    if (existing) {
+      const existingFingerprint = existing.payloadFingerprint ||
+        payloadFingerprint(existing.action, existing.connector ?? null, existing.args ?? {});
+      if (existingFingerprint !== fingerprint)
+        throw codedError("idempotency_conflict", "idempotencyKey already used for a different action/args; refusing to silently substitute the original");
+      return { duplicate: true, entry: existing };
+    }
     // Bound the live queue: pending/approved/uncertain entries are never
     // pruned, so without a cap one user can grow the file without limit.
     const active = entries.filter((e) => ["pending", "approved", "uncertain"].includes(e?.status)).length;
@@ -143,11 +168,12 @@ export class ApprovalQueue {
       id: this.randomBytes(8).toString("hex"),
       idempotencyKey: key,
       action,
-      connector: typeof input.connector === "string" ? input.connector.slice(0, 60) : null,
+      connector,
       risk: ["read", "write", "approval", "unknown"].includes(input.risk) ? input.risk : (typeof input.connector === "string" && input.connector ? "unknown" : null),
       title: redactTelemetryString(String(input.title || action)).slice(0, 160),
       detail: redactTelemetryString(String(input.detail || "")).slice(0, 600),
-      args: redactTelemetryValue(input.args && typeof input.args === "object" ? input.args : {}),
+      args,
+      payloadFingerprint: fingerprint,
       status: "pending",
       createdAt: now,
       updatedAt: now,

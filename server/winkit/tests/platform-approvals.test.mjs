@@ -12,13 +12,14 @@ function queue(dir, now = () => 1_700_000_000_000) {
 
 test("approval queue: enqueue is idempotent-refusing on duplicate key, per user", () => {
   const q = queue(tmp("winkit-approvals-"));
-  const first = q.enqueue("alice", { idempotencyKey: "send:msg-1", action: "email.send", connector: "gmail", title: "Send email", args: { to: "a@example.com", body: "secret sk-ant-abcdefghijklmnop" } });
+  const payload = { to: "a@example.com", body: "secret sk-ant-abcdefghijklmnop" };
+  const first = q.enqueue("alice", { idempotencyKey: "send:msg-1", action: "email.send", connector: "gmail", title: "Send email", args: payload });
   assert.equal(first.duplicate, false);
   assert.equal(first.entry.status, "pending");
   assert.match(first.entry.id, /^[0-9a-f]{16}$/);
   assert.ok(!JSON.stringify(first.entry).includes("sk-ant-abcdefghijklmnop"), "stored args redacted");
 
-  const dup = q.enqueue("alice", { idempotencyKey: "send:msg-1", action: "email.send", connector: "gmail", title: "Send email again", args: {} });
+  const dup = q.enqueue("alice", { idempotencyKey: "send:msg-1", action: "email.send", connector: "gmail", title: "Send email again", args: payload });
   assert.equal(dup.duplicate, true);
   assert.equal(dup.entry.id, first.entry.id, "duplicate key returns the original entry, no second action");
   assert.equal(q.list("alice").length, 1);
@@ -227,4 +228,22 @@ test("approval queue: corrupt queue file fails closed, never silently resets (UN
   const res = q.prune();
   assert.equal(res.corrupt, 1);
   assert.equal(fs.readFileSync(file, "utf8"), "{corrupt");
+});
+
+test("approval enqueue: same idempotency key with different payload is a conflict, not silent duplicate", () => {
+  const q = queue(tmp("winkit-approvals-fingerprint-"));
+  const first = q.enqueue("alice", { idempotencyKey: "k1", action: "slack.post", connector: "slack", args: { channel: "C-safe", text: "hi" } });
+  assert.equal(first.duplicate, false);
+  const same = q.enqueue("alice", { idempotencyKey: "k1", action: "slack.post", connector: "slack", args: { text: "hi", channel: "C-safe" } });
+  assert.equal(same.duplicate, true, "identical payload (key order aside) still dedupes");
+  assert.equal(same.entry.id, first.entry.id);
+  assert.throws(
+    () => q.enqueue("alice", { idempotencyKey: "k1", action: "email.send", connector: "gmail", args: { to: "x@example.com" } }),
+    (e) => e.code === "idempotency_conflict",
+  );
+  assert.throws(
+    () => q.enqueue("alice", { idempotencyKey: "k1", action: "slack.post", connector: "slack", args: { channel: "C-other", text: "hi" } }),
+    (e) => e.code === "idempotency_conflict",
+  );
+  assert.equal(q.list("alice").length, 1, "conflicting retry queued nothing");
 });

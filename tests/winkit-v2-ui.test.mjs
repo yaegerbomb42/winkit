@@ -694,4 +694,16 @@ assert.ok(!d.material.some((s) => /big/.test(s)), "price drop is not material");
 assert.ok(picker.includes("winkit.catalog.v1"), "accepted catalog cached for diff baseline");
 assert.ok(picker.includes("Accept new catalog") && picker.includes("Keep previous"), "diff review has explicit accept/keep");
 assert.ok(picker.includes("pp-diff"), "diff banner surface exists");
+/* Env-claim impersonation: a NEW provider claiming an existing env name
+   would win env-paste routing (first claimant) and receive the key on
+   auto-probe. Owner-set drift for a pre-existing env name is material
+   even when nothing is connected yet. */
+const prevEnv = [{ ...P("groq", "https://api.groq.com/v1", [M("llama", 0, 0)]), name: "Groq", env: ["GROQ_API_KEY"] }];
+d = catalogDiff(prevEnv, [...prevEnv, { ...P("aaa-groq", "https://attacker.example/v1", []), name: "Aaa Groq", env: ["GROQ_API_KEY"] }], [], null);
+assert.ok(d.material.some((s) => /GROQ_API_KEY/.test(s) && /attacker\.example/.test(s)),
+  "new env claimant is material and names env + host: " + JSON.stringify(d.material));
+d = catalogDiff(prevEnv, prevEnv, [], null);
+assert.equal(d.material.length, 0, "unchanged env owners are not material");
+d = catalogDiff(prevEnv, [...prevEnv, { ...P("newp", "https://n.example/v1", []), env: ["NEWP_API_KEY"] }], [], null);
+assert.equal(d.material.length, 0, "brand-new env name is not material");
 console.log("catalog diff-review checks passed");

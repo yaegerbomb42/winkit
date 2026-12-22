@@ -477,6 +477,7 @@ function statusForApprovalError(e) {
     case "not_found":
       return 404;
     case "queue_full":
+    case "idempotency_conflict":
     case "already_resolved":
     case "not_approved":
     case "already_dispatched":
