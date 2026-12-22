@@ -17,7 +17,23 @@ So every catalog, live or bundled, goes through one pipeline:
     changes, and API-host changes named individually.
   - **Canary** (`canary`): auto-accept is refused when providers or models
     shrink >20% vs last-good, or >5 API hosts change at once (mass host
-    swap = key-redirection signal; needs human diff review).
+    swap = key-redirection signal; needs human diff review). Step 53
+    widened it to the other mass-poison shapes (measured on the bundled
+    330-provider/10,714-model snapshot, all previously auto-accepted):
+    >5 doc-host swaps (get-key phishing links), price changes on >10% of
+    models (all-free poison = 10,192 changes; paid->free/free->paid flips
+    counted), >10% provider growth or >25% model growth (flood), and
+    >10% of context windows collapsing >50%. Floors keep small catalogs
+    usable; rejection routes to human diff review, never silent accept.
+  - **Freshness** (`catalogFreshness`): fresh ≤10d (weekly cadence),
+    stale ≤30d, expired >30d, future/unknown for poisoned provenance.
+    A garbage or future-dated snapshot `fetched` rejects in
+    `validateSnapshot`; an old-but-real date validates (operator
+    rollback) and is age-labeled. The picker labels fallback age/EXPIRED,
+    an expired cache no longer outranks a fresher bundled snapshot, and
+    an expired cache is not the canary baseline (bundled preferred).
+    The operator refresh report prints bundled freshness with an ALERT
+    line when stale/expired (missed scheduled cycles).
   - **Rollback** (`chooseCatalog`): invalid or canary-rejected live data
     serves the bundled last-good snapshot, with the reason shown in the
     picker. An invalid catalog is never served.
@@ -44,4 +60,4 @@ So every catalog, live or bundled, goes through one pipeline:
 
 Next slices: sign the snapshot (hash pinned in repo, verified in picker),
 per-provider host-change review queue instead of whole-payload canary
-rejection, and catalog freshness telemetry (age of served snapshot).
+rejection, and served-snapshot age telemetry (opt-in).

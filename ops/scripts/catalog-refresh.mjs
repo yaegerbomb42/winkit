@@ -47,7 +47,9 @@ function report(lines) {
   if (reportFile) writeFileSync(reportFile, text);
 }
 
-const bundled = pipe.validateSnapshot(JSON.parse(readFileSync(snapshotPath, "utf8")));
+const bundledJson = JSON.parse(readFileSync(snapshotPath, "utf8"));
+const bundled = pipe.validateSnapshot(bundledJson);
+const bundledFreshness = pipe.catalogFreshness(bundledJson.fetched);
 if (!bundled.ok) {
   report(["# Catalog refresh: bundled snapshot itself is invalid", ...bundled.errors.map((e) => "- " + e)]);
   process.exit(1);
@@ -75,6 +77,13 @@ const lines = [
     " (+" + d.providersAdded.length + " / -" + d.providersRemoved.length + ")",
   "- Models: " + d.modelsBefore + " -> " + d.modelsAfter +
     " (+" + d.modelsAdded + " / -" + d.modelsRemoved + ", " + d.priceChanges + " price changes)",
+  "- Bundled snapshot freshness: " + bundledFreshness.state +
+    (bundledFreshness.ageDays != null ? " (" + bundledFreshness.ageDays + "d old, fetched " + bundledJson.fetched + ")" : "") +
+    (bundledFreshness.state === "expired" || bundledFreshness.state === "stale"
+      ? " — ALERT: scheduled refresh missed cycles; this refresh must land or be investigated" : ""),
+  "- Price flips: " + d.paidToFree + " paid->free, " + d.freeToPaid + " free->paid; context collapses: " + d.contextCollapses,
+  "- Doc host changes: " + d.docHostChanges.length +
+    (d.docHostChanges.length ? " — " + d.docHostChanges.map((c) => c.id + " " + c.from + " -> " + c.to).join("; ") : ""),
   "- API host changes: " + d.apiHostChanges.length +
     (d.apiHostChanges.length ? " — " + d.apiHostChanges.map((c) => c.id + " " + c.from + " -> " + c.to).join("; ") : ""),
   ...(d.providersAdded.length ? ["- Added: " + d.providersAdded.join(", ")] : []),
