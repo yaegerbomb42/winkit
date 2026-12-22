@@ -916,7 +916,7 @@ function saveRun(run) {
    prompt can use are kept (last 12, capped), and never any key material.
    The in-flight step at interruption is UNCERTAIN and is redone from the
    last completed note; completed steps are not. */
-function makeCheckpoint(step, notes, providerId, model) {
+function makeCheckpoint(step, notes, providerId, model, roleState) {
   const n = Math.trunc(Number(step));
   return {
     v: 1,
@@ -926,7 +926,12 @@ function makeCheckpoint(step, notes, providerId, model) {
       .slice(-12)
       .map((x) => x.slice(0, 4000)),
     providerId: String(providerId || ""),
-    model: String(model || "")
+    model: String(model || ""),
+    roleState: roleState && typeof roleState === "object" ? {
+      completed: (Array.isArray(roleState.completed) ? roleState.completed : [])
+        .filter((x) => typeof x === "string").slice(0, 9),
+      engineerDone: !!roleState.engineerDone
+    } : { completed: [], engineerDone: false }
   };
 }
 function resumableCheckpoint(run) {
@@ -936,7 +941,7 @@ function resumableCheckpoint(run) {
   const cp = run.checkpoint;
   if (!cp || typeof cp !== "object" || cp.v !== 1) return null;
   if (!Number.isFinite(Number(cp.step)) || !Array.isArray(cp.notes)) return null;
-  return makeCheckpoint(cp.step, cp.notes, cp.providerId, cp.model);
+  return makeCheckpoint(cp.step, cp.notes, cp.providerId, cp.model, cp.roleState);
 }
 
 /* ---------- analytics (local log + anonymous funnel counts) ----------
@@ -1852,7 +1857,7 @@ function verifyMessages(task, output, level) {
         : "Check each factual claim is supported inside the output itself; unsupported claims are issues.";
   return [
     { role: "system", content:
-      "You are Winkit's verifier, a separate context from the agent that produced the output. " +
+      "You are Winkit's Validators role, an independent context from the agent that produced the output. " +
       "You have no tools and cannot check anything outside the text below. " + strict + " " +
       "Reply in exactly this shape:\nVERDICT: verified or uncertain\nISSUES: none, or a short list of blocking problems. " +
       "Say verified only if the output fully satisfies the task with no blocking issues. " +
@@ -3353,7 +3358,7 @@ function parseStep(text) {
     output: get("OUTPUT")
   };
 }
-function trajectoryMessages(task, preset, notes, phase) {
+function trajectoryMessages(task, preset, notes, phase, role) {
   const budget = preset.ms;
   const left = budget == null ? "no fixed budget; finish when verifiably done" : fmtDuration(Math.max(0, budget - active.elapsedMs)) + " left";
   const cfg = runConfig();
@@ -3369,8 +3374,12 @@ function trajectoryMessages(task, preset, notes, phase) {
       : cfg.effort === "max" ? "Effort max: explore alternatives and verify thoroughly. "
       : "Effort balanced: solid work, one verification pass. ");
   const localSkills = cfg.tools === "off" || typeof window.winkitLocalSkills !== "function" ? "" : window.winkitLocalSkills();
+  const roleLine = role && window.WinkitFormless ? window.WinkitFormless.rolePrompt(role) + " " +
+    (role.id === "engineers" ? "STATUS: done means implementation is complete; review roles still follow before delivery. "
+      : role.id === "synthesizers" ? "STATUS: done with the complete final OUTPUT. "
+      : "Always reply STATUS: continue; later roles still follow. ") : "";
   const system =
-    "You are Winkit, running one autonomous trajectory in the user's browser. " + configLine +
+    "You are Winkit, running one autonomous trajectory in the user's browser. " + roleLine + configLine +
     (localSkills ? "Enabled browser-local skills (user-installed in this tab):\n" + localSkills + "\n" : "") +
     "You have no tools here: no filesystem, no shell, no browsing. Never claim you ran, checked, sent, or changed anything outside this conversation. " +
     "Work the task by reasoning, drafting, checking your own work, and revising. Be concrete and honest about what you cannot verify. " +
@@ -3414,7 +3423,15 @@ function fallbackCandidates(primaryId) {
   }
   return out.slice(0, 2);
 }
-async function chatWithRetries(id, key, model, messages, deadlineMs) {
+function roleModel(id, baseModel, role) {
+  if (!role) return baseModel;
+  const known = (Array.isArray(settings.validated[id]) ? settings.validated[id] : [])
+    .filter((m) => m && m !== "openrouter/free");
+  if (known.length < 2) return baseModel;
+  const sorted = [...known].sort((a, b) => modelScore(b) - modelScore(a));
+  return role.routeTier === "fast" ? sorted[sorted.length - 1] : sorted[0];
+}
+async function chatWithRetries(id, key, model, messages, deadlineMs, opts) {
   let attempt = 0;        /* 429/5xx retries on the last candidate */
   let emptyRetries = 0;   /* empty answers: max 2 retries, then fallback */
   const knownHere = Array.isArray(settings.validated[id]) ? settings.validated[id] : [];
@@ -3466,7 +3483,7 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
         const cfg = runConfig(), p = PROVIDERS[cand.id];
         const powerMatches = cfg.power === "ollama" ? !!p.local
           : cfg.power === "paid" ? !!p.notFree : (!p.local && !p.notFree);
-        if (powerMatches && (settings.providerId !== cand.id || settings.model !== cand.model)) {
+        if (!(opts && opts.noSaveRoute) && powerMatches && (settings.providerId !== cand.id || settings.model !== cand.model)) {
           settings.providerId = cand.id;
           settings.model = cand.model;
           saveSettings();
@@ -3559,11 +3576,21 @@ async function runInBrowser(task, preset, resume) {
   if (resume) journal("resumed", "Resumed from checkpoint at step " + resume.step + " on " + p.name + " (" + model + "): " +
     resume.notes.length + " completed step note(s) restored, " + fmtTokens(runTokens(run).total) +
     " tokens already spent stay counted, and completed steps are not re-executed. The step in flight when the tab closed is UNCERTAIN and is redone from the last completed note.");
-  else run.checkpoint = makeCheckpoint(0, [], id, model);
+  else run.checkpoint = makeCheckpoint(0, [], id, model, { completed: [], engineerDone: false });
   if (!resume) journal("start", "Config: " + configSummaryText() + (runConfig().vm === "on" ? ". Local VM is on but no paired daemon answered, so this run has no computer — pair a daemon for the VM." : ".") + " Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
     (budget == null ? "." : ", with the last " + fmtDuration(reserve) + " reserved to write the output.") +
     " Closing this tab stops the run; pair a local daemon for runs that outlive the tab.");
   const notes = resume ? resume.notes.slice() : [];
+  const rolePlan = window.WinkitFormless
+    ? window.WinkitFormless.rolePlan(task, { effort: runConfig().effort })
+    : { roles: [] };
+  const roleState = resume && resume.roleState
+    ? { completed: [...(resume.roleState.completed || [])], engineerDone: !!resume.roleState.engineerDone }
+    : { completed: [], engineerDone: false };
+  let lastRoleId = "";
+  if (rolePlan.roles.length) journal("role-plan",
+    window.WinkitFormless.roleLine(rolePlan) +
+    ". One agent morphing through intelligence roles in a single trajectory; checkpoint at every role boundary; Validators see task + output only.");
   const maxSteps = (budget == null ? 120 : 400) * (runConfig().effort === "fast" ? 0.5 : runConfig().effort === "max" ? 1.5 : 1);
   let step = resume ? resume.step : 0, lastCallAt = -Infinity, finalOutput = null, failure = null, modelDone = false;
   try {
@@ -3575,23 +3602,46 @@ async function runInBrowser(task, preset, resume) {
       if (pace > 0 && step > 0) { setStep("Pacing requests to stay inside the free tier…"); await paceWait(pace); }
       if (!active || active.killed) break;
       if (budget != null && active.elapsedMs >= budget - reserve) break;
+      const role = window.WinkitFormless ? window.WinkitFormless.nextRole(rolePlan, roleState) : null;
+      if (role && role.id === "validators") break; /* validators = verify pass below */
       step++;
-      setStep("Step " + step + ": working…");
+      if (role && role.id !== lastRoleId) {
+        journal("role", "Morph: " + (lastRoleId || "formless") + " → " + role.label +
+          " (" + role.responsibility + ") · route tier " + role.routeTier +
+          " · contexts " + role.contexts.join("+") + " · checkpoint at boundary.");
+        lastRoleId = role.id;
+      }
+      setStep("Step " + step + (role ? " · " + role.label : "") + ": working…");
       lastCallAt = active.elapsedMs;
-      const text = await chatWithRetries(id, key, model,
-        trajectoryMessages(task, preset, notes, "work"),
-        budget == null ? null : budget - reserve);
+      const stepModel = roleModel(id, model, role);
+      const text = await chatWithRetries(id, key, stepModel,
+        trajectoryMessages(task, preset, notes, "work", role),
+        budget == null ? null : budget - reserve,
+        stepModel !== model ? { noSaveRoute: true } : null);
       if (!active || active.killed) break;
       const parsed = parseStep(text);
       setStep(parsed.step);
-      notes.push(parsed.work);
-      run.checkpoint = makeCheckpoint(step, notes, id, model);
-      journal("step " + step, parsed.step + "\n" + parsed.work.slice(0, 3000));
-      if (parsed.done) {
+      notes.push((role ? "[" + role.label + "] " : "") + parsed.work);
+      journal("step " + step, (role ? role.label + " · " : "") + parsed.step + "\n" + parsed.work.slice(0, 3000));
+      if (role && role.id !== "engineers" && !roleState.completed.includes(role.id)) {
+        roleState.completed.push(role.id);
+        journal("checkpoint", "Role boundary checkpoint: " + role.label + " complete at step " + step + ".");
+      }
+      if (parsed.done && (!role || role.id === "synthesizers")) {
         modelDone = true;
         if (parsed.output) { finalOutput = parsed.output; }
+        run.checkpoint = makeCheckpoint(step, notes, id, model, roleState);
         break;
       }
+      if (parsed.done && role && role.id === "engineers") {
+        roleState.engineerDone = true;
+        if (!roleState.completed.includes("engineers")) roleState.completed.push("engineers");
+        if (parsed.output) finalOutput = parsed.output; /* draft; review roles + synthesizers refine it */
+        journal("checkpoint", "Role boundary checkpoint: Engineers complete at step " + step +
+          "; review roles follow before delivery. Draft output held, not delivered yet.");
+      }
+      run.checkpoint = makeCheckpoint(step, notes, id, model, roleState);
+      if (role && role.id === "synthesizers") { finalOutput = null; break; } /* synthesizer final-output call below */
     }
   } catch (err) {
     if (active && !active.killed && !(err && err.name === "AbortError")) failure = err;
@@ -3616,7 +3666,7 @@ async function runInBrowser(task, preset, resume) {
       const pace = p.paceMs - (active.elapsedMs - lastCallAt);
       if (pace > 0) await paceWait(Math.min(pace, Math.max(0, (budget == null ? pace : budget - active.elapsedMs - 5000))));
       const text = await chatWithRetries(id, key, model,
-        trajectoryMessages(task, preset, notes, "final"), budget);
+        trajectoryMessages(task, preset, notes, "final", rolePlan.roles.find((r) => r.id === "synthesizers") || null), budget);
       const parsed = parseStep(text);
       finalOutput = parsed.output || parsed.work || text;
       journal("output", "Output written (" + finalOutput.length + " characters).");
@@ -3639,7 +3689,8 @@ async function runInBrowser(task, preset, resume) {
   if (budget != null && !modelDone && active.elapsedMs > budget) {
     journal("verification", "Verify pass skipped: the deadline is already spent, so this output is unverified — UNCERTAIN until checked.");
   } else {
-    setStep("Verifying the output…");
+    journal("role", "Morph: " + (lastRoleId || "formless") + " → Validators (independent context) — task + output only, never work notes.");
+    setStep("Validators (independent context): verifying the output…");
     try {
       const pace = p.paceMs - (active.elapsedMs - lastCallAt);
       if (pace > 0) await paceWait(Math.min(pace, 7000));
