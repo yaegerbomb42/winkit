@@ -495,7 +495,9 @@ test("GET /api/catalog: 200 with weak ETag, 304 on If-None-Match, filters", asyn
   assert.equal(r.status, 200);
   const etag = r.headers.get("etag");
   assert.match(etag, /^W\/"[0-9a-f]{16}"$/);
-  assert.equal(r.headers.get("cache-control"), "public, max-age=60, stale-while-revalidate=300");
+  // Offline-fallback snapshot: never shared-cached as fresh (was public,
+  // which let CDNs serve a partial catalog as complete for 60s+300s SWR).
+  assert.equal(r.headers.get("cache-control"), "private, max-age=0, must-revalidate");
   assert.equal(r.headers.get("x-winkit-catalog-source"), "offline-fallback");
   const body = await r.json();
   assert.equal(body.etag, etag);
@@ -825,3 +827,39 @@ import pathMod from "node:path";
 function require_fs() { return fsMod; }
 function require_path() { return pathMod; }
 void crypto;
+
+test("catalog search: identical live queries coalesce and cache; unauthenticated GET cannot amplify upstream", async () => {
+  delete process.env.WINKIT_CATALOG_OFFLINE;
+  let calls = 0;
+  const fake = async () => { calls++; await new Promise((r) => setTimeout(r, 5)); return registryPage([srv("io.github.deep/tool")]); };
+  try {
+    const q = "coalesce-" + Date.now();
+    const [a, b, c] = await Promise.all([
+      agg.searchRegistry(q, fake, { cache: true }),
+      agg.searchRegistry(q, fake, { cache: true }),
+      agg.searchRegistry("  " + q.toUpperCase() + " ", fake, { cache: true }),
+    ]);
+    assert.equal(calls, 1, "concurrent identical searches share one upstream fetch");
+    assert.equal(a.status.status, "ok");
+    assert.deepEqual(b.entries.map((e) => e.id), a.entries.map((e) => e.id));
+    assert.deepEqual(c.entries.map((e) => e.id), a.entries.map((e) => e.id));
+    await agg.searchRegistry(q, fake, { cache: true });
+    assert.equal(calls, 1, "repeat within TTL served from cache, no upstream fetch");
+    await agg.searchRegistry(q + "-other", fake, { cache: true });
+    assert.equal(calls, 2, "distinct query fetches once");
+  } finally {
+    process.env.WINKIT_CATALOG_OFFLINE = "1";
+  }
+});
+
+test("catalog route: oversized q refused; partial/fallback not served as public-fresh, search status in body sources", async () => {
+  const big = await catalogRoute.GET(new Request("http://localhost/api/catalog?q=" + "x".repeat(500)));
+  assert.equal(big.status, 400, "unbounded q must not reach upstream or etag");
+  const r = await catalogRoute.GET(new Request("http://localhost/api/catalog?q=tool"));
+  assert.equal(r.status, 200);
+  const body = await r.json();
+  // Offline in tests: live search is skipped/incomplete, so the response must
+  // say so in body sources and must not be public-cacheable as fresh.
+  assert.ok(body.sources.some((s) => s.name === "mcp-registry-search"), "search status present in body sources: " + JSON.stringify(body.sources));
+  assert.ok(!(r.headers.get("cache-control") || "").includes("public"), "incomplete catalog not public-fresh: " + r.headers.get("cache-control"));
+});

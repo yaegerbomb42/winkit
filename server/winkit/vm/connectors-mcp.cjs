@@ -109,7 +109,10 @@ async function callAction(connector, action, args, fetchImpl = fetch) {
   try {
     res = await fetchImpl(BASE + "/connectors/action", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      // Runner mode has no VM secret-bridge injecting the proxy token; the
+      // daemon references the agent-held token into this env by name. In VM
+      // mode the var is absent and the bridge injects as before.
+      headers: { "content-type": "application/json", ...(process.env.WINKIT_PROXY_TOKEN ? { "x-winkit-proxy-token": process.env.WINKIT_PROXY_TOKEN } : {}) },
       body: JSON.stringify({ connector, action, args: args ?? {} }),
       signal: AbortSignal.timeout(60_000),
       redirect: "error",

@@ -1,7 +1,8 @@
 import { adapterFor, fromAnthropicRequest, type AdapterProfile } from "@/lib/providers/adapters";
 import { EXTRACTED_PROVIDER_JSON_SCHEMA, providerDefaults } from "@/lib/providers/detect";
-import { cancelResponseBody, checkProbeUrlResolved, readJsonCapped } from "@/lib/providers/probe";
-import { activeProfileId, getProfile, getProfileSecret } from "@/lib/server/profiles";
+import { cancelResponseBody, checkProbeUrlResolved, pinnedProviderFetch, readJsonCapped } from "@/lib/providers/probe";
+import { activeProfileId, getProfile, getProfileSecret, listProfileSecrets } from "@/lib/server/profiles";
+import { redactPreservingPlaceholders, scrubExactSecrets } from "../../../../../shared/redact.mjs";
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 
 
@@ -27,9 +28,13 @@ export async function POST(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
   const body = await readJson(req, 64 * 1024).catch(() => ({}) as Record<string, unknown>);
-  const redacted = typeof body.redactedInput === "string" ? body.redactedInput.slice(0, 20_000) : "";
-  if (!redacted.trim()) return jsonResponse(400, { error: "redactedInput is required" });
-  if (/\b(sk-ant-|sk-or-v1-|sk-proj-|AIza|gsk_|xai-)/.test(redacted)) return jsonResponse(400, { error: "input still contains a secret; send redacted text only" });
+  const rawRedacted = typeof body.redactedInput === "string" ? body.redactedInput.slice(0, 20_000) : "";
+  if (!rawRedacted.trim()) return jsonResponse(400, { error: "redactedInput is required" });
+  // Never trust the client's redaction: it has no vault access and its shape
+  // list drifts. Sweep through the shared redactor and remove the owner's
+  // own vaulted keys by exact value before anything reaches the provider
+  // (which may be a different third party than the pasted key's owner).
+  const redacted = scrubExactSecrets(redactPreservingPlaceholders(rawRedacted), listProfileSecrets(o.owner));
   const id = typeof body.profileId === "string" ? body.profileId : activeProfileId(o.owner);
   const profile = id ? getProfile(o.owner, id) : null;
   if (!profile) return jsonResponse(409, { error: "no provider profile available for extraction" });
@@ -46,7 +51,7 @@ export async function POST(req: Request) {
   const spec = adapter.buildRequest({ ...canonical, temperature: 0 }, ap);
   let text = "";
   try {
-    const r = await fetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body), redirect: "manual", signal: AbortSignal.timeout(30_000) });
+    const r = await pinnedProviderFetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body), redirect: "manual", signal: AbortSignal.timeout(30_000) }, check);
     if (!r.ok) {
       await cancelResponseBody(r);
       return jsonResponse(502, { error: "extraction model returned HTTP " + r.status });

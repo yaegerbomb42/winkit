@@ -150,3 +150,17 @@ assert.ok(picker.includes("localityDecision("), "guard consults localityDecision
 assert.ok(picker.includes("local: c.local"), "picker persists base-derived local flag");
 
 console.log("provider-picker-connect: ok");
+
+/* --- orphan probe: closing/Esc/pasting a second provider mid-probe must
+   invalidate the in-flight probe; a stale completion may not save a key,
+   switch the active provider, write status into the new detail, or close
+   the dialog over the user's second connect --- */
+assert.ok(picker.includes("probeGeneration"), "probe carries a generation token");
+assert.ok((picker.match(/if \(stale\(\)\) return;/g) || []).length >= 2,
+  "stale probe bails after fetch and after body read, before save");
+assert.match(picker, /addEventListener\("close"[^;]*probeGeneration\+\+/,
+  "dialog close (X or Esc) invalidates an in-flight probe");
+assert.match(picker, /function renderDetail\([^)]*\) \{\s*probeGeneration\+\+/,
+  "opening another provider detail supersedes an in-flight probe");
+assert.match(picker, /function renderList\(\) \{\s*probeGeneration\+\+/,
+  "returning to the list supersedes an in-flight probe");

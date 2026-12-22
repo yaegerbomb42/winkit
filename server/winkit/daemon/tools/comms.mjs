@@ -2,9 +2,14 @@
  * Email, messages, and contacts. Search/read/draft never leave the process.
  * External send is approval-gated and recorded in an exactly-once ledger:
  * the same idempotency key returns the original receipt and does not
- * re-dispatch. Timezone-scheduled sends convert via calendar.mjs and fire
- * once when due.
+ * re-dispatch — including concurrent sends, which coalesce onto the one
+ * in-flight dispatch instead of each calling the transport. Reusing a key
+ * with a different payload is a conflict, never a false duplicate. The key
+ * is handed to the transport so a provider can dedupe a retry after an
+ * ambiguous failure. Timezone-scheduled sends convert via calendar.mjs and
+ * fire once when due.
  */
+import crypto from "node:crypto";
 import { zonedLocalToUtcMs, canonicalTimeZone } from "./calendar.mjs";
 
 const EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
@@ -48,15 +53,49 @@ export function createCommsHub({
     }
   };
 
+  const inflight = new Map();
+
   const dispatch = async (key, payload) => {
-    if (!key) throw new Error("idempotencyKey required for external send");
+    if (typeof key !== "string" || !key || key.length > 200) {
+      throw new Error("idempotencyKey must be a string of 1-200 characters");
+    }
+    const fingerprint = crypto.createHash("sha256")
+      .update(JSON.stringify([payload.channel, payload.to, payload.subject ?? null, payload.body ?? "", payload.threadId ?? null]))
+      .digest("hex");
+    const conflict = () => {
+      const err = new Error("idempotencyKey conflict: key already used with a different payload");
+      err.code = "IDEMPOTENCY_CONFLICT";
+      return err;
+    };
     const prior = ledger.get(key);
-    if (prior) return { duplicate: true, sent: false, receipt: prior };
-    if (typeof transport !== "function") throw new Error("no comms transport configured; refusing to fake delivery");
-    const receipt = await transport(payload);
-    if (!receipt || !receipt.id) throw new Error("transport returned no message id");
-    const stored = ledger.record(key, { id: receipt.id, channel: payload.channel, to: payload.to, threadId: payload.threadId || null, at: now() });
-    return { duplicate: stored.duplicate, sent: !stored.duplicate, receipt: stored.receipt };
+    if (prior) {
+      // Rows recorded before fingerprints existed cannot be verified; they
+      // still dedupe rather than risk a second external send.
+      if (prior.fingerprint && prior.fingerprint !== fingerprint) throw conflict();
+      return { duplicate: true, sent: false, receipt: prior };
+    }
+    const flying = inflight.get(key);
+    if (flying) {
+      if (flying.fingerprint !== fingerprint) throw conflict();
+      const settled = await flying.promise;
+      return { duplicate: true, sent: false, receipt: settled.receipt };
+    }
+    const promise = (async () => {
+      if (typeof transport !== "function") throw new Error("no comms transport configured; refusing to fake delivery");
+      const receipt = await transport({ ...payload, idempotencyKey: key });
+      if (!receipt || !receipt.id) throw new Error("transport returned no message id");
+      const stored = ledger.record(key, {
+        id: receipt.id, channel: payload.channel, to: payload.to,
+        threadId: payload.threadId || null, at: now(), fingerprint,
+      });
+      return { duplicate: stored.duplicate, sent: !stored.duplicate, receipt: stored.receipt };
+    })();
+    inflight.set(key, { fingerprint, promise });
+    try {
+      return await promise;
+    } finally {
+      if (inflight.get(key)?.promise === promise) inflight.delete(key);
+    }
   };
 
   return {
@@ -94,6 +133,9 @@ export function createCommsHub({
     async sendEmail({ draftId, to, subject, body, threadId = null, idempotencyKey, approval } = {}) {
       requireApproval(approval, "email send");
       const draft = draftId ? drafts.get(draftId) : null;
+      // A named draft that does not exist must refuse, not silently fall
+      // back to inline recipient fields the approver never saw.
+      if (draftId && !draft) throw new Error("draft not found: " + String(draftId).slice(0, 80));
       const payload = {
         channel: "email",
         to: validateEmail(draft?.to || to),
@@ -119,11 +161,15 @@ export function createCommsHub({
     async sendMessage({ draftId, channel = "message", to, body, threadId = null, idempotencyKey, approval } = {}) {
       requireApproval(approval, "message send");
       const draft = draftId ? drafts.get(draftId) : null;
+      if (draftId && !draft) throw new Error("draft not found: " + String(draftId).slice(0, 80));
       const payload = {
         channel: draft?.channel || channel,
         to: draft?.to || String(to || ""),
         body: draft?.body ?? String(body || ""),
-        threadId: draft?.threadId || threadId || `thr-${++seq}`,
+        // Deterministic fallback thread: a retry with the same key must
+        // fingerprint identically, or exactly-once reads as a conflict.
+        threadId: draft?.threadId || threadId
+          || "thr-" + crypto.createHash("sha256").update(String(idempotencyKey)).digest("hex").slice(0, 12),
       };
       if (!payload.to) throw new Error("message recipient required");
       const result = await dispatch(idempotencyKey, payload);
@@ -135,7 +181,9 @@ export function createCommsHub({
       return result;
     },
     scheduleSend({ kind = "email", local, timeZone, payload, idempotencyKey }) {
-      if (!idempotencyKey) throw new Error("idempotencyKey required");
+      if (typeof idempotencyKey !== "string" || !idempotencyKey || idempotencyKey.length > 200) {
+        throw new Error("idempotencyKey must be a string of 1-200 characters");
+      }
       const tz = canonicalTimeZone(timeZone);
       if (!tz) throw new Error("timeZone must be an IANA name");
       const dueAt = zonedLocalToUtcMs(local, tz);
@@ -147,6 +195,9 @@ export function createCommsHub({
       const fired = [];
       for (const job of scheduled.values()) {
         if (job.status !== "scheduled" || job.dueAt > nowMs) continue;
+        // Claim before awaiting: a concurrent tick must not fire the same
+        // job a second time while the first dispatch is in flight.
+        job.status = "sending";
         const send = job.kind === "message" ? this.sendMessage.bind(this) : this.sendEmail.bind(this);
         try {
           const result = await send({ ...job.payload, approval: job.payload.approval });

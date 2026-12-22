@@ -49,6 +49,11 @@ time-to-first-output. Kill criteria live in the business plan, not here.
   first_run/second_task on dispatched send, run_finished on run end.
   Root winkit.live site emits visit/connect/first_run/second_task/waitlist
   publicly (same-origin `/winkit/metrics/public/events`, winkit.live only).
+  Every client emit path is consent-gated: `winkit.metrics.consent.v1`
+  must be "1" (Dashboard → Analytics opt-in, default off) or nothing is
+  sent at all — operator flags below are defense in depth, not consent.
+  ST7 denominator is therefore opt-in first_run ids; public n=0 until
+  strangers opt in and run.
 - Public ingestion: `POST /metrics/public/events`, separate opt-in
   `WINKIT_METRICS=1` + `WINKIT_METRICS_PUBLIC=1` (default off, 404).
   Funnel types only (visit/connect/first_run/second_task/landing_vote/

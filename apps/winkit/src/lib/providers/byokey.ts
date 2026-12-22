@@ -44,6 +44,7 @@ export type ByoErrorKind =
   | "payment-required"
   | "rate-limited"
   | "model-not-found"
+  | "no-models"
   | "unreachable"
   | "provider-error";
 
@@ -276,6 +277,15 @@ export function classifyProbeFailure(
       action: "The key is saved — wait a minute before the first task, or add a second provider and Winkit will fail over.",
       verdict: "Unchecked",
       save: true,
+    };
+  }
+  if (/no usable models/i.test(raw)) {
+    return {
+      kind: "no-models",
+      title: `${providerLabel} answered, but returned no usable models.`,
+      action: "Check the endpoint URL and protocol — or, for a local server, pull a model first — then connect again. Nothing was saved.",
+      verdict: "Invalid",
+      save: false,
     };
   }
   if (status === 404 || /model.*(not found|does not exist|unknown)|unknown model/i.test(raw)) {

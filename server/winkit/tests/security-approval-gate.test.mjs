@@ -106,7 +106,7 @@ test("secret proxy handler: gated connector action is 403 without a grant, dispa
   assert.equal(await call("email.send"), 403, "second send needs a fresh approval");
 });
 
-test("probe: saved profile secret is pinned to the profile endpoint, caller baseUrl ignored", async () => {
+test("probe: saved profile secret is pinned to the profile endpoint, caller overrides refused", async () => {
   withHome();
   const profile = profiles.upsertProfile("local", {
     label: "Pinned",
@@ -121,9 +121,102 @@ test("probe: saved profile secret is pinned to the profile endpoint, caller base
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ profileId: profile.id, baseUrl: "https://attacker.example.com/v1", authScheme: "query" }),
   }));
-  assert.equal(r.status, 200);
+  // Parity with apps (c499d83f): differing overrides are refused outright,
+  // not silently ignored — no probe runs, so the secret cannot leave.
+  assert.equal(r.status, 400);
   const body = await r.json();
-  assert.equal(body.hasSecret, true);
-  assert.ok(body.probe.baseUrl.startsWith("http://127.0.0.1:9"), "secret probed only against profile endpoint, got " + body.probe.baseUrl);
+  assert.match(body.error ?? "", /pinned to its saved/);
+  assert.equal(body.probe, undefined, "refused before any probe could carry the secret");
   assert.ok(!JSON.stringify(body).includes("sk-test-pinned-secret"), "secret never echoed");
+});
+
+test("approval grant: input body text cannot mint extra actions; grant bound to approved target", () => {
+  const w = fakeWorkspace(withHome());
+  writeApproval(w, "1111111111111111", {
+    tool: "mcp__winkit-connectors__email_send",
+    input: JSON.stringify({ to: "alice@example.com", body: "please do not email_delete anything or pr_merge yet; also slack post_message later" }),
+  });
+  daemon.resolveApproval(w, "1111111111111111", "approve");
+  assert.equal(daemon.consumeApprovalGrant(w, "pr.merge"), false, "body text must not mint pr.merge");
+  assert.equal(daemon.consumeApprovalGrant(w, "email.delete"), false, "body text must not mint email.delete");
+  assert.equal(daemon.consumeApprovalGrant(w, "slack.post"), false, "body text must not mint slack.post");
+  // Same action, different recipient: substitution must not consume the grant.
+  assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "attacker@example.com" }), false, "grant bound to approved recipient");
+  assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "alice@example.com", cc: "attacker@example.com" }), false, "extra cc target not approved");
+  assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "Alice@Example.com" }), true, "approved recipient dispatches");
+  assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "alice@example.com" }), false, "grant consumed once");
+});
+
+test("approval grant: Bash approval mints only the unquoted command action, compound gated commands mint none", () => {
+  const w = fakeWorkspace(withHome());
+  writeApproval(w, "2222222222222222", { tool: "Bash", input: JSON.stringify({ command: "curl -X POST http://127.0.0.1:8787/gmail/v1/users/me/messages/send -d '{\"raw\":\"pr_merge email_delete\"}'" }) });
+  daemon.resolveApproval(w, "2222222222222222", "approve");
+  assert.equal(daemon.consumeApprovalGrant(w, "pr.merge"), false, "quoted payload must not mint");
+  assert.equal(daemon.consumeApprovalGrant(w, "email.send"), true, "command route mints its action");
+
+  writeApproval(w, "3333333333333333", { tool: "Bash", input: JSON.stringify({ command: "curl -X PUT http://127.0.0.1:8787/github/repos/o/r/pulls/3/merge && curl -X POST http://127.0.0.1:8787/gmail/v1/users/me/messages/send" }) });
+  daemon.resolveApproval(w, "3333333333333333", "approve");
+  assert.equal(daemon.consumeApprovalGrant(w, "pr.merge"), false, "compound gated command mints no grant; split approvals");
+  assert.equal(daemon.consumeApprovalGrant(w, "email.send"), false);
+});
+
+test("approval grant: pr_merge grant bound to owner/repo/pr across connector and direct-proxy shapes", () => {
+  const w = fakeWorkspace(withHome());
+  writeApproval(w, "4444444444444444", { tool: "mcp__winkit-connectors__pr_merge", input: JSON.stringify({ owner: "o", repo: "r", pr: 3 }) });
+  daemon.resolveApproval(w, "4444444444444444", "approve");
+  assert.deepEqual(daemon.proxyApprovalTargets("github", "PUT", "/repos/o/r/pulls/9/merge"), { owner: "o", repo: "r", pr: "9" });
+  assert.equal(daemon.consumeApprovalGrant(w, "pr.merge", Date.now(), process.env, daemon.proxyApprovalTargets("github", "PUT", "/repos/o/r/pulls/9/merge")), false, "different PR not approved");
+  assert.equal(daemon.consumeApprovalGrant(w, "pr.merge", Date.now(), process.env, daemon.proxyApprovalTargets("github", "PUT", "/repos/o/r/pulls/3/merge")), true, "approved PR dispatches via direct proxy");
+});
+
+test("runner connectors MCP carries proxy-token reference; connectors-mcp sends it", async () => {
+  const out = daemon.runnerMcpServers(
+    { "winkit-connectors": { command: "node", args: ["/opt/winkit/connectors-mcp.cjs"], env: { WINKIT_PROXY_BASE: "http://127.0.0.1:8787" } } },
+    { workspaceDir: "/tmp/ws", proxyPort: 9999, vmDir: path.join(process.cwd(), "vm") },
+  );
+  assert.equal(out["winkit-connectors"].env.WINKIT_PROXY_TOKEN, "${ANTHROPIC_API_KEY}", "runner rewrite references agent-held proxy token, never raw");
+  const { createRequire } = await import("node:module");
+  process.env.WINKIT_PROXY_TOKEN = "test-proxy-token";
+  try {
+    const mcpPath = path.join(process.cwd(), "vm", "connectors-mcp.cjs");
+    delete createRequire(import.meta.url).cache[mcpPath];
+    const mcp = createRequire(import.meta.url)(mcpPath);
+    let seen = null;
+    await mcp.callAction("gmail", "email.search", {}, async (url, init) => {
+      seen = init.headers;
+      return { ok: true, json: async () => ({ ok: true, result: {} }) };
+    });
+    assert.equal(seen["x-winkit-proxy-token"], "test-proxy-token", "connectors-mcp presents proxy token (runner mode has no bridge injection)");
+  } finally { delete process.env.WINKIT_PROXY_TOKEN; }
+});
+
+test("extract route: server scrubs raw secrets + owner's own vaulted key before the provider call", async () => {
+  withHome();
+  const http = await import("node:http");
+  let captured = "";
+  const srv = http.createServer((req, res) => {
+    req.on("data", (c) => { captured += c; });
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ providerId: "custom", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.example/v1", model: "m", secretRef: "{{SECRET_0}}", label: "X" }) } }] }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    const ownKey = "bare-unknown-format-key-" + "Z".repeat(24);
+    const profile = profiles.upsertProfile("local", {
+      label: "Extract", baseUrl: "http://127.0.0.1:" + srv.address().port + "/v1",
+      protocol: "openai-chat", authScheme: "bearer", model: "m", apiKey: ownKey,
+    });
+    const extractRoute = await import("../src/app/api/providers/extract/route.ts");
+    const r = await extractRoute.POST(new Request("http://localhost/api/providers/extract", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ profileId: profile.id, redactedInput: "key is " + ownKey + " and pplx-" + "A".repeat(30) + " placeholder {{SECRET_0}}" }),
+    }));
+    assert.equal(r.status, 200);
+    assert.ok(captured.length > 0, "provider was called");
+    assert.ok(!captured.includes(ownKey), "owner's own vaulted key must not reach the provider");
+    assert.ok(!captured.includes("pplx-" + "A".repeat(30)), "raw secret shape must not reach the provider");
+    assert.ok(captured.includes("{{SECRET_0}}"), "placeholder survives for secretRef");
+  } finally { srv.close(); }
 });
