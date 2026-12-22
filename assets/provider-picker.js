@@ -44,7 +44,12 @@
      or a changed catalog), the prefilled saved key must not silently ride
      to the new host — the user re-pastes it as an explicit choice. */
   function keyEgressDecision(savedBase, newBase, key, savedKey) {
-    if (!key || !savedKey || key !== savedKey || !savedBase) return "ok";
+    if (!key || !savedKey || key !== savedKey) return "ok";
+    /* Legacy saved key with no trusted base on record: trust is
+       unprovable, so fail closed — re-paste is the explicit choice.
+       Returning "ok" here let a prefilled key ride silently to any
+       catalog host that differed from where it was first trusted. */
+    if (!savedBase) return "host-changed";
     try {
       return new URL(savedBase).host === new URL(newBase).host ? "ok" : "host-changed";
     } catch { return "host-changed"; }
@@ -382,9 +387,14 @@
       if (!c.base) { $id("pp-status").textContent = "Add a base URL first."; return null; }
       const base = safeProviderBase(c.base, !!c.key);
       if (!base) { $id("pp-status").textContent = "Refused: with a key, the base must be https (or http on loopback); keyless local may use http on LAN. Nothing was sent or saved."; return null; }
-      if (keyEgressDecision(saved.base || "", base, c.key, settings.keys[p.id] || "") === "host-changed") {
+      /* Legacy entries saved before customProviders persisted a base
+         were trusted to the builtin run-path base (providerBase uses
+         PROVIDERS[id].base); that host, not the catalog's current
+         listing, is what the saved key may ride to unchanged. */
+      const trustedBase = saved.base || (PROVIDERS[p.id] && PROVIDERS[p.id].base) || "";
+      if (keyEgressDecision(trustedBase, base, c.key, settings.keys[p.id] || "") === "host-changed") {
         $id("pp-key").value = "";
-        $id("pp-status").textContent = "Base host changed from where this saved key was trusted, so the key was cleared instead of being sent to the new host. Re-paste it if you meant to move this provider.";
+        $id("pp-status").textContent = "This saved key was trusted to a different (or unrecorded) host, so it was cleared instead of being sent to this one. Re-paste it if you meant to move this provider.";
         return null;
       }
       c.base = base;
