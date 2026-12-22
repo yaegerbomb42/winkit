@@ -139,7 +139,7 @@
     const prevById = new Map(prev.map((p) => [p.id, p]));
     const nextById = new Map(next.map((p) => [p.id, p]));
     const diff = {
-      providersAdded: [], providersRemoved: [], apiHostChanges: [],
+      providersAdded: [], providersRemoved: [], apiHostChanges: [], apiPathChanges: [], fieldChanges: 0,
       modelsAdded: 0, modelsRemoved: 0, priceChanges: 0,
       providersBefore: prev.length, providersAfter: next.length,
       modelsBefore: prev.reduce((n, p) => n + p.models.length, 0),
@@ -150,7 +150,12 @@
       const q = nextById.get(p.id);
       if (!q) { diff.providersRemoved.push(p.id); continue; }
       const from = hostOf(p.api), to = hostOf(q.api);
-      if (from && to && from !== to) diff.apiHostChanges.push({ id: p.id, from, to });
+      // Blank->host counts: bundled blank/template-api providers gaining an
+      // arbitrary https host would redirect user keys just like a swap.
+      if (from !== to) diff.apiHostChanges.push({ id: p.id, from: from || "(none)", to: to || "(none)" });
+      else if (from && p.api !== q.api) diff.apiPathChanges.push({ id: p.id, from: p.api, to: q.api });
+      if (p.name !== q.name || p.doc !== q.doc || p.npm !== q.npm ||
+          JSON.stringify(p.env || []) !== JSON.stringify(q.env || [])) diff.fieldChanges++;
       const nextModels = new Map(q.models.map((m) => [m.id, m]));
       for (const m of p.models) {
         const n = nextModels.get(m.id);
@@ -177,6 +182,9 @@
     }
     if (diff.apiHostChanges.length > LIMITS.maxApiHostChanges) {
       reasons.push(diff.apiHostChanges.length + " API host changes (cap " + LIMITS.maxApiHostChanges + "): mass host swap would redirect user keys; needs human diff review");
+    }
+    if (diff.apiPathChanges.length > LIMITS.maxApiHostChanges) {
+      reasons.push(diff.apiPathChanges.length + " API path changes on same host (cap " + LIMITS.maxApiHostChanges + "): mass endpoint move needs human diff review");
     }
     return { ok: reasons.length === 0, reasons, diff };
   }

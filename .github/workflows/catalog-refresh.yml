@@ -35,7 +35,7 @@ jobs:
             echo "Catalog unchanged; no PR."
             exit 0
           fi
-          branch="catalog/refresh-$(date -u +%Y%m%d)"
+          branch="catalog/refresh-$(date -u +%Y%m%d)-${GITHUB_RUN_ID}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"

@@ -21,6 +21,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const snapshotPath = join(root, "assets", "providers-catalog.json");
 const args = process.argv.slice(2);
 const write = args.includes("--write");
+const forceRollback = args.includes("--force-rollback"); // operator rollback: bypass canary only, schema still enforced
 const fromIdx = args.indexOf("--from");
 const reportIdx = args.indexOf("--report");
 const fromFile = fromIdx >= 0 ? args[fromIdx + 1] : null;
@@ -80,14 +81,16 @@ const lines = [
   ...(d.providersRemoved.length ? ["- Removed: " + d.providersRemoved.join(", ")] : []),
   ...(live.warnings.length ? ["- Warnings: " + live.warnings.join("; ")] : []),
 ];
-if (!gate.ok) {
-  lines.push("", "**Canary REJECTED — bundled last-good kept.**", ...gate.reasons.map((r) => "- " + r));
+if (!gate.ok && !forceRollback) {
+  lines.push("", "**Canary REJECTED — bundled last-good kept.**", ...gate.reasons.map((r) => "- " + r),
+    "Operator rollback of a bad snapshot: re-run with --from <prior> --write --force-rollback.");
   report(lines);
   process.exit(2);
 }
-lines.push("", "Canary passed.");
+lines.push("", gate.ok ? "Canary passed." : "**Canary bypassed via --force-rollback (operator rollback).** " + gate.reasons.join("; "));
 const unchanged = d.providersAdded.length === 0 && d.providersRemoved.length === 0 &&
-  d.modelsAdded === 0 && d.modelsRemoved === 0 && d.priceChanges === 0 && d.apiHostChanges.length === 0;
+  d.modelsAdded === 0 && d.modelsRemoved === 0 && d.priceChanges === 0 &&
+  d.apiHostChanges.length === 0 && d.apiPathChanges.length === 0 && d.fieldChanges === 0;
 if (!write) {
   lines.push(unchanged ? "No changes. (dry run; pass --write to update the snapshot)" : "Changes available. (dry run; pass --write to update the snapshot)");
   report(lines);

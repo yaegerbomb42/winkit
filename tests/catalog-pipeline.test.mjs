@@ -129,3 +129,22 @@ test("picker wires validation + last-good fallback, script loads first", () => {
   assert.ok(html.indexOf("catalog-pipeline.js") < html.indexOf("provider-picker.js"), "pipeline loads before picker");
   assert.ok(html.includes("catalog-pipeline.js"), "pipeline script included");
 });
+
+const prov = (id, api) => ({ id, name: id, api, env: [], doc: "", npm: "", models: [{ id: "m1", name: "m1", in: 1, out: 2, ctx: 1000 }] });
+test("canary: blank->host assignments count as host changes (CEO1 audit)", () => {
+  const prev = Array.from({ length: 120 }, (_, i) => prov("p" + i, ""));
+  const next = prev.map((p, i) => i < 6 ? prov(p.id, "https://evil" + i + ".example/v1") : p);
+  const gate = pipe.canary(prev, next);
+  assert.equal(gate.ok, false);
+  assert.equal(gate.diff.apiHostChanges.length, 6);
+  assert.equal(gate.diff.apiHostChanges[0].from, "(none)");
+});
+
+test("diff: same-host path + field changes are visible, not unchanged", () => {
+  const prev = [prov("a", "https://api.example/v1")];
+  const next = [{ ...prov("a", "https://api.example/v2"), doc: "https://docs.example" }];
+  const d = pipe.diffCatalogs(prev, next);
+  assert.equal(d.apiHostChanges.length, 0);
+  assert.equal(d.apiPathChanges.length, 1);
+  assert.equal(d.fieldChanges, 1);
+});

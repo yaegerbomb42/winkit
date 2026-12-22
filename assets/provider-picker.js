@@ -107,7 +107,11 @@
     try {
       const raw = JSON.parse(localStorage.getItem(CATALOG_CACHE_KEY) || "null");
       if (!raw || !Array.isArray(raw.providers) || !raw.providers.length) return null;
-      const providers = raw.providers.slice(0, 1000).map(sanitizeCatalogProvider).filter(Boolean);
+      // A pre-pipeline truncated/host-swapped cache must not survive as
+      // fallback or canary baseline: same schema gate as live/bundled.
+      const v = window.WinkitCatalog.validateSnapshot({ providers: raw.providers });
+      if (!v.ok) { try { localStorage.removeItem(CATALOG_CACHE_KEY); } catch { /* blocked storage: ignore */ } return null; }
+      const providers = v.providers.map(sanitizeCatalogProvider).filter(Boolean);
       return providers.length ? { fetchedAt: String(raw.fetchedAt || ""), providers } : null;
     } catch { return null; }
   }
