@@ -69,3 +69,11 @@ test("locked session refuses reads/writes", async () => {
   assert.throws(() => s.get("a"), /locked/);
   await assert.rejects(() => s.set("b", "x"), /locked/);
 });
+
+test("audit log bounded at 200 entries in persisted blob", async () => {
+  const blob = await V.createVault("correct horse battery", { "provider:a": "TESTSECRET-a" }, { iterations: 100000 });
+  const s = await V.unlockVault(blob, "correct horse battery");
+  for (let i = 0; i < 250; i++) await s.set("provider:a", "TESTSECRET-" + i);
+  assert.ok(s.audit().length <= 200, "audit capped, got " + s.audit().length);
+  assert.equal(s.get("provider:a"), "TESTSECRET-249");
+});

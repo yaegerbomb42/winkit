@@ -883,25 +883,44 @@ let strangerAssignment = { experiment: "", variant: "" };
 const VAULT_KEY = "winkit.v2.browserVault";
 let vaultSession = null;
 function vaultBlob() { try { return JSON.parse(localStorage.getItem(VAULT_KEY) || "null"); } catch { return null; } }
-function saveSettings() {
+function persistSettings() {
   try {
     const persisted = vaultBlob() ? { ...settings, keys: {}, daemonToken: "" } : settings;
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(persisted));
   } catch { /* storage full/blocked: run still works this session */ }
-  if (vaultSession) syncVaultFromSettings();
 }
-let vaultSyncing = false;
-async function syncVaultFromSettings() {
-  if (vaultSyncing || !vaultSession) return; vaultSyncing = true;
-  try {
+function saveSettings() {
+  if (vaultSession) {
+    // Vault first, scrubbed settings second: a crash mid-save leaves the
+    // previous consistent vault+settings pair, never scrubbed settings
+    // pointing at a vault that lacks the new key.
+    syncVaultFromSettings().then(persistSettings, persistSettings);
+    return;
+  }
+  persistSettings();
+  if (vaultBlob() && (Object.values(settings.keys || {}).some(Boolean) || settings.daemonToken)) {
+    // Locked vault cannot encrypt a newly pasted key. Never persist it in
+    // plaintext and never drop it silently: it works this session, and
+    // unlocking merges it into the vault (see unlock handler).
+    const st = document.getElementById("vault-status");
+    if (st) st.textContent = "Vault locked: new key works this session only. Unlock the vault to save it encrypted.";
+  }
+}
+let vaultSyncChain = Promise.resolve();
+function syncVaultFromSettings() {
+  // Serialize syncs instead of dropping concurrent saves: each queued run
+  // re-reads settings, so the last save always lands in the vault blob.
+  vaultSyncChain = vaultSyncChain.then(async () => {
+    if (!vaultSession) return;
+    const session = vaultSession;
     const want = {};
     for (const [id, v] of Object.entries(settings.keys || {})) if (v) want["provider:" + id] = v;
     if (settings.daemonToken) want["daemon:token"] = settings.daemonToken;
-    for (const name of vaultSession.names()) if (!(name in want)) await vaultSession.delete(name);
-    for (const [name, v] of Object.entries(want)) if (vaultSession.get(name) !== v) await vaultSession.set(name, v);
-    localStorage.setItem(VAULT_KEY, JSON.stringify(vaultSession.blob()));
-  } catch { /* vault stays as last persisted; settings already scrubbed */ }
-  vaultSyncing = false;
+    for (const name of session.names()) if (!(name in want)) await session.delete(name);
+    for (const [name, v] of Object.entries(want)) if (session.get(name) !== v) await session.set(name, v);
+    if (vaultSession === session) localStorage.setItem(VAULT_KEY, JSON.stringify(session.blob()));
+  }).catch(() => { /* vault stays as last persisted; keys remain in memory */ });
+  return vaultSyncChain;
 }
 function renderVaultState() {
   const btn = document.getElementById("vault-action"), st = document.getElementById("vault-status");
@@ -921,11 +940,17 @@ document.addEventListener("DOMContentLoaded", () => {
       if (vaultSession) { vaultSession.lock(); vaultSession = null; settings.keys = {}; settings.daemonToken = ""; }
       else if (vaultBlob()) {
         vaultSession = await WinkitBrowserVault.unlockVault(vaultBlob(), pass);
+        // Keys pasted while locked (session-only) win over vault entries
+        // and are merged in below, not overwritten by the unlock.
+        const pendingKeys = { ...(settings.keys || {}) }, pendingToken = settings.daemonToken;
         settings.keys = {};
         for (const name of vaultSession.names()) {
           if (name.startsWith("provider:")) settings.keys[name.slice(9)] = vaultSession.get(name);
           if (name === "daemon:token") settings.daemonToken = vaultSession.get(name);
         }
+        for (const [id, v] of Object.entries(pendingKeys)) if (v) settings.keys[id] = v;
+        if (pendingToken) settings.daemonToken = pendingToken;
+        saveSettings();
       } else {
         const { blob, scrubbed } = await WinkitBrowserVault.migrateSettings(settings, pass);
         localStorage.setItem(VAULT_KEY, JSON.stringify(blob));

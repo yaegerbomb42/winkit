@@ -45,7 +45,9 @@
     const pt = await subtle.decrypt({ name: "AES-GCM", iv: unb64(e.iv), additionalData: enc.encode(name) }, dek, unb64(e.ct));
     return dec.decode(pt);
   }
+  const AUDIT_MAX = 200; // bounded: audit rides in every persisted/synced blob
   function auditEntry(action, name) { return { action, name: name || "", at: new Date().toISOString() }; }
+  function pushAudit(blob, action, name) { blob.audit = [...(blob.audit || []), auditEntry(action, name)].slice(-AUDIT_MAX); }
 
   async function createVault(passphrase, entries, opts) {
     if (!subtle) throw new Error("WebCrypto unavailable (secure context required)");
@@ -85,14 +87,14 @@
         if (!name || name === "__verifier__") throw new Error("invalid entry name");
         if (value) { currentBlob.entries[name] = await encryptEntry(currentKek, name, String(value)); values.set(name, String(value)); }
         else { delete currentBlob.entries[name]; values.delete(name); }
-        currentBlob.audit.push(auditEntry(value ? "set" : "delete", name));
+        pushAudit(currentBlob, value ? "set" : "delete", name);
         return structuredClone(currentBlob);
       },
       async delete(name) { return this.set(name, ""); },
       async rotatePassphrase(next) {
         guard(); checkPassphrase(next);
         const fresh = await createVault(next, Object.fromEntries(values), { iterations: currentBlob.kdf.iterations });
-        fresh.audit = [...(currentBlob.audit || []), auditEntry("rotate")];
+        fresh.audit = [...(currentBlob.audit || [])]; pushAudit(fresh, "rotate");
         currentBlob = fresh;
         currentKek = await deriveKek(next, unb64(fresh.kdf.salt), fresh.kdf.iterations);
         return structuredClone(fresh);
@@ -108,7 +110,7 @@
     for (const [id, v] of Object.entries((settings && settings.keys) || {})) if (v) entries["provider:" + id] = v;
     if (settings && settings.daemonToken) entries["daemon:token"] = settings.daemonToken;
     const blob = await createVault(passphrase, entries, opts);
-    blob.audit.push(auditEntry("migrate"));
+    pushAudit(blob, "migrate");
     const scrubbed = { ...settings, keys: {}, daemonToken: "" };
     return { blob, scrubbed };
   }
