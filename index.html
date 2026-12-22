@@ -1047,7 +1047,7 @@ function makeCheckpoint(step, notes, providerId, model, roleState) {
     roleState: roleState && typeof roleState === "object" ? {
       completed: (Array.isArray(roleState.completed) ? roleState.completed : [])
         .filter((x) => typeof x === "string").slice(0, 9),
-      engineerDone: !!roleState.engineerDone
+      engineerDone: roleState.engineerDone === true
     } : { completed: [], engineerDone: false }
   };
 }
@@ -3702,7 +3702,7 @@ async function runInBrowser(task, preset, resume) {
     ? window.WinkitFormless.rolePlan(task, { effort: runConfig().effort })
     : { roles: [] };
   const roleState = resume && resume.roleState
-    ? { completed: [...(resume.roleState.completed || [])], engineerDone: !!resume.roleState.engineerDone }
+    ? { completed: [...(resume.roleState.completed || [])], engineerDone: resume.roleState.engineerDone === true }
     : { completed: [], engineerDone: false };
   let lastRoleId = "";
   if (rolePlan.roles.length) journal("role-plan",
