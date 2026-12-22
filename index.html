@@ -2931,13 +2931,15 @@ function renderDashboard(keepTabFocus) {
     const rate = (arr) => arr.length ? Math.round(100 * arr.filter(r => r.status === "done").length / arr.length) + "%" : "—";
     const byModel = {};
     for (const r of runs) { const k = (r.engine || "?") + (r.model ? " · " + r.model : ""); byModel[k] = byModel[k] || {n:0,done:0}; byModel[k].n++; if (r.status === "done") byModel[k].done++; }
-    const wins = Object.entries(byModel).map(([k,v]) => "<li><b>" + esc(k) + "</b><div class=\"m\">" + v.done + "/" + v.n + " runs finished done</div></li>").join("");
+    const wins = globalThis.WinkitEval
+      ? WinkitEval.buildScorecards(runs).map((c) => "<li><b>" + esc(c.providerId + " · " + c.model) + "</b><div class=\"m\">" + esc(WinkitEval.formatCard(c)) + (c.medianTimeToSuccessMs == null ? "" : " · median " + fmtDuration(c.medianTimeToSuccessMs) + " to verified success") + "</div></li>").join("")
+      : Object.entries(byModel).map(([k,v]) => "<li><b>" + esc(k) + "</b><div class=\"m\">" + v.done + "/" + v.n + " runs finished done</div></li>").join("");
     panel.innerHTML = '<h3>The learning loop</h3>' + dashCards([
       [runs.length >= 2 ? rate(runs.slice(half)) + " → " + rate(runs.slice(0, half)) : "—", "done rate, older half → newer half of recorded runs (measured)"],
       [String(runs.filter(r => r.status === "done").length), "done outcomes recorded (" + runs.filter(r => runVerification(r) === "verified").length + " verified, rest unverified)"],
       ["Daemon-side", "capability posteriors + token-saved ledger live in the paired daemon; not estimated in this browser"]
     ]) + (wins ? '<ul class="rows">' + wins + "</ul>" : '<p class="quiet">No routing wins recorded yet — they appear here as runs finish.</p>') +
-      '<p class="hint">Routing picks models by posterior success minus quota shadow price; token techniques ship only when measured gains beat the floor. Claims here are counted, not asserted.</p>' +
+      '<p class="hint">Routing ranks fallbacks by expected cost per verified successful task from your trajectories (completion, retries, recovery, correctness, time; n and confidence intervals shown, small samples shrunk). Benchmarks are only a labeled cold-start prior; token techniques ship only when measured gains beat the floor. Claims here are counted, not asserted.</p>' +
       '<h3>Pillars</h3><ul class="rows">' +
       "<li><b>Pillar 1 — 24/7 operation</b><span class=\"tag\">merged</span><div class=\"m\">UNCERTAIN honesty ledger, hash-chained journal recovery, quota pacer, barrier governor, stall detector, checkpoints. Runs in the daemon; the browser loop keeps the output-reserve slice and UNCERTAIN language.</div></li>" +
       "<li><b>Pillar 2 — token efficiency</b><span class=\"tag\">merged</span><div class=\"m\">Tool-result slicing with protected constraints, evidence lineage, cache-aware prefix, residual-risk verification, separate cost ledgers. Speculation gates ship off until live acceptance rates exist.</div></li>" +
@@ -2959,7 +2961,7 @@ function newRun(task, preset, engine, model) {
     id: "run-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
     task, preset: preset.id, presetLabel: preset.label, budgetMs: preset.ms,
     startedAt: Date.now(), endedAt: null, elapsedMs: 0,
-    status: "running", engine, model: model || "", output: "", journal: [],
+    status: "running", engine, providerId: settings.providerId, model: model || "", output: "", journal: [],
     verification: "unverified", daemonId: null, daemonBase: null, tokens: { prompt: 0, completion: 0, total: 0, calls: 0 },
     taskId: newTaskId(), qualified: false, attemptFlags: null, registryJournal: [], checkpoint: null, config: normalizeRunConfig(runConfig())
   };
@@ -3396,9 +3398,21 @@ function fallbackCandidates(primaryId) {
     const model = known.length ? preferredModel(cid, known) : (p.freeModels.includes(p.defaultModel) ? p.defaultModel : "");
     if (p.local) { if (known.length && model) out.push({ id: cid, key: "", model }); }
     else if (settings.keys[cid] && model) out.push({ id: cid, key: settings.keys[cid], model });
-    if (out.length >= 2) break;
   }
-  return out;
+  /* Rank fallbacks by expected cost per verified successful task from
+     real trajectories (shrunk small samples), not benchmark scores.
+     Unknown-cost routes rank by shrunk success; exploration is bounded
+     to every 10th run so new models can earn evidence. */
+  if (globalThis.WinkitEval) {
+    const cards = new Map(WinkitEval.buildScorecards(loadRuns()).map((c) => [c.key, c]));
+    const ranked = WinkitEval.rankCandidates(out.map((c) => ({
+      ...c, providerId: c.id,
+      scorecard: cards.get(c.id + "/" + c.model) || null,
+      expectedAttemptCostUsd: PROVIDERS[c.id].local || !PROVIDERS[c.id].notFree ? 0 : null,
+    })), { exploreEvery: 10, runOrdinal: loadRuns().length + 1 });
+    return ranked.slice(0, 2).map(({ id, key, model }) => ({ id, key, model }));
+  }
+  return out.slice(0, 2);
 }
 async function chatWithRetries(id, key, model, messages, deadlineMs) {
   let attempt = 0;        /* 429/5xx retries on the last candidate */
@@ -4495,7 +4509,9 @@ if ("serviceWorker" in navigator) {
 <script src="./assets/catalog-pipeline.js"></script>
 <script src="./assets/provider-picker.js"></script>
 <script src="./assets/entity-graph.js"></script>
+<script src="./assets/eval-scorecards.js"></script>
 <script src="./assets/formless.js"></script>
+<script src="./assets/migration.js"></script>
 <script src="./assets/wink-splash.js"></script>
 <script src="./assets/studio.js"></script>
 </body>
