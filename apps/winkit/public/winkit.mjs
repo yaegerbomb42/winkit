@@ -12268,8 +12268,11 @@ export function turnCapTokens(env = process.env) {
  * Token preflight, run before dispatch on every gateway turn:
  * 1. Proof/smoke runs (one short ask like "reply winkit cloud proof ok")
  *    must not pay the full harness overhead — measured 19,381 input tokens
- *    for a 39-token reply. They get a minimal system prompt and no tool
- *    schemas; the user's message is preserved verbatim.
+ *    for a 39-token reply. They get a minimal system prompt, no tool
+ *    schemas, and only the proof ask itself: harness-injected
+ *    <system-reminder> context blocks are dropped (they alone measured
+ *    3,158 / 3,233 real input tokens), the ask is preserved verbatim, and
+ *    real user content alongside the ask is never dropped.
  * 2. Any turn estimated over the turn cap compacts old bulk toward the cap
  *    immediately (frequent small compaction), instead of waiting for 80%
  *    of a 128K-1M model window. System prompt and recent turns are never
@@ -12282,13 +12285,28 @@ export function tokenPreflightCompact(req, { budget = DEFAULT_MAX_CONTEXT_TOKENS
   const messages = (req && req.messages) || [];
   const userTexts = messages.filter((m) => m.role === "user")
     .flatMap((m) => (m.content || []).filter((b) => b.type === "text").map((b) => String(b.text || "")));
-  const lastUser = userTexts[userTexts.length - 1] || "";
-  const hasToolBlocks = messages.some((m) => (m.content || []).some((b) => b.type === "tool_use" || b.type === "tool_result"));
-  const proofRun = messages.length <= 2 && !hasToolBlocks && lastUser.length > 0 && lastUser.length <= 500
-    && /\b(proof|smoke test|health ?check|ping)\b/i.test(lastUser)
-    && /\b(reply|say|respond|answer|ok)\b/i.test(lastUser);
+  // The proof ask may not be the last text block: the harness injects
+  // <system-reminder> context blocks (workspace instructions, git status,
+  // date) before AND after the typed ask. Keeping messages verbatim left
+  // that injected block on the wire — measured 3,158 / 3,233 real input
+  // tokens after system+tools were already stripped. Find the ask itself;
+  // every other block must be empty or harness-injected for the ask-only
+  // strip, so real user content is never dropped.
+  const isProofAsk = (t) => t.length > 0 && t.length <= 500
+    && /\b(proof|smoke test|health ?check|ping)\b/i.test(t)
+    && /\b(reply|say|respond|answer|ok)\b/i.test(t);
+  const ask = [...userTexts].reverse().find(isProofAsk) || "";
+  const hasToolBlocks = messages.some((m) => (m.content || []).some((b) => b.type === "tool_use" || b.type === "tool_result" || b.type === "image"));
+  const otherTexts = messages.flatMap((m) => (m.content || []).filter((b) => b.type === "text").map((b) => String(b.text || "")))
+    .filter((t) => t !== ask);
+  const askOnly = otherTexts.every((t) => !t.trim() || t.includes("<system-reminder>"));
+  const proofRun = messages.length <= 2 && !hasToolBlocks && ask.length > 0;
   if (proofRun && before > 1_000) {
-    const minimal = { ...req, system: "You are Winkit. Reply concisely.", tools: [] };
+    // toolChoice/thinking must go too: a named tool_choice with tools=[]
+    // is rejected on the Anthropic wire, and a thinking budget inflates
+    // max_tokens for a one-line reply.
+    const minimal = { ...req, system: "You are Winkit. Reply concisely.", tools: [], toolChoice: undefined, thinking: undefined,
+      ...(askOnly ? { messages: [{ role: "user", content: [{ type: "text", text: ask }] }] } : {}) };
     const after = estimateCanonicalTokens(minimal);
     return { req: minimal, compacted: true, before, after, target: cap, budget: cap,
       elided: { images: 0, toolResults: 0, texts: 0, toolInputs: 0, chars: 0 },
