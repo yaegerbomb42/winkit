@@ -82,19 +82,30 @@ const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 function sha256(text) {
   return crypto.createHash("sha256").update(text).digest("hex");
 }
-function canonical(value) {
+function canonical(value, depth = 0, seen = new Set()) {
+  // Depth/cycle-bounded: untrusted bundles must fail as PortabilityError,
+  // never RangeError stack overflow.
+  if (depth > 64) throw new PortabilityError("INVALID_RECORD", "value nested too deep");
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}`;
+  if (seen.has(value)) throw new PortabilityError("INVALID_RECORD", "cyclic value");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return `[${value.map((v) => canonical(v, depth + 1, seen)).join(",")}]`;
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(value[k], depth + 1, seen)}`).join(",")}}`;
+  } finally { seen.delete(value); }
 }
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const clone = (v) => structuredClone(v);
 
 export class PortabilityService {
   constructor({ now = Date.now, integrityKey = null, limits = {} } = {}) {
     if (typeof now !== "function") throw new PortabilityError("INVALID_CLOCK", "now must be a function");
     this._now = now;
-    this._integrityKey = integrityKey ? String(integrityKey) : null;
+    if (integrityKey != null && (typeof integrityKey !== "string" || integrityKey.length < 16)) {
+      throw new PortabilityError("INVALID_KEY", "integrityKey must be a string of at least 16 chars");
+    }
+    this._integrityKey = integrityKey ?? null;
     this._limits = { ...PORTABILITY_LIMITS };
     for (const [k, v] of Object.entries(limits || {})) {
       if (!(k in PORTABILITY_LIMITS)) throw new PortabilityError("INVALID_LIMIT", `unknown limit ${k}`);
@@ -132,7 +143,7 @@ export class PortabilityService {
   }
   _id(id) {
     if (typeof id !== "string" || !id || id.length > this._limits.maxIdChars
-      || !ID_RE.test(id) || FORBIDDEN_KEYS.has(id)) {
+      || !ID_RE.test(id) || FORBIDDEN_KEYS.has(id) || redactString(id) !== id) {
       throw new PortabilityError("INVALID_ID", "invalid record id");
     }
     return id;
@@ -170,9 +181,11 @@ export class PortabilityService {
     }
     if (value && typeof value === "object") {
       if (depth > this._limits.maxDepth) throw new PortabilityError("INVALID_RECORD", "record nested too deep");
+      const entries = Object.entries(value);
+      if (entries.length > 10000) throw new PortabilityError("INVALID_RECORD", "record has too many keys");
       const out = {};
-      for (const [k, v] of Object.entries(value)) {
-        if (FORBIDDEN_KEYS.has(k) || isSecretKey(k)) { stats.droppedSecretKeys++; continue; }
+      for (const [k, v] of entries) {
+        if (FORBIDDEN_KEYS.has(k) || isSecretKey(k) || redactString(k) !== k) { stats.droppedSecretKeys++; continue; }
         out[k] = this._sanitize(v, stats, depth + 1);
       }
       return out;
@@ -197,28 +210,43 @@ export class PortabilityService {
     return n;
   }
 
+  _vaultClean(data, stats) {
+    // Allowlisted fields carry scalars only: a nested payload under
+    // "label" was an export channel for arbitrary (secret) content.
+    const clean = {};
+    for (const [k, v] of Object.entries(data)) {
+      if (!VAULT_METADATA_FIELDS.includes(k)) { stats.droppedSecretKeys++; continue; }
+      if (typeof v === "string" && v.length <= 256) clean[k] = this._sanitize(v, stats);
+      else if (typeof v === "number" && Number.isFinite(v)) clean[k] = v;
+      else if (typeof v === "boolean" || v === null) clean[k] = v;
+      else stats.droppedSecretKeys++;
+    }
+    return clean;
+  }
+  _validUpdatedAt(at) {
+    return Number.isInteger(at) && at >= 0 && at <= this._time() + MAX_CLOCK_SKEW_MS;
+  }
+
   putRecord(owner, store, id, data, { updatedAt } = {}) {
     this._owner(owner); this._store(store); this._id(id);
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       throw new PortabilityError("INVALID_RECORD", "record data must be an object");
     }
-    const stats = { droppedSecretKeys: 0, redactedValues: 0 };
-    let clean;
-    if (store === "vault-metadata") {
-      clean = {};
-      for (const [k, v] of Object.entries(data)) {
-        if (!VAULT_METADATA_FIELDS.includes(k)) { stats.droppedSecretKeys++; continue; }
-        clean[k] = this._sanitize(v, stats);
-      }
-    } else {
-      clean = this._sanitize(data, stats);
+    // Cheap pre-size check before sanitize (200k-key record took 1.7s).
+    let rough;
+    try { rough = JSON.stringify(data)?.length ?? Infinity; }
+    catch { throw new PortabilityError("INVALID_RECORD", "record must be JSON-shaped (acyclic)"); }
+    if (rough > this._limits.maxRecordBytes * 2) {
+      throw new PortabilityError("RECORD_TOO_LARGE", "record exceeds cap");
     }
+    const stats = { droppedSecretKeys: 0, redactedValues: 0 };
+    const clean = store === "vault-metadata" ? this._vaultClean(data, stats) : this._sanitize(data, stats);
     const bytes = Buffer.byteLength(canonical(clean));
     if (bytes > this._limits.maxRecordBytes) {
       throw new PortabilityError("RECORD_TOO_LARGE", `record ${bytes} bytes exceeds cap`);
     }
     const at = updatedAt === undefined ? this._time() : updatedAt;
-    if (!Number.isFinite(at)) throw new PortabilityError("INVALID_RECORD", "updatedAt must be finite");
+    if (!this._validUpdatedAt(at)) throw new PortabilityError("INVALID_RECORD", "updatedAt out of bounds");
     const stores = this._ownerStores(owner, true);
     let map = stores.get(store);
     if (!map) {
@@ -295,7 +323,10 @@ export class PortabilityService {
 
   _makeBundle(owner, stores, manifestStores, totalRecords, totalBytes, bundleSha256) {
     return {
-      format: PORTABILITY_FORMAT, version: PORTABILITY_VERSION, state: "Verified",
+      format: PORTABILITY_FORMAT, version: PORTABILITY_VERSION,
+      // Unknown owner exports an empty bundle labeled UNCERTAIN, never a
+      // Verified bundle indistinguishable from a real empty account.
+      state: this._owners.has(owner) ? "Verified" : "UNCERTAIN",
       exportId: `exp_${bundleSha256.slice(0, 24)}`,
       ownerHash: sha256(owner), createdAt: this._time(),
       provenance: { source: "winkit-daemon", freshness: "at-export" },
@@ -305,10 +336,21 @@ export class PortabilityService {
   }
 
   _rememberIdem(key, fingerprint, result) {
-    if (this._idem.size >= this._limits.maxIdempotencyEntries) {
-      this._idem.delete(this._idem.keys().next().value);
+    const ownerPrefix = key.split("\0")[0] + "\0";
+    const bytes = Buffer.byteLength(canonical(result));
+    // Per-owner eviction (another owner cannot evict your replay guard)
+    // and a byte budget, not just entry count.
+    let ownerBytes = 0;
+    for (const [k, v] of this._idem) if (k.startsWith(ownerPrefix)) ownerBytes += v.bytes || 0;
+    while (this._idem.size >= this._limits.maxIdempotencyEntries || ownerBytes + bytes > 16 * 1024 * 1024) {
+      const victim = [...this._idem.keys()].find((k) => k.startsWith(ownerPrefix))
+        ?? this._idem.keys().next().value;
+      if (victim === undefined) break;
+      ownerBytes -= this._idem.get(victim)?.bytes || 0;
+      this._idem.delete(victim);
+      if (victim === key) break;
     }
-    this._idem.set(key, { fingerprint, result: clone(result) });
+    if (bytes <= 16 * 1024 * 1024) this._idem.set(key, { fingerprint, result: clone(result), bytes });
   }
 
   exportChunks(owner, { maxChunkBytes = 256 * 1024 } = {}) {
@@ -334,7 +376,10 @@ export class PortabilityService {
     }
     if (cur.length || !groups.length) groups.push(cur);
     return groups.map((records, index) => {
-      const chunk = { ...clone(header), index, total: groups.length, records };
+      const chunk = { ...clone(header), index, total: groups.length, records,
+        // A single record larger than the chunk budget cannot be split;
+        // flag it instead of silently violating the size guarantee.
+        oversized: Buffer.byteLength(canonical(records)) + headerBytes > maxChunkBytes };
       chunk.chunkSha256 = sha256(canonical({ index, total: groups.length, records,
         bundleSha256: bundle.manifest.bundleSha256 }));
       return chunk;
@@ -343,11 +388,14 @@ export class PortabilityService {
 
   // Pure dry-run: validates structure/checksums/bounds and classifies
   // each record new/identical/conflict against the owner's current data.
-  validateImport(owner, bundle) {
+  validateImport(owner, bundle, { allowForeignBundle = false } = {}) {
     this._owner(owner);
     const issues = [];
     const counts = { new: 0, identical: 0, conflict: 0, invalid: 0, droppedSecretKeys: 0 };
-    const fail = (code, message) => issues.push({ code, message });
+    let issueOverflow = 0;
+    const fail = (code, message) => {
+      if (issues.length < 100) issues.push({ code, message }); else issueOverflow++;
+    };
     if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) {
       return { state: "Failed", counts, issues: [{ code: "INVALID_BUNDLE", message: "bundle must be an object" }] };
     }
@@ -358,10 +406,20 @@ export class PortabilityService {
       fail("INVALID_BUNDLE", "bundle missing stores/manifest");
       return { state: "Failed", counts, issues };
     }
+    if (!Array.isArray(bundle.manifest.stores)) {
+      fail("INVALID_BUNDLE", "manifest.stores must be an array");
+      return { state: "Failed", counts, issues };
+    }
+    if (bundle.ownerHash !== sha256(owner) && !allowForeignBundle) {
+      fail("OWNER_MISMATCH", "bundle belongs to another owner (pass allowForeignBundle for migration)");
+    }
     const storeNames = Object.keys(bundle.stores);
-    if (storeNames.length > this._limits.maxStoresPerOwner) fail("LIMIT_EXCEEDED", "too many stores");
+    const existingStores = this._owners.get(owner);
+    const unionStores = new Set([...(existingStores?.keys() ?? []), ...storeNames]);
+    if (unionStores.size > this._limits.maxStoresPerOwner) fail("LIMIT_EXCEEDED", "store cap exceeded (existing + bundle)");
     let total = 0;
-    const manifestByName = new Map((bundle.manifest.stores || []).map((s) => [s?.name, s]));
+    const seenIds = new Set();
+    const manifestByName = new Map(bundle.manifest.stores.map((s) => [s?.name, s]));
     for (const name of storeNames) {
       try { this._store(name); } catch { fail("INVALID_STORE", `invalid store ${name}`); continue; }
       const records = bundle.stores[name];
@@ -369,19 +427,27 @@ export class PortabilityService {
       total += records.length;
       const hashes = [];
       for (const rec of records) {
-        if (!rec || typeof rec !== "object" || !rec.data || typeof rec.data !== "object") {
+        if (!rec || typeof rec !== "object" || Array.isArray(rec) || !rec.data
+          || typeof rec.data !== "object" || Array.isArray(rec.data)) {
           counts.invalid++; fail("INVALID_RECORD", `malformed record in ${name}`); continue;
         }
+        const seenKey = name + "\0" + rec.id;
+        if (seenIds.has(seenKey)) {
+          counts.invalid++; fail("DUPLICATE_RECORD", `duplicate ${name}/${rec.id} in bundle`); continue;
+        }
+        seenIds.add(seenKey);
         try { this._id(rec.id); } catch { counts.invalid++; fail("INVALID_ID", `invalid id in ${name}`); continue; }
-        if (!Number.isFinite(rec.updatedAt)) { counts.invalid++; fail("INVALID_RECORD", "updatedAt not finite"); continue; }
-        const expect = sha256(canonical({ id: rec.id, updatedAt: rec.updatedAt, data: rec.data }));
+        if (!this._validUpdatedAt(rec.updatedAt)) { counts.invalid++; fail("INVALID_RECORD", "updatedAt out of bounds"); continue; }
+        const stats = { droppedSecretKeys: 0, redactedValues: 0 };
+        try { this._sanitize(rec.data, stats); } catch { counts.invalid++; fail("INVALID_RECORD", "unsanitizable record"); continue; }
+        let expect;
+        try { expect = sha256(canonical({ id: rec.id, updatedAt: rec.updatedAt, data: rec.data })); }
+        catch { counts.invalid++; fail("INVALID_RECORD", "record too deep/cyclic"); continue; }
         if (rec.sha256 !== expect) { counts.invalid++; fail("CHECKSUM_MISMATCH", `record ${name}/${rec.id} checksum mismatch`); continue; }
         hashes.push(rec.sha256);
         if (Buffer.byteLength(canonical(rec.data)) > this._limits.maxRecordBytes) {
           counts.invalid++; fail("RECORD_TOO_LARGE", `record ${name}/${rec.id} too large`); continue;
         }
-        const stats = { droppedSecretKeys: 0, redactedValues: 0 };
-        try { this._sanitize(rec.data, stats); } catch { counts.invalid++; fail("INVALID_RECORD", "unsanitizable record"); continue; }
         counts.droppedSecretKeys += stats.droppedSecretKeys + stats.redactedValues;
         const existing = this._owners.get(owner)?.get(name)?.get(rec.id);
         if (!existing) counts.new++;
@@ -394,35 +460,40 @@ export class PortabilityService {
         fail("CHECKSUM_MISMATCH", `store ${name} manifest mismatch`);
       }
     }
-    if (total > this._limits.maxRecordsPerOwner) fail("LIMIT_EXCEEDED", "bundle exceeds record cap");
+    const existingCount = this._recordCount(existingStores);
+    if (total > this._limits.maxRecordsPerOwner
+      || existingCount + counts.new > this._limits.maxRecordsPerOwner) {
+      fail("LIMIT_EXCEEDED", "record cap exceeded (existing + bundle)");
+    }
     if (bundle.manifest.totalRecords !== total) fail("CHECKSUM_MISMATCH", "manifest totalRecords mismatch");
-    const expectBundle = sha256(canonical({ stores: bundle.stores, manifest: bundle.manifest.stores }));
-    if (bundle.manifest.bundleSha256 !== expectBundle) fail("CHECKSUM_MISMATCH", "bundle checksum mismatch");
+    const manifestBytes = bundle.manifest.stores.reduce((a, m) => a + (Number.isFinite(m?.bytes) ? m.bytes : NaN), 0);
+    if (bundle.manifest.totalBytes !== manifestBytes) fail("CHECKSUM_MISMATCH", "manifest totalBytes mismatch");
+    let expectBundle = null;
+    try { expectBundle = sha256(canonical({ stores: bundle.stores, manifest: bundle.manifest.stores })); }
+    catch { fail("INVALID_BUNDLE", "bundle too deep/cyclic"); }
+    if (expectBundle && bundle.manifest.bundleSha256 !== expectBundle) fail("CHECKSUM_MISMATCH", "bundle checksum mismatch");
+    if (issueOverflow) issues.push({ code: "ISSUES_TRUNCATED", message: `${issueOverflow} further issues omitted` });
     const hardFail = issues.length > 0;
     return {
-      state: hardFail ? "Failed" : (counts.conflict || counts.droppedSecretKeys ? "Degraded" : "Verified"),
+      state: hardFail ? "Failed" : (counts.conflict || counts.droppedSecretKeys
+        || bundle.ownerHash !== sha256(owner) ? "Degraded" : "Verified"),
       counts, issues,
     };
   }
 
   _cleanForStore(store, data) {
     const stats = { droppedSecretKeys: 0, redactedValues: 0 };
-    if (store === "vault-metadata") {
-      const clean = {};
-      for (const [k, v] of Object.entries(data)) {
-        if (VAULT_METADATA_FIELDS.includes(k)) clean[k] = this._sanitize(v, stats);
-      }
-      return clean;
-    }
-    return this._sanitize(data, stats);
+    return store === "vault-metadata" ? this._vaultClean(data, stats) : this._sanitize(data, stats);
   }
 
-  importBundle(owner, bundle, { conflictPolicy = "skip", dryRun = false, idempotencyKey } = {}) {
+  importBundle(owner, bundle, { conflictPolicy = "skip", dryRun = false, idempotencyKey, allowForeignBundle = false } = {}) {
     this._owner(owner);
     if (!["skip", "overwrite", "fail"].includes(conflictPolicy)) {
       throw new PortabilityError("INVALID_POLICY", "conflictPolicy must be skip|overwrite|fail");
     }
-    const fingerprint = sha256(canonical(bundle ?? null));
+    let fingerprint;
+    try { fingerprint = sha256(canonical(bundle ?? null)); }
+    catch { throw new PortabilityError("INVALID_BUNDLE", "bundle too deep/cyclic"); }
     if (idempotencyKey !== undefined && !dryRun) {
       const prior = this._idem.get(`${owner}\0import\0${String(idempotencyKey)}`);
       if (prior) {
@@ -432,7 +503,7 @@ export class PortabilityService {
         return { ...clone(prior.result), replayed: true };
       }
     }
-    const plan = this.validateImport(owner, bundle);
+    const plan = this.validateImport(owner, bundle, { allowForeignBundle });
     const counts = { imported: 0, overwritten: 0, skipped: 0,
       identical: plan.counts.identical, conflict: plan.counts.conflict,
       droppedSecretKeys: plan.counts.droppedSecretKeys };
@@ -443,8 +514,13 @@ export class PortabilityService {
       this._auditLog(owner, "import-failed", { conflict: counts.conflict });
       return result; // atomic: nothing applied
     }
-    // Validate-then-apply: every record already checksummed above, so
-    // application cannot partially fail on bundle content.
+    // Atomic apply: back up owner state, roll back on any failure —
+    // a partial import must never remain.
+    const backup = {
+      owners: structuredClone(this._owners), receipts: structuredClone(this._receipts),
+      audit: clone(this._audit), auditTip: this._auditTip, seq: this._seq,
+    };
+    try {
     for (const [name, records] of Object.entries(bundle.stores)) {
       for (const rec of records) {
         const existing = this._owners.get(owner)?.get(name)?.get(rec.id);
@@ -454,6 +530,12 @@ export class PortabilityService {
         this.putRecord(owner, name, rec.id, clean, { updatedAt: rec.updatedAt });
         if (existing) counts.overwritten++; else counts.imported++;
       }
+    }
+    } catch (err) {
+      this._owners = backup.owners; this._receipts = backup.receipts;
+      this._audit = backup.audit; this._auditTip = backup.auditTip; this._seq = backup.seq;
+      return { state: "Failed", dryRun: false, counts,
+        issues: [{ code: err.code || "IMPORT_FAILED", message: String(err.message || err).slice(0, 200) }] };
     }
     const result = { state: counts.skipped || counts.droppedSecretKeys ? "Degraded" : "Verified",
       dryRun: false, counts, issues: plan.issues };
@@ -471,7 +553,7 @@ export class PortabilityService {
     const prior = this._receipts.get(owner) || [];
     const receipt = {
       format: "winkit.deletion-receipt", version: 1,
-      receiptId: `del_${sha256(`${owner}\0${this._time()}\0${prior.length}`).slice(0, 24)}`,
+      receiptId: `del_${sha256(`${owner}\0${this._time()}\0${++this._seq}`).slice(0, 24)}`,
       ownerHash: sha256(owner), deletedAt: this._time(),
       perStore, totalDeleted: deleted.length,
       idHashes: deleted.map((d) => sha256(`${d.store}\0${d.id}`)).sort(),
@@ -495,16 +577,28 @@ export class PortabilityService {
 
   deleteOwnerData(owner, { stores: onlyStores } = {}) {
     this._owner(owner);
+    if (onlyStores !== undefined) {
+      if (!Array.isArray(onlyStores) || !onlyStores.length) {
+        throw new PortabilityError("INVALID_STORE", "stores must be a non-empty array");
+      }
+      onlyStores.forEach((s) => this._store(s));
+    }
     const stores = this._owners.get(owner);
+    if (!stores) throw new PortabilityError("NOT_FOUND", "owner not found — no deletion proof for ghosts");
     const deleted = [];
-    if (stores) {
-      for (const [name, map] of stores) {
-        if (onlyStores && !onlyStores.includes(name)) continue;
-        for (const id of map.keys()) deleted.push({ store: name, id });
-        map.clear();
+    for (const [name, map] of stores) {
+      if (onlyStores && !onlyStores.includes(name)) continue;
+      for (const id of map.keys()) deleted.push({ store: name, id });
+      map.clear();
+    }
+    const receipt = this._receipt(owner, deleted);
+    if (!onlyStores) {
+      this._owners.delete(owner); // free the owner slot
+      for (const k of [...this._idem.keys()]) {
+        if (k.startsWith(owner + "\0")) this._idem.delete(k); // no retained copy after deletion
       }
     }
-    return this._receipt(owner, deleted);
+    return receipt;
   }
 
   purgeExpired(owner, { maxAgeMs } = {}) {
@@ -515,6 +609,7 @@ export class PortabilityService {
     const cutoff = this._time() - maxAgeMs;
     const deleted = [];
     const stores = this._owners.get(owner);
+    if (!stores) throw new PortabilityError("NOT_FOUND", "owner not found — no deletion proof for ghosts");
     if (stores) {
       for (const [name, map] of stores) {
         for (const [id, rec] of map) {
@@ -530,6 +625,11 @@ export class PortabilityService {
     const fail = (reason) => ({ state: "Failed", reason });
     if (!receipt || typeof receipt !== "object") return fail("malformed receipt");
     if (receipt.ownerHash !== sha256(owner)) return fail("receipt belongs to another owner");
+    if (receipt.format !== "winkit.deletion-receipt" || !Array.isArray(receipt.idHashes)
+      || receipt.totalDeleted !== receipt.idHashes.length
+      || Object.values(receipt.perStore || {}).reduce((a, b) => a + b, 0) !== receipt.totalDeleted) {
+      return fail("malformed receipt (counts do not add up)");
+    }
     const { hash, ...rest } = receipt;
     if (hash !== sha256(canonical(rest))) return fail("receipt hash mismatch (tampered)");
     const known = (this._receipts.get(owner) || []).some((r) => r.hash === hash);
@@ -564,10 +664,10 @@ export class PortabilityService {
   snapshot() {
     const owners = [...this._owners.entries()].map(([owner, stores]) => ({
       owner,
-      stores: Object.fromEntries([...stores.entries()].map(([name, map]) => [name, [...map.values()]])),
+      stores: Object.fromEntries([...stores.entries()].map(([name, map]) => [name, clone([...map.values()])])),
     }));
     const body = { format: "winkit.portability-snapshot", version: 1, owners,
-      receipts: Object.fromEntries(this._receipts), audit: this._audit, auditTip: this._auditTip, seq: this._seq };
+      receipts: clone(Object.fromEntries(this._receipts)), audit: clone(this._audit), auditTip: this._auditTip, seq: this._seq };
     const integrity = this._integrityKey
       ? crypto.createHmac("sha256", this._integrityKey).update(canonical(body)).digest("hex")
       : sha256(canonical(body));
@@ -590,6 +690,7 @@ export class PortabilityService {
     const owners = new Map();
     for (const entry of body.owners) {
       this._owner(entry?.owner);
+      if (owners.has(entry.owner)) throw new PortabilityError("SNAPSHOT_INTEGRITY", "duplicate owner in snapshot");
       const stores = new Map();
       let count = 0;
       for (const [name, records] of Object.entries(entry.stores || {})) {
@@ -598,7 +699,8 @@ export class PortabilityService {
         const map = new Map();
         for (const rec of records) {
           this._id(rec?.id);
-          if (!Number.isFinite(rec.updatedAt) || !rec.data || typeof rec.data !== "object") {
+          if (map.has(rec.id)) throw new PortabilityError("SNAPSHOT_INTEGRITY", "duplicate record id in snapshot");
+          if (!this._validUpdatedAt(rec.updatedAt) || !rec.data || typeof rec.data !== "object" || Array.isArray(rec.data)) {
             throw new PortabilityError("SNAPSHOT_INTEGRITY", "snapshot record invalid");
           }
           const clean = this._cleanForStore(name, rec.data);
@@ -626,6 +728,19 @@ export class PortabilityService {
       if (!Array.isArray(list) || list.length > this._limits.maxReceiptsPerOwner) {
         throw new PortabilityError("SNAPSHOT_INTEGRITY", "snapshot receipts invalid");
       }
+      let prev = "genesis";
+      for (const r of list) {
+        if (!r || r.format !== "winkit.deletion-receipt" || r.ownerHash !== sha256(owner)
+          || !Array.isArray(r.idHashes) || r.totalDeleted !== r.idHashes.length
+          || r.prevHash !== prev) {
+          throw new PortabilityError("SNAPSHOT_INTEGRITY", "snapshot receipt invalid/forged");
+        }
+        const { hash, ...rest } = r;
+        if (hash !== sha256(canonical(rest))) {
+          throw new PortabilityError("SNAPSHOT_INTEGRITY", "snapshot receipt hash mismatch");
+        }
+        prev = hash;
+      }
       receipts.set(owner, clone(list));
     }
     this._owners = owners;
@@ -645,7 +760,8 @@ export function reassembleChunks(chunks) {
   const bad = (msg) => new PortabilityError("INVALID_CHUNKS", msg);
   if (!Array.isArray(chunks) || !chunks.length) throw bad("no chunks");
   const first = chunks[0];
-  if (first.format !== PORTABILITY_FORMAT || first.version !== PORTABILITY_VERSION) throw bad("bad chunk format");
+  if (!first || typeof first !== "object" || first.format !== PORTABILITY_FORMAT || first.version !== PORTABILITY_VERSION) throw bad("bad chunk format");
+  if (!Array.isArray(first.manifest?.stores)) throw bad("chunk manifest invalid");
   const total = first.total;
   if (!Number.isInteger(total) || total !== chunks.length) throw bad("chunk count mismatch (missing or extra chunks)");
   const byIndex = new Map();
@@ -663,7 +779,11 @@ export function reassembleChunks(chunks) {
   const stores = {};
   for (let i = 0; i < total; i++) {
     for (const rec of byIndex.get(i).records) {
+      if (!rec || typeof rec !== "object") throw bad("malformed chunk record");
       const { store, ...rest } = rec;
+      if (typeof store !== "string" || !STORE_RE.test(store) || FORBIDDEN_KEYS.has(store)) {
+        throw bad(`invalid chunk store ${String(store).slice(0, 40)}`);
+      }
       (stores[store] ||= []).push(rest);
     }
   }

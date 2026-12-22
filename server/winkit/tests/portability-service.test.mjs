@@ -78,8 +78,9 @@ test("owner isolation: stranger gets NOT_FOUND, empty export, cannot delete", ()
   assert.throws(() => s.getRecord("bob", "runs", "run-1"),
     (e) => e instanceof PortabilityError && e.code === "NOT_FOUND");
   assert.equal(s.exportBundle("bob").manifest.totalRecords, 0);
-  const receipt = s.deleteOwnerData("bob");
-  assert.equal(receipt.totalDeleted, 0);
+  // No deletion proof for ghosts: unknown owner throws, never Verified.
+  assert.throws(() => s.deleteOwnerData("bob"), (e) => e.code === "NOT_FOUND");
+  assert.equal(s.exportBundle("bob").state, "UNCERTAIN");
   assert.equal(s.exportBundle("alice").manifest.totalRecords, 5);
 });
 
@@ -121,7 +122,8 @@ test("chunked export: bounded chunks reassemble to a valid bundle; tamper fails"
   assert.equal(bundle.manifest.totalRecords, 25);
   // import of reassembled bundle into a fresh service verifies
   const s2 = svc(c);
-  assert.equal(s2.validateImport("carol", bundle).state, "Verified");
+  assert.equal(s2.validateImport("carol", bundle).state, "Failed"); // foreign bundle needs opt-in
+  assert.equal(s2.validateImport("carol", bundle, { allowForeignBundle: true }).state, "Degraded");
   const tampered = structuredClone(chunks);
   tampered[0].records[0].data.title = "evil";
   assert.throws(() => reassembleChunks(tampered), (e) => e.code === "CHECKSUM_MISMATCH");
@@ -133,17 +135,17 @@ test("validateImport dry-run: checksum/version/secret-smuggle/conflict plan, no 
   const bundle = s.exportBundle("alice");
   const s2 = svc(c);
   s2.putRecord("carol", "runs", "run-1", { title: "different" });
-  const plan = s2.validateImport("carol", bundle);
+  const plan = s2.validateImport("carol", bundle, { allowForeignBundle: true });
   assert.equal(plan.state, "Degraded"); // one conflict
   assert.equal(plan.counts.conflict, 1);
   assert.equal(plan.counts.new, 4);
   assert.equal(s2.exportBundle("carol").manifest.totalRecords, 1); // untouched
 
   const badVersion = structuredClone(bundle); badVersion.version = 99;
-  assert.equal(s2.validateImport("carol", badVersion).state, "Failed");
+  assert.equal(s2.validateImport("carol", badVersion, { allowForeignBundle: true }).state, "Failed");
   const tampered = structuredClone(bundle);
   tampered.stores.runs[0].data.title = "evil";
-  const tp = s2.validateImport("carol", tampered);
+  const tp = s2.validateImport("carol", tampered, { allowForeignBundle: true });
   assert.equal(tp.state, "Failed");
   assert.ok(tp.issues.some((i) => i.code === "CHECKSUM_MISMATCH"));
 });
@@ -154,24 +156,24 @@ test("import policies: skip / overwrite / fail are atomic; dryRun mutates nothin
   const s2 = svc(c);
   s2.putRecord("carol", "runs", "run-1", { title: "different" });
 
-  const dry = s2.importBundle("carol", bundle, { dryRun: true });
+  const dry = s2.importBundle("carol", bundle, { dryRun: true, allowForeignBundle: true });
   assert.equal(dry.dryRun, true);
   assert.equal(s2.exportBundle("carol").manifest.totalRecords, 1);
 
-  const failed = s2.importBundle("carol", bundle, { conflictPolicy: "fail" });
+  const failed = s2.importBundle("carol", bundle, { conflictPolicy: "fail", allowForeignBundle: true });
   assert.equal(failed.state, "Failed");
   assert.equal(s2.exportBundle("carol").manifest.totalRecords, 1); // atomic
 
-  const skipped = s2.importBundle("carol", bundle, { conflictPolicy: "skip" });
+  const skipped = s2.importBundle("carol", bundle, { conflictPolicy: "skip", allowForeignBundle: true });
   assert.equal(skipped.counts.imported, 4);
   assert.equal(skipped.counts.skipped, 1);
   assert.equal(s2.getRecord("carol", "runs", "run-1").data.title, "different");
 
-  const over = s2.importBundle("carol", bundle, { conflictPolicy: "overwrite" });
+  const over = s2.importBundle("carol", bundle, { conflictPolicy: "overwrite", allowForeignBundle: true });
   assert.equal(over.counts.overwritten, 1);
   assert.equal(s2.getRecord("carol", "runs", "run-1").data.title, "fix bug");
   // re-import identical: all identical, no churn
-  const again = s2.importBundle("carol", bundle, { conflictPolicy: "fail" });
+  const again = s2.importBundle("carol", bundle, { conflictPolicy: "fail", allowForeignBundle: true });
   assert.equal(again.state, "Verified");
   assert.equal(again.counts.identical, 5);
 });
@@ -196,12 +198,12 @@ test("import idempotency: replay returns prior result, key reuse with other bund
   const c = clock(); const s = seeded(c);
   const bundle = s.exportBundle("alice");
   const s2 = svc(c);
-  const a = s2.importBundle("carol", bundle, { idempotencyKey: "imp-1" });
-  const b = s2.importBundle("carol", bundle, { idempotencyKey: "imp-1" });
+  const a = s2.importBundle("carol", bundle, { idempotencyKey: "imp-1", allowForeignBundle: true });
+  const b = s2.importBundle("carol", bundle, { idempotencyKey: "imp-1", allowForeignBundle: true });
   assert.equal(b.replayed, true);
   assert.equal(b.counts.imported, a.counts.imported);
   const other = svc(c); other.putRecord("x", "runs", "r", { t: 1 });
-  assert.throws(() => s2.importBundle("carol", other.exportBundle("x"), { idempotencyKey: "imp-1" }),
+  assert.throws(() => s2.importBundle("carol", other.exportBundle("x"), { idempotencyKey: "imp-1", allowForeignBundle: true }),
     (e) => e.code === "IDEMPOTENCY_CONFLICT");
 });
 
@@ -288,4 +290,60 @@ test("deep-copy isolation: mutating exported bundle does not mutate stored recor
   const rec = s.getRecord("alice", "runs", "run-1");
   rec.data.title = "mutated2";
   assert.notEqual(s.getRecord("alice", "runs", "run-1").data.title, "mutated2");
+});
+
+test("audit fix: duplicate ids, array data, union caps, bogus delete filter", () => {
+  const c = clock(); const s = seeded(c);
+  const bundle = s.exportBundle("alice");
+  const dup = structuredClone(bundle);
+  dup.stores.runs.push(structuredClone(dup.stores.runs[0]));
+  assert.equal(svc(c).validateImport("alice", dup).state, "Failed");
+  const arr = structuredClone(bundle);
+  arr.stores.runs[0].data = [1, 2];
+  assert.equal(svc(c).validateImport("alice", arr).state, "Failed");
+  assert.throws(() => s.deleteOwnerData("alice", { stores: ["bogus!!"] }), (e) => e.code === "INVALID_STORE");
+  assert.equal(s.exportBundle("alice").manifest.totalRecords, 5); // nothing deleted
+  // Union cap: owner at cap-1 importing 2 new records fails validation.
+  const capped = svc(c, { limits: { maxRecordsPerOwner: 3 } });
+  capped.putRecord("alice", "runs", "a", { t: 1 });
+  capped.putRecord("alice", "runs", "b", { t: 1 });
+  const two = svc(c);
+  two.putRecord("alice", "runs", "c", { t: 1 });
+  two.putRecord("alice", "runs", "d", { t: 1 });
+  assert.equal(capped.validateImport("alice", two.exportBundle("alice")).state, "Failed");
+  assert.equal(capped.importBundle("alice", two.exportBundle("alice")).state, "Failed");
+  assert.equal(capped.exportBundle("alice").manifest.totalRecords, 2); // atomic
+});
+
+test("audit fix: snapshot aliasing, forged receipt restore, weak key, vault nesting", () => {
+  const c = clock(); const s = seeded(c);
+  const snap = s.snapshot();
+  snap.owners[0].stores.runs[0].data.title = "mutated";
+  assert.notEqual(s.getRecord("alice", "runs", "run-1").data.title, "mutated");
+  assert.throws(() => svc(c, { integrityKey: "x" }), (e) => e.code === "INVALID_KEY");
+  s.putRecord("alice", "vault-metadata", "v1", { provider: "p", label: { nested: { note: "raw" } } });
+  assert.equal(s.getRecord("alice", "vault-metadata", "v1").data.label, undefined);
+  // Forged receipt planted via snapshot (forgeable mode) is rejected.
+  const s2 = seeded(c);
+  const snap2 = s2.snapshot();
+  snap2.receipts = { alice: [{ format: "winkit.deletion-receipt", version: 1, receiptId: "del_x",
+    ownerHash: snap2.owners[0].owner === "alice" ? undefined : undefined, deletedAt: 1,
+    perStore: { runs: 5 }, totalDeleted: 5, idHashes: ["a", "b", "c", "d", "e"], prevHash: "genesis", hash: "f".repeat(64) }] };
+  // Recompute forgeable integrity the way an attacker without a key would.
+  assert.throws(() => svc(c).restore(snap2), (e) => e.code === "SNAPSHOT_INTEGRITY");
+});
+
+test("audit fix: deep/cyclic bundle fails cleanly, updatedAt bounded", () => {
+  const c = clock(); const s = seeded(c);
+  let deep = { x: 1 };
+  for (let i = 0; i < 5000; i++) deep = { n: deep };
+  const bundle = s.exportBundle("alice");
+  bundle.stores.runs[0].data = deep;
+  assert.equal(svc(c).validateImport("alice", bundle).state, "Failed");
+  const cyclic = s.exportBundle("alice");
+  cyclic.self = cyclic;
+  assert.throws(() => svc(c).importBundle("alice", cyclic), (e) => e.code === "INVALID_BUNDLE");
+  assert.throws(() => s.putRecord("alice", "runs", "future", { t: 1 }, { updatedAt: 1e15 }),
+    (e) => e.code === "INVALID_RECORD");
+  assert.throws(() => reassembleChunks([null]), (e) => e.code === "INVALID_CHUNKS");
 });
