@@ -404,8 +404,11 @@ export class McpBridge {
         const result = await Promise.race([
           tool.handler(args),
           new Promise<never>((_, reject) => {
+            // The timer must stay ref'd: with unref() a hung handler holding
+            // no other handles lets the event loop drain first, so the
+            // process exits with the call unsettled instead of ever
+            // delivering the UNCERTAIN timeout (CI cancelledByParent).
             timer = setTimeout(() => reject(new Error("__mcp_tool_timeout__")), this.toolTimeoutMs);
-            (timer as { unref?: () => void }).unref?.();
           }),
         ]);
         return rpcResult(id, boundToolResult(result, this.maxResultChars));
