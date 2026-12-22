@@ -2531,13 +2531,20 @@ async function refreshComputerPane() {
     computerSetScreenText("No live screen yet: no computer session. Request one and the real screen appears here only once it is running.");
   } else {
     const sState = String(session.state || "unknown").toLowerCase();
-    const bits = ["state " + sState];
+    // Container evidence (#413): claimed running/paused with a vanished
+    // or mismatched container is DEGRADED, never a live VM.
+    const evidence = session.evidence || null;
+    const degraded = !!(evidence && evidence.degraded);
+    const bits = ["state " + sState + (degraded ? " · DEGRADED (container " + String(evidence.container || "unknown") + ")" : "")];
     if (session.tier) bits.push("tier " + session.tier);
     if (sState === "queued" && session.position != null) bits.push("queue position " + session.position);
     if (session.startedAt) bits.push("started " + new Date(session.startedAt).toLocaleString());
     items.push(["Session", bits.join(" · ")]);
     render(items);
-    if (sState === "running" && session.screen && session.screen.novncPath) {
+    if (degraded) {
+      computerSetScreenText("DEGRADED: " + String(evidence.detail || ("session claims " + sState + " but container is " + String(evidence.container || "unknown") + "; ensure/resume to reconcile")) +
+        ". No live screen is shown for a computer that is not actually there; nothing is faked.");
+    } else if (sState === "running" && session.screen && session.screen.novncPath) {
       const p = String(session.screen.novncPath);
       computerSetScreenFrame(/^https?:\/\//.test(p) ? p : base + (p.startsWith("/") ? p : "/" + p));
     } else if (sState === "running") {
