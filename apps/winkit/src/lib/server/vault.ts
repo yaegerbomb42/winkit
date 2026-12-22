@@ -17,9 +17,15 @@
  *     stay readable and are re-wrapped to the current KEK on the next write,
  *     or eagerly via rewrapToCurrentKey(). rotateMasterKey() performs the
  *     crash-safe file-key rotation (previous -> new current -> rewrap ->
- *     retire previous); with an env/KMS key, rotate by setting
- *     WINKIT_VAULT_KEY_PREVIOUS=<old>, WINKIT_VAULT_KEY=<new>, calling
- *     rewrapToCurrentKey(), then dropping the previous value.
+ *     retire previous only once every entry is verified on the new KEK;
+ *     otherwise the previous key is retained and the remaining count is
+ *     reported). It refuses to start when a pre-existing previous key still
+ *     wraps entries (overwriting it would destroy their only key) or when
+ *     WINKIT_VAULT_KEY_PREVIOUS is set (it would shadow the file rotation).
+ *     Operator entry point: `npm run vault:rotate` (file key) or
+ *     `npm run vault:rotate -- --rewrap` (env/KMS: set
+ *     WINKIT_VAULT_KEY_PREVIOUS=<old>, WINKIT_VAULT_KEY=<new>, rewrap, and
+ *     drop the previous value only when remaining is 0).
  *   - Format v1 (whole-vault single blob) is still readable and migrates to
  *     v2 on the first write. Corrupt entries fail closed per entry: one bad
  *     entry never blocks or silently drops the others.
@@ -111,6 +117,17 @@ const wrapAad = (kekId: string, id: string) => "winkit-vault:v2:wrap:" + kekId +
 
 type KeyringEntry = { kekId: string; key: Buffer };
 
+// Logging-only helper for previously silent catches (daemon logCatch pattern):
+// expected-missing files stay quiet; every other failure is reported WITHOUT
+// secret values (messages are redacted, values never logged).
+function logCatch(tag: string, err: unknown, extra = "") {
+  const e = err as NodeJS.ErrnoException | null;
+  if (e && (e.code === "ENOENT" || e.code === "ENOTDIR")) return;
+  const raw = String((e && e.message) || err || "").slice(0, 300);
+  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
+  console.error(`[winkit:${tag}]${extra ? " " + extra : ""} ${e && e.code ? e.code + " " : ""}${msg}`);
+}
+
 export class SecretVault {
   readonly home: string;
   constructor(home = winkitHome()) {
@@ -188,7 +205,9 @@ export class SecretVault {
     }
     try {
       fs.chmodSync(this.auditFile, 0o600);
-    } catch {}
+    } catch (e) {
+      logCatch("vault:audit-chmod", e);
+    }
   }
 
   /** Keyed fingerprint for display/API metadata; never confirms a guessed key offline. */
@@ -289,8 +308,9 @@ export class SecretVault {
         const dek = unseal(old.key, record.wrappedDek, wrapAad(record.kekId, id));
         out[id] = { ...record, kekId: current.kekId, wrappedDek: seal(current.key, dek, wrapAad(current.kekId, id)) };
         rewrapped++;
-      } catch {
+      } catch (e) {
         // Corrupt wrapped DEK: preserve verbatim; reads of this entry fail closed.
+        logCatch("vault:rewrap-corrupt", e, id);
       }
     }
     const file: VaultFileV2 = { v: 2, alg: "aes-256-gcm", kekId: current.kekId, entries: out };
@@ -383,37 +403,90 @@ export class SecretVault {
    * Env/KMS rotation procedure: set WINKIT_VAULT_KEY_PREVIOUS=<old key> and
    * WINKIT_VAULT_KEY=<new key>, call this, then drop the previous value.
    */
-  rewrapToCurrentKey(): { rewrapped: number; total: number; kekId: string } {
+  rewrapToCurrentKey(): { rewrapped: number; total: number; remaining: number; kekId: string } {
     const { entries, legacy } = this.readRecords();
     const total = Object.keys(legacy ?? entries).length;
     const { migrated, rewrapped, kekId } = this.writeRecords(entries, legacy);
     if (migrated) this.audit("migrate", { count: migrated, kekId });
-    this.audit("rewrap", { count: rewrapped, kekId });
-    return { rewrapped, total, kekId };
+    // Entries still off the current KEK (unknown KEK or corrupt wrapped DEK,
+    // preserved verbatim by writeRecords). Callers must not retire/drop the
+    // previous key while remaining > 0.
+    const after = this.readRecords();
+    const remaining = Object.values(after.entries).filter((r) => r.kekId !== kekId).length;
+    this.audit("rewrap", { count: rewrapped, remaining, kekId });
+    return { rewrapped, total, remaining, kekId };
   }
 
   /**
    * Rotate the file master key crash-safely: current key is first copied to
    * vault.key.previous (keyring keeps old entries readable at every step),
-   * then a fresh vault.key is written, entries are re-wrapped, and the
-   * previous key file is retired. Env/KMS keys rotate via
-   * WINKIT_VAULT_KEY_PREVIOUS + rewrapToCurrentKey() instead.
+   * then a fresh vault.key is written and entries are re-wrapped. The
+   * previous key file is retired ONLY after verifying every entry landed on
+   * the new KEK; entries that could not move (unknown KEK, corrupt wrapped
+   * DEK) keep the previous key in place and are reported via `remaining`.
+   *
+   * Refuses to start (destroying nothing) when:
+   *   - WINKIT_VAULT_KEY_PREVIOUS is set: it shadows vault.key.previous in
+   *     the keyring, so a file rotation would rewrap against the wrong key
+   *     and then delete the file copy. Unset it (after rewrapping any
+   *     entries it wraps) and retry.
+   *   - a pre-existing vault.key.previous still wraps entries (or a legacy
+   *     v1 vault may be sealed under it): overwriting it would destroy the
+   *     only copy of a needed key. Rewrap those entries to the current KEK
+   *     first (rewrapToCurrentKey / `npm run vault:rotate -- --rewrap`),
+   *     then rotate.
+   * Env/KMS keys rotate via WINKIT_VAULT_KEY_PREVIOUS + rewrapToCurrentKey()
+   * instead; see the file header.
    */
-  rotateMasterKey(): { kekId: string; previousKekId: string | null; rewrapped: number } {
+  rotateMasterKey(): {
+    kekId: string;
+    previousKekId: string | null;
+    rewrapped: number;
+    remaining: number;
+    previousRetained: boolean;
+  } {
     if (process.env.WINKIT_VAULT_KEY) {
       throw new Error(
         "WINKIT_VAULT_KEY is set: rotate via WINKIT_VAULT_KEY_PREVIOUS=<old> + WINKIT_VAULT_KEY=<new> + rewrapToCurrentKey()",
       );
     }
+    if (process.env.WINKIT_VAULT_KEY_PREVIOUS) {
+      throw new Error(
+        "WINKIT_VAULT_KEY_PREVIOUS is set and shadows vault.key.previous; refusing file-key rotation. " +
+        "Rewrap entries it wraps (npm run vault:rotate -- --rewrap), unset it, then rotate.",
+      );
+    }
     const oldKey = this.currentKey(true);
     const previousKekId = kekIdFor(oldKey);
+    // Fail closed before touching any key file: a corrupt vault or a
+    // pre-existing previous key that still wraps entries must stop here.
+    const { entries, legacy } = this.readRecords();
+    const preExistingPrevious = this.readKeyFile(this.previousKeyFile);
+    if (preExistingPrevious && kekIdFor(preExistingPrevious) !== previousKekId) {
+      const preExistingKekId = kekIdFor(preExistingPrevious);
+      const stranded = Object.values(entries).filter((r) => r.kekId === preExistingKekId).length;
+      const legacyCount = legacy ? Object.keys(legacy).length : 0;
+      if (stranded > 0 || legacyCount > 0) {
+        throw new Error(
+          "vault.key.previous (kek " + preExistingKekId + ") still wraps " +
+          (stranded > 0 ? stranded + " entr" + (stranded === 1 ? "y" : "ies") : "a legacy v1 vault (" + legacyCount + " entries)") +
+          "; refusing to overwrite the only copy of that key. " +
+          "Rewrap to the current key first (npm run vault:rotate -- --rewrap), then rotate.",
+        );
+      }
+    }
     writePrivateFile(this.previousKeyFile, oldKey);
     const newKey = crypto.randomBytes(32);
     writePrivateFile(this.keyFile, newKey);
-    const { rewrapped, kekId } = this.rewrapToCurrentKey();
-    fs.rmSync(this.previousKeyFile, { force: true });
-    this.audit("rotate", { kekId, previousKekId, count: rewrapped });
-    return { kekId, previousKekId, rewrapped };
+    // If rewrap throws, vault.key.previous still holds the old key and every
+    // entry stays readable via the keyring; nothing is retired.
+    const { rewrapped, remaining, kekId } = this.rewrapToCurrentKey();
+    const previousRetained = remaining > 0;
+    if (!previousRetained) {
+      fs.rmSync(this.previousKeyFile, { force: true });
+    }
+    this.audit("rotate", { kekId, previousKekId, count: rewrapped, remaining, previousRetained });
+    return { kekId, previousKekId, rewrapped, remaining, previousRetained };
   }
 }
 

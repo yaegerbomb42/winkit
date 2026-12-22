@@ -8,6 +8,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { writeFileAtomicSync } from "./lib/atomic-write.mjs";
+import { fileURLToPath } from "node:url";
+const IS_MAIN = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+
+// Batch-3 (builder-62): minimal local logCatch (logging-only; Batch-1 daemon semantics).
+function logCatch(tag, err, extra = "") {
+  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return;
+  const raw = String((err && err.message) || err || "").slice(0, 300);
+  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
+  console.error(`[winkit:import-provider-keys:${tag}]${extra ? " " + extra : ""} ${err && err.code ? err.code + " " : ""}${msg}`);
+}
 
 const args = process.argv.slice(2);
 const argOf = (flag) => {
@@ -241,8 +251,9 @@ function writeVault(data) {
       const dek = unseal(old.key, record.wrappedDek, wrapAad(record.kekId, id));
       out[id] = { ...record, kekId: current.kekId, wrappedDek: seal(current.key, dek, wrapAad(current.kekId, id)) };
       rewrapped++;
-    } catch {
+    } catch (e) {
       // Corrupt wrapped DEK: preserve verbatim; reads of this entry fail closed.
+      logCatch("rewrap-corrupt", e, id);
     }
   }
   writePrivate(path.join(home, "vault.enc"), JSON.stringify({ v: 2, alg: "aes-256-gcm", kekId: current.kekId, entries: out }));
@@ -256,7 +267,7 @@ function writeVault(data) {
   } finally {
     fs.closeSync(fd);
   }
-  try { fs.chmodSync(auditFile, 0o600); } catch {}
+  try { fs.chmodSync(auditFile, 0o600); } catch (e) { logCatch("audit-chmod", e); }
 }
 
 // Fail fast on a corrupt key even when there is nothing to import: never regenerate over it.
@@ -272,38 +283,40 @@ if (!process.env.WINKIT_VAULT_KEY) {
   }
 }
 
-const owner = await adminOwner();
-if (!owner) {
-  console.error("import-provider-keys: admin account not found; run npm run seed:admin first");
-  process.exit(1);
-}
-
-const profilesFile = path.join(home, "providers.json");
-let profiles = { v: 1, profiles: {}, active: {} };
-try {
-  profiles = { v: 1, profiles: {}, active: {}, ...JSON.parse(fs.readFileSync(profilesFile, "utf8")) };
-} catch {}
-const vault = readVault();
-vault.secrets ||= {};
-
-let imported = 0;
-for (const p of PROVIDERS) {
-  const key = p.envs.map(lookup).find((v) => v && v.trim());
-  if (!key) continue;
-  const value = key.trim();
-  let profile = Object.values(profiles.profiles).find((x) => x.owner === owner && x.providerId === p.id);
-  const now = new Date().toISOString();
-  if (!profile) {
-    profile = { id: "prof_" + crypto.randomBytes(8).toString("hex"), owner, label: p.label, providerId: p.id, protocol: p.protocol, authScheme: p.authScheme, baseUrl: p.baseUrl, model: p.model, models: [], createdAt: now, updatedAt: now };
-    profiles.profiles[profile.id] = profile;
+if (IS_MAIN) {
+  const owner = await adminOwner();
+  if (!owner) {
+    console.error("import-provider-keys: admin account not found; run npm run seed:admin first");
+    process.exit(1);
   }
-  vault.secrets[owner + ":profile:" + profile.id] = { value, updatedAt: now };
-  if (!profiles.active[owner]) profiles.active[owner] = profile.id;
-  imported++;
-  console.log("imported " + p.id + " -> profile " + profile.id + " (fingerprint " + fingerprint(value) + ")");
+
+  const profilesFile = path.join(home, "providers.json");
+  let profiles = { v: 1, profiles: {}, active: {} };
+  try {
+    profiles = { v: 1, profiles: {}, active: {}, ...JSON.parse(fs.readFileSync(profilesFile, "utf8")) };
+  } catch (e) { logCatch("writeVault", e); }
+  const vault = readVault();
+  vault.secrets ||= {};
+
+  let imported = 0;
+  for (const p of PROVIDERS) {
+    const key = p.envs.map(lookup).find((v) => v && v.trim());
+    if (!key) continue;
+    const value = key.trim();
+    let profile = Object.values(profiles.profiles).find((x) => x.owner === owner && x.providerId === p.id);
+    const now = new Date().toISOString();
+    if (!profile) {
+      profile = { id: "prof_" + crypto.randomBytes(8).toString("hex"), owner, label: p.label, providerId: p.id, protocol: p.protocol, authScheme: p.authScheme, baseUrl: p.baseUrl, model: p.model, models: [], createdAt: now, updatedAt: now };
+      profiles.profiles[profile.id] = profile;
+    }
+    vault.secrets[owner + ":profile:" + profile.id] = { value, updatedAt: now };
+    if (!profiles.active[owner]) profiles.active[owner] = profile.id;
+    imported++;
+    console.log("imported " + p.id + " -> profile " + profile.id + " (fingerprint " + fingerprint(value) + ")");
+  }
+  if (imported) {
+    writeVault(vault);
+    writePrivate(profilesFile, JSON.stringify(profiles, null, 2));
+  }
+  console.log("import-provider-keys: " + imported + " provider key(s) stored for the admin account");
 }
-if (imported) {
-  writeVault(vault);
-  writePrivate(profilesFile, JSON.stringify(profiles, null, 2));
-}
-console.log("import-provider-keys: " + imported + " provider key(s) stored for the admin account");

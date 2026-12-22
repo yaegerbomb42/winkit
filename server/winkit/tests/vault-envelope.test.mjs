@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { tmp } from "./helpers.mjs";
 
@@ -109,6 +110,8 @@ test("vault rotation (file key): rewrap under new KEK, old key retired, audit tr
     const result = v.rotateMasterKey();
     assert.notEqual(result.kekId, before.kekId);
     assert.equal(result.rewrapped, 2);
+    assert.equal(result.remaining, 0);
+    assert.equal(result.previousRetained, false);
     const after = JSON.parse(fs.readFileSync(path.join(home, "vault.enc"), "utf8"));
     assert.equal(after.kekId, result.kekId);
     for (const e of Object.values(after.entries)) assert.equal(e.kekId, result.kekId);
@@ -233,5 +236,135 @@ test("daemon and app vault implementations share the v2 format", () => {
     assert.equal(v.get("local", "profile:p2"), null);
     assert.deepEqual(scanHomeFor(home, SECRET_A), []);
     assert.deepEqual(scanHomeFor(home, SECRET_B), []);
+  });
+});
+
+test("vault rotation: corrupt wrapped DEK keeps previous key, reports remaining", () => {
+  withEnv({}, () => {
+    const home = tmp("winkit-vault-rotate-corrupt-");
+    const v = new SecretVault(home);
+    v.set("user-1", "profile:p1", SECRET_A);
+    v.set("user-1", "profile:p2", SECRET_B);
+    const oldKey = fs.readFileSync(path.join(home, "vault.key"));
+    const file = path.join(home, "vault.enc");
+    const env = JSON.parse(fs.readFileSync(file, "utf8"));
+    const raw = Buffer.from(env.entries["user-1:profile:p1"].wrappedDek.data, "base64");
+    raw[0] ^= 1;
+    env.entries["user-1:profile:p1"].wrappedDek.data = raw.toString("base64");
+    fs.writeFileSync(file, JSON.stringify(env), { mode: 0o600 });
+    const logged = [];
+    const origError = console.error;
+    console.error = (...a) => logged.push(a.join(" "));
+    let result;
+    try { result = v.rotateMasterKey(); } finally { console.error = origError; }
+    assert.equal(result.rewrapped, 1, "healthy entry still rewraps");
+    assert.equal(result.remaining, 1, "corrupt entry reported as remaining");
+    assert.equal(result.previousRetained, true);
+    assert.ok(fs.readFileSync(path.join(home, "vault.key.previous")).equals(oldKey),
+      "previous key retained, not destroyed, while an entry is off the new KEK");
+    assert.equal(v.get("user-1", "profile:p2"), SECRET_B);
+    assert.throws(() => v.get("user-1", "profile:p1"), "corrupt entry stays fail-closed");
+    assert.ok(logged.some((l) => l.includes("vault:rewrap-corrupt")), "corrupt rewrap is logged, not silent");
+    assert.ok(!logged.join("\n").includes(SECRET_A), "log carries no secret material");
+    const audit = fs.readFileSync(path.join(home, "vault-audit.jsonl"), "utf8");
+    assert.match(audit, /"action":"rotate"[^}]*"remaining":1/);
+    assert.deepEqual(scanHomeFor(home, SECRET_A), []);
+    assert.deepEqual(scanHomeFor(home, SECRET_B), []);
+  });
+});
+
+test("vault rotation: unknown-KEK entry keeps previous key, reports remaining", () => {
+  withEnv({}, () => {
+    const home = tmp("winkit-vault-rotate-unknown-");
+    const v = new SecretVault(home);
+    v.set("user-1", "profile:p1", SECRET_A);
+    v.set("user-1", "profile:p2", SECRET_B);
+    const oldKey = fs.readFileSync(path.join(home, "vault.key"));
+    const file = path.join(home, "vault.enc");
+    const env = JSON.parse(fs.readFileSync(file, "utf8"));
+    env.entries["user-1:profile:p1"].kekId = "0123456789abcdef";
+    fs.writeFileSync(file, JSON.stringify(env), { mode: 0o600 });
+    const result = v.rotateMasterKey();
+    assert.equal(result.rewrapped, 1);
+    assert.equal(result.remaining, 1);
+    assert.equal(result.previousRetained, true);
+    assert.ok(fs.readFileSync(path.join(home, "vault.key.previous")).equals(oldKey),
+      "previous key retained until every entry is verified on the new KEK");
+    assert.equal(v.get("user-1", "profile:p2"), SECRET_B);
+    assert.throws(() => v.get("user-1", "profile:p1"), /unknown kek/);
+  });
+});
+
+test("vault rotation refuses when pre-existing previous key still wraps entries", () => {
+  withEnv({}, () => {
+    const home = tmp("winkit-vault-rotate-refuse-");
+    const v = new SecretVault(home);
+    v.set("user-1", "profile:p1", SECRET_A);
+    // Simulate an interrupted earlier rotation: entries under key A, which
+    // now lives only in vault.key.previous; vault.key is a newer key B.
+    const keyA = fs.readFileSync(path.join(home, "vault.key"));
+    fs.writeFileSync(path.join(home, "vault.key.previous"), keyA, { mode: 0o600 });
+    const keyB = crypto.randomBytes(32);
+    fs.writeFileSync(path.join(home, "vault.key"), keyB, { mode: 0o600 });
+    assert.equal(v.get("user-1", "profile:p1"), SECRET_A, "keyring reads previous-KEK entry");
+    assert.throws(() => v.rotateMasterKey(), /still wraps 1 entry; refusing to overwrite/);
+    assert.ok(fs.readFileSync(path.join(home, "vault.key.previous")).equals(keyA),
+      "refusal destroys nothing: previous key untouched");
+    assert.ok(fs.readFileSync(path.join(home, "vault.key")).equals(keyB),
+      "refusal destroys nothing: current key untouched");
+    assert.equal(v.get("user-1", "profile:p1"), SECRET_A, "entry still readable after refusal");
+    // Documented recovery: rewrap to current first, then rotation proceeds.
+    const r = v.rewrapToCurrentKey();
+    assert.equal(r.rewrapped, 1);
+    assert.equal(r.remaining, 0);
+    const result = v.rotateMasterKey();
+    assert.equal(result.remaining, 0);
+    assert.equal(result.previousRetained, false);
+    assert.equal(fs.existsSync(path.join(home, "vault.key.previous")), false);
+    assert.equal(v.get("user-1", "profile:p1"), SECRET_A);
+  });
+});
+
+test("vault rotation refuses when WINKIT_VAULT_KEY_PREVIOUS shadows the file key", () => {
+  const home = tmp("winkit-vault-rotate-shadow-");
+  withEnv({}, () => {
+    const v = new SecretVault(home);
+    v.set("user-1", "profile:p1", SECRET_A);
+    const keyBefore = fs.readFileSync(path.join(home, "vault.key"));
+    withEnv({ WINKIT_VAULT_KEY_PREVIOUS: crypto.randomBytes(32).toString("base64") }, () => {
+      assert.throws(() => v.rotateMasterKey(), /WINKIT_VAULT_KEY_PREVIOUS is set and shadows/);
+    });
+    assert.ok(fs.readFileSync(path.join(home, "vault.key")).equals(keyBefore), "current key untouched");
+    assert.equal(fs.existsSync(path.join(home, "vault.key.previous")), false, "no previous file written");
+    assert.equal(v.get("user-1", "profile:p1"), SECRET_A);
+  });
+});
+
+test("vault-rotate CLI: rotates file key, refuses under previous-env shadow", () => {
+  const home = tmp("winkit-vault-rotate-cli-");
+  const appRoot = path.dirname(path.dirname(new URL(import.meta.url).pathname));
+  const runCli = (extraEnv = {}, args = []) => {
+    const env = { ...process.env, WINKIT_HOME: home, ...extraEnv };
+    delete env.WINKIT_VAULT_KEY;
+    if (!("WINKIT_VAULT_KEY_PREVIOUS" in extraEnv)) delete env.WINKIT_VAULT_KEY_PREVIOUS;
+    return spawnSync(process.execPath,
+      ["--import", "./tests/register-ts-loader.mjs", "scripts/vault-rotate.mjs", ...args],
+      { cwd: appRoot, env, encoding: "utf8" });
+  };
+  withEnv({}, () => {
+    const v = new SecretVault(home);
+    v.set("user-1", "profile:p1", SECRET_A);
+    const shadowed = runCli({ WINKIT_VAULT_KEY_PREVIOUS: crypto.randomBytes(32).toString("base64") });
+    assert.equal(shadowed.status, 1, "shadowed rotation exits 1: " + shadowed.stderr);
+    assert.match(shadowed.stderr, /shadows/);
+    const ok = runCli();
+    assert.equal(ok.status, 0, "rotation exits 0: " + ok.stderr);
+    assert.match(ok.stdout, /rotate done kekId=[0-9a-f]{16}.*remaining=0 previousRetained=false/);
+    assert.ok(!ok.stdout.includes(SECRET_A) && !ok.stderr.includes(SECRET_A), "CLI prints no secret material");
+    assert.equal(fs.existsSync(path.join(home, "vault.key.previous")), false);
+    assert.equal(new SecretVault(home).get("user-1", "profile:p1"), SECRET_A, "secret readable after CLI rotation");
+    const rewrap = runCli({}, ["--rewrap"]);
+    assert.equal(rewrap.status, 0, "rewrap exits 0: " + rewrap.stderr);
+    assert.match(rewrap.stdout, /rewrap done .*remaining=0/);
   });
 });
