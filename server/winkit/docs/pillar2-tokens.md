@@ -94,3 +94,20 @@ fail-closed speculation, paired bootstrap frontier, retention/risk
 context compiler. Rejected: dashboard/Next scaffold, workload.ts
 self-referential benchmark (measures its own source), hardcoded
 static prefix literals, fictional local quota pricing.
+
+## Step 68 — reconciliation + verify-call accounting (2026-12-22)
+Estimates recorded at dispatch now reconcile in place when the provider
+reports actuals (`TokenLedger.reconcile`): totals move by delta only, the
+superseded estimate stays as `reconciledFrom`, and
+`reconciliationStats()` reports estimate-vs-reported drift (metric:
+|delta| < 5%). Before: same-id reconcile threw (stale estimate kept) and
+a new-id provider entry double-counted (measured 1200 -> 2860 quota).
+Ledger validation now rejects negative/NaN/Infinity `quotaQnt`,
+`cachedTokens > inputTokens`, fractional token counts, and unknown
+`source` values, all of which previously poisoned or skewed totals.
+`VerifyTiers` validates every probe's tier/cost/sensitivity/specificity
+before any probe runs (negative/NaN `costTokens` previously drove
+`spent` negative/NaN), records per-call `costTokens` in `checked`
+(summing to `spent`), and forced ground truth now escalates honestly
+when it exceeds the verify budget instead of silently overspending.
+Tests: `tests/token-accounting.test.mjs` (failing-first 0/5).

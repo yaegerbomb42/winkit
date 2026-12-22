@@ -653,6 +653,12 @@ assert.equal(egress("https://api.groq.com/v1", "https://api.groq.com/v2", "sk-sa
 assert.equal(egress("https://api.groq.com/v1", "https://evil.example/v1", "sk-new", "sk-saved"), "ok",
   "freshly pasted key is the user's explicit choice");
 assert.equal(egress("", "https://evil.example/v1", "sk-new", ""), "ok");
+assert.equal(egress("", "https://evil.example/v1", "sk-saved", "sk-saved"), "host-changed",
+  "legacy saved key with no trusted base on record must not ride to an unproven host");
+assert.equal(egress("not a url", "https://evil.example/v1", "sk-saved", "sk-saved"), "host-changed",
+  "unparseable trusted base fails closed for an unchanged saved key");
+assert.ok(picker.includes("PROVIDERS[p.id]") && /trustedBase/.test(picker),
+  "picker falls back to the builtin/run-path base as the legacy key's trusted host");
 assert.ok(picker.includes("sanitizeCatalogProvider"), "live + bundled catalog both sanitized");
 assert.ok(picker.includes("keyEgressDecision"), "probe/save enforce host-change rule");
 console.log("provider key-egress checks passed");
