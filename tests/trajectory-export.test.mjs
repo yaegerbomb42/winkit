@@ -33,6 +33,7 @@ const names = [
 const src = names.map(extract).join("\n");
 const fns = eval(`(() => {
   const runVerification = (r) => r && r.verification === "verified" ? "verified" : "unverified";
+  const settings = { keys: { custom: "bareunknownformatkey0123456789" }, daemonToken: "daemontokenvalue0123456789" };
   ${src};
   return { ${names.join(", ")} };
 })()`);
@@ -159,5 +160,29 @@ assert.ok(js.includes("function importReplay"), "import/replay entry point exist
 assert.ok(js.includes("#replay="), "replay hash route");
 assert.ok(js.includes("replay-import-go"), "import button is wired");
 assert.ok(!/function encodeReplay[\s\S]{0,2500}settings\.keys/.test(js), "share payload never includes keys");
+
+
+/* ── share/export redactor parity with server shared/redact.mjs + exact-key scrub ── */
+{
+  const shapes = [
+    "nvapi-" + "a".repeat(24), "fw_" + "b".repeat(24), "vck_" + "c".repeat(24),
+    "csk-" + "d".repeat(24), "pplx-" + "e".repeat(24), "ya29." + "f".repeat(24),
+    "glpat-" + "g".repeat(24), "sk-" + "h".repeat(10), "ghp_" + "i".repeat(10),
+    "Cookie: session=cookiev0123456789", "https://x.test/f?sig=signedvalue0123456789",
+    "https://x.test/f?access_token=tokvalue0123456789",
+    "Authorization: ApiKey apikeyvalue0123456789",
+    "secret_access_key = awssecretvalue0123456789",
+    "-----BEGIN PRIVATE KEY-----\nMIIBfakekeymaterial0123456789",
+    "bareunknownformatkey0123456789", "daemontokenvalue0123456789"
+  ];
+  for (const shape of shapes) {
+    const out = fns.redactShareText("leak: " + shape + " end");
+    const secret = shape.includes("=") ? shape.split("=").pop().trim().split(" ").pop()
+      : shape.includes(": ") ? shape.split(": ").pop().split("=").pop() : shape;
+    assert.ok(!out.includes(secret), "share redactor leaked: " + shape + " -> " + out);
+  }
+  // Benign prose survives.
+  assert.equal(fns.redactShareText("maxTokens 4096, tokenCount ok"), "maxTokens 4096, tokenCount ok");
+}
 
 console.log("trajectory-export: all assertions passed");
