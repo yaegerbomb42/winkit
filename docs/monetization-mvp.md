@@ -14,8 +14,12 @@ the UI says "not yet available" rather than faking a buy button.
   hosted provider guardrails (§A.5: NVIDIA blocked, Gemini EEA/UK/CH paid-key
   warning, Together storage warning), contribution estimator (§A.7 arithmetic,
   estimate-labeled).
-- `src/components/PricingPanel.tsx` — pricing UI in Settings → Account,
-  wired to the same plan data (no second copy to drift).
+- `src/components/PricingPanel.tsx` — pricing UI in Settings. Since
+  2026-12-22 it renders the single public offer (Free local + Pro
+  $12/mo test, waitlist only, per docs/growth-pro12-readiness.md), not
+  the §A.2 tier table above; `plans.ts` remains the internal
+  entitlement/pilot model. Prebuilt `apps/winkit` bundle rebuild owed
+  before the served export matches.
 - `tests/plans.test.mjs` — pricing table, no-fake-checkout, entitlement
   limits, guardrails, §A.7 numbers ($13.90 / $35.10 / $104.55).
 
