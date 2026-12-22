@@ -106,7 +106,7 @@ test("secret proxy handler: gated connector action is 403 without a grant, dispa
   assert.equal(await call("email.send"), 403, "second send needs a fresh approval");
 });
 
-test("probe: saved profile secret is pinned to the profile endpoint, caller baseUrl ignored", async () => {
+test("probe: saved profile secret is pinned to the profile endpoint, caller overrides refused", async () => {
   withHome();
   const profile = profiles.upsertProfile("local", {
     label: "Pinned",
@@ -121,9 +121,11 @@ test("probe: saved profile secret is pinned to the profile endpoint, caller base
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ profileId: profile.id, baseUrl: "https://attacker.example.com/v1", authScheme: "query" }),
   }));
-  assert.equal(r.status, 200);
+  // Parity with apps (c499d83f): differing overrides are refused outright,
+  // not silently ignored — no probe runs, so the secret cannot leave.
+  assert.equal(r.status, 400);
   const body = await r.json();
-  assert.equal(body.hasSecret, true);
-  assert.ok(body.probe.baseUrl.startsWith("http://127.0.0.1:9"), "secret probed only against profile endpoint, got " + body.probe.baseUrl);
+  assert.match(body.error ?? "", /pinned to its saved/);
+  assert.equal(body.probe, undefined, "refused before any probe could carry the secret");
   assert.ok(!JSON.stringify(body).includes("sk-test-pinned-secret"), "secret never echoed");
 });
