@@ -232,7 +232,7 @@ function AccountTab({ link, state }: { link: Link; state: DaemonState | null }) 
       <Section title="Workspace">
         <Row label="ID" value={state?.workspaceId ?? "default"} mono />
       </Section>
-      <Section title="Always-On hosting" hint="core stays free">
+      <Section title="Pricing" hint="core stays free">
         <PricingPanel />
       </Section>
       <Section title="Backup & transfer" hint="secret-free">

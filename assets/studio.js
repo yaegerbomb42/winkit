@@ -124,37 +124,48 @@
      never fake-installed); connectors execute on the daemon only. */
   function localExtensionAct(state, entry, action, opts) {
     const now = opts && opts.now != null ? opts.now : Date.now();
-    const approve = !!(opts && opts.approveScopes);
+    const approve = opts && opts.approveScopes;
     const next = Object.assign({}, state || {});
     const id = entry && entry.id;
     const record = id ? next[id] || null : null;
     const scopes = approvalScopesOf(entry);
-    const needsApproval = scopes.length > 0 && !(record && record.scopesApproved);
-    const approved = !!((record && record.scopesApproved) || scopes.length > 0 && approve);
+    /* Approval is bound to exact scope ids (daemon mirror): a scope added
+       after approval re-prompts for that scope only; a legacy boolean
+       grandfathers only the version it approved. approveScopes:true
+       approves this entry's presented scopes; an array approves those ids. */
+    let prior = [];
+    if (record && Array.isArray(record.approvedScopes)) prior = record.approvedScopes.filter((x) => typeof x === "string");
+    else if (record && record.scopesApproved && entry && record.version === entry.version) prior = scopes.slice();
+    const granted = approve === true ? scopes : Array.isArray(approve) ? approve.filter((x) => typeof x === "string") : [];
+    const approvedScopes = [...new Set([...prior, ...granted.filter((x) => scopes.includes(x))])];
+    const missingScopes = scopes.filter((x) => !approvedScopes.includes(x));
+    const needsApproval = missingScopes.length > 0;
+    const approved = scopes.length > 0 && !needsApproval;
     if (action === "install") {
       if (!entry || !entry.installable) return { error: "reference-only", reason: (entry && entry.notInstallableReason) || "This entry cannot be installed.", state: next };
-      if (needsApproval && !approve) return { error: "approval-required", scopes, state: next };
+      if (needsApproval) return { error: "approval-required", scopes: missingScopes, state: next };
       if (entry.kind === "connector") return { error: "needs-daemon", reason: "Connectors run on your paired daemon. Pair one in Settings, then install from here.", state: next };
       if (entry.installType === "bundle") {
         const missing = (entry.needs || []).filter((d) => { const r = next[d]; return !(r && (r.installed || r.planned)); });
         if (missing.length) return { error: "dependency-missing", missing, state: next };
-        next[id] = { id, installed: true, enabled: true, planned: false, version: entry.version, scopesApproved: approved, installedAt: now, updatedAt: now };
+        next[id] = { id, installed: true, enabled: true, planned: false, version: entry.version, scopesApproved: approved, approvedScopes, installedAt: now, updatedAt: now };
         return { outcome: "installed", state: next };
       }
       if (entry.installType === "mcp-catalog") {
-        next[id] = { id, installed: false, enabled: false, planned: true, version: entry.version, scopesApproved: approved, updatedAt: now, catalogId: entry.catalogId };
+        next[id] = { id, installed: false, enabled: false, planned: true, version: entry.version, scopesApproved: approved, approvedScopes, updatedAt: now, catalogId: entry.catalogId };
         return { outcome: "planned", state: next };
       }
       if (entry.installType === "markdown") {
-        next[id] = { id, installed: true, enabled: true, planned: false, version: entry.version, scopesApproved: approved, installedAt: now, updatedAt: now };
+        next[id] = { id, installed: true, enabled: true, planned: false, version: entry.version, scopesApproved: approved, approvedScopes, installedAt: now, updatedAt: now };
         return { outcome: "installed", state: next };
       }
       return { error: "reference-only", reason: "Unsupported install type: " + entry.installType, state: next };
     }
     if (action === "enable" || action === "disable") {
       if (!record || !record.installed) return { error: "not-installed", state: next };
-      if (action === "enable" && needsApproval && !approve) return { error: "approval-required", scopes, state: next };
-      next[id] = Object.assign({}, record, { enabled: action === "enable", scopesApproved: record.scopesApproved || approved, updatedAt: now });
+      if (action === "enable" && entry.blockedReason) return { error: "blocked", reason: entry.blockedReason, state: next };
+      if (action === "enable" && needsApproval) return { error: "approval-required", scopes: missingScopes, state: next };
+      next[id] = Object.assign({}, record, { enabled: action === "enable", scopesApproved: action === "enable" ? approved : record.scopesApproved, approvedScopes: action === "enable" ? approvedScopes : record.approvedScopes, updatedAt: now });
       return { outcome: action === "enable" ? "enabled" : "disabled", state: next };
     }
     if (action === "uninstall") {
@@ -1066,7 +1077,7 @@
       ? `v${text(state.version || e.version)} · ${state.installed ? "Installed" : state.planned ? "Planned" : "Not installed"} · ${state.enabled ? "Enabled" : "Disabled"}${state.updatedAt ? " · " + text(new Date(state.updatedAt).toLocaleDateString()) : ""}`
       : "Not installed";
     const confirming = extConfirm && extConfirm.id === e.id;
-    const confirmScopes = approvalScopesOf(e);
+    const confirmScopes = (extConfirm && extConfirm.scopes && extConfirm.scopes.length) ? extConfirm.scopes : approvalScopesOf(e);
     let actions = "";
     if (!e.installable) {
       actions = `<span class="ext-ref">Reference only — ${text(e.notInstallableReason || "Winkit cannot install this yet.")}</span>`;
@@ -1150,9 +1161,9 @@
     const entry = extEntryById(id);
     if (!entry) { note("Unknown extension " + id); return; }
     if (!paired() || !extDaemon) {
-      const res = localExtensionAct(extState, entry, action, { approveScopes: !!approve, now: Date.now() });
+      const res = localExtensionAct(extState, entry, action, { approveScopes: approve, now: Date.now() });
       if (res.error === "approval-required") {
-        extConfirm = { id, action };
+        extConfirm = { id, action, scopes: res.scopes || [] };
         extNotices[id] = "approval-required scopes: " + res.scopes.join(", ") + ". Confirm below to continue.";
       } else if (res.error === "needs-daemon") extNotices[id] = res.reason;
       else if (res.error === "reference-only") extNotices[id] = res.reason;
@@ -1168,14 +1179,14 @@
       return;
     }
     try {
-      await api("/platform/extensions/" + encodeURIComponent(id) + "/" + action, { approveScopes: !!approve, installedBy: "user" });
+      await api("/platform/extensions/" + encodeURIComponent(id) + "/" + action, { approveScopes: approve, installedBy: "user" });
       delete extNotices[id];
       if (extConfirm && extConfirm.id === id) extConfirm = null;
       await syncExtensions();
     } catch (e) {
       const code = String(e.code || "").replace(/_/g, "-");
       if (code === "approval-required") {
-        extConfirm = { id, action };
+        extConfirm = { id, action, scopes: e.scopes || [] };
         extNotices[id] = "approval-required scopes: " + (e.scopes || []).join(", ") + ". Confirm below to continue.";
       } else if (code === "needs-credential") {
         extNotices[id] = "Needs credential: " + (e.missing || []).map((m) => m.name + " — " + m.why).join(" ") + " Connect in the full UI, then try again.";
@@ -1381,7 +1392,7 @@
     const { resolve, id, file, download } = b.dataset;
     try {
       if (b.dataset.extCancel) { extConfirm = null; render(); return; }
-      if (b.dataset.extAction) { await extAction(b.dataset.extId, b.dataset.extAction, b.dataset.extApprove === "1"); return; }
+      if (b.dataset.extAction) { await extAction(b.dataset.extId, b.dataset.extAction, b.dataset.extApprove === "1" ? ((extConfirm && extConfirm.scopes && extConfirm.scopes.length) ? extConfirm.scopes : true) : false); return; }
       if (resolve) {
         const edit = resolve === "Request changes",
           msg = edit

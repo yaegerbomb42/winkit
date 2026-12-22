@@ -367,7 +367,11 @@ export function createPlatformRoutes({
       if (action && method === "POST") {
         try {
           const res = await extensionStore.act(userId, id, action, {
-            approveScopes: body?.approveScopes === true,
+            approveScopes: body?.approveScopes === true
+              ? true
+              : Array.isArray(body?.approveScopes)
+                ? body.approveScopes.filter((x) => typeof x === "string" && x.length <= 64).slice(0, 32)
+                : false,
             installedBy: body?.installedBy === "agent" ? "agent" : "user",
             workspaceId,
           });
