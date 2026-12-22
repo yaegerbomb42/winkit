@@ -38,8 +38,9 @@ assert.match(css, /#studio \.bar button:not\(\[hidden\]\)/,
   "hidden studio header buttons excluded");
 
 /* SW cache bumped from current version */
-assert.match(sw, /provider-onboarding-tap-targets(-[a-z0-9-]+)?"/,
-  "sw VERSION appends -tap-targets to current version");
+assert.match(sw, /provider-onboarding-tap-targets-env-claim-guard-mobile-onboarding-env-owner-order"/,
+  "sw VERSION appends -tap-targets-env-claim-guard-mobile-onboarding to current version");
+
 assert.ok(!/[“”]/.test(sw), "sw.js has no smart quotes");
 
 console.log("tap-targets: ok");
