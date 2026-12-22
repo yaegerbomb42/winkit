@@ -1556,7 +1556,9 @@
   listen("home-history",()=>$("studio-runs").click());
   $("prompt").addEventListener("input",()=>{const v=$("prompt").value.trim();$("mission-objective").textContent=v||"No task yet.";
     const plan=$("home-plan"); if(plan&&window.WinkitFormless&&v){const m=window.WinkitFormless.morph(v);
-      plan.children[0].querySelector("span").textContent=window.WinkitFormless.morphLine(m);}});
+      plan.children[0].querySelector("span").textContent=window.WinkitFormless.morphLine(m);
+      if(plan.children[1])plan.children[1].querySelector("span").textContent=
+        window.WinkitFormless.roleLine(window.WinkitFormless.rolePlan(v));}});
   document.addEventListener("click",(e)=>{if(e.target.dataset?.artifact!=null)pane("o",true);});
   $("compose").onsubmit = async (e) => {
     e.preventDefault();
