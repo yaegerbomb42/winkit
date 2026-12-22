@@ -215,6 +215,7 @@
   function home() {
     window.markStudioView();
     root.hidden = false;
+    replayState();
     layout();
     sky();
     window.scrollTo(0, 0);
@@ -284,7 +285,7 @@
   // the strip sits in the VM card and opens the real past-runs view, where
   // each saved run opens its output + trajectory replay scrubber. The
   // state line counts only runs actually saved in this browser.
-  const replayState = () => {
+  function replayState() {
     let n = 0;
     try {
       const runs = JSON.parse(localStorage.getItem("winkit.v2.runs") || "[]");
@@ -293,7 +294,7 @@
     $("replay-state").textContent = n
       ? n + " saved run" + (n === 1 ? "" : "s") + " — open one to replay its checkpoint journal step by step."
       : "No runs yet — start a mission and its checkpoint journal lands here for step-by-step replay.";
-  };
+  }
   replayState();
   listen("replay-open", () => {
     replayState();
@@ -1130,6 +1131,7 @@
       .filter(Boolean)
       .join("\n\n");
     if (!task) {
+      note("Type what you want done first — a GitHub link, files, or the objective. Then press Start mission.");
       $("prompt").focus();
       return;
     }
