@@ -367,26 +367,32 @@
       throw new Error("not a Winkit graph artifact");
     }
     const seen = new Set();
+    const idMap = new Map(); // raw id -> redacted id (ids export too)
     const nodes = [];
     for (const n of raw.nodes.slice(0, LIMITS.shareNodes)) {
       if (!isObj(n) || typeof n.id !== "string" || !n.id || n.id.length > LIMITS.id) continue;
-      if (!KIND_SET.has(n.kind) || seen.has(n.id)) continue;
-      seen.add(n.id);
-      nodes.push({ id: n.id, kind: n.kind, label: clean(n.label || n.id, LIMITS.label),
+      if (!KIND_SET.has(n.kind) || idMap.has(n.id)) continue;
+      const id = clean(n.id, LIMITS.id);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      idMap.set(n.id, id);
+      nodes.push({ id, kind: n.kind, label: clean(n.label || n.id, LIMITS.label),
         detail: clean(n.detail || "", LIMITS.detail), meta: cleanMeta(n.meta) });
     }
     if (!nodes.length) throw new Error("not a Winkit graph artifact");
     const edgeSeen = new Set();
     const edges = [];
     for (const e of (Array.isArray(raw.edges) ? raw.edges : []).slice(0, LIMITS.shareEdges)) {
-      if (!isObj(e) || !seen.has(e.from) || !seen.has(e.to) || e.from === e.to) continue;
+      if (!isObj(e) || !idMap.has(e.from) || !idMap.has(e.to)) continue;
+      const from = idMap.get(e.from), to = idMap.get(e.to);
+      if (from === to) continue;
       const rel = clean(e.rel || "linked", 40) || "linked";
-      const key = e.from + "\n" + e.to + "\n" + rel;
+      const key = from + "\n" + to + "\n" + rel;
       if (edgeSeen.has(key)) continue;
       edgeSeen.add(key);
-      edges.push({ from: e.from, to: e.to, rel });
+      edges.push({ from, to, rel });
     }
-    const focus = seen.has(raw.focus) ? raw.focus : nodes[0].id;
+    const focus = idMap.has(raw.focus) ? idMap.get(raw.focus) : nodes[0].id;
     return {
       app: "winkit", kind: "graph-artifact", version: 1, redacted: true,
       exportedAt: clean(raw.exportedAt || "", 40),
