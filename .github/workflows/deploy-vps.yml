@@ -61,6 +61,9 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$VPS_HOST_KEY" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+      - name: Generate programmatic SEO pages from catalog
+        if: steps.preflight.outputs.configured == 'true'
+        run: node ops/scripts/seo-generate.mjs
       - name: Release site+daemon at this SHA (auto-rollback on failed verify)
         if: steps.preflight.outputs.configured == 'true'
         env:
