@@ -23,6 +23,17 @@ Telemetry/view: per-plug pages/resident/ingested/deduped, turn tokens
 last/avg/max, cap meter, compaction + memo stats, saved-vs-naive.
 No bodies in telemetry.
 
+Daemon + root UI: each workspace lazily owns one manager
+(`multiContextFor(w)` in `public/winkit.mjs`). `GET /contexts/multi`
+returns `multiContextView(w)` (the manager `view()` plus `available:true`,
+or `available:false` with a reason when `WINKIT_CONTEXT_OS=off`);
+`POST /contexts/multi` takes `{ id, enabled }` (or `action:
+"enable"|"disable"`) and returns the updated view. The root studio
+Contexts pane (`assets/studio.js`) renders this telemetry: plug cards
+with enable/disable, resident/ingested/deduped tokens, cap meter,
+compaction savings, and explicit empty/offline/old-daemon states.
+Unavailable/missing routes never show guessed numbers.
+
 Benchmark (synthetic only): 6 contexts × 60 items, naive 141,319 tok
 → turn 2,923 tok, protected + all needles kept. Real savings must be
 measured on real runs; synthetic ≠ claim.

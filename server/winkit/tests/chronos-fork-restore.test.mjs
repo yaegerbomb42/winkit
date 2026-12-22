@@ -80,6 +80,51 @@ test("fork restore skips symlink entries", async () => {
   fs.rmSync(child, { recursive: true, force: true });
 });
 
+test("fork restore refuses to write through a pre-existing symlinked dir in the child", async () => {
+  const fx = await workspaceFixture();
+  const child = tmp("winkit-forkrestore-symlinkdir-child-");
+  const outside = tmp("winkit-forkrestore-symlinkdir-outside-");
+  // Planted symlink where the checkpoint wants nested/deep.txt.
+  fs.symlinkSync(outside, path.join(child, "nested"));
+  await assert.rejects(() => fx.engine.forkRestoreInto(fx.pre, child), /escapes destination/);
+  assert.equal(fs.existsSync(path.join(outside, "deep.txt")), false, "nothing written through the symlink");
+  assert.deepEqual(fs.readdirSync(outside), [], "outside dir untouched");
+  fs.rmSync(fx.wt, { recursive: true, force: true });
+  fs.rmSync(fx.store, { recursive: true, force: true });
+  fs.rmSync(child, { recursive: true, force: true });
+  fs.rmSync(outside, { recursive: true, force: true });
+});
+
+test("fork restore refuses a pre-existing symlinked file at the target path", async () => {
+  const fx = await workspaceFixture();
+  const child = tmp("winkit-forkrestore-symlinkfile-child-");
+  const outside = tmp("winkit-forkrestore-symlinkfile-outside-");
+  const victim = path.join(outside, "victim.txt");
+  fs.writeFileSync(victim, "victim\n");
+  fs.symlinkSync(victim, path.join(child, "a.txt"));
+  await assert.rejects(() => fx.engine.forkRestoreInto(fx.pre, child), /escapes destination/);
+  assert.equal(fs.readFileSync(victim, "utf8"), "victim\n", "symlink target outside the child untouched");
+  assert.ok(fs.lstatSync(path.join(child, "a.txt")).isSymbolicLink(), "planted symlink left as-is");
+  fs.rmSync(fx.wt, { recursive: true, force: true });
+  fs.rmSync(fx.store, { recursive: true, force: true });
+  fs.rmSync(child, { recursive: true, force: true });
+  fs.rmSync(outside, { recursive: true, force: true });
+});
+
+test("GitShadowStore.materialize refuses symlinked dirs in the destination (TS mirror)", async () => {
+  const fx = await workspaceFixture();
+  const store = new fork.GitShadowStore(fx.engine.gitDir);
+  const child = tmp("winkit-forkrestore-ts-child-");
+  const outside = tmp("winkit-forkrestore-ts-outside-");
+  fs.symlinkSync(outside, path.join(child, "nested"));
+  await assert.rejects(() => store.materialize(fx.pre, child), /escapes destination/);
+  assert.equal(fs.existsSync(path.join(outside, "deep.txt")), false, "TS materialize wrote nothing outside");
+  fs.rmSync(fx.wt, { recursive: true, force: true });
+  fs.rmSync(fx.store, { recursive: true, force: true });
+  fs.rmSync(child, { recursive: true, force: true });
+  fs.rmSync(outside, { recursive: true, force: true });
+});
+
 test("fork restore refuses traversal, unknown shas and oversized trees", async () => {
   const fx = await workspaceFixture();
   const child = tmp("winkit-forkrestore-evil-");

@@ -113,6 +113,75 @@ test("files larger than the limit are excluded from snapshots", async () => {  c
   assert.deepEqual(d.files.map((f) => f.path), ["small.txt"]);
 });
 
+test("snapshot honestly reports workspace-.gitignore files it does not checkpoint", async () => {
+  const { wt, engine } = fixture();
+  fs.writeFileSync(path.join(wt, ".gitignore"), "*.gen.ts\nbuild-out/\n");
+  fs.writeFileSync(path.join(wt, "keep.gen.ts"), "kept\n");
+  fs.writeFileSync(path.join(wt, "x.gen.ts"), "gen\n");
+  fs.mkdirSync(path.join(wt, "build-out"));
+  fs.writeFileSync(path.join(wt, "build-out", "o.bin"), "bin");
+  fs.mkdirSync(path.join(wt, "sub"));
+  fs.writeFileSync(path.join(wt, "sub", ".gitignore"), "local.txt\n");
+  fs.writeFileSync(path.join(wt, "sub", "local.txt"), "local\n");
+  // Winkit's own static excludes must not be misreported as gitignored.
+  fs.writeFileSync(path.join(wt, ".env"), "SECRET=1\n");
+  fs.mkdirSync(path.join(wt, "node_modules"));
+  fs.writeFileSync(path.join(wt, "node_modules", "p.js"), "p");
+
+  const s = await engine.snapshot("s");
+  assert.ok(Array.isArray(s.gitignored), "snapshot reports gitignored files, got: " + JSON.stringify(s.gitignored));
+  assert.ok(s.gitignored.includes("x.gen.ts"), "root .gitignore file reported: " + s.gitignored.join(","));
+  assert.ok(s.gitignored.includes("build-out/"), "ignored dir reported collapsed: " + s.gitignored.join(","));
+  assert.ok(s.gitignored.includes("sub/local.txt"), "nested .gitignore file reported: " + s.gitignored.join(","));
+  assert.ok(!s.gitignored.some((p) => p.includes(".env") || p.includes("node_modules")), "static excludes not reported as gitignored: " + s.gitignored.join(","));
+  assert.equal(s.gitignoredTruncated, false);
+
+  // Changing only a gitignored file creates no checkpoint (it was never in
+  // one) — and the snapshot still says so instead of claiming a clean tree.
+  fs.writeFileSync(path.join(wt, "x.gen.ts"), "gen2\n");
+  const s2 = await engine.snapshot("s2");
+  assert.equal(s2.created, false);
+  assert.equal(s2.sha, s.sha);
+  assert.ok(s2.gitignored.includes("x.gen.ts"), "unchanged-tree snapshot still reports gitignored files");
+});
+
+test("rollback honestly reports gitignored files it kept (workspace not fully restored)", async () => {
+  const { wt, engine } = fixture();
+  fs.writeFileSync(path.join(wt, ".gitignore"), "*.gen.ts\n");
+  const s0 = await engine.snapshot("s0");
+  fs.writeFileSync(path.join(wt, "x.gen.ts"), "gen\n");
+  fs.writeFileSync(path.join(wt, "a.txt"), "changed\n");
+  await engine.snapshot("s1");
+
+  const r = await engine.rollback(s0.sha);
+  assert.equal(fs.readFileSync(path.join(wt, "a.txt"), "utf8"), "one\n", "tracked file restored");
+  assert.equal(fs.existsSync(path.join(wt, "x.gen.ts")), true, "gitignored file is kept, not deleted");
+  assert.ok(Array.isArray(r.gitignoredKept) && r.gitignoredKept.includes("x.gen.ts"),
+    "rollback reports kept gitignored files, got: " + JSON.stringify(r.gitignoredKept));
+});
+
+test("checkpointPreflight flags gitignored files so organize never claims undo for them", async () => {
+  const { wt } = fixture();
+  fs.writeFileSync(path.join(wt, ".gitignore"), "*.gen.ts\n!keep.gen.ts\nbuild-out/\n");
+  fs.writeFileSync(path.join(wt, "x.gen.ts"), "gen\n");
+  fs.writeFileSync(path.join(wt, "keep.gen.ts"), "kept\n");
+  fs.mkdirSync(path.join(wt, "build-out"));
+  fs.writeFileSync(path.join(wt, "build-out", "o.bin"), "bin");
+  fs.mkdirSync(path.join(wt, "sub"));
+  fs.writeFileSync(path.join(wt, "sub", ".gitignore"), "local.txt\n");
+  fs.writeFileSync(path.join(wt, "sub", "local.txt"), "local\n");
+  fs.writeFileSync(path.join(wt, ".env"), "SECRET=1\n");
+
+  assert.equal(typeof daemon.checkpointPreflight, "function", "checkpointPreflight exported");
+  const pre = daemon.checkpointPreflight(wt);
+  const byPath = Object.fromEntries(pre.excluded.map((e) => [e.path, e]));
+  assert.equal(byPath["x.gen.ts"]?.reason, "gitignored", "root-pattern gitignored file flagged: " + JSON.stringify(pre.excluded));
+  assert.equal(byPath["build-out/o.bin"]?.reason, "gitignored", "file under gitignored dir flagged");
+  assert.equal(byPath["sub/local.txt"]?.reason, "gitignored", "nested .gitignore file flagged");
+  assert.equal(byPath["keep.gen.ts"], undefined, "negated file is checkpointed, not flagged");
+  assert.equal(byPath[".env"]?.reason, "excluded", "secret exclude keeps its existing reason");
+});
+
 test("binary files are flagged without hunks", async () => {
   const { wt, engine } = fixture();
   const s0 = await engine.snapshot("s0");
