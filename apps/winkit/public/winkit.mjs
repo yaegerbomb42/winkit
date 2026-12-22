@@ -9104,25 +9104,49 @@ export class AutoVerifyLoop {
     if (!this.config.enabled) return this.setBadge({ status: "skipped", message: "auto-verify disabled" });
     const codeFiles = changedFiles.filter(isCodeFilePath);
     if (!codeFiles.length) return this.setBadge({ status: "skipped", message: "no code files changed", checkedAt: new Date(now()).toISOString() });
-    const command = commands[0] || null;
-    if (!command) return this.setBadge({ status: "unavailable", command: null, message: "no fast check detected in this repo", checkedAt: new Date(now()).toISOString() });
+    // Every detected check must run: "passed" means all of them passed,
+    // never just the first (typecheck passing says nothing about tests).
+    // Identical detections (e.g. package + make wrappers) run once.
+    const seen = new Set();
+    const checks = [];
+    for (const c of commands) {
+      if (!c || !c.command) continue;
+      const key = c.command + "\0" + (Array.isArray(c.args) ? c.args.join("\0") : "");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      checks.push(c);
+    }
+    if (!checks.length) return this.setBadge({ status: "unavailable", command: null, message: "no fast check detected in this repo", checkedAt: new Date(now()).toISOString() });
+    const allLabels = checks.map((c) => c.label).join(" + ");
     let repairs = 0;
     for (;;) {
-      this.setBadge({ status: "running", command: command.label, attempts: repairs + 1, repairs, message: null });
-      let result;
-      try {
-        result = await this.deps.execCheck(command);
-      } catch (e) {
-        result = { ok: false, unavailable: true, output: String(e && e.message ? e.message : e) };
+      this.setBadge({ status: "running", command: allLabels, attempts: repairs + 1, repairs, message: null });
+      let failure = null;
+      const unavailable = [];
+      for (const command of checks) {
+        let result;
+        try {
+          result = await this.deps.execCheck(command);
+        } catch (e) {
+          result = { ok: false, unavailable: true, output: String(e && e.message ? e.message : e) };
+        }
+        if (result && result.unavailable) { unavailable.push({ command, output: result.output }); continue; }
+        if (!result || !result.ok) { failure = { command, output: result && result.output }; break; }
       }
       const checkedAt = new Date(now()).toISOString();
-      if (result && result.unavailable) {
-        return this.setBadge({ status: "unavailable", command: command.label, attempts: repairs + 1, repairs, checkedAt, message: trimVerifyTrace(result.output || "verify check could not run", 500) });
+      if (!failure && unavailable.length) {
+        // A check that could not run blocks "passed" — outcome is unknown,
+        // not green — but spends no repair turn.
+        const names = unavailable.map((u) => u.command.label).join(", ");
+        const detail = trimVerifyTrace(unavailable[0].output || "verify check could not run", 400);
+        return this.setBadge({ status: "unavailable", command: allLabels, attempts: repairs + 1, repairs, checkedAt, message: `${names} could not run: ${detail}`.slice(0, 500) });
       }
-      if (result && result.ok) {
-        return this.setBadge({ status: "passed", command: command.label, attempts: repairs + 1, repairs, checkedAt, message: repairs ? `passed after ${repairs} repair turn${repairs === 1 ? "" : "s"}` : "check passed" });
+      if (!failure) {
+        const passedMsg = checks.length > 1 ? `all ${checks.length} checks passed` : "check passed";
+        return this.setBadge({ status: "passed", command: allLabels, attempts: repairs + 1, repairs, checkedAt, message: repairs ? `passed after ${repairs} repair turn${repairs === 1 ? "" : "s"} (${passedMsg})` : passedMsg });
       }
-      const trace = trimVerifyTrace(result && result.output);
+      const command = failure.command;
+      const trace = trimVerifyTrace(failure.output);
       if (repairs >= this.config.maxRepairs || !this.deps.repairTurn) {
         return this.setBadge({ status: "failed", command: command.label, attempts: repairs + 1, repairs, checkedAt, message: trace.slice(0, 500) || "check failed" });
       }
@@ -9133,6 +9157,8 @@ export class AutoVerifyLoop {
       } catch (e) {
         return this.setBadge({ status: "failed", command: command.label, attempts: repairs, repairs, checkedAt: new Date(now()).toISOString(), message: "repair turn could not start: " + String(e && e.message ? e.message : e).slice(0, 300) });
       }
+      // Loop re-runs every check from the start: a repair for one check
+      // can break an earlier one.
     }
   }
 }
