@@ -49,6 +49,9 @@ restart: ## make restart S=winkit
 check: ## offline repo checks (bridge, env+secrets, storage scan)
 	$(NODE) ops/scripts/repo.mjs check
 
+oss-check: ## step 98 license policy + THIRD_PARTY_NOTICES freshness
+	$(NODE) ops/scripts/oss-notices.mjs --check
+
 storage-scan: ## scan server/ + assets/ for persistence touchpoints
 	$(NODE) ops/scripts/audit-storage.mjs
 

@@ -247,3 +247,71 @@ test("session cookies are signed and tamper-proof", async () => {
   assert.equal(anonMode.adminOnly, true);
   assert.equal(anonMode.mode, "local");
 });
+
+test("retention prunes orphan journals, corrupt-meta pairs, checkpoints and temp leftovers; fresh orphans kept", () => {
+  const dir = tmp("winkit-orphan-prune-");
+  const old = new Date(Date.now() - 8 * 24 * 3600 * 1000);
+  const write = (name, body = "x", when = null) => {
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, body);
+    if (when) fs.utimesSync(f, when, when);
+    return f;
+  };
+  // Orphan NDJSON: meta never landed (crash/persist failure). Old = past
+  // retention, must not accumulate forever; fresh may be an in-flight run
+  // whose meta write lags, must be kept.
+  write("orphan-old.ndjson", '{"seq":1}\n', old);
+  write("orphan-fresh.ndjson", '{"seq":1}\n');
+  // Corrupt meta: loadRunMeta returns null, so the pair was previously
+  // immortal. Same retention rule by mtime; fresh pair kept.
+  write("corrupt-old.meta.json", "{not json", old);
+  write("corrupt-old.ndjson", '{"seq":1}\n', old);
+  write("corrupt-fresh.meta.json", "{not json");
+  write("corrupt-fresh.ndjson", '{"seq":1}\n');
+  // Orphan checkpoints and atomic-write temp leftovers (both naming schemes).
+  write("orphan-old.checkpoint-1.json", "{}", old);
+  write("orphan-fresh.checkpoint-1.json", "{}");
+  write(".tmp-1234-deadbeef", "partial", old);
+  write("gone-temp.meta.json.1234.tmp", "partial", old);
+  write(".tmp-1234-freshcafe", "partial");
+  // Normal recent finished run + its old checkpoint: meta exists, all kept.
+  const keep = new daemon.RunJournal("keep-me", { dir });
+  keep.append({ a: 1 });
+  keep.finish("completed");
+  write("keep-me.checkpoint-1.json", "{}", old);
+  // Normal old finished run: pruned together with its checkpoint.
+  const gone = new daemon.RunJournal("gone-me", { dir });
+  gone.append({ a: 1 });
+  gone.finish("completed");
+  const past = old.toISOString();
+  const mf = path.join(dir, "gone-me.meta.json");
+  const m = JSON.parse(fs.readFileSync(mf, "utf8"));
+  m.endedAt = past;
+  m.startedAt = past;
+  fs.writeFileSync(mf, JSON.stringify(m));
+  write("gone-me.checkpoint-1.json", "{}", old);
+  // Unknown files are never touched, however old.
+  write("README-keep.txt", "hi", old);
+
+  const removed = daemon.pruneRunJournals({ dir });
+  const exists = (name) => fs.existsSync(path.join(dir, name));
+  assert.equal(exists("orphan-old.ndjson"), false, "old orphan journal pruned");
+  assert.equal(exists("orphan-fresh.ndjson"), true, "fresh orphan journal kept (meta may lag)");
+  assert.equal(exists("corrupt-old.meta.json"), false, "old corrupt meta pruned");
+  assert.equal(exists("corrupt-old.ndjson"), false, "old corrupt-meta journal pruned");
+  assert.equal(exists("corrupt-fresh.meta.json"), true, "fresh corrupt meta kept");
+  assert.equal(exists("corrupt-fresh.ndjson"), true, "fresh corrupt-meta journal kept");
+  assert.equal(exists("orphan-old.checkpoint-1.json"), false, "old orphan checkpoint pruned");
+  assert.equal(exists("orphan-fresh.checkpoint-1.json"), true, "fresh orphan checkpoint kept");
+  assert.equal(exists(".tmp-1234-deadbeef"), false, "old atomic temp pruned");
+  assert.equal(exists("gone-temp.meta.json.1234.tmp"), false, "old monolith temp pruned");
+  assert.equal(exists(".tmp-1234-freshcafe"), true, "fresh atomic temp kept (write may be in flight)");
+  assert.equal(exists("keep-me.meta.json"), true);
+  assert.equal(exists("keep-me.ndjson"), true);
+  assert.equal(exists("keep-me.checkpoint-1.json"), true, "checkpoint of a retained run kept");
+  assert.equal(exists("gone-me.meta.json"), false);
+  assert.equal(exists("gone-me.ndjson"), false);
+  assert.equal(exists("gone-me.checkpoint-1.json"), false, "checkpoint pruned with its run");
+  assert.equal(exists("README-keep.txt"), true, "unknown files untouched");
+  assert.equal(removed, 3, "gone-me + orphan-old + corrupt-old counted as removed runs");
+});

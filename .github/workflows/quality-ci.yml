@@ -1,6 +1,7 @@
 name: quality-ci
 # Dependency-free quality gates for the static site and the ops checks:
-#   perf-budget   ops/scripts/perf-budget.mjs  (per-app payload budget, gzip)
+#   perf-budget   ops/scripts/perf-budget.mjs  (step 91 surface budgets: app/landing/catalog; runtime UNCERTAIN)
+#   oss-license   ops/scripts/oss-notices.mjs   (step 98 license policy + THIRD_PARTY_NOTICES freshness)
 #   check-bridge  ops/scripts/check-bridge.mjs  (Winkit-only app audit: sslip/localhost)
 #   winkit-smoke  apps/winkit/smoke/*.mjs       (Pages export smoke + export/source drift)
 #   link-check    runs a link-check script only if the repo has one (none yet)
@@ -27,36 +28,44 @@ jobs:
           PERF_JSON: ${{ runner.temp }}/perf-budget.json
         run: |
           set +e
-          node ops/scripts/perf-budget.mjs --json > "$PERF_JSON"
+          node ops/scripts/perf-budget.mjs --json --baseline ops/perf-baseline.json > "$PERF_JSON"
           echo "perf-budget exit: $?"
           node --input-type=module - "$PERF_JSON" <<'EOF'
           import { readFileSync } from "node:fs";
           const r = JSON.parse(readFileSync(process.argv[2], "utf8"));
-          const KNOWN_OVER_BUDGET = new Set([]);
-          const kb = (n) => Math.round(n / 1024) + " KB";
           let failed = false;
-          for (const a of r.apps) {
-            if (a.status === "missing-refs") {
-              console.log(`::error title=perf-budget (${a.app})::missing local ref(s): ${a.missing.join(", ")}`);
-              failed = true;
-            } else if (a.status === "missing-index") {
-              console.log(`::error title=perf-budget (${a.app})::no index.html`);
-              failed = true;
-            } else if (a.status === "over-fail-budget") {
-              if (KNOWN_OVER_BUDGET.has(a.app)) {
-                console.log(`::warning title=perf-budget (${a.app})::${kb(a.gzipBytes)} gzip > ${r.budgetsKb.fail} KB fail budget (known debt; warn only)`);
-              } else {
-                console.log(`::error title=perf-budget (${a.app})::${kb(a.gzipBytes)} gzip > ${r.budgetsKb.fail} KB fail budget`);
+          for (const s of r.surfaces ?? []) {
+            for (const v of s.verdicts) {
+              if (v.status === "fail") {
+                console.log(`::error title=perf-budget (${s.surface} ${v.metric})::${v.reason} (value ${v.value})`);
                 failed = true;
+              } else if (v.status === "warn") {
+                console.log(`::warning title=perf-budget (${s.surface} ${v.metric})::${v.reason} (value ${v.value})`);
               }
-            } else if (a.status === "over-warn-budget") {
-              console.log(`::warning title=perf-budget (${a.app})::${kb(a.gzipBytes)} gzip > ${r.budgetsKb.warn} KB warn budget`);
-            } else {
-              console.log(`ok ${a.app}: ${kb(a.gzipBytes)} gzip, ${a.requests} request(s)`);
+            }
+            if (s.status === "uncertain") {
+              console.log(`::warning title=perf-budget (${s.surface})::UNCERTAIN — not measured by static gate, not a pass`);
+            } else if (s.status !== "fail") {
+              console.log(`ok ${s.surface}: ${s.status}`);
             }
           }
+          for (const req of ["app:winkit", "landing", "catalog"]) {
+              if (!(r.surfaces ?? []).some((s) => s.surface === req)) {
+                console.log(`::error title=perf-budget::required surface missing: ${req}`); failed = true;
+              }
+            }
           if (failed) process.exit(1);
           EOF
+  oss-license:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: OSS license policy + notices freshness
+        run: node ops/scripts/oss-notices.mjs --check
   check-bridge:
     runs-on: ubuntu-latest
     timeout-minutes: 10

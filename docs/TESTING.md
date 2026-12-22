@@ -16,7 +16,7 @@ Node 22 (CI pin). `node_modules` is not committed; "needs install" suites run
 ```bash
 make check                                # app audit + env/secrets + storage scan
 node ops/scripts/check-bridge.mjs          # Winkit-only app audit (sslip/localhost)
-node ops/scripts/perf-budget.mjs           # per-app payload budget (gzip)
+node ops/scripts/perf-budget.mjs           # step 91 surface budgets (app/landing/catalog; runtime UNCERTAIN)
 node ops/scripts/linkcheck.mjs             # local reference checker (docs/LINKCHECK.md)
 node ops/scripts/vps.mjs doctor --public   # network only; no SSH key needed
 make doctor                               # full doctor (SSH, containers, disk, TLS)
