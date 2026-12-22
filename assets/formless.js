@@ -49,9 +49,16 @@
       routeTier:"strong", contexts:["task","output"], checkpoint:true, independent:true },
   ];
   const REVIEW_ROLES = ["critics","mathematicians","security","economists","synthesizers"];
+  /* Catalogs are shared by every morph in the page: freeze them deep so
+     one caller (or injected task text reaching a tool) cannot mutate
+     WORKERS/ROLES to permanently escalate tools/contexts for later morphs. */
+  const deepFreeze = (v) => { if (v && typeof v === "object") { Object.values(v).forEach(deepFreeze); Object.freeze(v); } return v; };
+  deepFreeze(WORKERS); deepFreeze(ROLES); deepFreeze(REVIEW_ROLES);
+  const EFFORTS = ["fast","balanced","max"];
+  const normEffort = (e) => { const v = typeof e === "string" ? e.trim().toLowerCase() : ""; return EFFORTS.includes(v) ? v : "balanced"; };
   function rolePlan(task, opts) {
     const t = String(task || "");
-    const effort = (opts && opts.effort) || "balanced";
+    const effort = normEffort(opts && opts.effort);
     const want = new Set(["architect","engineers","synthesizers","validators"]);
     if (effort === "max") ROLES.forEach((r) => want.add(r.id));
     if (/\b(research|compare|investigate|survey|market|sources|alternatives|unknown)\b/i.test(t)) want.add("researchers");
@@ -66,53 +73,89 @@
      state = { completed:[roleId], engineerDone:bool } — checkpointed so
      a resumed run continues in the right role without re-executing. */
   function nextRole(plan, state) {
-    const done = new Set((state && state.completed) || []);
+    if (!plan || !Array.isArray(plan.roles)) return null;
+    const completed = state && Array.isArray(state.completed) ? state.completed.filter((x) => typeof x === "string") : [];
+    const done = new Set(completed);
     for (const role of plan.roles) {
+      if (!role || typeof role.id !== "string") continue;
+      /* Engineers repeat until the boolean done signal: a checkpoint that
+         lists engineers completed without it (lost/corrupt flag on resume)
+         re-enters engineers instead of stalling at null or unlocking review. */
+      if (role.id === "engineers" && !(done.has(role.id) && state && state.engineerDone === true)) return role;
       if (done.has(role.id)) continue;
-      if (REVIEW_ROLES.includes(role.id) && !(state && state.engineerDone)) continue;
-      if (role.id === "validators" && plan.roles.some((r) => r.id !== "validators" && !done.has(r.id))) continue;
+      if (REVIEW_ROLES.includes(role.id) && !(state && state.engineerDone === true)) continue;
+      if (role.id === "validators" && plan.roles.some((r) => r && typeof r.id === "string" && r.id !== "validators" && !done.has(r.id))) continue;
       return role;
     }
     return null;
   }
   function rolePrompt(role) {
-    if (!role) return "";
+    if (!role || typeof role.label !== "string" || typeof role.responsibility !== "string") return "";
     return "Current intelligence role: " + role.label + " — " + role.responsibility + ". " +
       "You are one formless agent morphing through roles inside a single trajectory; stay in this role for this step, " +
       "build on earlier role notes, and leave a checkpointable note for the next role.";
   }
   function roleLine(plan) {
-    return "Roles: " + plan.roles.map((r) => r.label + (r.independent ? " (independent)" : "")).join(" → ");
+    const roles = plan && Array.isArray(plan.roles) ? plan.roles.filter((r) => r && typeof r.label === "string") : [];
+    return "Roles: " + (roles.length ? roles.map((r) => r.label + (r.independent ? " (independent)" : "")).join(" → ") : "none");
   }
-  function morph(task) {
-    const t = String(task || "").trim();
+  /* Approval classifier: spend, external, destructive, credential, and
+     privilege morphs are labeled "ask first". This only labels the morph —
+     enforcement (actually asking, and blocking until approved) is the
+     caller's job; nothing here stops an action by itself. Verb stems with
+     inflections (deleting/paying/deploying/...), conservative on purpose —
+     a false ask costs one tap, a missed label costs the action. Noun forms
+     (payment, refunds, deployment, merger) stay unflagged. */
+  const RISKY = /\b(delet(e|es|ed|ing)|send(s|ing)?|sent|publish(es|ed|ing)?|pay(s|ing)?|paid|buy(s|ing)?|bought|post(s|ed|ing)?|email(s|ed|ing)?|deploy(s|ed|ing)?|drop(s|ped|ping)?|remov(e|es|ed|ing)|wir(e|es|ed|ing)|transfer\w*|charg(e|es|ed|ing)|refund(ed|ing)?|grant(s|ed|ing)?|revok(e|es|ed|ing)|chmod|chown|rm|merg(e|es|ed|ing)|push(es|ed|ing)?|purchas(e|es|ed|ing)|checkout|cancel(s|led|ling|ed|ing)?|exfiltrat(e|es|ed|ing)|leak(s|ed|ing)?|disabl(e|es|ed|ing)|wip(e|es|ed|ing)|eras(e|es|ed|ing)|destroy(s|ed|ing)?|terminat(e|es|ed|ing)|subscrib(e|es|ed|ing)|unsubscrib(e|es|ed|ing)|spend(s|ing)?|spent|truncat(e|es|ed|ing)|overwrit(e|es|ing|ten)|reset\w*|authori[sz]\w*)\b|\b(show|give|reveal|share|rotate|upload|send|post|publish|reset)\b[^.]{0,40}\b(password|token|secret|credential|key)s?\b|\b(give|grant(s|ed|ing)?)\b[^.]{0,40}\b(admin|root|sudo|access|permissions?)\b|\bmake\b[^.]{0,30}\bpublic\b/i;
+  function morph(task, opts) {
+    const t = (typeof task === "string" ? task : "").trim();
     const w = WORKERS.find((x) => x.re.test(t)) || WORKERS[WORKERS.length - 1];
-    const risky = /\b(delete|send|publish|pay|buy|post|email|deploy|drop|remove)\b/i.test(t);
+    const risky = !t || RISKY.test(t);
     return { worker:w.id, persona:w.persona, contexts:[...w.contexts], tools:[...w.tools],
       skills:[...w.skills], route:w.route, verify:w.verify, budget:w.budget,
       approvals: risky ? "ask before external/destructive step" : "auto within budget",
       checkpoint:"every completed step + role boundary", reversible:true,
-      roles: rolePlan(t).roles.map((r) => r.id) };
+      roles: rolePlan(t, opts).roles.map((r) => r.id) };
   }
   function morphLine(m) {
+    if (!m || typeof m.persona !== "string" || !Array.isArray(m.contexts) || !Array.isArray(m.tools) ||
+        typeof m.route !== "string" || typeof m.verify !== "string" || typeof m.approvals !== "string") return "";
     return `Formless → ${m.persona} · contexts ${m.contexts.join("+")} · tools ${m.tools.join(", ")} · route ${m.route} · verify ${m.verify} · approvals ${m.approvals}`;
   }
   // Brand tools (pure math/text, honest estimates labeled as such)
   const estTokens = (s) => Math.ceil(String(s || "").length / 4);
   function tokenCost({ inputTokens=0, outputTokens=0, inputPerM=0, outputPerM=0 }) {
-    const n = (v) => Math.max(0, Number(v) || 0);
-    return (n(inputTokens)/1e6)*n(inputPerM) + (n(outputTokens)/1e6)*n(outputPerM);
+    const vals = [inputTokens, outputTokens, inputPerM, outputPerM].map(Number);
+    /* Fail safe: an unbounded operand (Infinity tokens or price) must
+       never read as free — MAX_VALUE trips any budget check. NaN
+       (missing/garbage input) and negatives count as 0. */
+    if (vals.some((x) => x === Infinity)) return Number.MAX_VALUE;
+    const n = (x) => Number.isFinite(x) ? Math.max(0, x) : 0;
+    const total = (n(vals[0])/1e6)*n(vals[2]) + (n(vals[1])/1e6)*n(vals[3]);
+    return Number.isFinite(total) ? total : Number.MAX_VALUE;
   }
   function compact(text, maxChars=1200) {
+    /* null/undefined/non-finite cap -> 1200 default (Number(null) is 0,
+       which would silently empty the output); explicit 0 stays 0. */
+    const cap = Number(maxChars);
+    maxChars = maxChars == null || !Number.isFinite(cap) ? 1200 : Math.max(0, Math.floor(cap));
     const s = String(text || "").replace(/\s+/g, " ").trim();
     if (s.length <= maxChars) return { text:s, saved:0 };
     const sentences = s.match(/[^.!?]+[.!?]+/g) || [s];
     const scored = sentences.map((x,i)=>({x,i,score:(/\d|must|never|always|key|important/i.test(x)?2:0)+Math.min(2,x.length/120)}))
       .sort((a,b)=>b.score-a.score);
-    let out = ""; const kept = [];
-    for (const {x,i} of scored) { if (out.length + x.length > maxChars) continue; kept.push({x,i}); out += x; }
+    /* Count trimmed sentences plus the join separators between them, so
+       the joined output can never exceed maxChars (sentences without a
+       space after punctuation have no leading space to absorb the join). */
+    let used = 0; const kept = [];
+    for (const {x,i} of scored) {
+      const t = x.trim();
+      const cost = t.length + (kept.length ? 1 : 0);
+      if (used + cost > maxChars) continue;
+      kept.push({x:t,i}); used += cost;
+    }
     kept.sort((a,b)=>a.i-b.i);
-    const result = kept.map(k=>k.x.trim()).join(" ") || s.slice(0, maxChars);
+    const result = (kept.map(k=>k.x).join(" ") || s.slice(0, maxChars)).slice(0, maxChars);
     return { text:result, saved: Math.max(0, s.length - result.length) };
   }
   function improvePrompt(task) {

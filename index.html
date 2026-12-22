@@ -327,7 +327,7 @@
 <div class="wrap">
   <header>
     <button class="linkish wordmark" id="studio-return">← Winkit</button>
-    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)"><b>Workspace / VM</b></button> <a class="linkish" href="/apps/winkit/" title="Full old Winkit UI with VM screen">Full UI</a> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button> <button class="linkish" id="home-link" type="button" title="Single task bar (h)">Task bar</button></div>
+    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)"><b>Workspace</b></button> <a class="linkish" href="/apps/winkit/" title="Full workspace UI with computer screen">Full UI</a> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button> <button class="linkish" id="home-link" type="button" title="Single task bar (h)">Task bar</button></div>
   </header>
   <main>
     <section id="view-home">
@@ -498,7 +498,7 @@
       <div class="pane-box" id="run-files" hidden><h3>Files</h3><div id="run-files-body">No files reported yet.</div></div>
       <div class="pane-box" id="run-output-pane" hidden><h3>Output so far</h3><div id="run-output-body">Nothing yet.</div></div>
       </div>
-      <div id="run-vm-slot" aria-label="VM screen beside agent activity"></div>
+      <div id="run-vm-slot" aria-label="Computer screen beside agent activity"></div>
      </div>
     </section>
 
@@ -574,7 +574,7 @@
           <div class="next-actions" id="workspace-next" hidden></div>
           <button class="linkish" id="chat-dashboard" type="button">Dashboard</button>
           <button class="linkish" id="chat-home" type="button">Single task bar</button>
-          <a class="linkish" href="/apps/winkit/">Full old UI (VM screen)</a>
+          <a class="linkish" href="/apps/winkit/">Full workspace UI (computer screen)</a>
         </aside>
         <div class="chat-main">
           <div class="thread" id="chat-thread" aria-live="polite"></div>
@@ -585,7 +585,7 @@
           <p class="hint" id="chat-hint"></p><p class="hint" id="workspace-config"></p>
         </div>
         <aside class="computer-pane" aria-label="Agent computer">
-          <h2><span class="live-dot" aria-hidden="true"></span>Your VM — live</h2><p class="hint" style="margin:0 0 8px">Engine: Claude Code on your own machine (local-powered, can do anything you can). Your workspace + session persist through the VPS relay; the screen is your local VM/container — no fake frames.</p><div class="traj-hud" id="claude-telemetry" aria-label="Claude Code telemetry"></div><ul class="pane-rows" id="claude-events"></ul>
+          <h2><span class="live-dot" aria-hidden="true"></span>Your computer — live</h2><p class="hint" style="margin:0 0 8px">Engine: Claude Code on your own machine (local-powered, can do anything you can). Your workspace + session persist through the VPS relay; the screen is your paired local computer — no fake frames.</p><div class="traj-hud" id="claude-telemetry" aria-label="Claude Code telemetry"></div><ul class="pane-rows" id="claude-events"></ul>
           <div class="computer-controls" id="claude-controls">
             <button class="primary" id="claude-run" type="button">Run with Claude Code</button>
             <button class="ghost" id="claude-pause" type="button">Pause</button>
@@ -1047,7 +1047,7 @@ function makeCheckpoint(step, notes, providerId, model, roleState) {
     roleState: roleState && typeof roleState === "object" ? {
       completed: (Array.isArray(roleState.completed) ? roleState.completed : [])
         .filter((x) => typeof x === "string").slice(0, 9),
-      engineerDone: !!roleState.engineerDone
+      engineerDone: roleState.engineerDone === true
     } : { completed: [], engineerDone: false }
   };
 }
@@ -1409,7 +1409,7 @@ function configSummaryText() {
   const c = runConfig();
   const label = (key) => { const ch = RUN_CHOICES.find((x) => x.key === key);
     const o = ch && ch.options.find(([v]) => v === c[key]); return o ? o[1] : c[key]; };
-  return [label("power"), "VM " + c.vm, c.contexts + " context" + (c.contexts === "many" ? "s" : ""),
+  return [label("power"), c.contexts + " context" + (c.contexts === "many" ? "s" : ""),
     label("oversight"), label("tools"), label("effort") + " effort", label("fallback"), label("mode"), "ship " + label("shipping"), label("verification") + " verification"].join(" · ");
 }
 /* Power choice drives which provider setup/run routing uses. */
@@ -1449,7 +1449,7 @@ const CHOICE_GROUPS = [
   ["Control", "Who decides, what you are shipping, and how independently it works."],
   ["Trust", "Proof, budget, privacy, and when it may interrupt you."],
   ["Output", "How deep it digs and how the result comes back."],
-  ["Views", "What you watch while it works. The VM screen stays visible whenever the VM is on."]
+  ["Views", "What you watch while it works. The computer screen stays visible whenever a paired computer is on."]
 ];
 let activeChoiceGroup = "Essentials";
 function renderRunChoices(keepFocusKey) {
@@ -2257,7 +2257,7 @@ function loadResultWorkspace() {
     return loadRuns().find((r) => r.id === raw.id) || null;
   } catch { return null; }
 }
-const VIEW_TOGGLES = [["vm", "VM"], ["telemetry", "Telemetry"], ["thinking", "Thinking"], ["files", "Files"], ["output", "Output"]];
+const VIEW_TOGGLES = [["vm", "Computer"], ["telemetry", "Telemetry"], ["thinking", "Thinking"], ["files", "Files"], ["output", "Output"]];
 function renderViewToggles() {
   const box = $("view-toggles");
   if (!box) return;
@@ -3481,7 +3481,7 @@ function trajectoryMessages(task, preset, notes, phase, role) {
   const cfg = runConfig();
   const configLine =
     "Run config: contexts=" + cfg.contexts + ", tools/connectors=" + cfg.tools + ", effort=" + cfg.effort +
-    ", local VM " + cfg.vm + ". " +
+    ", paired computer " + cfg.vm + ". " +
     (cfg.tools === "off" ? "Tools are OFF: reason and write only. "
       : cfg.tools === "approve-each" ? "Approval mode: before anything that would change state, send, or spend, stop and report the exact action needing approval. "
       : "You manage your own tools/connectors where available; destructive/external/spend actions still need approval. ") +
@@ -3694,7 +3694,7 @@ async function runInBrowser(task, preset, resume) {
     resume.notes.length + " completed step note(s) restored, " + fmtTokens(runTokens(run).total) +
     " tokens already spent stay counted, and completed steps are not re-executed. The step in flight when the tab closed is UNCERTAIN and is redone from the last completed note.");
   else run.checkpoint = makeCheckpoint(0, [], id, model, { completed: [], engineerDone: false });
-  if (!resume) journal("start", "Config: " + configSummaryText() + (runConfig().vm === "on" ? ". Local VM is on but no paired daemon answered, so this run has no computer — pair a daemon for the VM." : ".") + " Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
+  if (!resume) journal("start", "Config: " + configSummaryText() + (runConfig().vm === "on" ? ". A paired computer was requested but no paired daemon answered, so this run has no computer — pair a daemon first." : ".") + " Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
     (budget == null ? "." : ", with the last " + fmtDuration(reserve) + " reserved to write the output.") +
     " Closing this tab stops the run; pair a local daemon for runs that outlive the tab.");
   const notes = resume ? resume.notes.slice() : [];
@@ -3702,7 +3702,7 @@ async function runInBrowser(task, preset, resume) {
     ? window.WinkitFormless.rolePlan(task, { effort: runConfig().effort })
     : { roles: [] };
   const roleState = resume && resume.roleState
-    ? { completed: [...(resume.roleState.completed || [])], engineerDone: !!resume.roleState.engineerDone }
+    ? { completed: [...(resume.roleState.completed || [])], engineerDone: resume.roleState.engineerDone === true }
     : { completed: [], engineerDone: false };
   let lastRoleId = "";
   if (rolePlan.roles.length) journal("role-plan",
@@ -3833,11 +3833,11 @@ async function maybeRequestVm(base) {
   try {
     const r = await daemonJson(base, "/computer/sessions",
       { method: "POST", body: JSON.stringify({ tier: runConfig().power === "paid" ? "paid" : "free" }) });
-    if (r.ok) return "Local VM session requested — watch it in Workspace / VM.";
+    if (r.ok) return "Computer session requested — watch it in Workspace.";
     const detail = r.data && r.data.error ? String(r.data.error) : "HTTP " + r.status;
-    return "Local VM could not start (" + detail + "); the run continues without a computer. Nothing is faked.";
+    return "Computer session could not start (" + detail + "); the run continues without a computer. Nothing is faked.";
   } catch {
-    return "Local VM request outcome UNCERTAIN (daemon unreachable mid-request); check Workspace / VM before requesting another.";
+    return "Computer session request outcome UNCERTAIN (daemon unreachable mid-request); check Workspace before requesting another.";
   }
 }
 async function startRun(task) {
@@ -3886,7 +3886,7 @@ async function startRun(task) {
     const status = $("setup-status");
     status.className = "";
     status.textContent = base && !daemonTokenFor(base)
-      ? "A daemon answered but is not paired: paste a fresh pairing code below (or open its /#pair=… link), then this task can run on your machine with its VM."
+      ? "A daemon answered but is not paired: paste a fresh pairing code below (or open its /#pair=… link), then this task can run on your machine."
       : cfg.power === "ollama"
       ? "One step first: validate local Ollama below, and this task starts right after."
       : cfg.power === "paid"
