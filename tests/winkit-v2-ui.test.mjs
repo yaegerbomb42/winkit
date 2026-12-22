@@ -452,6 +452,13 @@ assert.ok(auditCss.includes("#prompt::placeholder{color:#8b86a8}"), "placeholder
 assert.ok(auditCss.includes(".pp-filters button{min-height:40px"), "picker filter targets >= 40px");
 assert.ok(!auditCss.includes("#agent-state{display:none}"), "mobile keeps agent state visible");
 
+assert.ok(auditCss.includes("--wk-accent"), "deep polish design tokens");
+assert.ok(auditCss.includes("font-variant-numeric:tabular-nums"), "tabular telemetry numerals");
+assert.ok(auditCss.includes("#pp-close{flex:0 0 auto;width:44px"), "picker close fixed 44px, not stretched");
+assert.ok(auditCss.includes(":focus-visible"), "focus-visible rings across surfaces");
+assert.ok(auditCss.includes(".skeleton") && auditCss.includes(".empty"), "loading skeleton + empty states");
+assert.ok(auditCss.includes("prefers-reduced-motion:reduce"), "reduced motion respected");
+assert.ok(auditCss.includes("#studio-runs span{display:none}"), "mobile icon-only History, header never wraps");
 console.log("winkit-v2-ui: all checks passed");
 
 /* Sprint: onboarding, provider health, shareable replay, PWA install. */

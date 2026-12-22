@@ -158,3 +158,72 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
 #studio #first-run button{padding:10px 14px;border-radius:999px;border:1px solid #ffffff2a;background:#ffffff0d;color:inherit;cursor:pointer}
 #studio #first-run button.go{background:#ffc43d;color:#141005;border-color:#ffc43d;font-weight:700}
 #studio #first-run-dismiss{padding:2px 10px!important}
+
+/* Deep polish 2026-12-22: tokens, motion, states, keyboard, density.
+   UI is proof of time invested — every surface, both viewports. */
+#studio{--wk-bg:#07080d;--wk-panel:#10101a;--wk-line:#ffffff1c;--wk-text:#f4f2ff;--wk-muted:#b9b4d0;--wk-dim:#aaa4c4;--wk-accent:#a78bfa;--wk-accent-strong:#7c3aed;--wk-amber:#ffc43d;--wk-ok:#34d399;--wk-err:#fda4af;--wk-r:16px;--wk-r-sm:12px;--wk-ease:cubic-bezier(.2,0,0,1);--wk-dur:160ms;font-size:16px;line-height:1.5;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+#studio ::selection{background:#7c3aed66;color:#fff}
+#studio{scrollbar-color:#3b3557 transparent}
+#studio ::-webkit-scrollbar{width:10px;height:10px}
+#studio ::-webkit-scrollbar-thumb{background:#3b3557;border-radius:999px;border:2px solid var(--wk-bg)}
+#studio ::-webkit-scrollbar-track{background:transparent}
+/* Typography: tabular telemetry, balanced headings, no orphan rail titles */
+#studio h1,#studio h3{text-wrap:balance}
+#studio .metric,#studio #home-telemetry,#studio #mission-telemetry,#studio #replay-state,#studio .multi-stats,#studio #statusline{font-variant-numeric:tabular-nums}
+#studio code,#studio pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.55}
+#studio .pane p,#studio .mini{text-wrap:pretty}
+/* Motion: 160ms ease, press feedback, no layout shift */
+#studio button,#studio .chip,#studio .rail-btn,#studio .pill,.pp-card,.pp-filters button,.ext-chip,.graph-node{transition:background-color var(--wk-dur) var(--wk-ease),border-color var(--wk-dur) var(--wk-ease),color var(--wk-dur) var(--wk-ease),transform var(--wk-dur) var(--wk-ease),box-shadow var(--wk-dur) var(--wk-ease)}
+#studio button:active,.pp-card:active{transform:translateY(1px)}
+#studio .rail-btn:hover,#studio .chip:hover,#studio .pill:hover{background:#ffffff12;border-color:#a78bfa66}
+#studio #compose{transition:border-color var(--wk-dur) var(--wk-ease),box-shadow var(--wk-dur) var(--wk-ease)}
+#studio #compose:focus-within{box-shadow:0 0 0 3px #7c3aed33,0 30px 80px #000a}
+#studio #studio-start:not(.not-ready):hover{background:#8b5cf6;box-shadow:0 8px 28px #7c3aed55}
+#studio #studio-start.not-ready{color:#cdc7e6;background:#ffffff1f}
+.pp-card:hover{transform:translateY(-1px);box-shadow:0 10px 24px #0007}
+#studio #home-plan li{transition:border-color var(--wk-dur) var(--wk-ease),background-color var(--wk-dur) var(--wk-ease)}
+#studio #home-plan li:hover{border-color:#a78bfa55}
+/* Focus: visible everywhere, incl. picker/ext/graph/first-run/dialog */
+#studio :focus-visible,#provider-picker :focus-visible{outline:2px solid var(--wk-accent);outline-offset:2px;border-radius:6px}
+#studio .chip:focus-within{outline:2px solid var(--wk-accent);outline-offset:2px}
+#studio #prompt:focus{outline:none}
+/* Provider picker: close was stretched by flex head; sticky search; density */
+.pp-head{align-items:flex-start}
+#pp-close{flex:0 0 auto;width:44px;height:44px;padding:0!important;display:inline-flex;align-items:center;justify-content:center;font-size:18px}
+#provider-picker{box-shadow:0 40px 120px #000c}
+#provider-picker::backdrop{backdrop-filter:blur(6px)}
+.pp-card b{font-size:15px;letter-spacing:-.01em}
+.pp-card span{font-variant-numeric:tabular-nums}
+#pp-search:focus{border-color:var(--wk-accent);outline:2px solid #7c3aed55;outline-offset:1px}
+/* States: skeleton shimmer, empty teaching, error with recovery contrast */
+@keyframes wk-shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
+#studio .skeleton{border-radius:var(--wk-r-sm);background:linear-gradient(100deg,#ffffff08 40%,#ffffff16 50%,#ffffff08 60%);background-size:200% 100%;animation:wk-shimmer 1.4s linear infinite;min-height:16px}
+#studio .empty{color:var(--wk-dim);border:1px dashed #ffffff22;border-radius:var(--wk-r-sm);padding:16px;text-align:center;line-height:1.55}
+#studio #note{font-size:14px;line-height:1.5}
+#studio #note:not(:empty){background:#fda4af14;border:1px solid #fda4af44;border-radius:var(--wk-r-sm);padding:10px 12px}
+/* Dialogs + panes */
+#studio dialog{box-shadow:0 40px 120px #000c}
+#studio dialog::backdrop{background:#000a;backdrop-filter:blur(6px)}
+#studio .pane{scrollbar-gutter:stable}
+#studio .ext-entry:hover,#studio .graph-node:hover{border-color:#a78bfa55}
+.ext-chip,.ext-actions button,#graph-refresh,#graph-share,#graph-export,#graph-import-go,#graph-exit-import,#graph-back{min-height:40px}
+#studio #first-run-dismiss{min-width:44px;min-height:44px}
+/* Header: never wrap awkwardly; mobile keeps state, icon-only History */
+#studio .bar{flex-wrap:nowrap}
+#studio #brand{flex:0 0 auto}
+#studio #agent-state{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:700px){
+ #studio .bar{padding:10px 12px;gap:8px}
+ #studio #brand{font-size:17px}
+ #studio #agent-state{font-size:11px;max-width:44vw}
+ #studio #studio-runs{padding:8px 10px}
+ #studio #studio-runs span{display:none}
+ #studio #landing{padding:20px 14px 48px;gap:16px}
+ #studio #compose{padding:14px}
+ #studio #prompt{font-size:17px;min-height:72px}
+ #studio #studio-start{flex:1;justify-content:center}
+ #provider-picker{width:96vw;max-height:92vh;padding:16px}
+ .pp-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));max-height:48vh}
+ #studio #deck{padding:16px 14px}
+}
+@media(prefers-reduced-motion:reduce){#studio .skeleton{animation:none}.pp-card:hover{transform:none}}
