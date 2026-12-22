@@ -63,11 +63,35 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
     return adapterCache.value;
   };
 
-  const view = (s) => s && ({
+  // Container evidence for a claimed running/paused state, checked on
+  // read: between ops a container can vanish/exit/be unpaused behind
+  // the session claim, and the state poll must not present that claim
+  // (or a screen ticket into it) as a live VM. Read-only: no
+  // transition/journal here — ensure/resume reconcile to truth.
+  // Shapeless inspect (test doubles) = no evidence either way.
+  const evidenceFor = async (s, seen) => {
+    if (!s || !["running", "paused"].includes(s.state)) return null;
+    if (seen === undefined) {
+      try { seen = await executor.inspect(s); } catch (e) {
+        seen = { status: "uncertain", error: String(e?.message || e) };
+      }
+    }
+    if (!seen || typeof seen.status !== "string" || !seen.status) return null;
+    const container = seen.status.toLowerCase();
+    const verified = container === s.state;
+    return { claimed: s.state, container, verified, degraded: !verified,
+      ...(verified ? {} : { detail: `session claims ${s.state} but container is ${container}; ensure/resume to reconcile` }) };
+  };
+
+  const view = (s, evidence = null) => s && ({
     ...s,
+    ...(evidence ? { evidence } : {}),
     // Running only: a paused container's stream would hang, and the UI
     // honestly says resume. hostPort is loopback-internal, never leaked.
-    screen: s.state === "running" && executor.live.get(s.id)?.hostPort
+    // Degraded evidence (container not actually running) gets no ticket.
+    screen: s.state === "running" && evidence?.degraded
+      ? { error: "screen_unavailable", detail: evidence.detail }
+      : s.state === "running" && executor.live.get(s.id)?.hostPort
       ? { novncPath: `/computer/sessions/${s.id}/screen/view?ticket=${issueTicket(s)}` }
       : s.state === "running" ? { error: "screen_unavailable", detail: "screen port unpublished; restart session" } : null,
     quota: (() => { try { const q = executor.quota(s); return { bytes: q.bytes, limitBytes: q.limitBytes, over: q.over, complete: q.complete, reason: q.reason }; } catch { return null; } })(),
@@ -168,7 +192,7 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
         egress: { policy: executor.egress.policy, allowlist: executor.egress.allowlist },
         quota: { limitBytes: executor.quotaLimit },
         adapters: adapters(),
-        session: session ? view(session) : null,
+        session: session ? view(session, await evidenceFor(session)) : null,
         durable: lifecycle ? (() => { const d = lifecycle.state(userId).durable; return { phase: d.phase, journalSeq: d.journalSeq, journalCorruptAt: d.journalCorruptAt, checkpoint: d.checkpoint }; })() : null,
       } };
     }
@@ -199,7 +223,10 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
       const s = mine(userId, id);
       if (!s) return { status: 404, body: { error: "session not found" } };
       try {
-        if (!action && method === "GET") return { status: 200, body: { session: view(s), container: await executor.inspect(s) } };
+        if (!action && method === "GET") {
+          const container = await executor.inspect(s).catch((e) => ({ status: "uncertain", error: String(e?.message || e) }));
+          return { status: 200, body: { session: view(s, await evidenceFor(s, container)), container } };
+        }
         if (!action && method === "DELETE") {
           // Through the lifecycle, never a bare executor.stop: unserialized
           // it raced an in-flight start (stop ran before the container
