@@ -299,7 +299,7 @@ export class CacheService {
     } catch {
       throw new CacheError("INVALID_VALUE", "value must be JSON-serializable");
     }
-    if (serialized === undefined) throw new CacheError("INVALID_VALUE", "value must be JSON-serializable");
+    if (typeof serialized !== "string") throw new CacheError("INVALID_VALUE", "value must be JSON-serializable");
     const bytes = Buffer.byteLength(serialized, "utf8");
     if (bytes > this.limits.maxValueBytes || bytes > this.limits.maxBytesPerOwner) {
       throw new CacheError("VALUE_TOO_LARGE", `value is ${bytes} bytes, cap ${this.limits.maxValueBytes}`);
@@ -684,7 +684,7 @@ export class CacheService {
           let serialized = null; let bytes = 0; let etag = null;
           if (!e.negative) {
             serialized = JSON.stringify(redactValue(e.value)); // re-redact on restore
-            if (serialized === undefined) throw new CacheError("INVALID_SNAPSHOT", "bad value");
+            if (typeof serialized !== "string") throw new CacheError("INVALID_SNAPSHOT", "bad value");
             bytes = Buffer.byteLength(serialized, "utf8");
             if (bytes > this.limits.maxValueBytes) {
               throw new CacheError("INVALID_SNAPSHOT", "entry exceeds value cap");
