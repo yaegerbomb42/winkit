@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-22-extensions-entity-graph-wink-formless"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-22-extensions-entity-graph-wink-formless-life-migration-eval-role-morphing"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
