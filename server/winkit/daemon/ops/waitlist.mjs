@@ -15,15 +15,15 @@ export const TIERS = ["pro"];
 export const CONSENT_VERSION = 1;
 export const WAITLIST_FIELDS = ["email", "tier", "utmSource", "utmMedium", "utmCampaign", "consent", "website"];
 const UTM = /^[A-Za-z0-9._-]{0,64}$/;
-const HOUR = 3600_000, DAY = 24 * HOUR;
+const HOUR = 3_600_000, DAY = 24 * HOUR;
 const hashToken = (t) => createHash("sha256").update(String(t)).digest("hex");
 
 export class Waitlist {
+  seen = new Map(); // email -> tokenHash
+  hits = [];        // global join timestamps (day window)
+  byIp = new Map(); // ip -> timestamps (memory only)
   constructor({ append = () => {}, remove = () => {}, maxPerDay = 2000, now = () => Date.now(), existing = [] } = {}) {
     this.append = append; this.remove = remove; this.maxPerDay = maxPerDay; this.now = now;
-    this.seen = new Map(); // email -> tokenHash
-    this.hits = [];         // global join timestamps (day window)
-    this.byIp = new Map();  // ip -> timestamps (memory only)
     for (const line of existing) {
       try {
         const rec = JSON.parse(line);
