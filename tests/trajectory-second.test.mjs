@@ -25,6 +25,7 @@ const src = [
   "tokCount", "runTokens", "reconstructReplay", "isQualifiedTask", "normalizeTaskText",
   "classifyTaskAttempt", "completionCheckPassed", "qualifyFinishedRun",
   "freeAllowance", "rankNextActions", "curatedNextActions",
+  "shareSecretPatterns", "redactShareText", "shareKeyIsSecret", "redactShareValue", "checkpointExport",
   "encodeReplay", "decodeReplay"
 ].map(extract).join("\n");
 
