@@ -21,6 +21,7 @@ import {
   webhookPayload, signWebhookPayload, emailDraft, planDelivery,
   createDedupeStore, retrySchedule,
 } from "./notify.mjs";
+import { createPinnedFetch } from "../tools/pinned-fetch.mjs";
 
 export function notifySenderConfig(env = process.env) {
   const httpsUrl = (v) => {
@@ -33,6 +34,7 @@ export function notifySenderConfig(env = process.env) {
     emailTo: String(env.WINKIT_NOTIFY_EMAIL_TO || "").trim() || null,
     emailEndpoint: httpsUrl(env.WINKIT_NOTIFY_EMAIL_ENDPOINT),
     emailToken: env.WINKIT_NOTIFY_EMAIL_TOKEN || null,
+    allowPrivate: ["1", "true", "yes"].includes(String(env.WINKIT_NOTIFY_ALLOW_PRIVATE || "").trim().toLowerCase()),
   });
 }
 
@@ -108,7 +110,14 @@ async function postWithRetries({ url, headers, body, fetchImpl, sleep, attempts,
  */
 export async function sendNotification(event, {
   config = notifySenderConfig(),
-  fetchImpl = globalThis.fetch,
+  // Default transport is the DNS-pinned sender (never global fetch by
+  // name: a rebinding answer could take the signed payload / bearer
+  // token to a private/metadata address). fetchImpl stays injectable
+  // for tests; lookup/request impls inject into the pinned default.
+  fetchImpl = null,
+  lookupImpl = undefined,
+  httpRequestImpl = undefined,
+  httpsRequestImpl = undefined,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   nowMs = Date.now(),
   dedupe = null,
@@ -117,6 +126,10 @@ export async function sendNotification(event, {
   attempts = 3,
   timeoutMs = NOTIFY_TIMEOUT_MS,
 } = {}) {
+  fetchImpl ??= createPinnedFetch({
+    lookupImpl, httpRequestImpl, httpsRequestImpl,
+    allowPrivate: Boolean(config.allowPrivate),
+  });
   const channels = [];
   if (config.webhookUrl) channels.push("webhook");
   if (config.emailTo && config.emailEndpoint) channels.push("email");

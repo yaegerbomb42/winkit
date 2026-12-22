@@ -115,11 +115,11 @@ test("pinned: connect failure falls through validated addresses only; abort does
   assert.equal(t.calls.length, 2); // no new attempt
 });
 
-test("pinned: GET only, bounded address fan-out, response headers/body contract for webFetch", async () => {
+test("pinned: GET/POST only, bounded address fan-out, response headers/body contract for webFetch", async () => {
   const rows = Array.from({ length: 20 }, (_, i) => ({ address: `93.184.216.${10 + i}`, family: 4 }));
   const t = fakeTransport(() => new Error("down"));
   const pinned = createPinnedFetch({ lookupImpl: lookupTo(rows), httpsRequestImpl: t.impl, httpRequestImpl: t.impl });
-  await assert.rejects(() => pinned("https://example.com/", { method: "POST" }), /GET only/);
+  await assert.rejects(() => pinned("https://example.com/", { method: "DELETE" }), /GET or POST only/);
   await assert.rejects(() => pinned("https://example.com/"), /pinned fetch failed/);
   assert.ok(t.calls.length <= 8, `fan-out ${t.calls.length}`);
 
