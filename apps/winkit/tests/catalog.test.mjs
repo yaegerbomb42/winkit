@@ -369,6 +369,89 @@ test("aggregator: partial registry sync is stamped partial, never ok/fresh", asy
   }
 });
 
+test("aggregator: malformed namespaces never earn official/verified trust", () => {
+  // Trust is namespace-derived, so the namespace shape itself must be validated:
+  // an empty owner, empty server segment, dotted pseudo-owner, or extra path
+  // segment is not an authenticated io.github.<owner> / official namespace and
+  // must fail closed to community (approveCommunity gate applies).
+  for (const name of [
+    "io.github./tool",
+    "io.github.someone/",
+    "io.github.someone/a/b",
+    "io.github.modelcontextprotocol.evil/tool",
+    "io.github.modelcontextprotocol/",
+    "io.github.github/",
+    "com.microsoft/",
+    "com.microsoft.evil/tool",
+    "io.github.-bad/tool",
+    "io.github.bad-/tool",
+    "io.github.bad--name/tool",
+    "IO.GITHUB.someone/tool",
+    " io.github.someone/tool",
+  ]) {
+    assert.equal(agg.trustForRegistryName(name), "community", name);
+  }
+  assert.equal(agg.trustForRegistryName("io.github.someone/filesystem"), "verified");
+  assert.equal(agg.trustForRegistryName("io.github.some-one/my.tool_v2"), "verified");
+  assert.equal(agg.trustForRegistryName("io.github.modelcontextprotocol/server-filesystem"), "official");
+  assert.equal(agg.trustForRegistryName("io.github.github/github-mcp-server"), "official");
+  assert.equal(agg.trustForRegistryName("com.microsoft/playwright-mcp"), "official");
+  assert.equal(agg.trustForRegistryName("io.github.someone/tool", "deleted"), "blocked");
+});
+
+test("aggregator: truncated live search and malformed registry pages are never ok/fresh", async () => {
+  delete process.env.WINKIT_CATALOG_OFFLINE;
+  try {
+    // Live search is a single 100-entry page: a pending nextCursor means the
+    // result set is truncated and must be stamped partial, not ok.
+    const truncated = await agg.searchRegistry("tool", async () => registryPage([srv("acme/one")], "more-pages"));
+    assert.equal(truncated.entries.length, 1, "partial search entries still served");
+    assert.equal(truncated.status.status, "partial");
+    assert.match(truncated.status.error, /truncat|partial/i);
+
+    // A malformed page shape (servers not an array) is not a complete empty
+    // sync: search errors, and a full sync stamps error (no entries) or
+    // partial (entries already fetched), never ok.
+    const malformed = async () =>
+      new Response(JSON.stringify({ servers: { nope: true }, metadata: {} }), { status: 200, headers: { "content-type": "application/json" } });
+    const badSearch = await agg.searchRegistry("tool", malformed);
+    assert.equal(badSearch.status.status, "error");
+    assert.match(badSearch.status.error, /malformed|shape/i);
+
+    const badSync = async (url) => (String(url).includes("raw.githubusercontent.com") ? new Response("", { status: 200 }) : malformed());
+    let snap = await agg.aggregateCatalog(badSync);
+    let src = snap.sources.find((s) => s.name === "mcp-registry");
+    assert.equal(src.status, "error");
+    assert.match(src.error, /malformed|shape/i);
+
+    const badSecondPage = async (url) => {
+      const u = String(url);
+      if (u.includes("raw.githubusercontent.com")) return new Response("", { status: 200 });
+      if (u.includes("cursor=")) return malformed();
+      return registryPage([srv("acme/one")], "p2");
+    };
+    snap = await agg.aggregateCatalog(badSecondPage);
+    src = snap.sources.find((s) => s.name === "mcp-registry");
+    assert.equal(src.status, "partial");
+    assert.ok(snap.entries.some((e) => e.name === "acme/one"), "entries before the malformed page still served");
+
+    // A non-string nextCursor cannot be followed honestly: partial/error, not ok.
+    const badCursor = async (url) =>
+      String(url).includes("raw.githubusercontent.com")
+        ? new Response("", { status: 200 })
+        : new Response(JSON.stringify({ servers: [srv("acme/one")], metadata: { nextCursor: 42 } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+    snap = await agg.aggregateCatalog(badCursor);
+    src = snap.sources.find((s) => s.name === "mcp-registry");
+    assert.equal(src.status, "partial");
+    assert.match(src.error, /cursor|malformed|shape/i);
+  } finally {
+    process.env.WINKIT_CATALOG_OFFLINE = "1";
+  }
+});
+
 test("catalog ordering: builtin → official → verified → community → blocked with popularity tie-break", () => {
   const entry = (name, trust, extra = {}) =>
     schema.CatalogEntrySchema.parse({

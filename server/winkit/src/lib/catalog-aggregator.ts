@@ -90,10 +90,22 @@ type RegistryServer = {
 
 const REGISTRY_TYPES: Record<string, "npm" | "pypi" | "oci" | "nuget" | "mcpb"> = { npm: "npm", pypi: "pypi", oci: "oci", nuget: "nuget", mcpb: "mcpb" };
 
+const OFFICIAL_NAMESPACES = new Set(["io.github.modelcontextprotocol", "com.microsoft", "io.github.github"]);
+// GitHub username shape: alphanumeric or single hyphens, never leading/trailing.
+const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+const SERVER_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
 export function trustForRegistryName(name: string, status?: string): TrustTier {
   if (status === "deleted") return "blocked";
-  if (name.startsWith("io.github.modelcontextprotocol/") || name.startsWith("com.microsoft/") || name.startsWith("io.github.github/")) return "official";
-  if (name.startsWith("io.github.")) return "verified";
+  // Validate the namespace shape, not just its prefix: an empty owner
+  // (io.github./tool), empty/extra server segment, or dotted pseudo-owner
+  // (io.github.modelcontextprotocol.evil/tool) is not an authenticated
+  // namespace and must fail closed to community.
+  const parts = name.split("/");
+  if (parts.length !== 2 || !SERVER_SEGMENT.test(parts[1])) return "community";
+  const namespace = parts[0];
+  if (OFFICIAL_NAMESPACES.has(namespace)) return "official";
+  if (namespace.startsWith("io.github.") && GITHUB_OWNER.test(namespace.slice("io.github.".length))) return "verified";
   return "community";
 }
 
@@ -151,6 +163,18 @@ export function registryServerToEntry(item: RegistryServer): CatalogEntry | null
   return parsed.success ? parsed.data : null;
 }
 
+/** Validate a registry page shape. A malformed page is not a complete empty
+ * sync: throwing here stamps the source error/partial, never ok/fresh. */
+function registryPageServers(j: unknown): RegistryServer[] {
+  const servers = (j as { servers?: unknown } | null)?.servers;
+  if (!Array.isArray(servers)) throw new Error("registry page malformed shape: servers is not an array");
+  return servers as RegistryServer[];
+}
+
+function registryNextCursor(j: unknown): unknown {
+  return (j as { metadata?: { nextCursor?: unknown } } | null)?.metadata?.nextCursor;
+}
+
 async function fetchRegistry(fetchImpl: typeof fetch): Promise<{ entries: CatalogEntry[]; status: SourceStatus }> {
   const byName = new Map<string, CatalogEntry>();
   const maxPages = maxRegistryPages();
@@ -168,14 +192,18 @@ async function fetchRegistry(fetchImpl: typeof fetch): Promise<{ entries: Catalo
       if (cursor) params.set("cursor", cursor);
       const r = await fetchImpl(REGISTRY + "?" + params.toString(), { signal: AbortSignal.timeout(12_000), headers: { accept: "application/json" } });
       if (!r.ok) throw new Error("registry HTTP " + r.status);
-      const j = JSON.parse(await readCappedText(r, MAX_REGISTRY_PAGE_BYTES, "registry page")) as { servers?: RegistryServer[]; metadata?: { nextCursor?: string } };
-      for (const item of j.servers ?? []) {
+      const j: unknown = JSON.parse(await readCappedText(r, MAX_REGISTRY_PAGE_BYTES, "registry page"));
+      for (const item of registryPageServers(j)) {
         const e = registryServerToEntry(item);
         if (!e) continue;
         const existing = byName.get(e.name);
         if (!existing || isNewerRegistryEntry(e, existing)) byName.set(e.name, e);
       }
-      cursor = j.metadata?.nextCursor;
+      const nextCursor = registryNextCursor(j);
+      if (nextCursor !== undefined && nextCursor !== null && nextCursor !== "" && typeof nextCursor !== "string") {
+        throw new Error("registry page malformed shape: nextCursor is not a string; sync is partial");
+      }
+      cursor = typeof nextCursor === "string" && nextCursor ? nextCursor : undefined;
       // A repeating cursor would re-fetch the same page until the page ceiling;
       // keep what we have instead of burning the whole sync budget on duplicates.
       if (cursor && seenCursors.has(cursor)) {
@@ -230,15 +258,25 @@ export async function searchRegistry(query: string, fetchImpl: typeof fetch = fe
     const params = new URLSearchParams({ limit: String(PAGE_LIMIT), version: "latest", search: q });
     const r = await fetchImpl(REGISTRY + "?" + params.toString(), { signal: AbortSignal.timeout(8_000), headers: { accept: "application/json" } });
     if (!r.ok) throw new Error("registry search HTTP " + r.status);
-    const j = JSON.parse(await readCappedText(r, MAX_REGISTRY_PAGE_BYTES, "registry search")) as { servers?: RegistryServer[] };
+    const j: unknown = JSON.parse(await readCappedText(r, MAX_REGISTRY_PAGE_BYTES, "registry search"));
     const byName = new Map<string, CatalogEntry>();
-    for (const item of j.servers ?? []) {
+    for (const item of registryPageServers(j)) {
       const e = registryServerToEntry(item);
       if (!e) continue;
       const existing = byName.get(e.name);
       if (!existing || isNewerRegistryEntry(e, existing)) byName.set(e.name, e);
     }
     const entries = [...byName.values()];
+    // Search fetches a single page: a pending cursor means the result set is
+    // truncated — serve the entries, stamped partial, never ok/fresh.
+    const nextCursor = registryNextCursor(j);
+    if (nextCursor !== undefined && nextCursor !== null && nextCursor !== "") {
+      const problem =
+        typeof nextCursor === "string"
+          ? `registry search truncated at the ${PAGE_LIMIT}-entry page with more pages pending; result is partial`
+          : "registry search page malformed shape: nextCursor is not a string; result is partial";
+      return { entries, status: { name: "mcp-registry-search", status: entries.length ? "partial" : "error", count: entries.length, error: problem } };
+    }
     return { entries, status: { name: "mcp-registry-search", status: "ok", count: entries.length } };
   } catch (e) {
     return { entries: [], status: { name: "mcp-registry-search", status: "error", count: 0, error: (e as Error).message } };
