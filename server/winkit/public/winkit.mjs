@@ -64,7 +64,7 @@ import { PersistentRunEngine } from "../daemon/runs/persistent.mjs";
 import { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, RecoveryDebtBarrier, ActiveClock } from "../daemon/runs/pillar1.mjs";
 export { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, RecoveryDebtBarrier, ActiveClock };
 import { TokenLedger, ToolEconomy, sliceToolResult, pillar2Enabled } from "../daemon/runs/pillar2.mjs";
-import { pillarEnabled, executeViaLedger, connectorVerifyReceipt, sliceRequestToolResults, compileSessionContext, providerPacingRates } from "../daemon/runs/wiring.mjs";
+import { pillarEnabled, executeViaLedger, connectorVerifyReceipt, sliceRequestToolResults, compileSessionContext, providerPacingRates, createMultiContext } from "../daemon/runs/wiring.mjs";
 export { executeViaLedger, sliceRequestToolResults };
 export { TokenLedger, ToolEconomy, sliceToolResult };
 import { Router as Pillar3Router, DualPacer as Pillar3Pacer, Breaker as Pillar3Breaker } from "../daemon/runs/pillar3.mjs";
@@ -181,6 +181,27 @@ const platformRoutes = createPlatformRoutes({
     if (mapped.local) return { ok: true, connectorId, connected: true, local: true };
     saveConnectorItem(w.id, { id: mapped.id, secrets: mapped.secrets, enabled: true });
     return { ok: true, connectorId, connected: true, itemId: mapped.id };
+  },
+  // Extensions registry executors: markdown capabilities install as real
+  // workspace skills (.winkit/skills/<id>/SKILL.md — the location the
+  // winkit-library MCP scans), removed on uninstall. MCP installs stay with
+  // the pinned catalog pipeline, so no installMcp is wired here.
+  installSkillFile: async ({ userId, workspaceId, listing }) => {
+    if (!listing || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(listing.id || "")) return { ok: false, error: "invalid capability id" };
+    const w = ws(platformWorkspaceFor(userId, workspaceId));
+    const dir = path.join(w.work, ".winkit", "skills", listing.id);
+    fs.mkdirSync(dir, { recursive: true });
+    const lines = ["---", "name: " + String(listing.name || listing.id), "description: " + String(listing.description || "").replace(/\s*\n\s*/g, " "), "tags: " + (listing.kind || "skill") + ", capability"];
+    if (listing.triggers?.length) lines.push("keywords: " + listing.triggers.join(", "));
+    lines.push("---", "", String(listing.install?.body || "").trim(), "");
+    atomicWrite(path.join(dir, "SKILL.md"), lines.join("\n"));
+    return { ok: true };
+  },
+  uninstallSkillFile: async ({ userId, workspaceId, listing }) => {
+    if (!listing || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(listing.id || "")) return { ok: false, error: "invalid capability id" };
+    const w = ws(platformWorkspaceFor(userId, workspaceId));
+    fs.rmSync(path.join(w.work, ".winkit", "skills", listing.id), { recursive: true, force: true });
+    return { ok: true };
   },
   notify: (note) => {
     const kind = note.event === "resolved" ? "approval-resolved"
@@ -4995,6 +5016,60 @@ export function contextStateChange(w, input) {
   if (!change.ok) throw new HttpError(change.status, change.error);
   const next = writeContextState(w, applyContextStateChange(readContextState(w), change.id, change.state));
   return contextStatePayload(contexts, next, max);
+}
+
+/* ── multi-context manager: plug/play contexts under one hard turn cap ── */
+
+const EMPTY_MULTI_STATS = Object.freeze({
+  ingested: 0, deduped: 0, dedupedTokens: 0, compactions: 0, compactedPages: 0,
+  compactionSavedTokens: 0, memoHits: 0, protectedOverflows: 0, summaryMemoEntries: 0,
+});
+
+/** Lazy per-workspace multi-context manager; null when WINKIT_CONTEXT_OS=off. */
+export function multiContextFor(w) {
+  if (!w || typeof w !== "object") return null;
+  if (Object.prototype.hasOwnProperty.call(w, "multiContext")) return w.multiContext;
+  const manager = createMultiContext({ turnCapTokens: turnCapTokens() });
+  Object.defineProperty(w, "multiContext", {
+    value: manager, writable: true, configurable: true, enumerable: false,
+  });
+  return manager;
+}
+
+/** UI-ready view() payload; honest unavailable/empty shape when the manager is off. */
+export function multiContextView(w) {
+  const manager = multiContextFor(w);
+  if (!manager) {
+    return {
+      available: false,
+      reason: "multi-context manager is off (WINKIT_CONTEXT_OS=off)",
+      version: null, turn: 0, turnCap: 0, plugs: [],
+      stats: { ...EMPTY_MULTI_STATS }, turnTokens: null,
+      naiveIngestedTokens: 0, savedVsNaivePct: null, capUsedPct: 0,
+    };
+  }
+  return { available: true, ...manager.view() };
+}
+
+/** Enable/disable one plugged context; returns the updated view (no bodies). */
+export function multiContextSetEnabled(w, input = {}) {
+  const manager = multiContextFor(w);
+  if (!manager) throw new HttpError(503, "multi-context manager is off (WINKIT_CONTEXT_OS=off)");
+  const id = input && typeof input.id === "string" ? input.id.trim() : "";
+  if (!id) throw new HttpError(400, "id is required");
+  let enabled = input && input.enabled;
+  if (typeof enabled !== "boolean") {
+    if (input && input.action === "enable") enabled = true;
+    else if (input && input.action === "disable") enabled = false;
+    else throw new HttpError(400, "enabled boolean or action enable/disable is required");
+  }
+  try {
+    manager.setEnabled(id, enabled);
+  } catch (e) {
+    if (e && e.code === "NO_PLUG") throw new HttpError(404, String(e.message || "no context plugged"));
+    throw e;
+  }
+  return multiContextView(w);
 }
 
 const BUILTIN_CONNECTOR_PURPOSES = {
@@ -18979,6 +19054,7 @@ const server = http.createServer(async (req, res) => {
         method: req.method, pathname: p, body, userId, headers: req.headers,
         workspaceId: hinted && namespaceAllows(userId, hinted) ? hinted : null,
         auth: { operator: auth.kind === "operator" || auth.scope === "admin" },
+        query: url.searchParams,
       });
       if (r) return json(res, r.status, r.body, r.headers || {});
     }
@@ -19682,6 +19758,15 @@ const server = http.createServer(async (req, res) => {
       const target = w || workspaceFrom(req, url, null, auth);
       const budget = Number(url.searchParams.get("budget")) || undefined;
       return json(res, 200, contextStats(target, { budget }));
+    }
+    if (sub === "/contexts/multi" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, multiContextView(target));
+    }
+    if (sub === "/contexts/multi" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 200, multiContextSetEnabled(target, body));
     }
     if (sub === "/contexts/compact" && req.method === "POST") {
       const body = await bodyFor();
