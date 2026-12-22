@@ -3965,7 +3965,7 @@ function workspaceSkills(w) {
       }
     }
   } catch { return []; } finally {
-    try { handle?.closeSync(); } catch {}
+    try { handle?.closeSync(); } catch (e) { logCatch('skills:closeDir', e); }
   }
   const out = [];
   // O_NONBLOCK so a planted FIFO cannot hang the catalog build; the fstat
@@ -3990,8 +3990,8 @@ function workspaceSkills(w) {
       }
       const body = (front ? text.slice(front[0].length) : text).slice(0, MAX_WORKSPACE_SKILL_BODY_CHARS);
       out.push({ id: "skill:workspace:" + n, kind: "skill", name: n, description: desc, skill: body, tags: ["workspace"] });
-    } catch { /* unreadable/hostile skill: skip, never fail the catalog */ } finally {
-      if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+    } catch (e) { logCatch('skills:skipUnreadable', e); /* unreadable/hostile skill: skip, never fail the catalog */ } finally {
+      if (fd !== null) { try { fs.closeSync(fd); } catch (e) { logCatch('skills:closeFd', e); } }
     }
   }
   return out;
