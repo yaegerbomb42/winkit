@@ -12,7 +12,7 @@
  * winkit-v2 caches.
  */
 
-const VERSION = "winkit-v2-2026-12-22-wink-fullscreen-shader";
+const VERSION = "winkit-v2-2026-12-22-extensions-entity-graph-wink-fullscreen-shader";
 const SHELL_CACHE = VERSION + "-shell";
 const BASE = new URL("./", self.location.href).pathname;
 
