@@ -90,6 +90,8 @@ test("route wiring: probe-saved dedupes, coalesces, and normalizes (server+apps 
     assert.match(route, /coalesceProbe\(/, `${root} route coalesces concurrent probes`);
     assert.match(route, /normalizeMaxModels\(/, `${root} route normalizes maxModels`);
     assert.match(route, /updatedAt/, `${root} coalesce key carries profile version`);
+    assert.doesNotMatch(route, /catch \{\}/, `${root} route never silently swallows persist failure`);
+    assert.match(route, /could not be saved/, `${root} persist failure is surfaced on the probe result`);
     const helper = fs.readFileSync(new URL(`${root}/lib/server/probe-saved.ts`, import.meta.url), "utf8");
     assert.ok(helper.length > 0);
   }

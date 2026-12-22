@@ -46,14 +46,18 @@ export async function POST(req: Request) {
       // Persist discovered models (union) so the selector can offer them later; never re-enable a
       // model the user switched off. Inside the coalesced unit so concurrent
       // waiters share one probe + one persist, not one probe + N writes.
-      if (probe.models.length) {
-        const discovered = probe.models.map((m) => m.id);
-        const models = [...new Set([...p.models, ...discovered])].slice(0, 500);
-        try {
-          upsertProfile(o.owner, { id, models, modelStates: p.modelStates });
-        } catch {}
+      if (!probe.models.length) return probe;
+      const discovered = probe.models.map((m) => m.id);
+      const models = [...new Set([...p.models, ...discovered])].slice(0, 500);
+      try {
+        upsertProfile(o.owner, { id, models, modelStates: p.modelStates });
+        return probe;
+      } catch (e) {
+        // Probe verdict stands, but the discovered models did not persist —
+        // say so instead of silently leaving the selector stale.
+        const detail = e instanceof Error ? e.message.slice(0, 200) : "unknown error";
+        return { ...probe, error: [probe.error, `discovered models could not be saved (${detail})`].filter(Boolean).join("; ") };
       }
-      return probe;
     });
   }
   return jsonResponse(200, { results });
