@@ -80,3 +80,19 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark}
 @media(max-width:1050px){#studio #landing{grid-template-columns:1fr}#studio .rail{position:static;order:2}#studio #task-col{order:1}#studio #home-mission-right{order:3}#studio #mission-shell{grid-template-columns:1fr}}
 @media(max-width:700px){#studio .topnav,#studio #agent-state{display:none}#studio #landing{padding:24px 14px 50px}#studio #home-plan{grid-template-columns:1fr 1fr}#studio h1{font-size:46px}}
 @media(prefers-reduced-motion:reduce){#studio *{transition:none!important;animation:none!important}}
+#provider-picker{width:min(920px,94vw);max-height:88vh;border:1px solid #ffffff22;border-radius:16px;background:#0b0e14;color:#e8ecf4;padding:20px}
+#provider-picker::backdrop{background:#000a}
+.pp-head{display:flex;justify-content:space-between;gap:16px}.pp-head h2{margin:0}.pp-head p{color:#9aa6ba;font-size:13px}
+#pp-search{width:100%;padding:12px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff08;color:inherit;font-size:16px}
+.pp-filters{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}.pp-filters button{padding:6px 12px;border-radius:999px;border:1px solid #ffffff22;background:transparent;color:inherit;cursor:pointer}
+.pp-filters button.on{background:#38bdf8;color:#04121d;font-weight:600}
+.pp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;overflow:auto;max-height:52vh}
+.pp-card{text-align:left;padding:12px;border-radius:12px;border:1px solid #ffffff18;background:#ffffff06;color:inherit;cursor:pointer;display:flex;flex-direction:column;gap:3px}
+.pp-card:hover{border-color:#38bdf8}.pp-card span{color:#9aa6ba;font-size:12px}
+.pp-tag{font-style:normal;font-size:10px;text-transform:uppercase;letter-spacing:.06em;padding:2px 7px;border-radius:999px;width:max-content;background:#ffffff14}
+.pp-tag.free{background:#14532d}.pp-tag.local{background:#1e3a5f}.pp-tag.paid{background:#4a2c14}.pp-tag.on{background:#0f766e}
+#pp-body label{display:block;margin:12px 0;font-size:13px;color:#c4cddc}
+#pp-body input,#pp-body select{width:100%;margin-top:5px;padding:11px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff08;color:inherit;font-size:15px}
+.pp-keyrow{display:flex;gap:6px}.pp-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.pp-actions button,#pp-back,#pp-close,.pp-keyrow button{padding:10px 16px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff0a;color:inherit;cursor:pointer}
+.pp-actions .go{background:#0284c7;color:#fff;font-weight:600}.pp-note{color:#9aa6ba;font-size:12px}

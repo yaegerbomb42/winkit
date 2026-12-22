@@ -813,7 +813,7 @@ function loadSettings() {
   try {
     const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
     return {
-      providerId: PROVIDERS[s.providerId] ? s.providerId : "gemini",
+      providerId: (PROVIDERS[s.providerId] || (s.customProviders && s.customProviders[s.providerId])) ? s.providerId : "gemini",
       model: typeof s.model === "string" ? s.model : "",
       keys: (s.keys && typeof s.keys === "object") ? s.keys : {},
       ollamaUrl: typeof s.ollamaUrl === "string" && s.ollamaUrl ? s.ollamaUrl : PROVIDERS.ollama.base,
@@ -828,11 +828,18 @@ function loadSettings() {
       validated: (s.validated && typeof s.validated === "object") ? s.validated : {},
       cloudflareAccountId: typeof s.cloudflareAccountId === "string" ? s.cloudflareAccountId : "",
       health: (s.health && typeof s.health === "object") ? s.health : {},
+      customProviders: (s.customProviders && typeof s.customProviders === "object") ? s.customProviders : {},
       onboardDismissed: !!s.onboardDismissed
     };
-  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "1h", runConfig: normalizeRunConfig(null), viewToggles: { vm: true, telemetry: true, thinking: true, files: true, output: true }, validated: {}, cloudflareAccountId: "", health: {}, onboardDismissed: false }; }
+  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "1h", runConfig: normalizeRunConfig(null), viewToggles: { vm: true, telemetry: true, thinking: true, files: true, output: true }, validated: {}, cloudflareAccountId: "", health: {}, customProviders: {}, onboardDismissed: false }; }
 }
 let settings = loadSettings();
+/* Providers added via the picker (models.dev catalog / custom endpoints)
+   merge into PROVIDERS so runs, validation and routing treat them like
+   built-ins. No demo provider exists. */
+for (const [id, c] of Object.entries(settings.customProviders || {})) {
+  if (c && c.base) PROVIDERS[id] = { name: c.name || id, tagline: "", base: c.base, keyUrl: c.doc || "", keyHint: "", note: "", freeModels: [], defaultModel: "", paceMs: 0 };
+}
 let strangerAssignment = { experiment: "", variant: "" };
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
 
@@ -4061,6 +4068,7 @@ if ("serviceWorker" in navigator) {
   });
 }
 </script>
+<script src="./assets/provider-picker.js"></script>
 <script src="./assets/studio.js"></script>
 </body>
 </html>

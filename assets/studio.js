@@ -282,10 +282,11 @@
   listen("runtime", () => {
     openDialog(
       "Models",
-      `<p>One agent. Many models. Winkit routes each step and journals the choice.</p>${paired() ? '<button id="choose-vm">Paired agent</button><br>' : ""}${hasUsableModel() ? '<button id="choose-tab">' + text(effectiveModel(settings.providerId)) + " · In this tab</button><br>" : ""}<button id="setup-studio">Connect models / Ollama / daemon</button>`,
+      `<p>One agent. Many models. Winkit routes each step and journals the choice.</p>${paired() ? '<button id="choose-vm">Paired agent</button><br>' : ""}${hasUsableModel() ? '<button id="choose-tab">' + text(effectiveModel(settings.providerId)) + " · In this tab</button><br>" : ""}<button id="setup-studio">Connect models / Ollama / daemon</button><br><button id="picker-studio">Add provider (330+)</button>`,
     );
     if ($("choose-vm")) listen("choose-vm", () => selectMode("claude"));
     if ($("choose-tab")) listen("choose-tab", () => selectMode("tab"));
+    if ($("picker-studio")) listen("picker-studio", () => { close(); openProviderPicker(); });
     listen("setup-studio", () => {
       close();
       openSetup();
@@ -401,7 +402,8 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   };
-  put("content-m",'<div id="models-list"></div>');
+  put("content-m",'<button id="add-provider" class="go">+ Add provider — 330+ providers, paste a key</button><div id="models-list"></div>');
+  listen("add-provider", () => window.openProviderPicker && openProviderPicker());
   put("content-x",'<div id="contexts-list"></div>');
   put("content-l",'<div id="tools-list"></div>');
   put(
