@@ -32,6 +32,7 @@ import { promises as dnsPromises } from "node:dns";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
+import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
 import { webFetch, webSearch, normalizeWebSecrets, validateWebUrl, isIpLiteralHost, resolvedAddressBlockReason } from "../shared/web-tools.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
 import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
@@ -7769,35 +7770,10 @@ export function classifyAutonomousError(text) {
 export const autonomousStateComplete = (text) => /^STATUS:\s*COMPLETE\b/m.test(String(text || ""));
 
 /* Snapshot/journal hygiene: key-shaped strings never persist, even when the
- * objective, a provider error, or agent-written state contains one. Patterns
- * mirror src/lib/timeline.ts redactSecrets. */
-const AUTONOMOUS_SECRET_PATTERNS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\b(?:sk-ant-|sk-or-v1-|sk-proj-|sk-)[A-Za-z0-9_-]{8,}/g,
-  /\bAIza[A-Za-z0-9_-]{10,}/g,
-  /\b(?:gsk_|xai-|nvapi-|fw_|vck_|csk-|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{8,}/g,
-  /\bAKIA[A-Z0-9]{16}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
-  /((?:api[_-]?key|access[_-]?token|secret|password|passwd|authorization)\s*[:=]\s*)[^\s"',}]+/gi,
-];
-export function redactAutonomousSecrets(text) {
-  let out = String(text ?? "");
-  for (const re of AUTONOMOUS_SECRET_PATTERNS) {
-    out = out.replace(re, (m, prefix) => (typeof prefix === "string" && prefix ? prefix + "[redacted]" : "[redacted]"));
-  }
-  return out;
-}
-export function redactAutonomousDeep(value) {
-  if (typeof value === "string") return redactAutonomousSecrets(value);
-  if (Array.isArray(value)) return value.map(redactAutonomousDeep);
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = redactAutonomousDeep(v);
-    return out;
-  }
-  return value;
-}
+ * objective, a provider error, or agent-written state contains one. Step 61:
+ * the one shared redactor (shared/redact.mjs), not a per-surface copy. */
+export const redactAutonomousSecrets = sharedRedactString;
+export const redactAutonomousDeep = sharedRedactValue;
 
 /* Restored-snapshot sanitizers: a corrupt/hand-edited autonomous.json must fail
  * safe — never NaN budget accounting (which silently disables the daily caps),

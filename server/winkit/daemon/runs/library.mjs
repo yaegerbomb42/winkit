@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { replace } from "./storage.mjs";
+import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../../shared/redact.mjs";
 import { loadRunMeta } from "./journal.mjs";
 
 const RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
@@ -213,94 +214,9 @@ export function extractArtifacts(frames) {
 }
 
 /* ───────────────────────── redaction ───────────────────────── */
-
-const DROP_KEY_RE = /^(journalHash|journalPrev|fingerprint|pid|cwd|apiKey|anthropic|openai)$/i;
-
-/**
- * Credential-bearing key names, camelCase included (accessToken, clientSecret,
- * dbPassword): split the key into words first so "monkey"/"keyboard" stay
- * innocuous and accounting keys (maxTokens, tokenCount, tokensUsed — plural
- * or count-suffixed) survive. A key is secret when a word is a credential
- * noun, when api/private/access precedes "key", or when it ends in "token".
- */
-function isSecretKey(key) {
-  const words = String(key)
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
-  if (!words.length) return false;
-  if (words.length === 1 && ["token", "auth", "vault", "apikey"].includes(words[0])) return true;
-  const nouns = new Set(["secret", "secrets", "password", "passwd", "authorization", "cookie", "credential", "credentials", "bearer"]);
-  if (words.some((w) => nouns.has(w))) return true;
-  if (words[words.length - 1] === "token") return true;
-  for (let i = 0; i + 1 < words.length; i++) {
-    if (words[i + 1] === "key" && ["api", "private", "access"].includes(words[i])) return true;
-  }
-  return false;
-}
-
-const SECRET_PATTERNS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  /\bsk-ant-[A-Za-z0-9_-]{8,}/g,
-  /\bsk-[A-Za-z0-9_-]{16,}/g,
-  /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
-  /\bwhsec_[A-Za-z0-9]{16,}/g,
-  /\bgsk_[A-Za-z0-9]{20,}/g,
-  /\bAIza[0-9A-Za-z_-]{20,}/g,
-  /\bhf_[A-Za-z0-9]{20,}/g,
-  /\bnpm_[A-Za-z0-9]{20,}/g,
-  /\bxai-[A-Za-z0-9]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{16,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{16,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
-  /\bwks_[A-Za-z0-9_-]{16,}/g,
-  // Winkit's other live credentials: relay bearer + platform share token.
-  // Keep this list in sync with shared/telemetry-events.mjs SECRET_PATTERNS.
-  /\bwkr_[A-Za-z0-9_-]{16,}/g,
-  /\bwkt_[A-Za-z0-9_-]{16,}/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-  // Telegram bot tokens: <bot-id>:<35-char secret>.
-  /(?:\b|bot)\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
-  // Webhook URLs are bearer credentials in URL form.
-  /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]+/g,
-  /https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/[A-Za-z0-9/_-]+/g,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi,
-  /(\bAuthorization\s*:\s*(?:Basic|Bearer|Token)\s+)[A-Za-z0-9._~+/-]+=*/gi,
-  // URL userinfo (clone URLs, DATABASE_URL): keep scheme + host shape, drop credentials.
-  /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?(@)/gi,
-  /([?&](?:api[_-]?key|key|token|secret|password|auth)=)[^&\s"']+/gi,
-  // Assignments in env dumps / JSON-ish text: KEY=value, "password": "value".
-  /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token|auth|cookie|session[_-]?id))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
-];
-
-export function redactString(s) {
-  let out = String(s);
-  for (const re of SECRET_PATTERNS) out = out.replace(re, (m, prefix, at) => (prefix ? prefix + "[redacted]" + (at === "@" ? "@" : "") : "[redacted]"));
-  // Host home paths leak the owner's username; keep the shape, drop the name.
-  out = out.replace(/\/(?:home|Users)\/[^/\s"']+/g, "~");
-  out = out.replace(/\/root(?=\/|$)/g, "~");
-  out = out.replace(/[A-Za-z]:\\Users\\[^\\\s"']+/g, "~");
-  return out;
-}
-
-/** Deep-redact any JSON-shaped value for sharing. Returns a fresh structure. */
-export function redactForShare(value, depth = 0) {
-  if (typeof value === "string") return redactString(value);
-  if (!value || typeof value !== "object") return value;
-  // Past the depth cap, drop the subtree rather than returning it raw:
-  // an unredacted nested object would leak whatever it contains.
-  if (depth > 12) return "[redacted]";
-  if (Array.isArray(value)) return value.map((v) => redactForShare(v, depth + 1));
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (DROP_KEY_RE.test(k)) continue;
-    out[k] = isSecretKey(k) ? "[redacted]" : redactForShare(v, depth + 1);
-  }
-  return out;
-}
+// Step 61: one shared redactor (shared/redact.mjs) — no per-surface copies.
+export const redactString = sharedRedactString;
+export const redactForShare = sharedRedactValue;
 
 /* ───────────────────────── payloads ───────────────────────── */
 
