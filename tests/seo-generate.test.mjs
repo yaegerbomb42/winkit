@@ -98,3 +98,31 @@ test("step88 provider with >60 models orphans no model page", () => {
   assert.equal(r.linkGraph.brokenCount, 0);
   assert.ok(!r.linkGraph.orphans.some((o) => o.startsWith("/seo/")), JSON.stringify(r.linkGraph.orphans));
 });
+
+test("audit 0915: tampered page on disk is rewritten, not skipped by manifest", () => {
+  const out = mkdtempSync(join(tmpdir(), "winkit-seo-tamper-"));
+  generate(catalog, out);
+  const page = join(out, "seo/providers/acme/index.html");
+  writeFileSync(page, "<html>tampered</html>");
+  const r = generate(catalog, out);
+  assert.ok(r.written >= 1);
+  assert.ok(!readFileSync(page, "utf8").includes("tampered"));
+});
+
+test("audit 0915: stale sitemap chunks pruned, invalid lastmod omitted", () => {
+  const out = mkdtempSync(join(tmpdir(), "winkit-seo-chunks-"));
+  mkdirSync(join(out, "sitemaps"), { recursive: true });
+  writeFileSync(join(out, "sitemaps/sitemap-9.xml"), "stale");
+  const bad = { ...catalog, fetched: "2026-99-99" };
+  generate(bad, out);
+  assert.equal(existsSync(join(out, "sitemaps/sitemap-9.xml")), false);
+  const chunk = readFileSync(join(out, "sitemaps/sitemap-0.xml"), "utf8");
+  assert.ok(!chunk.includes("<lastmod>"), chunk.slice(0, 300));
+});
+
+test("audit 0915: protocol-relative links are external, broken deduped", () => {
+  const g = validateLinkGraph(
+    { "/a/": ["//evil.example/x", "/missing/", "/missing/"] }, ["/a/", "/"]);
+  assert.deepEqual(g.broken, [{ from: "/a/", to: "/missing/" }]);
+  assert.equal(g.checked, 1);
+});

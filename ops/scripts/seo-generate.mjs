@@ -5,7 +5,7 @@
    so 10k+ HTML files never bloat git. Every factual claim on a page comes
    from catalog fields, is freshness-labeled with the catalog fetch date,
    and links back to primary sources (provider docs + models.dev). */
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,14 +52,16 @@ const crumbs = (items) => ({ "@type": "BreadcrumbList", itemListElement: items.m
    known pages (except "/") with no inbound internal link. */
 export function validateLinkGraph(linksByPage, knownPaths) {
   const known = new Set(knownPaths); const inbound = new Set();
-  const broken = []; let checked = 0;
+  const broken = []; const brokenSeen = new Set(); let checked = 0;
   for (const [from, links] of Object.entries(linksByPage || {})) {
     for (const raw of links || []) {
-      if (typeof raw !== "string" || !raw.startsWith("/")) continue;
+      // Protocol-relative //host is external, not an internal edge.
+      if (typeof raw !== "string" || !raw.startsWith("/") || raw.startsWith("//")) continue;
       const to = raw.split("#")[0].split("?")[0] || "/";
+      if (brokenSeen.has(`${from}\n${to}`)) continue;
       checked++;
       if (known.has(to)) { if (to !== from) inbound.add(to); }
-      else broken.push({ from, to });
+      else { brokenSeen.add(`${from}\n${to}`); broken.push({ from, to }); }
     }
   }
   const orphans = [...known].filter((x) => x !== "/" && !inbound.has(x)).sort();
@@ -96,7 +98,12 @@ export function generate(catalog, outRoot) {
     const hash = createHash("sha256").update(html).digest("hex");
     pages[path] = hash; urls.push(path);
     linksByPage[path] = [...html.matchAll(/href="(\/[^"]*)"/g)].map((m) => m[1]);
-    if (prev[path] === hash && existsSync(f)) { skipped++; return; }
+    if (prev[path] === hash) {
+      try {
+        const onDisk = createHash("sha256").update(readFileSync(f)).digest("hex");
+        if (onDisk === hash) { skipped++; return; }
+      } catch { /* absent/corrupt: rewrite below */ }
+    }
     mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, html); written++;
   };
   const freshness = `<p><small>Catalog data fetched ${esc(fetched)} from <a href="https://models.dev" rel="noopener">models.dev</a> (MIT). Prices are per 1M tokens as listed there and can change; verify on the provider's own pricing page before relying on them.</small></p>`;
@@ -201,12 +208,24 @@ ${alts.length ? `<h2>Same model at other providers</h2><table><tr><th>Provider</
   // Sitemap index + chunks (<=5000 URLs each), with honest lastmod
   // (catalog fetch date only when it is a real YYYY-MM-DD date).
   const all = ["/", "/legal/privacy.html", "/legal/terms.html", "/legal/aup.html", "/status.html", ...urls];
-  const lastmod = /^\d{4}-\d{2}-\d{2}$/.test(fetched) ? fetched : null;
+  const lastmod = /^\d{4}-\d{2}-\d{2}$/.test(fetched)
+    && !Number.isNaN(Date.parse(`${fetched}T00:00:00Z`))
+    && new Date(`${fetched}T00:00:00Z`).toISOString().slice(0, 10) === fetched
+    ? fetched : null;
   const chunks = [];
   for (let i = 0; i < all.length; i += 5000) chunks.push(all.slice(i, i + 5000));
   mkdirSync(join(outRoot, "sitemaps"), { recursive: true });
   chunks.forEach((c, i) => writeIfChanged(join(outRoot, "sitemaps", `sitemap-${i}.xml`),
     `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${c.map((u) => { const [freq, pri] = sitemapMeta(u); return `  <url><loc>${SITE}${u}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}<changefreq>${freq}</changefreq><priority>${pri}</priority></url>`; }).join("\n")}\n</urlset>\n`));
+  // Prune stale chunks from a previously larger sitemap.
+  try {
+    for (const name of readdirSync(join(outRoot, "sitemaps"))) {
+      const m = /^sitemap-(\d+)\.xml$/.exec(name);
+      if (m && Number(m[1]) >= chunks.length) {
+        rmSync(join(outRoot, "sitemaps", name), { force: true });
+      }
+    }
+  } catch { /* sitemaps dir just created above */ }
   writeIfChanged(join(outRoot, "sitemap.xml"),
     `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${chunks.map((_, i) => `  <sitemap><loc>${SITE}/sitemaps/sitemap-${i}.xml</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}</sitemap>`).join("\n")}\n</sitemapindex>\n`);
   writeIfChanged(join(outRoot, "seo-manifest.json"),
