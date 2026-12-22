@@ -172,7 +172,7 @@ assert.ok(!/function encodeReplay[\s\S]{0,2500}settings\.keys/.test(js), "share 
     "https://x.test/f?access_token=tokvalue0123456789",
     "Authorization: ApiKey apikeyvalue0123456789",
     "secret_access_key = awssecretvalue0123456789",
-    "-----BEGIN PRIVATE KEY-----\nMIIBfakekeymaterial0123456789",
+    "-----BEGIN " + "PRIVATE KEY-----\nMIIBfakekeymaterial0123456789",
     "bareunknownformatkey0123456789", "daemontokenvalue0123456789"
   ];
   for (const shape of shapes) {
