@@ -82,6 +82,7 @@ export function evaluateExperiment(experiment, stats = {}) {
   const marginRaw = Number(criteria.winnerMargin ?? 0.05);
   const margin = Number.isFinite(marginRaw) && marginRaw >= 0 ? marginRaw : 0.05;
   const registered = Array.isArray(experiment?.variants) ? experiment.variants : [];
+  const guardrailDefs = Array.isArray(experiment?.guardrails) ? experiment.guardrails : [];
   const variants = registered.map((v) => {
     const s = (stats && typeof stats === "object" ? stats[v.id] : null) || {};
     const firstRuns = usableCount(s.first_run);
@@ -92,8 +93,11 @@ export function evaluateExperiment(experiment, stats = {}) {
     // must never win or be killed on poisoned numbers.
     const consistent = secondTasks <= firstRuns;
     const rate = consistent && firstRuns > 0 ? secondTasks / firstRuns : null;
+    const guardrails = guardrailDefs.map((def) => evaluateGuardrail(def, s?.guardrails?.[def?.id]));
     let verdict = "insufficient-data";
     if (rate !== null && firstRuns >= minFirstRuns) verdict = rate < killBelow ? "kill" : "continue";
+    if (v.holdout === true) verdict = "holdout";
+    if (guardrails.some((g) => g.status === "breach")) verdict = "guardrail-stop";
     return {
       id: v.id,
       label: v.label,
@@ -102,15 +106,30 @@ export function evaluateExperiment(experiment, stats = {}) {
       secondTask: secondTasks,
       votes: usableCount(s.votes),
       secondTaskRate: rate === null ? null : Math.round(rate * 10000) / 10000,
+      guardrails,
       verdict,
     };
   });
   const eligible = variants.filter((v) => v.verdict === "continue" && v.secondTaskRate !== null);
+  // Winner = margin AND significance (two-proportion z, Bonferroni across
+  // comparisons and declared looks) AND clean SRM AND guardrails proven ok.
+  // A raw margin at small n is noise, not a winner (Step 90).
+  const significance = winnerSignificance(experiment, eligible);
+  const srm = sampleRatioMismatch(registered, variants);
+  const guardrailsOk = variants.every((v) => v.guardrails.every((g) => g.status === "pass"));
+  const stopped = experiment?.killSwitch === true || (experiment?.status && experiment.status !== "running");
   let winner = null;
-  if (eligible.length >= 2) {
+  if (!stopped && guardrailsOk && srm.status !== "fail" && significance.significant) {
     const sorted = [...eligible].sort((a, b) => b.secondTaskRate - a.secondTaskRate);
-    if (sorted[0].secondTaskRate - sorted[1].secondTaskRate >= margin) winner = sorted[0].id;
+    if (sorted.length >= 2 && sorted[0].secondTaskRate - sorted[1].secondTaskRate >= margin) winner = sorted[0].id;
   }
+  const state = experiment?.killSwitch === true ? "killed"
+    : experiment?.status === "paused" ? "paused"
+    : variants.some((v) => v.verdict === "guardrail-stop") ? "guardrail-stop"
+    : srm.status === "fail" ? "invalid-srm"
+    : winner ? "winner"
+    : variants.length > 0 && variants.every((v) => v.verdict === "kill") ? "all-killed"
+    : variants.some((v) => v.verdict !== "insufficient-data") ? "running" : "insufficient-data";
   return {
     id: experiment?.id ?? null,
     flag: experiment?.flag ?? null,
@@ -120,10 +139,255 @@ export function evaluateExperiment(experiment, stats = {}) {
     killCriteria: criteria,
     variants,
     winner,
-    state: winner ? "winner" : variants.length > 0 && variants.every((v) => v.verdict === "kill") ? "all-killed" : variants.some((v) => v.verdict !== "insufficient-data") ? "running" : "insufficient-data",
+    significance,
+    srm,
+    killSwitch: experiment?.killSwitch === true,
+    state,
   };
 }
 
 export function evaluateRegistry(variantStatsByExperiment = {}) {
   return EXPERIMENT_REGISTRY.map((exp) => evaluateExperiment(exp, variantStatsByExperiment[exp.id] || {}));
+}
+
+// ---------------------------------------------------------------------------
+// Step 90 experimentation framework: enrollment gates (kill switch, status,
+// targeting, holdout, rollout ramp), mutual-exclusion layers, guardrail
+// auto-stop, SRM + significance integrity, exposure dedupe. All pure and
+// deterministic; no identity beyond the anon id, no fake-green states:
+// thin or inconsistent data reads insufficient-data / UNCERTAIN and blocks
+// winner declaration instead of passing silently.
+// ---------------------------------------------------------------------------
+
+const bucket10000 = (salt, anonId) => hashString(salt + ":" + String(anonId || "")) % 10000;
+
+function pctOr(value, fallback) {
+  if (value === undefined || value === null) return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : null; // null = malformed
+}
+
+function targetingAllows(targeting, context) {
+  if (targeting === undefined || targeting === null) return true;
+  if (typeof targeting !== "object" || Array.isArray(targeting)) return false;
+  const ctx = context && typeof context === "object" ? context : {};
+  for (const [kind, rules] of [["allow", targeting.allow], ["deny", targeting.deny]]) {
+    if (rules === undefined) continue;
+    if (!rules || typeof rules !== "object" || Array.isArray(rules)) return false;
+    for (const [attr, values] of Object.entries(rules)) {
+      if (!Array.isArray(values)) return false;
+      const actual = ctx[attr];
+      const matches = actual !== undefined && values.some((v) => String(v) === String(actual));
+      // Fail closed: an allow rule with a missing attribute never enrolls.
+      if (kind === "allow" && !matches) return false;
+      if (kind === "deny" && matches) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Enrollment gate in front of assignVariant. Defaults (running, no holdout,
+ * 100% rollout, no targeting) reproduce legacy assignVariant exactly.
+ * Holdout/rollout buckets are independent salts, so raising rolloutPct is
+ * monotonic: nobody already enrolled is ever unenrolled by a ramp-up.
+ */
+export function assignExperiment(experiment, anonId, context) {
+  const out = (enrolled, variant, reason) => ({ enrolled, variant, reason });
+  if (!experiment || !Array.isArray(experiment.variants) || !experiment.variants.length) return out(false, null, "invalid");
+  if (experiment.killSwitch === true) return out(false, null, "kill-switch");
+  if (experiment.status && experiment.status !== "running") {
+    return out(false, null, experiment.status === "paused" ? "paused" : "not-running");
+  }
+  if (!targetingAllows(experiment.targeting, context)) return out(false, null, "targeting");
+  const holdoutPct = pctOr(experiment.holdoutPct, 0);
+  if (holdoutPct === null) return out(false, null, "holdout"); // malformed fails closed
+  if (bucket10000(experiment.id + ":holdout", anonId) < holdoutPct * 100) return out(false, null, "holdout");
+  const rolloutPct = pctOr(experiment.rolloutPct, 100);
+  if (rolloutPct === null) return out(false, null, "invalid-rollout");
+  if (bucket10000(experiment.id + ":rollout", anonId) >= rolloutPct * 100) return out(false, null, "not-in-rollout");
+  return out(true, assignVariant(experiment, anonId), "assigned");
+}
+
+function validLayer(layer) {
+  return layer && typeof layer === "object" && typeof layer.id === "string" && layer.id.length > 0
+    && Number.isFinite(layer.start) && Number.isFinite(layer.end)
+    && layer.start >= 0 && layer.end <= 10000 && layer.start < layer.end;
+}
+
+/** Layers partition 0..10000 basis points; overlaps are a config error. */
+export function validateLayers(experiments) {
+  const errors = [];
+  const byLayer = new Map();
+  for (const exp of Array.isArray(experiments) ? experiments : []) {
+    if (!exp?.layer) continue;
+    if (!validLayer(exp.layer)) { errors.push("invalid-layer:" + (exp.id || "?")); continue; }
+    const list = byLayer.get(exp.layer.id) || [];
+    list.push(exp);
+    byLayer.set(exp.layer.id, list);
+  }
+  for (const [layerId, list] of byLayer) {
+    const sorted = [...list].sort((a, b) => a.layer.start - b.layer.start);
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i].layer.start < sorted[i - 1].layer.end) errors.push("layer-overlap:" + layerId + ":" + sorted[i - 1].id + "/" + sorted[i].id);
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Mutual exclusion: within a layer each anon id lands in at most one
+ * experiment's slice. Overlapping layer config fails closed for the whole
+ * layer rather than double-enrolling. Unlayered experiments assign normally.
+ */
+export function assignLayered(experiments, anonId, context) {
+  const list = Array.isArray(experiments) ? experiments : [];
+  const { errors } = validateLayers(list);
+  const overlapped = new Set(errors.filter((e) => e.startsWith("layer-overlap:")).map((e) => e.split(":")[1]));
+  return list.map((exp) => {
+    const base = { experimentId: exp?.id ?? null };
+    if (!exp?.layer) return { ...base, ...assignExperiment(exp, anonId, context) };
+    if (!validLayer(exp.layer)) return { ...base, enrolled: false, variant: null, reason: "invalid-layer" };
+    if (overlapped.has(exp.layer.id)) return { ...base, enrolled: false, variant: null, reason: "layer-overlap" };
+    const bucket = bucket10000("layer:" + exp.layer.id, anonId);
+    if (bucket < exp.layer.start || bucket >= exp.layer.end) return { ...base, enrolled: false, variant: null, reason: "layer-excluded" };
+    return { ...base, ...assignExperiment(exp, anonId, context) };
+  });
+}
+
+function evaluateGuardrail(def, raw) {
+  const id = typeof def?.id === "string" && def.id ? def.id : null;
+  const minTotalRaw = Number(def?.minTotal ?? 100);
+  const minTotal = Number.isFinite(minTotalRaw) && minTotalRaw > 0 ? minTotalRaw : 100;
+  const maxRate = def?.maxRate === undefined ? null : Number(def.maxRate);
+  const minRate = def?.minRate === undefined ? null : Number(def.minRate);
+  const defOk = id && (maxRate !== null || minRate !== null)
+    && (maxRate === null || (Number.isFinite(maxRate) && maxRate >= 0 && maxRate <= 1))
+    && (minRate === null || (Number.isFinite(minRate) && minRate >= 0 && minRate <= 1));
+  const events = usableCount(raw?.events);
+  const total = usableCount(raw?.total);
+  if (!defOk || total < minTotal || events > total) {
+    return { id, status: "insufficient-data", rate: null, events, total };
+  }
+  const rate = events / total;
+  const breach = (maxRate !== null && rate > maxRate) || (minRate !== null && rate < minRate);
+  return { id, status: breach ? "breach" : "pass", rate: Math.round(rate * 10000) / 10000, events, total };
+}
+
+// Lanczos log-gamma + regularized incomplete gamma (series / continued
+// fraction) for exact chi-square survival probabilities.
+function logGamma(x) {
+  const c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313,
+    -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  if (x < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * x)) - logGamma(1 - x);
+  x -= 1;
+  let a = c[0];
+  const t = x + 7.5;
+  for (let i = 1; i < c.length; i++) a += c[i] / (x + i);
+  return 0.5 * Math.log(2 * Math.PI) + (x + 0.5) * Math.log(t) - t + Math.log(a);
+}
+
+export function chiSquarePValue(chi2, df) {
+  if (!Number.isFinite(chi2) || !Number.isFinite(df) || chi2 < 0 || df <= 0) return null;
+  if (chi2 === 0) return 1;
+  const a = df / 2, x = chi2 / 2, gln = logGamma(a);
+  if (x < a + 1) { // series for P, answer is Q = 1 - P
+    let ap = a, sum = 1 / a, del = sum;
+    for (let n = 0; n < 1000; n++) {
+      ap += 1; del *= x / ap; sum += del;
+      if (Math.abs(del) < Math.abs(sum) * 1e-12) break;
+    }
+    return Math.min(1, Math.max(0, 1 - sum * Math.exp(-x + a * Math.log(x) - gln)));
+  }
+  let b = x + 1 - a, c = 1e300, d = 1 / b, h = d; // continued fraction for Q
+  for (let i = 1; i < 1000; i++) {
+    const an = -i * (i - a);
+    b += 2; d = an * d + b; if (Math.abs(d) < 1e-300) d = 1e-300;
+    c = b + an / c; if (Math.abs(c) < 1e-300) c = 1e-300;
+    d = 1 / d; const del = d * c; h *= del;
+    if (Math.abs(del - 1) < 1e-12) break;
+  }
+  return Math.min(1, Math.max(0, Math.exp(-x + a * Math.log(x) - gln) * h));
+}
+
+/**
+ * Sample-ratio mismatch: observed allocation (visits, else first runs) vs
+ * registered weights. p < 0.001 = assignment/logging is broken; the read
+ * is invalid no matter how good the rates look.
+ */
+function sampleRatioMismatch(registered, variants) {
+  const weights = registered.map(usableWeight);
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  const useVisit = variants.reduce((a, v) => a + v.visit, 0) > 0;
+  const observed = variants.map((v) => (useVisit ? v.visit : v.firstRun));
+  const total = observed.reduce((a, b) => a + b, 0);
+  if (totalWeight <= 0 || variants.length < 2 || total < 100) {
+    return { status: "insufficient-data", chiSquare: null, pValue: null, basis: useVisit ? "visit" : "first_run", total };
+  }
+  let chiSquare = 0;
+  for (let i = 0; i < variants.length; i++) {
+    const expected = (total * weights[i]) / totalWeight;
+    if (expected < 5) return { status: "insufficient-data", chiSquare: null, pValue: null, basis: useVisit ? "visit" : "first_run", total };
+    chiSquare += ((observed[i] - expected) ** 2) / expected;
+  }
+  const pValue = chiSquarePValue(chiSquare, variants.length - 1);
+  return {
+    status: pValue !== null && pValue < 0.001 ? "fail" : "pass",
+    chiSquare: Math.round(chiSquare * 10000) / 10000,
+    pValue, basis: useVisit ? "visit" : "first_run", total,
+  };
+}
+
+function normalCdf(z) {
+  const t = 1 / (1 + 0.2316419 * Math.abs(z));
+  const poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  const upper = Math.exp(-(z * z) / 2) / Math.sqrt(2 * Math.PI) * poly;
+  return z >= 0 ? 1 - upper : upper;
+}
+
+/** Two-proportion z-test, leader vs runner-up; alpha split by looks/comparisons. */
+function winnerSignificance(experiment, eligible) {
+  const alphaRaw = Number(experiment?.alpha ?? 0.05);
+  const alpha0 = Number.isFinite(alphaRaw) && alphaRaw > 0 && alphaRaw <= 0.5 ? alphaRaw : 0.05;
+  const looksRaw = Math.floor(Number(experiment?.maxLooks ?? 1));
+  const maxLooks = Number.isFinite(looksRaw) && looksRaw >= 1 ? Math.min(looksRaw, 10000) : 1;
+  const comparisons = Math.max(1, eligible.length - 1);
+  const alpha = alpha0 / (maxLooks * comparisons);
+  if (eligible.length < 2) return { significant: false, pValue: null, alpha, maxLooks, comparisons };
+  const [a, b] = [...eligible].sort((x, y) => y.secondTaskRate - x.secondTaskRate);
+  const pooled = (a.secondTask + b.secondTask) / (a.firstRun + b.firstRun);
+  const se = Math.sqrt(pooled * (1 - pooled) * (1 / a.firstRun + 1 / b.firstRun));
+  if (!(se > 0)) return { significant: false, pValue: null, alpha, maxLooks, comparisons };
+  const z = (a.secondTaskRate - b.secondTaskRate) / se;
+  const pValue = 2 * (1 - normalCdf(Math.abs(z)));
+  return { significant: pValue < alpha, pValue, alpha, maxLooks, comparisons, leader: a.id, runnerUp: b.id };
+}
+
+/**
+ * First exposure per (experiment, anon) wins; repeats of the same variant
+ * are duplicates, a different variant is contamination (assignment broke).
+ * Bounded input; malformed rows counted invalid, never silently dropped.
+ */
+export function dedupeExposures(events) {
+  if (!Array.isArray(events)) return { exposures: [], duplicates: 0, contaminated: 0, invalid: 0 };
+  const MAX = 100000;
+  let invalid = Math.max(0, events.length - MAX);
+  const valid = [];
+  for (const e of events.slice(0, MAX)) {
+    if (!e || typeof e !== "object" || typeof e.experimentId !== "string" || !e.experimentId
+      || typeof e.anonId !== "string" || !e.anonId || typeof e.variant !== "string" || !e.variant
+      || !Number.isFinite(e.at)) { invalid++; continue; }
+    valid.push(e);
+  }
+  valid.sort((x, y) => x.at - y.at);
+  const seen = new Map();
+  let duplicates = 0, contaminated = 0;
+  for (const e of valid) {
+    const key = e.experimentId + ":" + e.anonId;
+    const first = seen.get(key);
+    if (!first) seen.set(key, { experimentId: e.experimentId, anonId: e.anonId, variant: e.variant, at: e.at });
+    else if (first.variant === e.variant) duplicates++;
+    else contaminated++;
+  }
+  return { exposures: [...seen.values()], duplicates, contaminated, invalid };
 }
