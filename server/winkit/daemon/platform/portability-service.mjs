@@ -275,7 +275,7 @@ export class PortabilityService {
     const out = {};
     const manifestStores = [];
     let totalRecords = 0, totalBytes = 0;
-    const names = stores ? [...stores.keys()].sort() : [];
+    const names = stores ? [...stores.keys()].sort((a, b) => a.localeCompare(b)) : [];
     for (const name of names) {
       if (onlyStores && !onlyStores.includes(name)) continue;
       const records = [...stores.get(name).values()]
