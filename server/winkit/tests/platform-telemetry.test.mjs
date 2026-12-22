@@ -244,3 +244,21 @@ test("redaction: bare token/auth keys and windows/root homes", () => {
   assert.ok(!redactTelemetryString("/root/.winkit/vault.enc").includes("/root"));
   assert.equal(redactTelemetryString("tokens used: 5"), "tokens used: 5", "usage counts are not secrets");
 });
+
+test("platform share links bounded per user: oldest evicted, other users untouched", () => {
+  const dir = tmp("winkit-platform-sharecap-");
+  let clock = 1_700_000_000_000;
+  const shares = new PlatformShareStore({ dir, now: () => clock, maxSharesPerUser: 3 });
+  const events = [makeTelemetryEvent(ev({ id: "evt_cap1", ts: clock }))];
+  const grants = [];
+  for (let i = 0; i < 5; i++) { clock += 1000; grants.push(shares.create("alice", { events })); }
+  const bob = shares.create("bob", { events });
+  assert.equal(shares.list("alice").length, 3, "per-user live share cap holds");
+  assert.equal(shares.resolve(grants[0].token), null, "oldest share evicted");
+  assert.equal(shares.resolve(grants[1].token), null, "second-oldest share evicted");
+  assert.ok(shares.resolve(grants[4].token), "newest share live");
+  assert.ok(shares.resolve(bob.token), "other user untouched by cap");
+  const fallback = new PlatformShareStore({ dir: tmp("winkit-platform-sharecap2-"), now: () => clock, maxSharesPerUser: Number.NaN });
+  for (let i = 0; i < 60; i++) fallback.create("alice", { events });
+  assert.ok(fallback.list("alice").length <= 50, "NaN cap falls back to default bound");
+});
