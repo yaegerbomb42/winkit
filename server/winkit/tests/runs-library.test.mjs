@@ -316,3 +316,35 @@ test("daemon routes: library/replay/share/shared/revoke over HTTP, auth boundari
     child.kill("SIGTERM");
   }
 });
+
+test("share redaction covers Winkit relay/platform tokens, bare credential assignments, host homes", () => {
+  // Winkit's own live credentials: relay bearer (wkr_) and platform share
+  // token (wkt_) must redact like the run share token (wks_) already does —
+  // a tool output echoing either must not ride out through a public link.
+  const relay = "wkr_" + "A".repeat(43);
+  const platformShare = "wkt_" + "B".repeat(43);
+  const shapes = [
+    ["relay " + relay, relay],
+    ["see /platform/shared/" + platformShare, platformShare],
+    ["curl https://x.test -d token=" + "supersecretvalue123", "supersecretvalue123"],
+    ["auth=" + "hunter2secretvalue", "hunter2secretvalue"],
+    ["cookie: session=" + "abc123secretvalue" + "; theme=dark", "abc123secretvalue"],
+    ["session_id=" + "deadbeefsecret123", "deadbeefsecret123"],
+    ["wrote C:\\Users\\" + "ownername" + "\\notes.txt", "ownername"],
+    ["wrote /root/.ssh/config", "/root/"],
+  ];
+  for (const [shape, secretPart] of shapes) {
+    const out = redactForShare({ detail: shape }).detail;
+    assert.ok(!out.includes(secretPart), "leaked shape: " + shape.slice(0, 24) + "… -> " + out);
+    assert.ok(out.includes("[redacted]") || out.includes("~"), "no redaction marker for: " + shape.slice(0, 24));
+  }
+  // The same values inside a shared run payload (tool-result step detail).
+  const meta = { runId: "run-share-redact", prompt: "hi", status: "completed", startedAt: new Date(0).toISOString() };
+  const frames = [{ seq: 1, t: 0, type: "user", message: { content: [{ type: "tool_result", content: "out " + relay + " token=" + "supersecretvalue123" }] } }];
+  const payload = JSON.stringify(sharedRunPayload(meta, frames, { now: 0 }));
+  assert.ok(!payload.includes(relay), "shared payload leaked relay token");
+  assert.ok(!payload.includes("supersecretvalue123"), "shared payload leaked token= value");
+  // Innocuous accounting text survives the wider assignment pattern.
+  assert.equal(redactForShare({ detail: "tokensUsed=150 maxTokens=100 token count: 5" }).detail,
+    "tokensUsed=150 maxTokens=100 token count: 5");
+});
