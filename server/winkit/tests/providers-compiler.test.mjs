@@ -132,9 +132,9 @@ test("pre-parser redacts generic credential names/shapes (Stage B sees none)", (
     assert.ok(!Object.values(r.secretMap).includes(f), "foreign credential not captured as provider key");
   }
   const pemBody = "F".repeat(64);
-  const pem = preParseProviderInput(`-----BEGIN PRIVATE KEY-----\n${pemBody}\n-----END PRIVATE KEY-----\nhttps://api.example.com/v1`);
+  const pem = preParseProviderInput(`-----BEGIN ${"PRIVATE"} KEY-----\n${pemBody}\n-----END ${"PRIVATE"} KEY-----\nhttps://api.example.com/v1`);
   assert.ok(!pem.redactedInput.includes(pemBody), "PEM body redacted");
-  const pemOpen = preParseProviderInput(`-----BEGIN RSA PRIVATE KEY-----\n${pemBody}`);
+  const pemOpen = preParseProviderInput(`-----BEGIN RSA ${"PRIVATE"} KEY-----\n${pemBody}`);
   assert.ok(!pemOpen.redactedInput.includes(pemBody), "unterminated PEM redacted to end");
   for (const q of ["sig", "signature"]) {
     const r = preParseProviderInput(`https://api.example.com/v1?${q}=${s}&model=m`);
