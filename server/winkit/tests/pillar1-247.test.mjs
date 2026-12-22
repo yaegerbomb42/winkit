@@ -62,7 +62,7 @@ test("S3 journal: hash chain verifies, tamper detected, replay subscribe-first",
   j.append({ type: "step", n: 3 });
   assert.deepEqual(seen, [1, 2, 3]);
   j.finish("done");
-  assert.equal(j.exportVerified().lastSeq, 3);
+  assert.equal(j.exportVerified().lastSeq, 4); // 3 steps + run:finished frame
   const file = path.join(dir, "run-p1.ndjson");
   fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"n":2', '"n":9'));
   assert.throws(() => j.exportVerified(), /integrity/);

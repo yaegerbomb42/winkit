@@ -11028,6 +11028,13 @@ export class RunJournal {
   }
   finish(status, extra = {}) {
     if (this.meta.status !== "running" && this.meta.status !== "paused") return;
+    // Durable terminal anchor (parity with daemon/runs/journal.mjs): journal
+    // run:finished before flipping meta, so a meta-persist failure + restart
+    // cannot resurrect a completed/stopped run as interrupted/error.
+    const frameExtra = {};
+    if (Number.isSafeInteger(extra.exitCode)) frameExtra.exitCode = extra.exitCode;
+    if (typeof extra.supersededBy === "string" && extra.supersededBy) frameExtra.supersededBy = extra.supersededBy.slice(0, 80);
+    this.append({ type: "winkit", event: "run:finished", runId: this.runId, status, ...frameExtra });
     this.meta = { ...this.meta, ...extra, status, endedAt: new Date().toISOString(), lastSeq: this.seq };
     this.writeMeta();
     for (const fn of this.listeners) {
@@ -11156,13 +11163,68 @@ export function loadRunMeta(runId, dir = RUNS_DIR) {
   }
 }
 
+/** Last parseable journal frame via a bounded tail read, or null. */
+function tailLastFrame(file) {
+  let fd;
+  try { fd = fs.openSync(file, "r"); } catch { return null; }
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (!size) return null;
+    let window = Math.min(size, 64 * 1024);
+    for (;;) {
+      const buf = Buffer.alloc(window);
+      const start = size - window;
+      fs.readSync(fd, buf, 0, window, start);
+      const lines = buf.toString("utf8").split("\n");
+      for (let k = lines.length - 1; k >= (start === 0 ? 0 : 1); k--) {
+        if (!lines[k].trim()) continue;
+        const f = safeJson(lines[k]);
+        if (f && Number.isSafeInteger(f.seq) && f.seq > 0) return f;
+      }
+      if (start === 0) return null;
+      window = Math.min(size, window * 2);
+    }
+  } catch (e) { logCatch("b1:tailLastFrame", e); return null; }
+  finally { try { fs.closeSync(fd); } catch (e) { logCatch("b1:tailLastFrame", e); } }
+}
+
+/** Validated terminal status from a run:finished frame, or null. */
+function finishedStatus(frame) {
+  if (!frame || frame.type !== "winkit" || frame.event !== "run:finished") return null;
+  return ["completed", "done", "failed", "error", "stopped", "cancelled"].includes(frame.status) ? frame.status : null;
+}
+
 function journalFor(runId) {
   if (journals.has(runId)) return journals.get(runId);
-  const meta = loadRunMeta(runId);
-  if (!meta) return null;
+  if (!RUN_ID_RE.test(String(runId))) return null;
+  const storedMeta = loadRunMeta(runId);
+  // Missing/corrupt meta with a durable journal on disk still replays
+  // (server journal parity): status derives from the lifecycle tail
+  // frame below instead of 404ing a finished/paused run.
+  const meta = storedMeta || { runId, status: "error", startedAt: null, endedAt: null, note: "journal recovered from disk without metadata" };
   // Completed run from a previous daemon process: replay from disk only.
+  // Terminal meta may never have landed (persist failure + restart): a
+  // durable run:finished tail frame is authoritative over "running" meta.
+  let recoveredMeta = meta;
+  let seq = meta.lastSeq || 0;
+  if (!storedMeta || meta.status === "running" || meta.status === "paused") {
+    const tail = tailLastFrame(path.join(RUNS_DIR, runId + ".ndjson"));
+    if (!storedMeta && !tail) return null;
+    if (finishedStatus(tail)) {
+      recoveredMeta = { ...meta, status: tail.status, endedAt: tail.t ? new Date(tail.t).toISOString() : meta.endedAt || new Date().toISOString(), lastSeq: tail.seq };
+      seq = tail.seq;
+    } else if (!storedMeta && tail?.type === "winkit" && tail.event === "run:paused") {
+      recoveredMeta = { ...meta, status: "paused", pausedAt: tail.t ? new Date(tail.t).toISOString() : null, pauseReason: tail.reason || null, lastSeq: tail.seq };
+      seq = tail.seq;
+    } else if (meta.status === "running") {
+      recoveredMeta = { ...meta, status: "error", endedAt: meta.endedAt || new Date().toISOString() };
+    } else if (!storedMeta) {
+      recoveredMeta = { ...meta, lastSeq: tail.seq };
+      seq = tail.seq;
+    }
+  }
   const j = Object.create(RunJournal.prototype);
-  Object.assign(j, { runId, dir: RUNS_DIR, ring: new RingBuffer(), seq: meta.lastSeq || 0, listeners: new Set(), meta: meta.status === "running" ? { ...meta, status: "error", endedAt: meta.endedAt || new Date().toISOString() } : meta });
+  Object.assign(j, { runId, dir: RUNS_DIR, ring: new RingBuffer(), seq, listeners: new Set(), meta: recoveredMeta });
   return j;
 }
 
@@ -11184,8 +11246,16 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
       const aliveNow = meta.pid ? alive(meta.pid) : null;
       const stale = aliveNow === false || (aliveNow === null && now - started >= staleRunningMs);
       if (!stale) continue;
-      // Finalize instead of keeping a zombie "running" entry forever; retention then applies.
-      meta = { ...meta, status: "error", endedAt: new Date(started || now).toISOString(), note: aliveNow === false ? "daemon process exited while run was active" : "stale running journal pruned" };
+      // A durable run:finished tail frame proves the run ended even when
+      // terminal meta never landed; finalize from it, never as interrupted.
+      const tail = tailLastFrame(path.join(dir, id + ".ndjson"));
+      if (finishedStatus(tail)) {
+        meta = { ...meta, status: tail.status, endedAt: tail.t ? new Date(tail.t).toISOString() : meta.endedAt || new Date(now).toISOString(), lastSeq: tail.seq };
+        delete meta.interrupted;
+      } else {
+        // Finalize instead of keeping a zombie "running" entry forever; retention then applies.
+        meta = { ...meta, status: "error", endedAt: new Date(started || now).toISOString(), note: aliveNow === false ? "daemon process exited while run was active" : "stale running journal pruned" };
+      }
       try { atomicWrite(path.join(dir, id + ".meta.json"), JSON.stringify(meta)); } catch (e) { logCatch("b1:pruneRunJournals", e); }
       journals.delete(id);
     }
