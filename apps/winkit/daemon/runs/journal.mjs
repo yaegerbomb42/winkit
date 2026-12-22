@@ -169,6 +169,7 @@ export class RunJournal {
     this.listeners = new Set();
     this.now = now;
     this.recordingDegraded = false;
+    this.metaDirty = false;
     this.droppedAppends = 0;
     this.meta = { runId, status: "running", startedAt: new Date(now()).toISOString(), endedAt: null, lastSeq: 0, ...meta };
     try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { this.recordingDegraded = true; }
@@ -189,11 +190,23 @@ export class RunJournal {
   writeMeta() {
     try {
       replace(this.metaFile, JSON.stringify({ ...this.meta, recordingDegraded: this.recordingDegraded || undefined }));
+      this.metaDirty = false;
       return true;
     } catch {
       this.recordingDegraded = true;
+      // The in-memory status is ahead of disk until a retry lands. Without
+      // this flag a transient failure at finish/pause was irreversible:
+      // the status check blocked every retry, disk kept saying "running",
+      // and crash recovery resurrected a completed/paused run as
+      // interrupted (re-queue/re-act). flushMeta()/idempotent retries and
+      // the next durable append all re-attempt the persist.
+      this.metaDirty = true;
       return false;
     }
+  }
+  /** Re-attempt a failed meta persist; true when disk meta is current. */
+  flushMeta() {
+    return this.metaDirty ? this.writeMeta() : true;
   }
   notify(frame) {
     this.queue.push(frame);
@@ -277,11 +290,15 @@ export class RunJournal {
     if (JSON.stringify(slim) !== JSON.stringify(durable)) this.lastSlimSeq = durable.seq;
     this.ring.push(freezeFrame(slim));
     this.meta.lastSeq = this.seq;
+    if (this.metaDirty) this.flushMeta(); // transient meta failure heals on next durable append
     this.notify(durable);
     return frame;
   }
   /** Clean pause (machine sleep / heartbeat loss): journaled, status flips to paused, replay stays open. Idempotent. */
   pause({ reason = "machine-heartbeat-lost", checkpointSha = null, checkpointError = null } = {}) {
+    // Idempotent retry: paused in memory + frame durable, but meta never
+    // landed — re-attempt the persist instead of no-oping forever.
+    if (this.meta.status === "paused") return this.metaDirty ? this.flushMeta() : false;
     if (this.meta.status !== "running") return false;
     // Durable-first, symmetric with resume(): flip to paused only once the
     // run:paused frame is on disk. Flipping on a lost frame claimed a
@@ -291,11 +308,17 @@ export class RunJournal {
     this.append({ type: "winkit", event: "run:paused", runId: this.runId, reason, checkpointSha, checkpointError });
     if ((this.droppedAppends || 0) !== droppedBefore) return false; // frame lost (tombstone or nothing); stay running, retryable
     this.meta = { ...this.meta, status: "paused", pausedAt: new Date(this.now()).toISOString(), pauseReason: reason, lastSeq: this.seq };
-    this.writeMeta();
+    // Frame durable = pause happened (caller may SIGSTOP). A failed meta
+    // write leaves metaDirty + recordingDegraded set, is retryable via
+    // pause()/flushMeta()/next append, and crash recovery derives paused
+    // from the run:paused frame — never report the pause itself as lost.
+    if (!this.writeMeta()) this.writeMeta();
     return true;
   }
   /** Resume a paused run in place; the trajectory continues at the next seq. Idempotent. */
   resume({ reason = "machine-returned" } = {}) {
+    // Idempotent retry: running in memory + frame durable, meta unlanded.
+    if (this.meta.status === "running") return this.metaDirty ? this.flushMeta() : false;
     if (this.meta.status !== "paused") return false;
     // Durable-first (append allows paused): flip to running only once the
     // run:resumed frame is on disk. Flipping first meant a failed append
@@ -305,11 +328,18 @@ export class RunJournal {
     this.append({ type: "winkit", event: "run:resumed", runId: this.runId, reason });
     if ((this.droppedAppends || 0) !== droppedBefore) return false; // frame lost (tombstone or nothing); stay paused
     this.meta = { ...this.meta, status: "running", pausedAt: null, pauseReason: null, lastSeq: this.seq };
-    this.writeMeta();
+    if (!this.writeMeta()) this.writeMeta(); // frame durable = resume happened; meta retryable, see pause()
     return true;
   }
   finish(status, extra = {}) {
-    if (this.meta.status !== "running" && this.meta.status !== "paused") return false;
+    if (this.meta.status !== "running" && this.meta.status !== "paused") {
+      // Terminal in memory but meta never landed: retry the persist (first
+      // terminal status wins) instead of stranding disk at "running".
+      if (!this.metaDirty) return false;
+      let persisted = this.writeMeta();
+      if (!persisted) persisted = this.writeMeta();
+      return persisted;
+    }
     if (!QUEUE_FINAL_STATUS.includes(queueStatus(status))) throw new Error("invalid terminal run state");
     this.writer = false;
     this.meta = { ...this.meta, ...extra, head: this.meta.head, chainVersion: 1, status, endedAt: new Date(this.now()).toISOString(), lastSeq: this.seq };
@@ -485,6 +515,9 @@ export function releaseFinishedJournals() {
   let released = 0;
   for (const [id, j] of journals) {
     if (j.meta.status === "running" || j.meta.status === "paused") continue;
+    // Never drop the only writer that can still persist terminal meta:
+    // releasing a metaDirty journal strands disk at "running" for recovery.
+    if (j.metaDirty && !j.flushMeta()) continue;
     journals.delete(id);
     released++;
   }
@@ -519,11 +552,27 @@ export function journalFor(runId, dir = RUNS_DIR) {
   probe.seq = seq;
   // A paused run survives a daemon restart as paused (resumable from the
   // journal); only a "running" run with no live writer is an error.
-  probe.meta = meta.status === "running"
-    ? { ...meta, status: "error", endedAt: meta.endedAt || null, lastSeq: seq, head: scanned.head || meta.head }
+  // Meta can lag the journal when its persist failed at pause/resume
+  // (metaDirty): the last verified lifecycle frame is then authoritative —
+  // running meta + run:paused frame is a clean pause, paused meta +
+  // run:resumed frame was running at crash (error, not cleanly paused).
+  let lifecycle = null;
+  if (meta.status === "running" || meta.status === "paused") {
+    for (const f of scanned.frames) {
+      if (f.type === "winkit" && (f.event === "run:paused" || f.event === "run:resumed")) lifecycle = f;
+    }
+  }
+  if (meta.status === "running" && lifecycle?.event === "run:paused") {
+    probe.meta = { ...meta, status: "paused", pausedAt: lifecycle.t ? new Date(lifecycle.t).toISOString() : meta.pausedAt || null,
+      pauseReason: lifecycle.reason || meta.pauseReason || null, lastSeq: seq,
+      head: scanned.chained && !scanned.invalidAt ? scanned.head : meta.head };
+  } else if (meta.status === "running" || (meta.status === "paused" && lifecycle?.event === "run:resumed")) {
+    probe.meta = { ...meta, status: "error", endedAt: meta.endedAt || null, lastSeq: seq, head: scanned.head || meta.head };
+  } else {
     // Paused/terminal meta head lags appends made after the last meta write
     // (e.g. while paused); disk chain head is authoritative when verified.
-    : { ...meta, lastSeq: seq, head: scanned.chained && !scanned.invalidAt ? scanned.head : meta.head };
+    probe.meta = { ...meta, lastSeq: seq, head: scanned.chained && !scanned.invalidAt ? scanned.head : meta.head };
+  }
   return probe;
 }
 
