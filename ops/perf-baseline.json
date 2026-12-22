@@ -1,0 +1,31 @@
+{
+  "generatedFrom": "main measurement 2026-12-22 (CEO1 audit fix); regenerate when a surface intentionally changes size: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
+  "surfaces": [
+    {
+      "surface": "app:winkit",
+      "measured": {
+        "gzipBytes": 584001,
+        "largestGzipBytes": 365014,
+        "jsGzipBytes": 552014,
+        "requests": 14,
+        "inlineScriptBytes": 5334
+      }
+    },
+    {
+      "surface": "landing",
+      "measured": {
+        "gzipBytes": 179660,
+        "largestGzipBytes": 82876,
+        "requests": 19,
+        "inlineScriptBytes": 236903
+      }
+    },
+    {
+      "surface": "catalog",
+      "measured": {
+        "rawBytes": 1024548,
+        "gzipBytes": 156519
+      }
+    }
+  ]
+}
