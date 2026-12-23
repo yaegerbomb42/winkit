@@ -261,3 +261,86 @@ test("image history budget: top-level images, keep count, opt-out", () => {
   assert.equal(sliceRequestToolResults(req,
     { imageKeepRecent: 999 }).req, req, "unchanged request as-is");
 });
+
+test("pretty-JSON tool results minify losslessly before dedupe/slice", () => {
+  // Measured 2026-12-23: 200-record pretty JSON (gh/curl|jq shape) =
+  // 50,982 B / ~12,746 tok resent every turn; compact = 37,581 B /
+  // ~9,396 tok. Steps 1-4 saved 0 of the 3,350-tok whitespace tax.
+  const recs = Array.from({ length: 200 }, (_, i) => ({
+    id: 1000 + i, name: `file-${i}.mjs`,
+    path: `server/winkit/daemon/runs/module-${i}.mjs`,
+    size: 12345 + i, ok: true, tags: ["alpha", "beta"],
+    note: "keep  inner   spaces\nand \"quotes\" \\ backslash",
+  }));
+  const pretty = JSON.stringify(recs, null, 2);
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: pretty }] }] };
+  // thresholdTokens raised to isolate minify (step 2 would also slice
+  // a 9.4k-token result in the real path, compounding the saving).
+  const out = sliceRequestToolResults(req, { thresholdTokens: 999999 });
+  assert.equal(out.jsonMinified, 1);
+  assert.ok(out.savedTokens > 3000, `saved ${out.savedTokens}`);
+  const text = out.req.messages[0].content[0].text;
+  assert.deepEqual(JSON.parse(text), recs, "semantically identical");
+  assert.ok(text.includes("keep  inner   spaces"),
+    "string contents verbatim");
+  assert.equal(req.messages[0].content[0].text, pretty,
+    "input request not mutated");
+  // Byte-stable + idempotent: same history resends identical bytes,
+  // and minified output does not re-minify.
+  assert.equal(sliceRequestToolResults(req,
+    { query: "other", thresholdTokens: 999999 })
+    .req.messages[0].content[0].text, text);
+  assert.equal(sliceRequestToolResults(out.req,
+    { thresholdTokens: 999999 }).jsonMinified, 0);
+});
+
+test("JSON minify preserves big ints/dup keys; non-JSON untouched", () => {
+  // Scanner strips only whitespace outside strings (parse validates,
+  // never re-serializes), so >2^53 ids and duplicate keys survive —
+  // JSON.parse->stringify would silently corrupt both.
+  const rows = Array.from({ length: 60 }, (_, i) =>
+    `  {\n    "id": 9007199254740993,\n    "id": ${i},\n`
+    + `    "label": "row ${i}  with   spaces"\n  }`).join(",\n");
+  const pretty = `[\n${rows}\n]`;
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: pretty },
+    { type: "tool_result", toolUseId: "t2",
+      text: "{\n  not json, just braces\n".repeat(200) },
+    { type: "tool_result", toolUseId: "t3",
+      text: pretty + "\ntrailing prose line" },
+    { type: "tool_result", toolUseId: "t4", text: '{\n  "a": 1\n}' },
+  ] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.jsonMinified, 1, "only the pure pretty JSON minifies");
+  const text = out.req.messages[0].content[0].text;
+  assert.ok(text.includes("9007199254740993"), "big int verbatim");
+  assert.equal(text.split('"id":').length - 1, 120, "dup keys kept");
+  assert.equal(out.req.messages[0].content[1].text,
+    req.messages[0].content[1].text, "invalid JSON untouched");
+  assert.equal(out.req.messages[0].content[2].text,
+    req.messages[0].content[2].text, "JSON+prose untouched");
+  assert.equal(out.req.messages[0].content[3].text, '{\n  "a": 1\n}',
+    "small JSON under threshold untouched");
+  // Env/option opt-out: huge threshold disables.
+  assert.equal(sliceRequestToolResults(req,
+    { jsonMinifyMinTokens: 999999 }).jsonMinified, 0);
+});
+
+test("pretty vs compact copies of same JSON dedupe after minify", () => {
+  const recs = Array.from({ length: 80 }, (_, i) => ({
+    id: i, name: `entry-${i}`, value: "x".repeat(40) }));
+  const req = { messages: [
+    { role: "user", content: [{ type: "tool_result", toolUseId: "t1",
+      text: JSON.stringify(recs, null, 2) }] },
+    { role: "assistant", content: [{ type: "text", text: "again" }] },
+    { role: "user", content: [{ type: "tool_result", toolUseId: "t2",
+      text: JSON.stringify(recs) }] },
+  ] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.jsonMinified, 1);
+  assert.equal(out.deduped, 1, "minified pretty == compact, elided");
+  assert.match(out.req.messages[0].content[0].text, /duplicate elided/);
+  assert.equal(out.req.messages[2].content[0].text,
+    JSON.stringify(recs), "latest copy verbatim");
+});

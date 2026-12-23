@@ -103,14 +103,17 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   dedupeMinTokens = 256,
   inputThresholdTokens = Number(process.env.WINKIT_INPUT_ELIDE_THRESHOLD_TOKENS) > 0
     ? Number(process.env.WINKIT_INPUT_ELIDE_THRESHOLD_TOKENS) : 1500,
+  jsonMinifyMinTokens = Number(process.env.WINKIT_JSON_MINIFY_MIN_TOKENS) > 0
+    ? Number(process.env.WINKIT_JSON_MINIFY_MIN_TOKENS) : 256,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
     ? Math.floor(Number(process.env.WINKIT_IMAGE_KEEP_RECENT)) : 3 } = {}) {
   if (!req || !Array.isArray(req.messages))
     return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
-      savedTokens: 0 };
+      jsonMinified: 0, savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
+    jsonMinified = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -118,6 +121,54 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       messages[i] = { ...req.messages[i], content: req.messages[i].content.slice() };
     messages[i].content[j] = { ...req.messages[i].content[j], text };
   };
+  // 0. Lossless pretty-JSON minification. Measured 2026-12-23: a
+  // 200-record pretty-printed JSON tool result (gh api / curl|jq shape)
+  // = 50,982 B / ~12,746 tok resent every turn, of which 3,350 tok
+  // (26.3%) is indentation/newline whitespace; steps 1-4 saved 0 of it
+  // (under slice threshold, not a duplicate, not input/image). Scanner
+  // strips only whitespace OUTSIDE strings; JSON.parse validates but
+  // never re-serializes, so string contents, >2^53 integer literals,
+  // duplicate keys, and number spellings survive verbatim — the output
+  // is the same JSON tokens, deterministically (cache-stable prefix).
+  // Runs first so pretty vs compact copies of one payload then dedupe
+  // in step 1 and slicing sees the smaller text. Pure-JSON tool
+  // results only (JSON+prose untouched); provider-bound copy only.
+  const minifyJson = (text) => {
+    const t = text.trim();
+    if (t[0] !== "{" && t[0] !== "[") return null;
+    try { JSON.parse(t); } catch { return null; }
+    let out = "", inStr = false, esc = false;
+    for (const ch of t) {
+      if (inStr) {
+        out += ch;
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+      } else if (ch === '"') { inStr = true; out += ch; }
+      else if (ch !== " " && ch !== "\t" && ch !== "\n" && ch !== "\r")
+        out += ch;
+    }
+    return out.length < t.length ? out : null;
+  };
+  {
+    let minified = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      const rawTokens = estimateTokens(b.text);
+      if (rawTokens < jsonMinifyMinTokens) return;
+      const compact = minifyJson(b.text);
+      if (!compact) return;
+      const saved = rawTokens - estimateTokens(compact);
+      if (saved < 16) return; // must pay for itself
+      if (!minified) minified = req.messages.slice();
+      if (minified[i] === req.messages[i])
+        minified[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      minified[i].content[j] = { ...minified[i].content[j], text: compact };
+      jsonMinified++; savedTokens += saved;
+    }));
+    if (minified) req = { ...req, messages: minified };
+  }
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -284,7 +335,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     }
   }
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
-    inputElided, imagesElided, savedTokens };
+    inputElided, imagesElided, jsonMinified, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
