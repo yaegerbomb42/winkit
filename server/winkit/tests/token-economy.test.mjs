@@ -1680,3 +1680,94 @@ test("csv safeguards: few/distinct/fenced/$c/prose ride verbatim (0n)", () => {
     { csvMinSavedTokens: 999999 }).csvFactored || 0, 0,
     "opt-out floor");
 });
+
+test("markup factoring: repeated tags/attrs -> legend, expand exact (0o)", () => {
+  // Measured 2026-12-23: 40-record XML = ~1,550 tok and 40-row HTML
+  // = ~1,682 tok resent verbatim every turn; steps 0a-0n saved 0
+  // on both (varied ids/names defeat template, fragments <24 chars
+  // defeat dict, not JSON/CSV).
+  const cities = ["Austin", "Denver", "Miami", "Seattle", "Chicago",
+    "Boston", "Phoenix", "Atlanta"];
+  const plans = ["starter", "growth", "scale", "enterprise"];
+  const xml = Array.from({ length: 40 }, (_, i) =>
+    `<record id="${1000 + i}" status="active" region="us-east-1" `
+    + `source="import"><name>user-${i * 7 % 53}</name>`
+    + `<city>${cities[i % 8]}</city><plan>${plans[i % 4]}</plan>`
+    + `<score>${i * 13 % 97}</score></record>`).join("\n");
+  const html = Array.from({ length: 40 }, (_, i) =>
+    `<div class="card user-card" data-testid="user-row" `
+    + `data-region="us-east-1" data-status="active">`
+    + `<span class="name">user-${i * 7 % 53}</span>`
+    + `<span class="city">${cities[i % 8]}</span></div>`).join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: xml },
+    { type: "tool_result", toolUseId: "t2", text: html },
+  ] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.markupFactored >= 300,
+    `markup occurrences ${out.markupFactored}`);
+  assert.ok(out.savedTokens > 1000, // measured 1,279 (427+852)
+    `saved ${out.savedTokens} tok/turn across both results`);
+  for (const [block, orig] of [
+    [out.req.messages[0].content[0], xml],
+    [out.req.messages[0].content[1], html]]) {
+    assert.ok(block.text.includes("[pillar2 markup factored:"),
+      "header names markup legend");
+    const nl = block.text.indexOf("\n");
+    const legend = {};
+    for (const m of block.text.slice(0, nl)
+      .matchAll(/(\$m\d+)=("(?:[^"\\]|\\.)*")/g))
+      legend[m[1]] = JSON.parse(m[2]);
+    assert.ok(Object.keys(legend).length >= 5, "legend entries");
+    const expanded = block.text.slice(nl + 1)
+      .replace(/\$m\d+/g, (r) => legend[r] ?? r);
+    assert.equal(expanded, orig, "expand = exact bytes");
+  }
+  assert.ok(out.req.messages[0].content[0].text.includes('id="1000"'),
+    "varied attribute values verbatim");
+  assert.equal(req.messages[0].content[0].text, xml,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).markupFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, out.req.messages[0].content[0].text,
+    "byte-stable");
+});
+
+test("markup safeguards: few/distinct/fenced/$m/prose/comment verbatim (0o)", () => {
+  const row = (i) => `<record id="${1000 + i}" status="active" `
+    + `region="us-east-1"><name>user-${i}</name></record>`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const distinct = Array.from({ length: 30 }, (_, i) =>
+    `<item${i} key${i}="value-${i}-abcdefghij">text ${i}</item${i}>`)
+    .join("\n");
+  const cities = ["Austin", "Denver", "Miami", "Seattle", "Chicago",
+    "Boston", "Phoenix", "Atlanta"];
+  const plans = ["starter", "growth", "scale", "enterprise"];
+  const good = Array.from({ length: 30 }, (_, i) =>
+    `<record id="${1000 + i}" status="active" region="us-east-1" `
+    + `source="import"><name>user-${i * 7 % 53}</name>`
+    + `<city>${cities[i % 8]}</city><plan>${plans[i % 4]}</plan>`
+    + `</record>`).join("\n");
+  const fenced = "```xml\n" + good + "\n```";
+  const collision = good + "\nnote $m1 already here";
+  const prose = Array.from({ length: 30 }, (_, i) =>
+    `the status="active" region="us-east-1" note ${i} here`)
+    .join("\n");
+  const commented = Array.from({ length: 30 }, (_, i) =>
+    `<!-- ${row(i)} -->`).join("\n");
+  for (const text of [few, distinct, fenced, collision, prose,
+    commented]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).markupFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).markupFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { markupMinSavedTokens: 999999 }).markupFactored || 0, 0,
+    "opt-out floor");
+});
