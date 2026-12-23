@@ -36,6 +36,8 @@ import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, R
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, resumeFrames, pauseLiveRun, resumeLiveRun } from "../daemon/runs/continuity.mjs";
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
+import { HonestyLedger } from "../daemon/runs/pillar1.mjs";
+export { HonestyLedger };
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { armGatewayStreamIdle, writeGatewayChunk, readProviderBodyCapped, safeFailure, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES } from "../shared/provider-health.mjs";
 import { classifyWebHost } from "../shared/web-tools.mjs";
@@ -5710,22 +5712,99 @@ async function webAction(action, args, { fetchImpl = fetch, bundle = {} } = {}) 
   throw new Error("action " + action + " is not available on web");
 }
 
-/**
- * Per-workspace HonestyLedger for connector mutations. DELTA vs server:
- * daemon/runs/wiring.mjs + pillar1.mjs are not ported to apps yet, so the
- * local daemon has no ledger and returns null (direct dispatch, still
- * approval-gated + audited). A caller that supplies a ledger fails closed
- * in executeConnectorAction rather than dispatching unledgered. Ledger port
- * is queued on the CEO board.
- */
-export function connectorLedgerFor(workDir) {
-  return null;
+// Pillar 1 ledger helpers, byte-identical to server daemon/runs/wiring.mjs
+// (wiring.mjs itself is not ported to apps: it drags pillar2/context-os/
+// multi-context; honesty-ledger-apps-mirror.test.mjs guards this block).
+// Receipts carry only ids/status, never bodies or secrets.
+export const pillarEnabled = (n, env = process.env) =>
+  env[`WINKIT_PILLAR${n}`] !== "off";
+
+// ---------- 1. HonestyLedger <-> connector mutations ----------
+// Receipts carry only ids/status, never bodies or secrets. verifyReceipt
+// is the natural check: a claimed success without a matching receipt
+// shape stays UNCERTAIN instead of COMMITTED.
+export function connectorReceipt(service, action, result) {
+  const r = result && typeof result === "object" ? result : {};
+  const id = r.id ?? r.number ?? r.html_url ?? r.sha ?? r.messageId ?? null;
+  const receipt = { service, action, id: id == null ? null : String(id).slice(0, 200) };
+  if (r.merged === true) receipt.merged = true;
+  if (r.deleted === true) receipt.deleted = true;
+  if (typeof r.state === "string") receipt.state = r.state;
+  return receipt;
 }
+export const connectorVerifyReceipt = (service, action) => (receipt, _key, outcome) => {
+  if (!receipt || receipt.service !== service || receipt.action !== action) return false;
+  if (outcome === "negative") return receipt.rejected === true;
+  return receipt.id != null || receipt.merged === true || receipt.deleted === true ||
+    receipt.state != null;
+};
+/** Errors that prove the effect never happened vs ambiguous failures. */
+export function classifyConnectorError(e) {
+  const m = String(e?.message ?? e);
+  if (/^(unauthorized|forbidden|payment_required|validation_failed|not_found|rate_limited)\b/.test(m) ||
+      /needs |is not connected|unknown connector|unknown connector action|not available on/.test(m) ||
+      /\(HTTP (400|401|403|404|409|422|429)\)/.test(m)) return "rejected";
+  return "unknown"; // network loss / 5xx: effect may or may not have landed
+}
+/**
+ * Run one external mutation through the ledger. invoke() performs the
+ * real call and returns its result. Duplicate stepId+payload returns the
+ * prior record without re-invoking; ambiguous failure throws an
+ * UNCERTAIN error (never silently retryable success/failure).
+ */
+export async function executeViaLedger({ ledger, service, action, args = {},
+  runId = "connector", stepId, invoke }) {
+  if (!ledger) return invoke();
+  let result = null, failure = null;
+  const rec = await ledger.execute({
+    runId, stepId, payload: { service, action }, args,
+    invoke: async () => {
+      try {
+        result = await invoke();
+        return { confirmedSuccess: true, receipt: connectorReceipt(service, action, result) };
+      } catch (e) {
+        failure = e;
+        if (classifyConnectorError(e) === "rejected")
+          return { confirmedRejectedBeforeEffect: true,
+            receipt: { service, action, rejected: true } };
+        throw e; // ledger records UNCERTAIN
+      }
+    },
+  });
+  if (rec.state === "COMMITTED") {
+    // Fresh commit returns the live result; a deduped repeat has none.
+    return result ?? { deduped: true, ledgerState: rec.state, key: rec.key };
+  }
+  if (rec.state === "ABORTED" && failure) throw failure;
+  const err = new Error(
+    `${service} ${action} outcome is ${rec.state}: the external effect may or may not ` +
+    `have happened. Do not retry blindly; reconcile ledger key ${rec.key} first.`);
+  err.code = "LEDGER_UNCERTAIN"; err.ledgerState = rec.state; err.ledgerKey = rec.key;
+  throw err;
+}
+
 /**
  * Executes one connector action host-side for a workspace. `secrets` is resolveServiceSecrets
  * output; `audit(entry)` receives the redacted entry (trajectory + audit log). Throws on error
  * after auditing the failure.
  */
+const connectorLedgers = new Map();
+/** Per-workspace HonestyLedger for connector mutations (pillar 1 wiring).
+ * Dir under .winkit/honesty; verifyReceipt bound per service+action via
+ * a fresh ledger view is unnecessary — receipt shape carries both. */
+export function connectorLedgerFor(workDir) {
+  if (!workDir || !pillarEnabled(1)) return null;
+  let l = connectorLedgers.get(workDir);
+  if (!l) {
+    try {
+      l = new HonestyLedger({ dir: path.join(workDir, ".winkit", "honesty"),
+        verifyReceipt: (receipt, key, outcome) =>
+          connectorVerifyReceipt(receipt?.service, receipt?.action)(receipt, key, outcome) });
+    } catch (e) { logCatch("connectors:ledger", e); return null; }
+    connectorLedgers.set(workDir, l);
+  }
+  return l;
+}
 export async function executeConnectorAction({ secrets = {}, connector, action, args = {}, audit = () => {}, fetchImpl = fetch, ledger = null, stepId = null, runId = null } = {}) {
   const started = Date.now();
   const service = serviceForConnectorId(connector) || String(connector || "");
@@ -5743,15 +5822,15 @@ export async function executeConnectorAction({ secrets = {}, connector, action, 
       if (service === "github") return githubAction(bundleRaw, action, args, { fetchImpl });
       throw new Error("connector " + service + " has no action API");
     };
-    // Pillar 1 (server): approval-gated mutations go through the
-    // HonestyLedger. DELTA: ledger not ported to apps yet — a supplied
-    // ledger fails closed instead of dispatching unledgered; the local
-    // wiring passes connectorLedgerFor() === null, so dispatch is direct
-    // but still approval-gated at the proxy and audited below.
-    if (ledger && CONNECTOR_APPROVAL_ACTIONS.has(action)) {
-      throw new Error("connector ledger is not available on the local daemon yet; refusing unledgered mutation " + action);
-    }
-    const result = await dispatch();
+    // Pillar 1: approval-gated mutations go through the HonestyLedger
+    // (fsync reservation before wire, UNCERTAIN on ambiguous failure,
+    // dedupe on caller-supplied stepId). Reads stay direct.
+    const result = ledger && CONNECTOR_APPROVAL_ACTIONS.has(action)
+      ? await executeViaLedger({ ledger, service, action, args,
+          runId: runId || "connector",
+          stepId: stepId || `${action}:${Date.now()}:${crypto.randomBytes(4).toString("hex")}`,
+          invoke: dispatch })
+      : await dispatch();
     audit(connectorAuditEntry(service, action, args, result, null, Date.now() - started));
     return result;
   } catch (e) {
