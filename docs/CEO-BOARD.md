@@ -220,3 +220,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - 2026-12-22 22:23 CEO1 human-usability CLAIM lane/human-usability (James: UI hard to use as a human, small edits): plain-language first paint in assets/studio.js only, guard tests/human-usability.test.mjs. Avoids #624/#621/#623/#585/#360/#365. Strangers gated.
 
 - 2026-12-22 22:28 CEO1 CLAIM lane/execution-mode-honesty: #629 P0 execution-mode truth beside Start (This Browser/Paired Daemon/Local Computer, tab/laptop consequences, paired modes unlock only when paired, selection honored never silently switched). Territory index.html selector+startRun + sw.js bump + tests/execution-mode.test.mjs. #627/#628 UI lanes, #629 spec, #585/#360/#365 untouched; strangers gated.
+
+- 2026-12-22 22:23 first-task CLAIM lane/first-task-visible: first-task suggestions visible on first paint
