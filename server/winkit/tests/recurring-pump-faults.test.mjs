@@ -126,3 +126,67 @@ test("store file: pre-planted predictable temp symlink is not followed", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("pump: lost queue item (pollRun null past grace) reaps as uncertain instead of wedging the task forever", async () => {
+  // Daemon wiring: pollRun looks the queue id up in the scheduler store.
+  // Terminal queue items are pruned after 24h (or past 1000 terminal), so
+  // after >24h downtime the prune can win the boot race and the item is
+  // gone for good. Unknown-forever must not overlap-skip every future
+  // occurrence: after a continuous-unknown grace the run reaps as
+  // "uncertain" (never done/failed) and the schedule resumes.
+  const store = createStore();
+  const task = addTask(store, intervalTask("lost"));
+  task.runningRunId = "q-lost";
+  task.lastRunAt = T0;
+  task.nextRunAt = T0 + 3600_000;
+  const enqueued = [];
+  const notified = [];
+  const pump = createRecurringPump({
+    load: () => store,
+    save: () => {},
+    enqueue: async (t) => { enqueued.push(t.id); return "q-next"; },
+    pollRun: async () => null, // queue item pruned/lost
+    notify: async (e) => { notified.push(e); },
+    unknownRunGraceMs: 60_000,
+  });
+  const s1 = await pump.tick(T0); // first unknown sighting: grace starts
+  assert.equal(task.runningRunId, "q-lost", "transient unknown is still-running, never done");
+  assert.deepEqual(s1.finished, []);
+  const s2 = await pump.tick(T0 + 59_999); // inside grace
+  assert.equal(task.runningRunId, "q-lost");
+  assert.deepEqual(s2.finished, []);
+  const s3 = await pump.tick(T0 + 60_000); // grace elapsed, still unknown
+  assert.equal(task.runningRunId, null, "lost run reaped; task unwedged");
+  assert.deepEqual(s3.finished, ["lost"]);
+  assert.equal(notified.length, 1);
+  assert.equal(notified[0].type, "uncertain", "lost outcome notifies as uncertain, never done/failed");
+  // The schedule resumes: the next due occurrence enqueues normally.
+  const s4 = await pump.tick(T0 + 3600_000);
+  assert.deepEqual(enqueued, ["lost"]);
+  assert.equal(s4.started.length, 1);
+  assert.equal(task.runningRunId, "q-next");
+});
+
+test("pump: unknown grace is continuous — a known status resets it", async () => {
+  const store = createStore();
+  const task = addTask(store, intervalTask("flappy"));
+  task.runningRunId = "q-flappy";
+  task.nextRunAt = T0 + 3600_000;
+  let status = null;
+  const pump = createRecurringPump({
+    load: () => store,
+    save: () => {},
+    enqueue: async () => "q-next",
+    pollRun: async () => status,
+    unknownRunGraceMs: 60_000,
+  });
+  await pump.tick(T0); // unknown sighting 1
+  status = "running";
+  await pump.tick(T0 + 30_000); // known again: grace resets
+  status = null;
+  await pump.tick(T0 + 40_000); // unknown sighting 2 (fresh grace)
+  await pump.tick(T0 + 99_999); // 59,999ms continuous unknown: not yet
+  assert.equal(task.runningRunId, "q-flappy", "split unknown windows must not add up to a reap");
+  await pump.tick(T0 + 100_000); // 60,000ms continuous unknown: reap
+  assert.equal(task.runningRunId, null);
+});

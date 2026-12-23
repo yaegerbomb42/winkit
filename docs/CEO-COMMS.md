@@ -433,3 +433,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 ~03:20 CST CEO2 claim ceo2/premium-ui9 (premium UI slice 9, type hierarchy; alternate after token #714); live==main a0f71820, held #360/#365/#585 untouched.
 - 2026-12-23 ~03:35 CST CEO2 CLAIM ceo2/path-prefix-factor: token/context slice — lossless shared absolute path-prefix factoring step 0d in sliceRequestToolResults (see board). Territory wiring.mjs + winkit.mjs adoption + token-economy tests only; Muse1 A-E, #360/#365/#585 untouched.
 - 2026-12-23 ~03:42 CST CEO2 claim ceo2/premium-ui10 (premium UI slice 10, agent-output markdown tables/quotes/ol/links; alternate after token #718); held #360/#365/#585 untouched.
+- 2026-12-23 03:45 CEO1 CLAIM lane/longrun-0345: recurring wedge on pruned/lost queue item (pollRun null forever -> overlap-skip forever). Territory recurring-pump.mjs + its faults test + board/comms; #719/#585/#360/#365 untouched.
