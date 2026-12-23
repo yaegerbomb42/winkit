@@ -13797,9 +13797,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   const parser = adapter.parser();
   let clientGone = false;
   let aborted = false;
-  const write = async (events) => { if (clientGone) return; for (const e of events) { if (!(await writeGatewayChunk(res, "event: " + e.event + "\ndata: " + JSON.stringify(e.data) + "\n\n"))) { clientGone = true; aborted = true; reader.cancel().catch(() => {}); return; } } };
+  const write = async (events) => { if (clientGone) return; for (const e of events) { if (!(await writeGatewayChunk(res, "event: " + e.event + "\ndata: " + JSON.stringify(e.data) + "\n\n"))) { clientGone = true; aborted = true; reader.cancel().catch((e) => logCatch("gateway:stream-cancel", e)); return; } } };
   const reader = r.body.getReader();
-  const gwRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(gwRec); try { reader.cancel().catch(() => {}); } catch {} } };
+  const gwRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(gwRec); reader.cancel().catch((e) => logCatch("gateway:stream-cancel", e)); } };
   liveSseResponses.add(gwRec);
   res.once("finish", () => liveSseResponses.delete(gwRec));
   let stalled = false;
