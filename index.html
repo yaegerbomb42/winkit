@@ -2629,29 +2629,105 @@ function renderRunPanes() {
   const last = [...entries].reverse().find((e) => /^(step|output|daemon)/.test(e.kind || ""));
   $("run-output-body").textContent = active.run.output || (last ? last.text : "Nothing yet.");
 }
-/* Tiny safe markdown subset: escape first, then format. */
+/* Tiny safe markdown subset: escape first, then format. Code spans
+   and links are placeholder-protected so their content is never
+   re-formatted; only http/https/mailto links linkify — anything
+   else (javascript:, data:, …) stays literal escaped text. */
 function renderMarkdown(text) {
   const lines = String(text || "").split("\n");
-  let html = "", inCode = false, inList = false;
-  const inline = (s) => esc(s)
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  for (const line of lines) {
+  let html = "", inCode = false, inList = null;
+  const emph = (s) => s
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/~~([^~]+)~~/g, "<s>$1</s>")
+    .replace(/\*([^*\s][^*]*)\*/g, "<em>$1</em>")
+    .replace(/(^|[^\w])_([^_\s][^_]*)_(?=[^\w]|$)/g, "$1<em>$2</em>");
+  const inline = (s) => {
+    const keep = [];
+    const hold = (v) => "\uE000" + (keep.push(v) - 1) + "\uE000";
+    return emph(esc(s).replaceAll("\uE000", "")
+      .replace(/`([^`]+)`/g, (m, c) => hold("<code>" + c + "</code>"))
+      .replace(/\[([^\]]{1,200})\]\(([^)\s]{1,500})\)/g, (m, label, url) =>
+        /^(?:https?:\/\/|mailto:)/i.test(url)
+          ? hold('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + emph(label) + "</a>")
+          : m))
+      .replace(/\uE000(\d+)\uE000/g, (m, n) => keep[Number(n)]);
+  };
+  const closeList = () => { if (inList) { html += "</" + inList + ">"; inList = null; } };
+  const cells = (line) => {
+    const s = line.trim().replace(/^\|/, "").replace(/\|$/, ""), out = [];
+    let cur = "";
+    for (let j = 0; j < s.length; j++) {
+      if (s[j] === "\\" && s[j + 1] === "|") { cur += "|"; j++; }
+      else if (s[j] === "|") { out.push(cur.trim()); cur = ""; }
+      else cur += s[j];
+    }
+    out.push(cur.trim());
+    return out;
+  };
+  const aligns = (line) => {
+    if (!line || !line.includes("-")) return null;
+    const cs = cells(line);
+    if (!cs.every((c) => /^:?-+:?$/.test(c))) return null;
+    return cs.map((c) => {
+      if (c.startsWith(":") && c.endsWith(":")) return "center";
+      if (c.endsWith(":")) return "right";
+      return c.startsWith(":") ? "left" : "";
+    });
+  };
+  let skipUntil = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (i < skipUntil) continue;
+    const line = lines[i];
     if (line.trim().startsWith("```")) {
-      if (inList) { html += "</ul>"; inList = false; }
+      closeList();
       html += inCode ? "</pre>" : "<pre>";
       inCode = !inCode;
       continue;
     }
     if (inCode) { html += esc(line) + "\n"; continue; }
+    const al = line.includes("|") ? aligns(lines[i + 1]) : null;
+    if (al && cells(line).length === al.length) {
+      closeList();
+      const cell = (tag, v, a) => "<" + tag + (a ? ' style="text-align:' + a + '"' : "") + ">" + inline(v) + "</" + tag + ">";
+      html += '<div class="md-table"><table><thead><tr>' +
+        cells(line).map((c, j) => cell("th", c, al[j])).join("") + "</tr></thead><tbody>";
+      let j = i + 2;
+      while (j < lines.length && lines[j].trim() && lines[j].includes("|")) {
+        const row = cells(lines[j]);
+        html += "<tr>" + al.map((a, k) => cell("td", row[k] || "", a)).join("") + "</tr>";
+        j++;
+      }
+      skipUntil = j;
+      html += "</tbody></table></div>";
+      continue;
+    }
+    if (/^\s*>/.test(line)) {
+      closeList();
+      const quote = [];
+      let j = i;
+      while (j < lines.length && /^\s*>/.test(lines[j])) {
+        quote.push(lines[j].replace(/^\s*>\s?/, ""));
+        j++;
+      }
+      skipUntil = j;
+      html += "<blockquote>" + quote.join("\n").split(/\n\s*\n/)
+        .map((p) => "<p>" + inline(p.replaceAll("\n", " ")) + "</p>").join("") + "</blockquote>";
+      continue;
+    }
     const h = line.match(/^(#{1,3})\s+(.*)$/);
     const li = line.match(/^\s*[-*]\s+(.*)$/);
-    if (h) { if (inList) { html += "</ul>"; inList = false; } html += (h[1].length === 1 ? "<h2>" : "<h3>") + inline(h[2]) + (h[1].length === 1 ? "</h2>" : "</h3>"); }
-    else if (li) { if (!inList) { html += "<ul>"; inList = true; } html += "<li>" + inline(li[1]) + "</li>"; }
-    else if (!line.trim()) { if (inList) { html += "</ul>"; inList = false; } }
-    else { if (inList) { html += "</ul>"; inList = false; } html += "<p>" + inline(line) + "</p>"; }
+    const ol = line.match(/^ {0,3}(\d{1,9})[.)] +(.*)$/);
+    if (h) { closeList(); html += (h[1].length === 1 ? "<h2>" : "<h3>") + inline(h[2]) + (h[1].length === 1 ? "</h2>" : "</h3>"); }
+    else if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { closeList(); html += "<hr>"; }
+    else if (li) { if (inList !== "ul") { closeList(); html += "<ul>"; inList = "ul"; } html += "<li>" + inline(li[1]) + "</li>"; }
+    else if (ol) {
+      if (inList !== "ol") { closeList(); html += "<ol" + (ol[1] === "1" ? "" : ' start="' + ol[1] + '"') + ">"; inList = "ol"; }
+      html += "<li>" + inline(ol[2]) + "</li>";
+    }
+    else if (!line.trim()) closeList();
+    else { closeList(); html += "<p>" + inline(line) + "</p>"; }
   }
-  if (inList) html += "</ul>";
+  closeList();
   if (inCode) html += "</pre>";
   return html || "<p>(no output)</p>";
 }
