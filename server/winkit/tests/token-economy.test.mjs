@@ -3056,3 +3056,110 @@ test("lsof safeguards: few/fenced/$a/prose/JSON verbatim (0aa)", () => {
     { lsofMinSavedTokens: 999999 }).lsofFactored || 0, 0,
     "opt-out floor");
 });
+
+test("list-timers factoring: date+tz+unit stem/suffix -> legend (0ab)", () => {
+  // Measured 2026-12-23: systemctl list-timers 40 varied rows
+  // = 1,158 tok resent verbatim every turn; steps 0a-0aa
+  // saved 0 (apt-list 688/0, gh-issue-list 684/0,
+  // git-log-oneline 458/0 probed; dpkg-l saved ws-only).
+  // NEXT/LAST date prefixes, the :SS TZ span and the unit
+  // stem + .timer/.service suffixes repeat as infixes.
+  const units = ["winkit-backup", "apt-daily", "apt-daily-upgrade",
+    "logrotate", "certbot", "man-db", "dpkg-db-backup", "fstrim",
+    "e2scrub_all", "motd-news", "update-notifier-download",
+    "fwupd-refresh"];
+  const rows = Array.from({ length: 40 }, (_, i) => {
+    const unit = units[i % 12];
+    const next = `${i % 3 ? "Wed 2026-12-23" : "Thu 2026-12-24"} `
+      + `${String(i % 24).padStart(2, "0")}:`
+      + `${String(i % 60).padStart(2, "0")}:00 CST`;
+    const last = `${i % 4 ? "Wed 2026-12-23" : "Tue 2026-12-22"} `
+      + `${String((i + 7) % 24).padStart(2, "0")}:`
+      + `${String(i % 60).padStart(2, "0")}:00 CST`;
+    return `${next.padEnd(28)} ${i % 12 + 1}h left `
+      + `${last.padEnd(28)} ${i % 12 + 1}h ago `
+      + `${unit}.timer ${unit}.service`;
+  });
+  rows[1] = rows[1].replace("apt-daily.timer", "error-watch.timer")
+    .replace("apt-daily.service", "error-watch.service");
+  const listing = "NEXT                        LEFT     LAST"
+    + "                        PASSED UNIT"
+    + "                          ACTIVATES\n"
+    + rows.join("\n") + "\n\n40 timers listed.";
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: listing }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.timersFactored >= 100,
+    `timers occurrences ${out.timersFactored}`);
+  assert.ok(out.savedTokens > 150, `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 timers factored:"),
+    "header names timers legend");
+  const expand = (text) => {
+    const lines = text.split("\n");
+    const legend = {};
+    let bodyAt = 0;
+    while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+      for (const m of lines[bodyAt]
+        .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+        legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+      bodyAt++;
+    }
+    assert.ok(Object.keys(legend).length >= 5, "legend entries");
+    let expanded = lines.slice(bodyAt).join("\n");
+    for (let pass = 0; pass < 4; pass++)
+      expanded = expanded
+        .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
+    return expanded;
+  };
+  // ws-collapse (earlier step) may single-space alignment;
+  // timers factoring expands byte-exact to that post-ws text.
+  const collapsed = listing.split("\n")
+    .map((l) => isProtectedLine(l) ? l : l.replace(/ {2,}/g, " "))
+    .join("\n");
+  assert.ok([listing, collapsed].includes(expand(block.text)),
+    "expand = raw or post-ws exact bytes");
+  assert.ok(block.text.includes(rows[1]),
+    "protected error row verbatim");
+  assert.equal(req.messages[0].content[0].text, listing,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).timersFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+  const raw = sliceRequestToolResults(req,
+    { wsCollapseMinSavedTokens: 999999 });
+  assert.ok(raw.timersFactored >= 100, "raw aligned rows factor");
+  assert.equal(expand(raw.req.messages[0].content[0].text), listing,
+    "raw expand = exact bytes");
+});
+
+test("list-timers safeguards: few/fenced/$r/prose/JSON verbatim (0ab)", () => {
+  const row = (i) => `Wed 2026-12-23 ${String(i % 24).padStart(2, "0")}`
+    + `:${String(i % 60).padStart(2, "0")}:00 CST  ${i % 12 + 1}h left `
+    + `Wed 2026-12-23 ${String((i + 7) % 24).padStart(2, "0")}`
+    + `:${String(i % 60).padStart(2, "0")}:00 CST  ${i % 12 + 1}h ago `
+    + `${["apt-daily", "logrotate", "certbot"][i % 3]}.timer `
+    + `${["apt-daily", "logrotate", "certbot"][i % 3]}.service`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const good = Array.from({ length: 40 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $r1 already here";
+  const prose = Array.from({ length: 40 }, (_, i) =>
+    `the timer number ${i} fires on Wednesday and is healthy`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 40 }, (_, i) =>
+    ({ unit: "apt-daily.timer", next: "2026-12-23", i })));
+  for (const text of [few, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).timersFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).timersFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { timersMinSavedTokens: 999999 }).timersFactored || 0, 0,
+    "opt-out floor");
+});
