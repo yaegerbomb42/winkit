@@ -871,3 +871,117 @@ test("dict safeguards: few/distinct/fenced/JSON/$n-collision untouched", () => {
     { dictMinSavedTokens: 999999 }).dictFactored, 0, "opt-out");
   assert.ok(sliceRequestToolResults(big, {}).dictFactored >= 80);
 });
+
+test("template factored: near-duplicate log/html/progress lines, lossless", () => {
+  // Measured 2026-12-23: request-log 2,389tok (step 0e prefix saves
+  // only 292), HTML rows 1,748tok, progress 1,901tok, timestamp
+  // heartbeat 2,091tok resent verbatim every turn; lines identical
+  // except numbers, so one header template + values-only rows saves
+  // ~1,000-1,800tok/turn per fixture, losslessly.
+  let reqlog = "";
+  for (let i = 0; i < 120; i++)
+    reqlog += `GET /api/runs/${1000 + i} completed in ${120 + i * 7}ms `
+      + `bytes=${4200 + i * 131} cache=miss upstream=daemon-01\n`;
+  reqlog += "error_code: EEXIST route=/api/runs/9 index: 1024\n";
+  let html = "";
+  for (let i = 0; i < 60; i++)
+    html += `<div class="row item-card" data-index="${i}">`
+      + `<span class="label">Item ${i}</span>`
+      + `<span class="value">$${i}.99</span></div>\n`;
+  let progress = "";
+  for (let i = 0; i < 100; i++)
+    progress += `uploading chunk ${i + 1}/100 offset=${(i + 1) * 1048576} `
+      + `elapsed=${(i * 0.4).toFixed(1)}s rate=${18 + (i % 5)}.2 MB/s `
+      + `eta=${40 - i}s\n`;
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: reqlog },
+    { type: "tool_result", toolUseId: "t2", text: html },
+    { type: "tool_result", toolUseId: "t3", text: progress },
+  ] }] };
+  const rawTok = [reqlog, html, progress]
+    .reduce((s, t) => s + estimateTokens(t), 0);
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.templateFactored >= 230,
+    `template lines ${out.templateFactored} (120 reqlog + 60 html + >=50 progress)`);
+  assert.ok(out.savedTokens > 3200,
+    `saved ${out.savedTokens} of ${rawTok} tok/turn`);
+  const [r, h, p] = out.req.messages[0].content.map((x) => x.text);
+  for (const t of [r, h, p])
+    assert.ok(t.includes("[pillar2 template factored: "),
+      "header names the template");
+  assert.ok(r.includes("completed in {2}ms"), "template in header");
+  assert.ok(r.includes("upstream=daemon-01"),
+    "constant numbers stay inline in template");
+  assert.ok(h.includes("data-index="), "html template in header");
+  // Lossless: expand each values-only row through its header template
+  // (after undoing any step-0e prefix factoring) = original bytes.
+  const expandTemplate = (t) => {
+    const lines = t.split("\n");
+    const hi = lines.findIndex((l) => l.startsWith("[pillar2 template factored: "));
+    const template = JSON.parse(
+      /§ = ("(?:[^"\\]|\\.)*")/.exec(lines[hi])[1]);
+    return lines.filter((_, k) => k !== hi).map((line) => {
+      if (!line.startsWith("§ ")) return line;
+      const vals = line.slice(2).split(" ");
+      return template.replace(/\{(\d+)\}/g, (m, n) => vals[Number(n) - 1]);
+    }).join("\n");
+  };
+  const expandPrefix = (t) => {
+    const lines = t.split("\n");
+    if (!lines[0].startsWith("[pillar2 shared prefix factored: ")) return t;
+    const prefix = JSON.parse(/… = ("(?:[^"\\]|\\.)*")/.exec(lines[0])[1]);
+    return lines.slice(1).join("\n").replace(/^…/gm, prefix);
+  };
+  assert.equal(expandPrefix(expandTemplate(r)), reqlog);
+  assert.equal(expandTemplate(h), html);
+  // Progress splits at eta sign; the unfactored group rides verbatim,
+  // so expansion still returns the exact original.
+  assert.equal(expandTemplate(p), progress);
+  assert.ok(r.includes("error_code: EEXIST route=/api/runs/9 index: 1024"),
+    "protected line verbatim");
+  assert.equal(req.messages[0].content[0].text, reqlog,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(req, { query: "other" })
+    .req.messages[0].content[0].text, r, "byte-stable");
+  assert.equal(sliceRequestToolResults(out.req, {}).templateFactored, 0,
+    "idempotent");
+});
+
+test("template safeguards: few/distinct/fenced/JSON/code/§ untouched", () => {
+  const few = Array.from({ length: 5 }, (_, i) =>
+    `GET /api/runs/${i} completed in ${100 + i}ms bytes=${4000 + i}`).join("\n");
+  const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot",
+    "golf", "hotel", "india", "juliet", "kilo", "lima"];
+  const distinct = Array.from({ length: 60 }, (_, i) =>
+    `worker ${words[i % 12]}-${Math.floor(i / 12)} finished its assigned `
+    + `shard processing task in ${100 + i}ms total`).join("\n");
+  const fenced = "```text\n" + Array.from({ length: 60 }, (_, i) =>
+    `GET /api/runs/${i} completed in ${100 + i}ms bytes=${4000 + i}`).join("\n")
+    + "\n```";
+  const code = Array.from({ length: 60 }, (_, i) =>
+    `        const value${i} = computeSomething(${i}, options);`).join("\n");
+  const collision = Array.from({ length: 60 }, (_, i) =>
+    `§ section ${i} GET /api/runs/${i} completed in ${100 + i}ms`).join("\n");
+  const errors = Array.from({ length: 60 }, (_, i) =>
+    `request ${i} error_code: E${1000 + i} after ${50 + i}ms retrying`).join("\n");
+  for (const text of [few, distinct, fenced, code, collision, errors]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).templateFactored, 0,
+      text.slice(0, 60));
+  }
+  const json = JSON.stringify(Array.from({ length: 60 }, (_, i) =>
+    ({ id: i, name: `record-${i}`, status: "active" })), null, 2);
+  const jreq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: json }] }] };
+  const jout = sliceRequestToolResults(jreq, {});
+  assert.equal(jout.templateFactored, 0);
+  assert.doesNotThrow(() => JSON.parse(jout.req.messages[0].content[0].text));
+  const big = { messages: [{ role: "user", content: [{ type: "tool_result",
+    text: Array.from({ length: 80 }, (_, i) =>
+      `GET /api/runs/${i} completed in ${100 + i}ms bytes=${4000 + i} `
+      + `cache=miss upstream=daemon-01`).join("\n") }] }] };
+  assert.equal(sliceRequestToolResults(big,
+    { templateMinSavedTokens: 999999 }).templateFactored, 0, "opt-out");
+  assert.ok(sliceRequestToolResults(big, {}).templateFactored >= 80);
+});
