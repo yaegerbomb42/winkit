@@ -138,4 +138,70 @@ assert.throws(
   () => mercAdapter.buildInvocation({ prompt: "hi", env: { WINKIT_CLAUDE_MERC_ENDPOINT: "https://user:pass@example.com/v1", WINKIT_CLAUDE_MERC_MODEL: "model" } }),
   /without credentials/,
 );
+
+// Reliability 2031: journal persistence failure must never orphan a spawned
+// agent, allow a double-start, or crash the daemon. Disk-full (ENOSPC) is
+// exactly when appends start throwing — mid-run, after spawn.
+function fakeChildRoutes({ failAppendAfter = Infinity, notifications = [] } = {}) {
+  const children = [];
+  const backing = new UserSessionStore(path.join(dir, "fail-" + Math.random().toString(36).slice(2)));
+  let appends = 0;
+  const store = {
+    ensure: (u, w) => backing.ensure(u, w),
+    load: (u) => backing.load(u),
+    snapshot: (u) => backing.snapshot(u),
+    append: (u, recs, patch) => {
+      appends += 1;
+      if (appends > failAppendAfter) { const e = new Error("ENOSPC: no space left on device"); e.code = "ENOSPC"; throw e; }
+      return backing.append(u, recs, patch);
+    },
+  };
+  const routes = createClaudeRoutes({
+    store, workspaceFor: () => path.join(dir, "fail-work"), env: process.env,
+    adapter: { id: "fake", buildInvocation: () => ({ command: "fake", args: [], env: process.env }) },
+    spawnFn: () => {
+      const child = new EventEmitter();
+      child.pid = 424242; child.stdout = new PassThrough(); child.stderr = new PassThrough();
+      child.kill = () => {};
+      children.push(child);
+      return child;
+    },
+    onNotification: (n) => notifications.push(n),
+  });
+  return { routes, children, notifications };
+}
+const tick = () => new Promise((res) => setTimeout(res, 20));
+
+// Config append throws after spawn (telemetry append #1 succeeded): the run
+// must stay reserved (retry = 409, never a second agent in the workspace),
+// not 500 with an orphaned detached agent the daemon no longer tracks.
+{
+  const { routes, children } = fakeChildRoutes({ failAppendAfter: 1 });
+  const started = await routes.handle({ method: "POST", pathname: "/claude/run", userId: "carol", body: { prompt: "hi" } });
+  assert.equal(started.status, 202, "journal persist failure does not fail a spawned run");
+  assert.equal(children.length, 1);
+  assert.equal(routes.live.has("carol"), true, "spawned run stays tracked despite persist failure");
+  const retry = await routes.handle({ method: "POST", pathname: "/claude/run", userId: "carol", body: { prompt: "hi again" } });
+  assert.equal(retry.status, 409, "retry cannot double-start beside the orphaned-looking run");
+  assert.equal(children.length, 1, "no second agent spawned");
+  children[0].emit("close", 0);
+  await tick();
+  assert.equal(routes.live.has("carol"), false, "slot released when the run finishes");
+}
+
+// Every append throws: telemetry persistence inside the child stdout handler
+// must not throw (uncaught there crashes the daemon and orphans the agent),
+// and the finish notification must still fire — lost journal != lost outcome.
+{
+  const notifications = [];
+  const { routes, children } = fakeChildRoutes({ failAppendAfter: 0, notifications });
+  const started = await routes.handle({ method: "POST", pathname: "/claude/run", userId: "dave", body: { prompt: "hi" } });
+  assert.equal(started.status, 202);
+  children[0].stdout.write(JSON.stringify({ type: "result", subtype: "success", session_id: "s1", result: "ok" }) + "\n");
+  children[0].emit("close", 0);
+  await tick();
+  assert.equal(routes.live.has("dave"), false);
+  assert.ok(notifications.some((n) => n.kind === "run-finished"), "finish notification fires despite journal persist failure");
+}
+
 console.log("claude-code.test.mjs OK");

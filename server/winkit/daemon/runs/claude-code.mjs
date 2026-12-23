@@ -337,6 +337,17 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
     if (typeof onNotification !== "function" || !shouldNotify(config, event)) return;
     try { onNotification({ userId, event, ...note }); } catch { /* notification sink is best-effort */ }
   };
+  // Journal persistence is best-effort, never load-bearing for control flow:
+  // appends throw exactly when the disk fills — mid-run, after spawn.
+  // Letting that propagate orphaned a detached agent (config append before
+  // live.set), crashed the daemon (telemetry append inside the child stdout
+  // handler), or swallowed the finish notification (receipt append). The
+  // in-memory `seen` journal + notification still carry the outcome; drops
+  // are counted and named on the receipt instead of hidden.
+  const persist = (userId, records, patch, drops) => {
+    try { return store.append(userId, records, patch); }
+    catch { if (drops) drops.count += 1; return null; }
+  };
   async function handle({ method, pathname, userId, body = {} }) {
     if (!pathname.startsWith("/claude/") && pathname !== "/claude") return null;
     if (!userId) return { status: 401, body: { error: "unauthorized" } };
@@ -359,31 +370,42 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       const plan = walkawayPlan(config);
       const tracker = createWalkawayTracker(config, { startedAt: now(), now, runId });
       const seen = [];
+      const drops = { count: 0 };
       const emitDerived = (derived) => {
         for (const d of derived) {
           const rec = { engine: adapter.id, ...d };
           seen.push(rec);
-          store.append(userId, [rec]); record(userId, rec);
+          persist(userId, [rec], undefined, drops); record(userId, rec);
           if (d.kind === "checkin") notify(userId, config, "checkin", { kind: "run-checkin", notificationId: `${runId}:checkin:${d.checkinSeq}`, title: "Winkit check-in — still working without you", body: d.summary });
           else if (d.kind === "approval-needed") notify(userId, config, "approval", { kind: "approval-pending", approvalId: `${runId}:approval:${d.approvalSeq}`, notificationId: `${runId}:approval:${d.approvalSeq}`, title: "Approval needed — consequential action", body: d.summary });
           else if (d.kind === "recovery") notify(userId, config, "recovery", { kind: "run-resumed", notificationId: `${runId}:recovery:${d.recoveries}`, title: "Winkit recovered on its own", body: d.summary });
         }
       };
-      const handleRun = runClaudeTask({
-        prompt: runConfigPrompt(config) + "\n\nTask: " + prompt,
-        workspaceDir, sessionId: session.claudeSessionId, env, spawnFn, adapter, resourcePlan,
-        onTelemetry: (rec) => { seen.push(rec); store.append(userId, [rec]); record(userId, rec); emitDerived(tracker.observe(rec)); },
-      });
-      store.append(userId, [
+      let handleRun;
+      try {
+        handleRun = runClaudeTask({
+          prompt: runConfigPrompt(config) + "\n\nTask: " + prompt,
+          workspaceDir, sessionId: session.claudeSessionId, env, spawnFn, adapter, resourcePlan,
+          onTelemetry: (rec) => { seen.push(rec); persist(userId, [rec], undefined, drops); record(userId, rec); emitDerived(tracker.observe(rec)); },
+        });
+      } catch (e) {
+        // Setup failed before/without a tracked spawn: honest 500, no slot
+        // held, nothing running that the daemon cannot see or stop.
+        return { status: 500, body: { error: "run_start_failed", detail: String(e?.message || e).slice(0, 300) } };
+      }
+      // Reserve before any further persistence: from here the agent exists,
+      // so a retry must 409 against this run, never double-start beside it.
+      live.set(userId, handleRun);
+      persist(userId, [
         { at: now(), elapsedMs: 0, engine: adapter.id, kind: "config", config },
         { at: now(), elapsedMs: 0, engine: adapter.id, kind: "walkaway-plan", runId, plan },
-      ], { runConfig: config, walkawayPlan: plan, lastRunId: runId });
-      live.set(userId, handleRun);
+      ], { runConfig: config, walkawayPlan: plan, lastRunId: runId }, drops);
+      const release = () => { if (live.get(userId) === handleRun) live.delete(userId); };
       handleRun.promise.then((r) => {
-        live.delete(userId);
+        release();
         emitDerived(tracker.finish());
-        const receipt = { at: now(), elapsedMs: r.summary?.elapsedMs || 0, engine: adapter.id, runId, ...deliveryReceipt(r, seen, tracker.stats) };
-        store.append(userId, [receipt], { claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome, lastDelivery: receipt, lastResource: r.resource || null, lastPlan: r.plan || null });
+        const receipt = { at: now(), elapsedMs: r.summary?.elapsedMs || 0, engine: adapter.id, runId, ...(drops.count ? { journalDrops: drops.count } : {}), ...deliveryReceipt(r, seen, tracker.stats) };
+        persist(userId, [receipt], { claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome, lastDelivery: receipt, lastResource: r.resource || null, lastPlan: r.plan || null }, drops);
         record(userId, receipt);
         notify(userId, config, receipt.delivery === "uncertain" ? "uncertain" : "finish", {
           kind: "run-finished", notificationId: `${runId}:finish`, status: r.outcome,
@@ -392,7 +414,16 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
             : receipt.delivery === "uncertain" ? "Winkit outcome uncertain" : "Winkit run did not deliver",
           body: receipt.summary,
         });
-      }).catch(() => live.delete(userId));
+      }, (e) => {
+        // Lost outcome is UNCERTAIN, never silently dropped: the agent may
+        // have acted. Release the slot and say so.
+        release();
+        notify(userId, config, "uncertain", {
+          kind: "run-finished", notificationId: `${runId}:finish`, status: "uncertain",
+          title: "Winkit outcome uncertain",
+          body: "The run ended without a recorded outcome (" + String(e?.message || e).slice(0, 200) + "). Check the workspace before retrying — do not assume nothing happened.",
+        });
+      });
       return { status: 202, body: { ok: true, running: true, runId, resumed: !!session.claudeSessionId, config, plan: resourcePlan, walkaway: plan } };
     }
     if (pathname === "/claude/takeover" && method === "POST") {
@@ -401,7 +432,7 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       const actions = { pause: () => run.pause(), resume: () => run.resume(), stop: () => run.stop() };
       if (!actions[body.action]) return { status: 400, body: { error: "action must be pause|resume|stop" } };
       actions[body.action]();
-      store.append(userId, [{ at: Date.now(), elapsedMs: 0, engine: adapter.id, kind: "takeover", action: body.action }]);
+      persist(userId, [{ at: Date.now(), elapsedMs: 0, engine: adapter.id, kind: "takeover", action: body.action }]);
       return { status: 200, body: { ok: true, action: body.action } };
     }
     if (pathname === "/claude/replay" && method === "GET") {
