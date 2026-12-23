@@ -14024,7 +14024,7 @@ export function schedulerTick({ now = Date.now() } = {}) {
   }
   if (pruneSchedulerQueue(store, now)) changed = true;
   if (changed) writeSchedulerStore(store, now);
-  try { goalsTick(now); } catch {}
+  try { goalsTick(now); } catch (e) { logCatch("goals:schedulerTick", e); }
   schedulerRuntime.tickAt = now;
   void proactiveTick({ now }).catch(() => {});
   const ids = new Set([
@@ -14548,8 +14548,8 @@ export function goalsTick(now = Date.now()) {
         const cur = s.reminders.find((x) => x.id === r.id);
         if (cur) cur.lastJobId = job.id;
       });
-      void pumpWorkspaceQueue(ws(r.workspaceId)).catch(() => {});
-    } catch {}
+      void pumpWorkspaceQueue(ws(r.workspaceId)).catch((e) => { logCatch("goals:pumpWorkspaceQueue", e); });
+    } catch (e) { logCatch("goals:deliverViaAgent", e); }
   }
   return fired;
 }
@@ -21130,7 +21130,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (sub === "/goals" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
-      try { goalsTick(); } catch {}
+      try { goalsTick(); } catch (e) { logCatch("goals:routeTick", e); }
       return json(res, 200, goalsSnapshot(readGoalsStore(), target.id));
     }
     if (sub === "/goals" && req.method === "POST") {

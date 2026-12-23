@@ -10312,6 +10312,7 @@ export function schedulerTick({ now = Date.now() } = {}) {
   }
   if (pruneSchedulerQueue(store, now)) changed = true;
   if (changed) writeSchedulerStore(store, now);
+  try { goalsTick(now); } catch (e) { logCatch("goals:schedulerTick", e); }
   schedulerRuntime.tickAt = now;
   const ids = new Set([
     ...store.schedules.filter((s) => s.enabled).map((s) => s.workspaceId),
@@ -10373,6 +10374,470 @@ export function recurringBoot() {
   if (process.env.WINKIT_RECURRING === "off" || process.env.WINKIT_DISABLE_SCHEDULER === "1") return null;
   try { return recurringPump().start(SCHEDULER_TICK_MS); }
   catch { return null; } // corrupt store fails closed; routes surface the error
+}
+
+/* ───────────────────────── goals, tracking & reminders ─────────────────────────
+ * Durable personal-agent-OS state persisted to ~/.winkit/goals.json (atomic
+ * writes, survives daemon restart): goals with subgoals/activity/links,
+ * tracked commitments with due dates, one-off/recurring reminders, and
+ * agent-proposed goal updates that apply only on user approval. Due
+ * reminders surface in the web app; deliverViaAgent reminders also enqueue
+ * a runner job (caps/pause-all still gate the queue). No secrets stored.
+ */
+
+export const GOALS_FILE = path.join(HOME, "goals.json");
+export const GOALS_VERSION = 1;
+const GOALS_ID_RE = /^[a-z]-[a-z0-9]{6,32}$/;
+const goalsId = (prefix) => prefix + "-" + crypto.randomBytes(6).toString("hex");
+const gStr = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+const gNum = (v, fb) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fb);
+const gOptNum = (v) => (v != null && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+const gIdList = (v) => [...new Set((Array.isArray(v) ? v : []).filter((x) => typeof x === "string" && x).map((x) => x.slice(0, 120)))].slice(0, 100);
+const gPick = (v, allowed, fb) => (allowed.includes(String(v)) ? String(v) : fb);
+
+export function normalizeRecurrence(raw) {
+  if (!raw || typeof raw !== "object" || !["day", "week", "month"].includes(String(raw.every))) return null;
+  return { every: String(raw.every), interval: Math.max(1, Math.min(52, Math.round(Number(raw.interval) || 1))) };
+}
+
+/** Defensive rebuild of the persisted store: corrupt entries are dropped. */
+export function normalizeGoalsStore(raw, now = Date.now()) {
+  const store = { version: GOALS_VERSION, goals: [], tracked: [], reminders: [], proposals: [], updatedAt: now };
+  if (!raw || typeof raw !== "object") return store;
+  const seen = new Set();
+  const take = (id) => {
+    const s = String(id ?? "");
+    if (!GOALS_ID_RE.test(s) || seen.has(s)) return null;
+    seen.add(s);
+    return s;
+  };
+  for (const g of Array.isArray(raw.goals) ? raw.goals : []) {
+    if (!g || typeof g !== "object" || !isValidWorkspaceId(g.workspaceId)) continue;
+    const id = take(g.id);
+    const title = gStr(g.title, 200).trim();
+    if (!id || !title) continue;
+    const links = g.links && typeof g.links === "object" ? g.links : {};
+    store.goals.push({
+      id, workspaceId: g.workspaceId, title, description: gStr(g.description, 4000),
+      status: gPick(g.status, ["active", "completed", "archived"], "active"),
+      parentId: typeof g.parentId === "string" && GOALS_ID_RE.test(g.parentId) ? g.parentId : null,
+      inContext: g.inContext !== false,
+      activity: (Array.isArray(g.activity) ? g.activity : []).slice(-200).flatMap((a) => {
+        if (!a || typeof a !== "object" || !gStr(a.text, 2000).trim()) return [];
+        return [{
+          id: typeof a.id === "string" && GOALS_ID_RE.test(a.id) ? a.id : goalsId("a"),
+          kind: gPick(a.kind, ["progress", "setback", "decision", "note"], "note"),
+          text: gStr(a.text, 2000).trim(), at: gNum(a.at, now),
+          runId: typeof a.runId === "string" ? a.runId.slice(0, 120) : null,
+          jobId: typeof a.jobId === "string" ? a.jobId.slice(0, 120) : null,
+        }];
+      }),
+      links: { runs: gIdList(links.runs), jobs: gIdList(links.jobs), memories: gIdList(links.memories) },
+      createdAt: gNum(g.createdAt, now), updatedAt: gNum(g.updatedAt, now), completedAt: gOptNum(g.completedAt),
+    });
+  }
+  const goalIds = new Set(store.goals.map((g) => g.id));
+  for (const g of store.goals) if (!g.parentId || g.parentId === g.id || !goalIds.has(g.parentId)) g.parentId = null;
+  for (const t of Array.isArray(raw.tracked) ? raw.tracked : []) {
+    if (!t || typeof t !== "object" || !isValidWorkspaceId(t.workspaceId)) continue;
+    const id = take(t.id);
+    const title = gStr(t.title, 200).trim();
+    if (!id || !title) continue;
+    store.tracked.push({
+      id, workspaceId: t.workspaceId,
+      kind: gPick(t.kind, ["reservation", "delivery", "reminder", "project", "other"], "other"),
+      title, detail: gStr(t.detail, 2000),
+      status: gPick(t.status, ["open", "waiting", "done", "cancelled"], "open"),
+      dueAt: gOptNum(t.dueAt),
+      goalId: typeof t.goalId === "string" && goalIds.has(t.goalId) ? t.goalId : null,
+      createdAt: gNum(t.createdAt, now), updatedAt: gNum(t.updatedAt, now), closedAt: gOptNum(t.closedAt),
+    });
+  }
+  for (const r of Array.isArray(raw.reminders) ? raw.reminders : []) {
+    if (!r || typeof r !== "object" || !isValidWorkspaceId(r.workspaceId)) continue;
+    const id = take(r.id);
+    const title = gStr(r.title, 200).trim();
+    const dueAt = gOptNum(r.dueAt);
+    if (!id || !title || !dueAt) continue;
+    store.reminders.push({
+      id, workspaceId: r.workspaceId, title, detail: gStr(r.detail, 2000), dueAt,
+      recurrence: normalizeRecurrence(r.recurrence),
+      status: gPick(r.status, ["pending", "delivered", "snoozed", "completed", "cancelled"], "pending"),
+      goalId: typeof r.goalId === "string" && goalIds.has(r.goalId) ? r.goalId : null,
+      deliverViaAgent: r.deliverViaAgent === true,
+      deliveredAt: gOptNum(r.deliveredAt), snoozedUntil: gOptNum(r.snoozedUntil),
+      deliveries: Math.max(0, Math.round(Number(r.deliveries) || 0)),
+      lastJobId: typeof r.lastJobId === "string" ? r.lastJobId.slice(0, 120) : null,
+      createdAt: gNum(r.createdAt, now), updatedAt: gNum(r.updatedAt, now),
+    });
+  }
+  for (const p of Array.isArray(raw.proposals) ? raw.proposals : []) {
+    if (!p || typeof p !== "object" || !isValidWorkspaceId(p.workspaceId)) continue;
+    const id = take(p.id);
+    const title = gStr(p.title, 200).trim();
+    if (!id || !title) continue;
+    store.proposals.push({
+      id, workspaceId: p.workspaceId,
+      goalId: typeof p.goalId === "string" && goalIds.has(p.goalId) ? p.goalId : null,
+      kind: gPick(p.kind, ["activity", "complete", "create", "subgoal"], "activity"),
+      title, text: gStr(p.text, 2000),
+      activityKind: gPick(p.activityKind, ["progress", "setback", "decision", "note"], "progress"),
+      runId: typeof p.runId === "string" ? p.runId.slice(0, 120) : null,
+      jobId: typeof p.jobId === "string" ? p.jobId.slice(0, 120) : null,
+      status: gPick(p.status, ["pending", "approved", "rejected"], "pending"),
+      createdAt: gNum(p.createdAt, now), decidedAt: gOptNum(p.decidedAt),
+    });
+  }
+  store.updatedAt = gNum(raw.updatedAt, now);
+  return store;
+}
+
+function readGoalsStore(now = Date.now()) {
+  return normalizeGoalsStore(readJsonFile(GOALS_FILE), now);
+}
+function writeGoalsStore(store, now = Date.now()) {
+  ensurePrivateDir(HOME);
+  store.version = GOALS_VERSION;
+  store.updatedAt = now;
+  atomicWrite(GOALS_FILE, JSON.stringify(store, null, 2));
+}
+function updateGoalsStore(fn) {
+  const store = readGoalsStore();
+  const out = fn(store);
+  writeGoalsStore(store);
+  return out;
+}
+
+export function goalsAttention(store, workspaceId, now = Date.now()) {
+  const out = [];
+  for (const p of store.proposals)
+    if (p.workspaceId === workspaceId && p.status === "pending") out.push({ kind: "proposal", id: p.id, title: p.title, at: p.createdAt });
+  for (const r of store.reminders) {
+    if (r.workspaceId !== workspaceId) continue;
+    const due = r.status === "snoozed" && r.snoozedUntil ? r.snoozedUntil : r.dueAt;
+    if (r.status === "delivered") out.push({ kind: "reminder", id: r.id, title: r.title, at: r.deliveredAt ?? r.dueAt });
+    else if ((r.status === "pending" || r.status === "snoozed") && due <= now) out.push({ kind: "reminder", id: r.id, title: r.title, at: due });
+  }
+  for (const t of store.tracked) {
+    if (t.workspaceId !== workspaceId || !["open", "waiting"].includes(t.status) || t.dueAt == null) continue;
+    if (t.dueAt < now) out.push({ kind: "overdue", id: t.id, title: t.title, at: t.dueAt });
+    else if (t.dueAt - now < 48 * 3600_000) out.push({ kind: "due-soon", id: t.id, title: t.title, at: t.dueAt });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+export function goalsSnapshot(store, workspaceId, now = Date.now()) {
+  const mine = (xs) => xs.filter((x) => x.workspaceId === workspaceId);
+  return {
+    version: GOALS_VERSION, now, updatedAt: store.updatedAt,
+    goals: mine(store.goals), tracked: mine(store.tracked),
+    reminders: mine(store.reminders), proposals: mine(store.proposals),
+    attention: goalsAttention(store, workspaceId, now),
+  };
+}
+
+function requireTitle(input) {
+  const title = gStr(input && input.title, 200).trim();
+  if (!title) throw new HttpError(400, "title is required");
+  return title;
+}
+function findGoal(store, workspaceId, id) {
+  const goal = store.goals.find((g) => g.id === id && g.workspaceId === workspaceId);
+  if (!goal) throw new HttpError(404, "goal not found");
+  return goal;
+}
+
+export function createGoal(workspaceId, input = {}, now = Date.now()) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  const title = requireTitle(input);
+  return updateGoalsStore((store) => {
+    const parentId = input.parentId ? findGoal(store, workspaceId, String(input.parentId)).id : null;
+    const goal = {
+      id: goalsId("g"), workspaceId, title, description: gStr(input.description, 4000),
+      status: "active", parentId, inContext: input.inContext !== false, activity: [],
+      links: { runs: gIdList(input.links && input.links.runs), jobs: gIdList(input.links && input.links.jobs), memories: gIdList(input.links && input.links.memories) },
+      createdAt: now, updatedAt: now, completedAt: null,
+    };
+    store.goals.push(goal);
+    return goal;
+  });
+}
+
+export function updateGoal(workspaceId, id, patch = {}, now = Date.now()) {
+  return updateGoalsStore((store) => {
+    const goal = findGoal(store, workspaceId, id);
+    if (patch.title !== undefined) goal.title = requireTitle(patch);
+    if (patch.description !== undefined) goal.description = gStr(patch.description, 4000);
+    if (patch.inContext !== undefined) goal.inContext = patch.inContext === true;
+    if (patch.status !== undefined) {
+      goal.status = gPick(patch.status, ["active", "completed", "archived"], goal.status);
+      goal.completedAt = goal.status === "completed" ? goal.completedAt ?? now : null;
+    }
+    if (patch.parentId !== undefined)
+      goal.parentId = patch.parentId && patch.parentId !== goal.id ? findGoal(store, workspaceId, String(patch.parentId)).id : null;
+    if (patch.links && typeof patch.links === "object")
+      goal.links = { runs: gIdList(patch.links.runs), jobs: gIdList(patch.links.jobs), memories: gIdList(patch.links.memories) };
+    goal.updatedAt = now;
+    return goal;
+  });
+}
+
+export function deleteGoal(workspaceId, id) {
+  return updateGoalsStore((store) => {
+    findGoal(store, workspaceId, id);
+    store.goals = store.goals.filter((g) => g.id !== id);
+    for (const g of store.goals) if (g.parentId === id) g.parentId = null;
+    for (const t of store.tracked) if (t.goalId === id) t.goalId = null;
+    for (const r of store.reminders) if (r.goalId === id) r.goalId = null;
+    return { ok: true };
+  });
+}
+
+export function logGoalActivity(workspaceId, id, input = {}, now = Date.now()) {
+  const text = gStr(input.text, 2000).trim();
+  if (!text) throw new HttpError(400, "text is required");
+  return updateGoalsStore((store) => {
+    const goal = findGoal(store, workspaceId, id);
+    const entry = {
+      id: goalsId("a"), kind: gPick(input.kind, ["progress", "setback", "decision", "note"], "note"),
+      text, at: now,
+      runId: typeof input.runId === "string" ? input.runId.slice(0, 120) : null,
+      jobId: typeof input.jobId === "string" ? input.jobId.slice(0, 120) : null,
+    };
+    goal.activity.push(entry);
+    goal.activity = goal.activity.slice(-200);
+    if (entry.runId && !goal.links.runs.includes(entry.runId)) goal.links.runs.push(entry.runId);
+    if (entry.jobId && !goal.links.jobs.includes(entry.jobId)) goal.links.jobs.push(entry.jobId);
+    goal.updatedAt = now;
+    return entry;
+  });
+}
+
+export function createTracked(workspaceId, input = {}, now = Date.now()) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  const title = requireTitle(input);
+  return updateGoalsStore((store) => {
+    const item = {
+      id: goalsId("t"), workspaceId,
+      kind: gPick(input.kind, ["reservation", "delivery", "reminder", "project", "other"], "other"),
+      title, detail: gStr(input.detail, 2000), status: "open",
+      dueAt: gOptNum(input.dueAt),
+      goalId: input.goalId ? findGoal(store, workspaceId, String(input.goalId)).id : null,
+      createdAt: now, updatedAt: now, closedAt: null,
+    };
+    store.tracked.push(item);
+    return item;
+  });
+}
+
+export function updateTracked(workspaceId, id, patch = {}, now = Date.now()) {
+  return updateGoalsStore((store) => {
+    const item = store.tracked.find((t) => t.id === id && t.workspaceId === workspaceId);
+    if (!item) throw new HttpError(404, "tracked item not found");
+    if (patch.title !== undefined) item.title = requireTitle(patch);
+    if (patch.detail !== undefined) item.detail = gStr(patch.detail, 2000);
+    if (patch.kind !== undefined) item.kind = gPick(patch.kind, ["reservation", "delivery", "reminder", "project", "other"], item.kind);
+    if (patch.dueAt !== undefined) item.dueAt = gOptNum(patch.dueAt);
+    if (patch.goalId !== undefined) item.goalId = patch.goalId ? findGoal(store, workspaceId, String(patch.goalId)).id : null;
+    if (patch.status !== undefined) {
+      item.status = gPick(patch.status, ["open", "waiting", "done", "cancelled"], item.status);
+      item.closedAt = ["done", "cancelled"].includes(item.status) ? item.closedAt ?? now : null;
+    }
+    item.updatedAt = now;
+    return item;
+  });
+}
+
+export function deleteTracked(workspaceId, id) {
+  return updateGoalsStore((store) => {
+    if (!store.tracked.some((t) => t.id === id && t.workspaceId === workspaceId)) throw new HttpError(404, "tracked item not found");
+    store.tracked = store.tracked.filter((t) => t.id !== id);
+    return { ok: true };
+  });
+}
+
+export function createReminder(workspaceId, input = {}, now = Date.now()) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  const title = requireTitle(input);
+  const dueAt = gOptNum(input.dueAt);
+  if (!dueAt) throw new HttpError(400, "dueAt is required");
+  return updateGoalsStore((store) => {
+    const reminder = {
+      id: goalsId("r"), workspaceId, title, detail: gStr(input.detail, 2000), dueAt,
+      recurrence: normalizeRecurrence(input.recurrence), status: "pending",
+      goalId: input.goalId ? findGoal(store, workspaceId, String(input.goalId)).id : null,
+      deliverViaAgent: input.deliverViaAgent === true,
+      deliveredAt: null, snoozedUntil: null, deliveries: 0, lastJobId: null,
+      createdAt: now, updatedAt: now,
+    };
+    store.reminders.push(reminder);
+    return reminder;
+  });
+}
+
+export function actReminder(workspaceId, id, action, input = {}, now = Date.now()) {
+  return updateGoalsStore((store) => {
+    const r = store.reminders.find((x) => x.id === id && x.workspaceId === workspaceId);
+    if (!r) throw new HttpError(404, "reminder not found");
+    if (action === "snooze") {
+      const ms = Math.max(60_000, Math.min(30 * 24 * 3600_000, Number(input.snoozeMs) || 3600_000));
+      r.status = "snoozed";
+      r.snoozedUntil = now + ms;
+    } else if (action === "complete") {
+      r.status = "completed";
+      r.snoozedUntil = null;
+    } else if (action === "cancel") {
+      r.status = "cancelled";
+      r.snoozedUntil = null;
+    } else throw new HttpError(400, "unknown reminder action");
+    r.updatedAt = now;
+    return r;
+  });
+}
+
+export function deleteReminder(workspaceId, id) {
+  return updateGoalsStore((store) => {
+    if (!store.reminders.some((r) => r.id === id && r.workspaceId === workspaceId)) throw new HttpError(404, "reminder not found");
+    store.reminders = store.reminders.filter((r) => r.id !== id);
+    return { ok: true };
+  });
+}
+
+/** Agent-proposed goal update; nothing applies until the user approves. */
+export function createGoalProposal(workspaceId, input = {}, now = Date.now()) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  const title = requireTitle(input);
+  return updateGoalsStore((store) => {
+    const kind = gPick(input.kind, ["activity", "complete", "create", "subgoal"], "activity");
+    const goalId = kind === "create" ? null : findGoal(store, workspaceId, String(input.goalId || "")).id;
+    const proposal = {
+      id: goalsId("p"), workspaceId, goalId, kind, title, text: gStr(input.text, 2000),
+      activityKind: gPick(input.activityKind, ["progress", "setback", "decision", "note"], "progress"),
+      runId: typeof input.runId === "string" ? input.runId.slice(0, 120) : null,
+      jobId: typeof input.jobId === "string" ? input.jobId.slice(0, 120) : null,
+      status: "pending", createdAt: now, decidedAt: null,
+    };
+    store.proposals.push(proposal);
+    return proposal;
+  });
+}
+
+export function decideGoalProposal(workspaceId, id, approve, now = Date.now()) {
+  return updateGoalsStore((store) => {
+    const proposal = store.proposals.find((p) => p.id === id && p.workspaceId === workspaceId);
+    if (!proposal) throw new HttpError(404, "proposal not found");
+    if (proposal.status !== "pending") throw new HttpError(409, "proposal already decided");
+    proposal.status = approve ? "approved" : "rejected";
+    proposal.decidedAt = now;
+    if (!approve) return { proposal, goal: null };
+    const mkGoal = (parentId) => {
+      const goal = {
+        id: goalsId("g"), workspaceId, title: proposal.title, description: proposal.text,
+        status: "active", parentId, inContext: true, activity: [],
+        links: { runs: proposal.runId ? [proposal.runId] : [], jobs: proposal.jobId ? [proposal.jobId] : [], memories: [] },
+        createdAt: now, updatedAt: now, completedAt: null,
+      };
+      store.goals.push(goal);
+      return goal;
+    };
+    if (proposal.kind === "create") return { proposal, goal: mkGoal(null) };
+    const goal = findGoal(store, workspaceId, proposal.goalId);
+    if (proposal.kind === "subgoal") return { proposal, goal: mkGoal(goal.id) };
+    goal.activity.push({
+      id: goalsId("a"), kind: proposal.activityKind, text: proposal.text || proposal.title,
+      at: now, runId: proposal.runId, jobId: proposal.jobId,
+    });
+    if (proposal.runId && !goal.links.runs.includes(proposal.runId)) goal.links.runs.push(proposal.runId);
+    if (proposal.jobId && !goal.links.jobs.includes(proposal.jobId)) goal.links.jobs.push(proposal.jobId);
+    if (proposal.kind === "complete") {
+      goal.status = "completed";
+      goal.completedAt = now;
+    }
+    goal.updatedAt = now;
+    return { proposal, goal };
+  });
+}
+
+/** Replace one workspace's goals state from an export; other workspaces untouched. */
+export function importGoals(workspaceId, data, now = Date.now()) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  let raw = data;
+  if (typeof data === "string") {
+    try { raw = JSON.parse(data); } catch { throw new HttpError(400, "import is not valid JSON"); }
+  }
+  if (!raw || typeof raw !== "object" || (!Array.isArray(raw.goals) && !Array.isArray(raw.tracked) && !Array.isArray(raw.reminders)))
+    throw new HttpError(400, "not a Winkit goals export");
+  const incoming = normalizeGoalsStore(raw, now);
+  return updateGoalsStore((store) => {
+    const keep = (xs) => xs.filter((x) => x.workspaceId !== workspaceId);
+    const mine = (xs) => xs.map((x) => ({ ...x, workspaceId }));
+    store.goals = [...keep(store.goals), ...mine(incoming.goals)];
+    store.tracked = [...keep(store.tracked), ...mine(incoming.tracked)];
+    store.reminders = [...keep(store.reminders), ...mine(incoming.reminders)];
+    store.proposals = [...keep(store.proposals), ...mine(incoming.proposals)];
+    return goalsSnapshot(store, workspaceId, now);
+  });
+}
+
+export function nextReminderAt(recurrence, from) {
+  if (!recurrence) return null;
+  const d = new Date(from);
+  if (recurrence.every === "day") d.setDate(d.getDate() + recurrence.interval);
+  else if (recurrence.every === "week") d.setDate(d.getDate() + 7 * recurrence.interval);
+  else {
+    // Clamp to the target month's last day: Jan 31 + 1 month is Feb 28,
+    // not Mar 3 (plain setMonth overflows and silently skips February).
+    const day = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + recurrence.interval);
+    const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(day, lastDay));
+  }
+  return d.getTime();
+}
+
+/**
+ * Fire due reminders: mark delivered (recurring advance past missed
+ * occurrences), and enqueue a runner job for deliverViaAgent ones so the
+ * agent surfaces them even with no browser open. Called from schedulerTick.
+ */
+export function goalsTick(now = Date.now()) {
+  const store = readGoalsStore(now);
+  const fired = [];
+  for (const r of store.reminders) {
+    const due = r.status === "snoozed" && r.snoozedUntil ? r.snoozedUntil : r.dueAt;
+    if (!["pending", "snoozed"].includes(r.status) || due > now) continue;
+    r.deliveries += 1;
+    r.deliveredAt = now;
+    r.updatedAt = now;
+    fired.push(r);
+    if (r.recurrence) {
+      let next = nextReminderAt(r.recurrence, r.dueAt);
+      while (next != null && next <= now) next = nextReminderAt(r.recurrence, next);
+      if (next != null) r.dueAt = next;
+      r.status = "pending";
+    } else {
+      r.status = "delivered";
+    }
+    r.snoozedUntil = null;
+  }
+  if (!fired.length) return fired;
+  writeGoalsStore(store, now);
+  for (const r of fired) {
+    if (!r.deliverViaAgent) continue;
+    try {
+      const job = enqueueManualRun(r.workspaceId, {
+        kind: "one-off",
+        prompt: `Reminder due: ${r.title}${r.detail ? `\n${r.detail}` : ""}\nSurface this reminder to the user and help with anything it needs. Do not invent details beyond the reminder text.`,
+      }, now);
+      updateGoalsStore((s) => {
+        const cur = s.reminders.find((x) => x.id === r.id);
+        if (cur) cur.lastJobId = job.id;
+      });
+      void pumpWorkspaceQueue(ws(r.workspaceId)).catch((e) => { logCatch("goals:pumpWorkspaceQueue", e); });
+    } catch (e) { logCatch("goals:deliverViaAgent", e); }
+  }
+  return fired;
 }
 
 /* ───────────────────────── 04: universal VM control, LoopGuard, HITL, plugins, contexts ───────────────────────── */
@@ -15415,6 +15880,70 @@ const server = http.createServer(async (req, res) => {
     if (qm) {
       const target = w || workspaceFrom(req, url, null, auth);
       if (req.method === "DELETE") return json(res, 200, cancelQueuedRun(target, qm[1]));
+      return json(res, 405, { error: "method not allowed" });
+    }
+    if (sub === "/goals" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      try { goalsTick(); } catch (e) { logCatch("goals:routeTick", e); }
+      return json(res, 200, goalsSnapshot(readGoalsStore(), target.id));
+    }
+    if (sub === "/goals" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 201, createGoal(target.id, body));
+    }
+    if (sub === "/goals/import" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 200, importGoals(target.id, body && body.data !== undefined ? body.data : body));
+    }
+    if (sub === "/goals/proposals" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 201, createGoalProposal(target.id, body));
+    }
+    const goalPm = sub.match(/^\/goals\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
+    if (goalPm) {
+      if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, decideGoalProposal(target.id, goalPm[1], goalPm[2] === "approve"));
+    }
+    const ggm = sub.match(/^\/goals\/([A-Za-z0-9-]{1,64})(?:\/(activity))?$/);
+    if (ggm) {
+      const target = w || workspaceFrom(req, url, null, auth);
+      if (ggm[2] === "activity") {
+        if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+        return json(res, 201, logGoalActivity(target.id, ggm[1], await bodyFor()));
+      }
+      if (req.method === "PATCH") return json(res, 200, updateGoal(target.id, ggm[1], await bodyFor()));
+      if (req.method === "DELETE") return json(res, 200, deleteGoal(target.id, ggm[1]));
+      return json(res, 405, { error: "method not allowed" });
+    }
+    if (sub === "/tracked" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 201, createTracked(target.id, body));
+    }
+    const gtm = sub.match(/^\/tracked\/([A-Za-z0-9-]{1,64})$/);
+    if (gtm) {
+      const target = w || workspaceFrom(req, url, null, auth);
+      if (req.method === "PATCH") return json(res, 200, updateTracked(target.id, gtm[1], await bodyFor()));
+      if (req.method === "DELETE") return json(res, 200, deleteTracked(target.id, gtm[1]));
+      return json(res, 405, { error: "method not allowed" });
+    }
+    if (sub === "/reminders" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 201, createReminder(target.id, body));
+    }
+    const grm = sub.match(/^\/reminders\/([A-Za-z0-9-]{1,64})(?:\/(snooze|complete|cancel))?$/);
+    if (grm) {
+      const target = w || workspaceFrom(req, url, null, auth);
+      if (grm[2]) {
+        if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+        return json(res, 200, actReminder(target.id, grm[1], grm[2], await bodyFor().catch(() => ({}))));
+      }
+      if (req.method === "DELETE") return json(res, 200, deleteReminder(target.id, grm[1]));
       return json(res, 405, { error: "method not allowed" });
     }
     if (sub === "/verify" && req.method === "GET") {
