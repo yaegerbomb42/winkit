@@ -63,7 +63,7 @@ import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
 export { normalizeRouteOutcome, mergeRouteOutcomes };
-import { bindReservation, deliver, loadReceipts, readSnapshot, saveSnapshot } from "../daemon/runs/queue-store.mjs";
+import { bindReservation, deliver, loadReceipts, pruneReceipts, readSnapshot, saveSnapshot } from "../daemon/runs/queue-store.mjs";
 import { normalizePersistentSpec, reducePersistentEvents, persistentStatusView, isPersistentTerminal } from "../shared/persistent-mode.mjs";
 import { PersistentRunEngine } from "../daemon/runs/persistent.mjs";
 import { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, RecoveryDebtBarrier, ActiveClock } from "../daemon/runs/pillar1.mjs";
@@ -13045,13 +13045,14 @@ export function releaseQueueItem(store, id, { error = null, retryAt = null } = {
 /** Drops finished queue items older than the retention window. Returns true when it removed any. */
 export function pruneSchedulerQueue(store, now = Date.now(), keepMs = SCHEDULER_QUEUE_KEEP_MS) {
   const changed = pruneQueue(store, now, keepMs);
+  const receiptsPruned = pruneReceipts(store, now) > 0;
   for (const s of store.schedules) {
     if (s.lastRunId && !store.queue.some((q) => q.runId === s.lastRunId) && s.lastRunAt && now - s.lastRunAt > keepMs) {
       s.lastRunId = null;
       s.lastStatus = null;
     }
   }
-  return changed;
+  return changed || receiptsPruned;
 }
 
 /* ───────────────────────── proactive layer ─────────────────────────
