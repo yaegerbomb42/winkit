@@ -169,6 +169,7 @@ async function verifyRelease({ expectedCommit, token, daemonUrl = daemonBase(), 
 const SITE_PATHS = [
   "index.html", "404.html", "status.html", ".nojekyll", ".well-known",
   "apps", "assets", "legal", "mission-workspace", "seo", "sitemaps", "tools",
+  "privacy", "terms", "security", "docs", "why",
   "apple-touch-icon.png", "favicon.ico", "favicon.svg", "humans.txt",
   "icon-192.png", "icon-512.png", "icon.svg", "manifest.webmanifest",
   "llms.txt", "og.png", "robots.txt", "sitemap.xml", "sw.js",
@@ -178,6 +179,7 @@ const SITE_PATHS = [
 const SITE_PUBLIC_PATHS = [
   "llms.txt", "robots.txt", "sitemap.xml", "status.html",
   "legal/privacy.html", "legal/terms.html", "legal/aup.html",
+  "privacy/index.html", "terms/index.html", "security/index.html", "docs/index.html", "why/index.html",
   "assets/og-card.png", "og.png", "manifest.webmanifest", ".well-known/security.txt",
 ];
 const SITE_STAGE = "~/winkit-site";
