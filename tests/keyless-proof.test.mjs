@@ -44,6 +44,11 @@ test("adapter: 429 stops with rate_limited, no retry", async () => {
   assert.equal(r.error, "rate_limited");
 });
 
+test("adapter: 402 FREE_LIMIT is rate_limited UNCERTAIN path, no retry", async () => {
+  const r = await callKeylessModel({ prompt: "hi", fetchImpl: async () => ({ ok: false, status: 402, text: async () => '{"error":{"code":"FREE_LIMIT"}}' }) });
+  assert.equal(r.error, "rate_limited");
+});
+
 test("adapter: timeout and oversized prompt/response are bounded", async () => {
   const slow = await callKeylessModel({ prompt: "hi", timeoutMs: 5, fetchImpl: (u, i) => new Promise((_, rej) => i.signal.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), { name: "AbortError" })))) });
   assert.equal(slow.error, "timeout");
@@ -79,7 +84,7 @@ test("estimateTokens is a rough ceil(chars/4)", () => {
 
 test("docs: keyless self-test named honestly, never replaces real-key proof", () => {
   const doc = readFileSync(new URL("../docs/REAL-KEY-PROOF.md", import.meta.url), "utf8");
-  assert.match(doc, /--keyless/);
+  assert.match(doc, /proof\.mjs keyless/);
   assert.match(doc, /anonymous/i);
   assert.match(doc, /never replaces|does not replace/i);
   assert.match(doc, /no James|without James|no owner/i);

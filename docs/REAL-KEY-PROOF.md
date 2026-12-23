@@ -108,3 +108,27 @@ picker, completed a verified task under 1000 provider-reported input
 tokens, and resume refused to re-execute." Nothing broader — stranger
 onboarding, second-task retention, and other providers each need their own
 evidence.
+
+## Muse self-test (keyless, no James needed)
+
+Agents and CI can exercise a real model through the proof harness with
+**no owner and no key**:
+
+```bash
+node ops/scripts/proof.mjs keyless --out /tmp/winkit-proof
+```
+
+This calls one anonymous free-tier endpoint (Pollinations, model
+`openai-fast`, no signup, no Authorization header, no retry — a `429`
+stops the run as `UNCERTAIN`), runs the same tiny task shape
+(`37*3`, nonce, provider-reported input must be under 1000 when usage is
+reported; estimated usage grades `UNCERTAIN`, never `PASS`), checkpoints
+the completed step, and grades a resume leg that re-grades the checkpoint
+without re-calling the model.
+
+Honest limits: the tier is anonymous and rate-limited, its terms can
+change, and the model behind the alias can change. A keyless `PASS`
+proves the harness + a real model path work end to end for self-testing.
+It **never replaces** the picker real-key proof above — "a stranger's own
+key works" still needs the owner leg. Never use anyone's real key, a
+vault key, pooling, or rotation for self-testing.
