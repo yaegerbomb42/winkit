@@ -6,7 +6,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { applyPatchesAtomic } from "../daemon/tools/coding.mjs";
 import {
-  benchmarkContextVsNaive, buildRepoMap, gitCheckpoint, gitRollback,
+  assembleStepContext, benchmarkContextVsNaive, buildRepoMap, gitCheckpoint, gitRollback,
   runCodeLoop, selectAffectedTests, trajectoryDiffView,
 } from "../daemon/tools/code-loop.mjs";
 
@@ -142,4 +142,67 @@ test("benchmark measures fewer tokens than naive full-file context", () => {
   assert.ok(bench.efficientTokens < bench.naiveTokens, JSON.stringify(bench));
   assert.ok(bench.savedTokens > 0);
   assert.ok(bench.reductionPct > 20);
+});
+
+function writeManyFiles(root, n = 60) {
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  for (let i = 0; i < n; i++) {
+    const syms = Array.from({ length: 20 }, (_, j) => `export function fn${i}_${j}() { return ${j}; }`).join("\n");
+    fs.writeFileSync(path.join(root, "src", `mod${String(i).padStart(3, "0")}.mjs`), syms + "\n");
+  }
+}
+
+test("repo-map budget: map tokens never exceed maxTokens, elision disclosed", () => {
+  const root = tmp();
+  writeManyFiles(root);
+  const full = buildRepoMap(root);
+  assert.ok(full.mapTokens > 1000, `fixture map too small: ${full.mapTokens}`);
+  const budgeted = buildRepoMap(root, { maxTokens: 200 });
+  assert.ok(budgeted.mapTokens <= 200, `map ${budgeted.mapTokens} > 200 budget`);
+  assert.ok(budgeted.elidedFiles > 0, "tail files must be counted as elided");
+  assert.match(budgeted.text, /elided/);
+  assert.ok(budgeted.mapTokens < full.mapTokens / 4, "budget must actually shrink the map");
+});
+
+test("repo-map tiers: focus files stay hot with symbols, ordering is deterministic", () => {
+  const root = tmp();
+  writeManyFiles(root);
+  const a = buildRepoMap(root, { maxTokens: 200, focusFiles: ["src/mod059.mjs"] });
+  const b = buildRepoMap(root, { maxTokens: 200, focusFiles: ["src/mod059.mjs"] });
+  assert.equal(a.text, b.text, "same repo must serialize byte-identically (cache-stable prefix)");
+  assert.match(a.text.split("\n")[0], /^src\/mod059\.mjs :: .*fn59_0/, "focus file first, symbols intact");
+  const plain = buildRepoMap(root, { maxTokens: 100000 });
+  const lines = plain.text.split("\n");
+  assert.deepEqual(lines, [...lines].sort(), "unfocused map lines sorted lexicographically");
+});
+
+test("step context degrades an oversized map instead of failing the step", () => {
+  const mapText = Array.from({ length: 200 }, (_, i) => `src/mod${i}.mjs :: ${"sym,".repeat(20)}`).join("\n");
+  const ctx = assembleStepContext({
+    mapText,
+    slices: [{ label: "hot", slice: "x".repeat(400) }],
+    tokenBudget: 400,
+  });
+  assert.equal(ctx.ok, true, JSON.stringify(ctx));
+  assert.ok(ctx.tokensUsed <= 400, `used ${ctx.tokensUsed} > 400`);
+  assert.match(ctx.text, /elided/);
+  assert.ok(ctx.text.includes("x".repeat(400)), "hot slice survives whole");
+});
+
+test("code loop runs on a repo whose full map exceeds the step budget", () => {
+  const root = tmp();
+  initRepo(root);
+  writeFixture(root);
+  writeManyFiles(root);
+  git(root, ["add", "."]);
+  git(root, ["commit", "-m", "init"]);
+  assert.ok(buildRepoMap(root).mapTokens > 600, "fixture map must exceed half the step budget");
+  const traj = runCodeLoop({
+    root,
+    tokenBudgetPerStep: 600,
+    steps: [{ patches: [{ file: "src/math.mjs", find: "return a + b;", replace: "return a + b + 0;" }] }],
+  });
+  assert.equal(traj.ok, true, JSON.stringify(traj.steps));
+  assert.equal(traj.steps[0].rolledBack, false);
+  assert.ok(traj.steps[0].tokensUsed <= 600);
 });
