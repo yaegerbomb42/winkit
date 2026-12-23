@@ -11663,6 +11663,20 @@ export function resolveApproval(w, id, decision, note = "") {
   if (rec.status !== "pending") throw new HttpError(409, "approval already " + rec.status);
   const next = { ...rec, status: decision === "approve" ? "approved" : "denied", resolvedAt: new Date().toISOString(), note: String(note || "").slice(0, 1000) };
   atomicWrite(file, JSON.stringify(next));
+  // Trajectory honesty (server parity): the resolution belongs in the owning
+  // run's journal or replay shows the approval pending forever. Single-run
+  // adaptation: only the journal of rec.runId (or the current run when the
+  // record carries none) — another run's approval must not pollute the
+  // current trajectory, and a missing journal never blocks resolution.
+  const journal = journals.get(rec.runId || (w.run && w.run.runId));
+  if (journal) {
+    w.seenApprovals = w.seenApprovals || new Set();
+    if (!w.seenApprovals.has(id)) {
+      w.seenApprovals.add(id);
+      journal.append({ type: "winkit", event: "approval:pending", approvalId: id, tool: rec.tool });
+    }
+    journal.append({ type: "winkit", event: "approval:resolved", approvalId: id, tool: rec.tool, decision, status: next.status });
+  }
   const { inputFull, ...publicNext } = next;
   return publicNext;
 }
