@@ -1007,7 +1007,7 @@
       (diag.length ? `<p class="pp-env-warn" role="alert">${esc(diag.join(" "))}</p>` : "") +
       (n ? `<ul class="pp-env-list">${plan.rows.map((r, i) => envRowHTML(r, i)).join("")}</ul>` : `<p class="pp-note">No known provider keys in this file.</p>`) + unmap +
       `<div class="pp-actions"><button type="button" id="pp-env-apply" class="go">Probe &amp; save</button>` +
-      `<button type="button" id="pp-env-back">← Back</button></div>` +
+      `<button type="button" id="pp-env-back">${ppIcon("M20 12H4m6-6-6 6 6 6")} Back</button></div>` +
       `<p class="pp-note">Probed one at a time; one failure never blocks the rest. Keys clear when you finish.</p>`;
     if (box.querySelector("#pp-env-apply")) box.querySelector("#pp-env-apply").disabled = !plan.rows.length;
     const first = box.querySelector("[data-env-include]"); if (first) first.focus({ preventScroll: true });
@@ -1100,7 +1100,7 @@
     envState.busy = false;
     const pf = typeof settingsPersistFailed !== "undefined" && !!settingsPersistFailed;
     box.innerHTML = `<div class="pp-env-head"><h3>Import done</h3><p class="pp-env-summary" role="status">${esc(summary)}${pf ? " Warning: settings could not be saved (storage full or blocked) — this will not survive a reload." : ""}</p><p class="pp-note">Keys cleared; each provider only ever saw its own key.</p></div>` +
-      `<div class="pp-actions"><button type="button" id="pp-env-done" class="go">Done</button><button type="button" id="pp-env-back">← Back to providers</button></div>`;
+      `<div class="pp-actions"><button type="button" id="pp-env-done" class="go">Done</button><button type="button" id="pp-env-back">${ppIcon("M20 12H4m6-6-6 6 6 6")} Back to providers</button></div>`;
     const done = box.querySelector("#pp-env-done");
     if (done) {
       done.focus({ preventScroll: true });

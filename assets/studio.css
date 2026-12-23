@@ -478,20 +478,20 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 .pp-envbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 10px}
 .pp-envbar button,.pp-env-file{display:inline-flex;align-items:center;min-height:44px;padding:9px 14px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff08;color:inherit;cursor:pointer;font-size:13px}
 .pp-env-panel,.pp-env-review,.pp-env-unmapped{margin:8px 0 12px;padding:12px;border-radius:12px;border:1px solid #ffffff1c}
-.pp-env-panel{background:#ffffff05}.pp-env-review{border-color:#7c3aed55;background:#131128}
+.pp-env-panel{background:#ffffff05}.pp-env-review{border-color:#ffc43d55;background:#171410}
 .pp-env-panel>label,.pp-env-info{display:block;font-size:13px;color:#c4cddc}
-#pp-env-text{width:100%;box-sizing:border-box;min-height:110px;padding:11px;border-radius:10px;border:1px solid #ffffff22;background:#080810;color:inherit;font:13px/1.45 ui-monospace,Menlo,monospace;resize:vertical}
+#pp-env-text{width:100%;box-sizing:border-box;min-height:110px;padding:11px;border-radius:10px;border:1px solid #ffffff22;background:#0a0a09;color:inherit;font:13px/1.45 ui-monospace,Menlo,monospace;resize:vertical}
 .pp-env-drop{margin-top:8px;padding:12px;border:1px dashed #ffffff33;border-radius:10px;text-align:center;color:#9aa6ba;font-size:13px;cursor:pointer;min-height:44px;display:flex;align-items:center;justify-content:center}
-.pp-env-drop.over{border-color:#a78bfa;background:#a78bfa14;color:#fff}
+.pp-env-drop.over{border-color:#ffc43d;background:#ffc43d14;color:#fff}
 .pp-env-head h3{margin:0 0 4px;font-size:16px}
 .pp-env-warn{margin:8px 0;padding:8px 10px;border-radius:8px;background:#b4530922;color:#fcd34d;font-size:12px}
 .pp-env-list{list-style:none;margin:10px 0;padding:0;display:grid;gap:8px}
 .pp-env-row{display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid #ffffff1c;border-radius:10px;background:#ffffff05}
-.pp-env-check input,.pp-env-more input{width:22px;height:22px;min-height:0;margin:0;accent-color:#a78bfa;cursor:pointer}
+.pp-env-check input,.pp-env-more input{width:22px;height:22px;min-height:0;margin:0;accent-color:#ffc43d;cursor:pointer}
 .pp-env-info{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
 .pp-env-info strong{font-size:14px}
 .pp-env-env,.pp-env-model{font-size:12px;color:#9aa6ba;overflow-wrap:anywhere}
-.pp-env-key{font-family:ui-monospace,Menlo,monospace;color:#c4b5fd;background:#ffffff0d;padding:2px 6px;border-radius:6px;width:max-content}
+.pp-env-key{font-family:ui-monospace,Menlo,monospace;color:#ffc43d;background:#ffffff0d;padding:2px 6px;border-radius:6px;width:max-content}
 .pp-env-host{font-size:11px;color:#7f89a0;overflow-wrap:anywhere}
 .pp-env-more summary{cursor:pointer;min-height:32px;display:flex;align-items:center;color:#a9b2c7;font-size:12px}
 .pp-env-more label{display:flex;gap:8px;align-items:center;font-size:12px;cursor:pointer;color:#c4cddc}
@@ -500,5 +500,5 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 .pp-env-unmapped{margin:10px 0 0;background:#ffffff04;font-size:12px}
 .pp-env-unmapped h4{margin:0 0 6px;font-size:13px}
 .pp-env-unmapped ul{margin:0;padding-left:18px;display:grid;gap:4px}
-.pp-env-unmapped code{color:#c4b5fd;overflow-wrap:anywhere}
+.pp-env-unmapped code{color:#ffc43d;overflow-wrap:anywhere}
 @media(max-width:700px){.pp-envbar{flex-direction:column;align-items:stretch}.pp-envbar button,.pp-env-file{justify-content:center;min-height:52px;width:100%}.pp-env-check input,.pp-env-more input{width:24px;height:24px}.pp-env-review .pp-actions button{width:100%}#pp-env-text{font-size:16px}}
