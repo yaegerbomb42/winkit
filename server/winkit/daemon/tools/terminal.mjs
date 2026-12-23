@@ -20,6 +20,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { jailPath } from "./coding.mjs";
+import { resolveValidatedAddresses } from "./pinned-fetch.mjs";
 
 export const DEFAULT_LIMITS = Object.freeze({
   timeoutMs: 15_000,
@@ -164,45 +165,187 @@ function canUnshare() {
   return r.status === 0;
 }
 
-/** Tiny default-deny CONNECT/HTTP proxy bound to 127.0.0.1. */
-export function startAllowlistProxy(allowlist, { port = 0 } = {}) {
+/**
+ * Tiny default-deny CONNECT/HTTP proxy bound to 127.0.0.1.
+ *
+ * The allowlist names hosts, but the socket never dials a name: each
+ * request resolves once through resolveValidatedAddresses and dials a
+ * validated address, so an allowlisted name rebinding to a private or
+ * metadata IP is refused before connecting. Loopback answers are
+ * accepted only when the operator explicitly allowlisted
+ * localhost/127.0.0.1. Destination ports are 80/443 only (an
+ * allowlisted host must not become a jump to ssh/docker/etc).
+ * Tunnels are connection-capped and idle-timed-out so a jailed
+ * process cannot pin unbounded proxy sockets outside the jail.
+ * lookupImpl/connectImpl/allowedPorts are injectable for offline
+ * tests; production callers pass none of them.
+ */
+export function startAllowlistProxy(allowlist, {
+  port = 0,
+  lookupImpl = undefined,
+  connectImpl = (destPort, address, family) => net.connect({ port: destPort, host: address, family }),
+  allowedPorts = [80, 443],
+  maxConnections = 64,
+  idleTimeoutMs = 120_000,
+  connectTimeoutMs = 15_000,
+} = {}) {
   const allow = parseHostAllowlist(allowlist);
-  const server = http.createServer((req, res) => {
-    let host;
-    try { host = new URL(req.url, "http://localhost").hostname; }
+  const ports = new Set(allowedPorts.map(Number));
+  const cap = Math.max(1, Math.floor(Number(maxConnections)) || 64);
+  const live = new Set();
+  let active = 0;
+
+  const track = (sock) => {
+    live.add(sock);
+    sock.once("close", () => live.delete(sock));
+    if (idleTimeoutMs > 0) {
+      sock.setTimeout(idleTimeoutMs, () => sock.destroy());
+    }
+    return sock;
+  };
+
+  // Resolve+validate, then dial validated addresses in order until one
+  // connects. Throws on refusal (403-class) or total connect failure.
+  async function dialPinned(host, destPort) {
+    const loopbackOptIn = host === "localhost" || host === "127.0.0.1";
+    const answers = await resolveValidatedAddresses(host, {
+      ...(lookupImpl ? { lookupImpl } : {}),
+      allowPrivate: loopbackOptIn,
+    });
+    let lastError = null;
+    for (const { address, family } of answers.slice(0, 8)) {
+      try {
+        return await new Promise((resolve, reject) => {
+          const sock = connectImpl(destPort, address, family);
+          const timer = setTimeout(() => {
+            sock.destroy();
+            reject(new Error("proxy connect timeout"));
+          }, connectTimeoutMs);
+          sock.once("connect", () => { clearTimeout(timer); resolve(sock); });
+          sock.once("error", (err) => { clearTimeout(timer); reject(err); });
+        });
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError || new Error("proxy connect failed");
+  }
+
+  const server = http.createServer(async (req, res) => {
+    let url;
+    try { url = new URL(req.url); }
     catch { res.writeHead(400); res.end("bad url"); return; }
-    if (!hostAllowed(host, allow)) { res.writeHead(403); res.end("egress denied"); return; }
-    const dest = http.request(req.url, { method: req.method, headers: req.headers }, (up) => {
+    const host = url.hostname.toLowerCase().replace(/\.$/, "");
+    const destPort = url.port ? Number(url.port) : 80;
+    if (url.protocol !== "http:" || !hostAllowed(host, allow) || !ports.has(destPort)) {
+      res.writeHead(403); res.end("egress denied"); return;
+    }
+    if (active >= cap) { res.writeHead(503); res.end("proxy busy"); return; }
+    active++;
+    let upstreamSock = null;
+    try {
+      upstreamSock = track(await dialPinned(host, destPort));
+    } catch {
+      active--;
+      if (!res.headersSent) res.writeHead(403);
+      res.end("egress denied");
+      return;
+    }
+    const headers = {};
+    for (const [key, value] of Object.entries(req.headers || {})) {
+      const lower = key.toLowerCase();
+      if (lower.startsWith("proxy-") || lower === "connection") continue;
+      headers[lower] = value;
+    }
+    headers.host = url.port ? `${host}:${url.port}` : host;
+    headers.connection = "close";
+    // Hand http.request the already-pinned socket via a one-off agent:
+    // options.createConnection alone is ignored without an agent and
+    // Node would dial localhost:80 instead.
+    const agent = new http.Agent({ keepAlive: false });
+    agent.createConnection = () => upstreamSock;
+    const dest = http.request({
+      agent,
+      method: req.method,
+      path: url.pathname + url.search,
+      headers,
+      setHost: false,
+    }, (up) => {
       res.writeHead(up.statusCode || 502, up.headers);
       up.pipe(res);
     });
-    dest.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end("upstream error"); });
+    let settled = false;
+    const done = () => { if (!settled) { settled = true; active--; } };
+    dest.on("error", () => {
+      if (!res.headersSent) res.writeHead(502);
+      res.end("upstream error");
+      done();
+    });
+    res.on("close", () => { upstreamSock.destroy(); done(); });
     req.pipe(dest);
   });
-  server.on("connect", (req, client, head) => {
-    const [host, portStr] = String(req.url || "").split(":");
-    const destPort = Number(portStr) || 443;
-    if (!hostAllowed(host, allow)) {
+
+  server.on("connect", async (req, client, head) => {
+    track(client);
+    const authority = String(req.url || "");
+    const match = /^([a-z0-9.-]+)(?::(\d+))?$/i.exec(authority);
+    if (!match) {
+      client.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+      client.end();
+      return;
+    }
+    const host = match[1].toLowerCase().replace(/\.$/, "");
+    const destPort = match[2] === undefined ? 443 : Number(match[2]);
+    if (!Number.isInteger(destPort) || destPort < 1 || destPort > 65535) {
+      client.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+      client.end();
+      return;
+    }
+    if (!hostAllowed(host, allow) || !ports.has(destPort)) {
       client.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       client.end();
       return;
     }
-    const upstream = net.connect(destPort, host, () => {
-      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head?.length) upstream.write(head);
-      upstream.pipe(client);
-      client.pipe(upstream);
-    });
-    upstream.on("error", () => client.end());
-    client.on("error", () => upstream.end());
+    if (active >= cap) {
+      client.write("HTTP/1.1 503 Service Unavailable\r\n\r\n");
+      client.end();
+      return;
+    }
+    active++;
+    let upstream;
+    try {
+      upstream = track(await dialPinned(host, destPort));
+    } catch {
+      active--;
+      if (!client.destroyed) {
+        client.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        client.end();
+      }
+      return;
+    }
+    if (client.destroyed) { active--; upstream.destroy(); return; }
+    client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    if (head?.length) upstream.write(head);
+    upstream.pipe(client);
+    client.pipe(upstream);
+    let settled = false;
+    const done = () => { if (!settled) { settled = true; active--; } };
+    upstream.on("error", () => { client.destroy(); done(); });
+    client.on("error", () => { upstream.destroy(); done(); });
+    upstream.once("close", done);
+    client.once("close", done);
   });
+
   return new Promise((resolve, reject) => {
     server.listen(port, "127.0.0.1", () => {
       const addr = server.address();
       resolve({
         port: addr.port,
         allowlist: allow,
-        close: () => new Promise((r) => server.close(() => r())),
+        close: () => new Promise((r) => {
+          for (const sock of live) sock.destroy();
+          server.close(() => r());
+        }),
       });
     });
     server.on("error", reject);

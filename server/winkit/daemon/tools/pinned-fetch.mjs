@@ -132,6 +132,53 @@ function attempt(requestImpl, options, signal, body = null) {
   });
 }
 
+
+/**
+ * Resolve a hostname ONCE and validate every answer, returning the
+ * addresses a caller may dial. Any private/invalid/metadata answer
+ * poisons the name (whoever controls DNS chooses which answer a
+ * re-resolution would use). allowPrivate is for operator-configured
+ * targets only; metadata addresses are refused either way. Callers
+ * must dial a returned address, never re-resolve the name.
+ */
+export async function resolveValidatedAddresses(hostname, {
+  lookupImpl = defaultLookup,
+  allowPrivate = false,
+} = {}) {
+  const bareHost = String(hostname || "").startsWith("[")
+    ? String(hostname).slice(1, -1)
+    : String(hostname || "");
+  if (isIpLiteralHost(bareHost)) {
+    if (isMetadataIp(bareHost)) throw new Error("pinned fetch refused metadata-ip");
+    const reason = ipBlockReason(bareHost);
+    if (allowPrivate ? !PRIVATE_OK.has(reason) : reason) {
+      throw new Error("pinned fetch refused resolved address " + reason);
+    }
+    return [{ address: bareHost, family: parseIPv6(bareHost) ? 6 : 4 }];
+  }
+  let rows;
+  try {
+    rows = await lookupImpl(bareHost);
+  } catch {
+    throw new Error("pinned fetch could not resolve host");
+  }
+  const answers = normalizeAnswers(rows);
+  if (!answers.length) throw new Error("pinned fetch could not resolve host");
+  for (const a of answers) {
+    if (isMetadataIp(a.address)) {
+      throw new Error("pinned fetch refused resolved address metadata-ip");
+    }
+    if (allowPrivate && !PRIVATE_OK.has(ipBlockReason(a.address))) {
+      throw new Error("pinned fetch refused resolved address " + ipBlockReason(a.address));
+    }
+  }
+  if (!allowPrivate) {
+    const reason = resolvedAddressBlockReason(answers.map((a) => a.address));
+    if (reason) throw new Error("pinned fetch refused resolved address " + reason);
+  }
+  return answers;
+}
+
 /**
  * Builds a pinned fetch. lookupImpl / *RequestImpl are injectable so
  * tests stay offline; production defaults are node:dns + node:http(s).
@@ -170,36 +217,7 @@ export function createPinnedFetch({
     const bareHost = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname;
     const literal = isIpLiteralHost(hostname);
 
-    let answers;
-    if (literal) {
-      if (isMetadataIp(bareHost)) throw new Error("pinned fetch refused metadata-ip");
-      answers = [{ address: bareHost, family: parseIPv6(bareHost) ? 6 : 4 }];
-    } else {
-      let rows;
-      try {
-        rows = await lookupImpl(bareHost);
-      } catch {
-        throw new Error("pinned fetch could not resolve host");
-      }
-      answers = normalizeAnswers(rows);
-      if (!answers.length) throw new Error("pinned fetch could not resolve host");
-      // Any private/invalid answer poisons the name: the attacker who
-      // controls DNS chooses which answer a re-resolution would use.
-      // Under allowPrivate every answer must still be private-ok and
-      // never a metadata address (mixed metadata answer poisons too).
-      for (const a of answers) {
-        if (isMetadataIp(a.address)) {
-          throw new Error("pinned fetch refused resolved address metadata-ip");
-        }
-        if (allowPrivate && !PRIVATE_OK.has(ipBlockReason(a.address))) {
-          throw new Error("pinned fetch refused resolved address " + ipBlockReason(a.address));
-        }
-      }
-      if (!allowPrivate) {
-        const reason = resolvedAddressBlockReason(answers.map((a) => a.address));
-        if (reason) throw new Error("pinned fetch refused resolved address " + reason);
-      }
-    }
+    const answers = await resolveValidatedAddresses(bareHost, { lookupImpl, allowPrivate });
 
     const hostHeader = url.port ? `${hostname}:${url.port}` : hostname;
     const safeHeaders = {};
