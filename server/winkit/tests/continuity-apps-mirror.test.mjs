@@ -49,6 +49,9 @@ test("apps presence heartbeat + notification hub round-trip", () => {
   const rec = daemon.presence.heartbeat({ workspaceId: "default", deviceId: "tab-1", kind: "tab" });
   assert.ok(rec && rec.kind === "tab", "tab heartbeat recorded");
   assert.equal(daemon.presence.machineState("default"), "unknown");
+  // Wall-clock independence: default quiet hours (22:00-07:00 local) defer
+  // run-finished, so disable them for this workspace (equal start/end).
+  daemon.updateProactiveSettings("default", { quietStart: "00:00", quietEnd: "00:00" });
   const before = daemon.notifications.cursor;
   daemon.notifyRunEvent({ kind: "run-finished", workspaceId: "default", runId: "r1", status: "completed", title: "Run finished", body: "x" });
   const notes = daemon.notifications.since("default", before);

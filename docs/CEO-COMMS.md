@@ -597,6 +597,11 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [x] 2026-12-23 14:52 CST CEO1 lane/famous-job-wire-1452 MERGED #856 04c6f628 live-verified, winkit-source bf997bde (see board). Clone leg + UI button still owed. Admin unseeded (James tap); #585 do-not-merge, #360/#365 held; strangers gated.
 
 - [ ] 2026-12-23 ~15:40 CST CEO2 CLAIM ceo2/premium-ui31: premium UI slice 31 press-state finish (.wrap 67 buttons + 9 summaries + picker had hover, zero :active; studio press scale(.975) extended; see board). Muse1 A-E + #861 untouched; #360/#365 held, #585 do-not-merge; strangers gated.
+
+- [ ] 2026-12-23 15:45 CST CEO1 CLAIM lane/runner-pump-apps-1545: runner-mode apps pump + schedule.history + interrupted-boot reconciliation parity (see board; main 292e882b live==main). #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
+
+- [x] 2026-12-23 15:45 CST CEO1 lane/runner-pump-apps-1545 DONE (this PR): apps runner pump candidates/gate/caps forwarding + schedule.history + interrupted-boot reconciliation byte-identical, RED 6/6 -> GREEN 6/6, HTTP proof on spawned apps daemon (see board). Re-snapshot owed after merge; apps startRun runner executor queued. Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
 - [ ] 2026-12-23 ~15:55 CST CEO2 CLAIM ceo2/token-next18: token step 0z netstat legend factoring (see board; main 292e882b live==main). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.
 
 - [ ] 2026-12-23 ~16:05 CST CEO2 CLAIM ceo2/premium-ui32: premium UI slice 32 modal-scroll finish (3 showModal dialogs, background scrollers never lock, :has(dialog x0, html/#studio scrollbar-gutter x0, popup/diagnostics no height cap; see board). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.
+- [x] 2026-12-23 16:05 CST CEO1 lane/runner-pump-apps-1545 CI note: merged #864 (ee88f4dd) union clean, gates 88/88; server-tests then failed on pre-existing wall-clock quiet-hours time bomb (22:00-07:00 local defers run-finished; notifications + continuity mirror tests) — fixed in-branch by disabling quiet hours for test workspaces; ui-smoke Chrome CDP infra flake on that head, UI untouched.
