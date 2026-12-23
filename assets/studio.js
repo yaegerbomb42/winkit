@@ -1793,6 +1793,22 @@
   window.addEventListener("winkit:provider-changed", () => { layout(); renderFirstRun(); });
   const restoredDraft = taskDraftToRestore(storage.get("taskDraft", ""));
   if (restoredDraft && !$("prompt").value) setPrompt(restoredDraft);
+  /* Example-gallery copy buttons: this binding previously sat as
+     inline text inside the src=studio.js tag, which browsers ignore,
+     so all 20 buttons were dead. Clipboard may be unavailable
+     (permissions/insecure context): say so instead of faking Copied. */
+  document.querySelectorAll(".copy-task").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const original = b.textContent;
+      try {
+        await navigator.clipboard.writeText(b.dataset.copy || "");
+        b.textContent = "Copied";
+      } catch {
+        b.textContent = "Copy failed — select the task text";
+      }
+      setTimeout(() => { b.textContent = original; }, 1500);
+    });
+  });
   layout();
   renderFirstRun();
 })();
