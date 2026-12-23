@@ -1503,7 +1503,8 @@ export const SERVICE_CONNECTORS = {
   slack: { label: "Slack", connectorIds: ["conn:slack"], envNames: ["SLACK_BOT_TOKEN"] },
   linear: { label: "Linear", connectorIds: ["conn:linear"], envNames: ["LINEAR_API_KEY"] },
   notion: { label: "Notion", connectorIds: ["conn:notion"], envNames: ["NOTION_TOKEN"] },
-  vercel: { label: "Vercel", connectorIds: ["conn:vercel"], envNames: ["VERCEL_TOKEN"] },
+  vercel: { label: "Vercel", connectorIds: ["conn:vercel"], envNames: ["VERCEL_TOKEN"] },  // Channel bot token: stripped from the agent env (SERVICE_ENV_NAMES) and never proxied into the VM.
+  telegram: { label: "Telegram", connectorIds: ["conn:telegram"], envNames: ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_CHATS", "TELEGRAM_OWNER_CHAT_ID", "TELEGRAM_OWNER_USER_ID", "TELEGRAM_REVOKED"], channel: true },
 };
 export const SERVICE_ENV_NAMES = new Set(Object.values(SERVICE_CONNECTORS).flatMap((c) => c.envNames));
 
@@ -4949,6 +4950,10 @@ export async function verifyServiceConnector(workspaceId, idOrService, { fetchIm
   if (!service) return { service: null, status: "unchecked", detail: "not a service connector", checkedAt };
   const token = resolveServiceSecrets(workspaceId)[service];
   if (!token) return { service, status: "unchecked", detail: "no credential saved", checkedAt };
+  if (SERVICE_CONNECTORS[service].channel) {
+    const { verifyTelegramToken } = await import("../daemon/channels/telegram.mjs");
+    return verifyTelegramToken(token, { fetchImpl, timeoutMs, checkedAt, service });
+  }
   const spec = SERVICE_VERIFY[service];
   const headers = { accept: "application/json" };
   SECRET_SERVICES[service].inject(token, headers);
@@ -9508,6 +9513,14 @@ const SCHEDULER_ID_RE = /^[sq]-[a-z0-9]{6,32}$/;
 const SCHEDULE_DAILY_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
 const QUEUE_FINAL_STATUS = ["done", "error", "stopped", "cancelled"];
 
+/** Router tiers a proactive job may request; grunt is the proactive default. */
+export const PROACTIVE_TIERS = ["pro", "standard", "grunt", "compactor"];
+const normTier = (v, fallback = null) => (PROACTIVE_TIERS.includes(String(v || "").toLowerCase()) ? String(v).toLowerCase() : fallback);
+const normCap = (v, max) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.min(max, n) : 0;
+};
+
 const schedulerId = (prefix) => prefix + "-" + crypto.randomBytes(6).toString("hex");
 
 /** Shared validation for schedules and manual queue entries; returns the secret-free run request. */
@@ -10173,6 +10186,53 @@ export function runScheduleNow(workspaceId, id, now = Date.now()) {
     const item = enqueueScheduleRun(store, schedule, now, { trigger: "manual", advance: false });
     return { enqueued: !!item, item, active: item ? null : store.queue.find((q) => q.scheduleId === id && (q.status === "queued" || q.status === "running")) };
   });
+}
+
+export const PROACTIVE_DEFAULTS = {
+  enabled: true,
+  morningBriefAt: "08:00",
+  eveningBriefAt: "18:00",
+  briefsEnabled: true,
+  quietStart: "22:00",
+  quietEnd: "07:00",
+  followThroughEnabled: false,
+  followThroughQuietMinutes: 240,
+  defaultTier: "grunt",
+  dailyTokenCap: 0,
+  dailySpendCapUsd: 0,
+};
+
+export function normalizeProactiveSettings(input = {}) {
+  const src = input && typeof input === "object" ? input : {};
+  const time = (v, fallback) => (typeof v === "string" && SCHEDULE_DAILY_RE.test(v.trim()) ? v.trim().padStart(5, "0") : v === null ? null : fallback);
+  const quiet = Math.round(Number(src.followThroughQuietMinutes));
+  return {
+    enabled: src.enabled !== false,
+    morningBriefAt: time(src.morningBriefAt, PROACTIVE_DEFAULTS.morningBriefAt),
+    eveningBriefAt: time(src.eveningBriefAt, PROACTIVE_DEFAULTS.eveningBriefAt),
+    briefsEnabled: src.briefsEnabled !== false,
+    quietStart: time(src.quietStart, PROACTIVE_DEFAULTS.quietStart),
+    quietEnd: time(src.quietEnd, PROACTIVE_DEFAULTS.quietEnd),
+    followThroughEnabled: src.followThroughEnabled === true,
+    followThroughQuietMinutes: Number.isFinite(quiet) ? Math.min(10_080, Math.max(15, quiet)) : PROACTIVE_DEFAULTS.followThroughQuietMinutes,
+    defaultTier: normTier(src.defaultTier, "grunt"),
+    dailyTokenCap: Math.round(normCap(src.dailyTokenCap, 1e12)),
+    dailySpendCapUsd: normCap(src.dailySpendCapUsd, 1e6),
+  };
+}
+
+export const proactiveSettingsFor = (store, workspaceId) =>
+  normalizeProactiveSettings((store.proactive && store.proactive[workspaceId]) || {});
+
+/** Quiet hours wrap midnight (22:00–07:00). Equal start/end disables quiet. */
+export function inQuietHours(settings, now = Date.now()) {
+  const { quietStart, quietEnd } = settings || {};
+  if (!quietStart || !quietEnd || quietStart === quietEnd) return false;
+  const d = new Date(now);
+  const cur = d.getHours() * 60 + d.getMinutes();
+  const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const start = toMin(quietStart), end = toMin(quietEnd);
+  return start < end ? cur >= start && cur < end : cur >= start || cur < end;
 }
 
 export function enqueueManualRun(workspaceId, input, now = Date.now()) {
@@ -16127,6 +16187,7 @@ const server = http.createServer(async (req, res) => {
       }
       return json(res, 401, { error: "unauthorized" });
     }
+    if (sub.startsWith("/channels/") && await handleChannelRoute(sub, req, res, w || workspaceFrom(req, url, null, auth), bodyFor)) return;
     return json(res, 404, { error: "not found" });
   } catch (e) {
     const status = e instanceof HttpError ? e.status : 500;
@@ -16137,6 +16198,452 @@ const server = http.createServer(async (req, res) => {
 server.on("upgrade", (req, socket, head) => {
   handleUpgrade(req, socket, head).catch(() => socket.destroy());
 });
+
+/* ───────────────────────── channels: telegram long-poll (additive) ─────────────────────────
+ * Incoming Telegram updates become deduped runner-queue tasks. Progress edits and the
+ * final evidence line are throttled in daemon/channels. The bot token stays in the vault.
+ */
+
+const channelPollers = new Map();
+
+function channelTokenOk(token) {
+  return /^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(String(token || ""));
+}
+
+function channelStatePath(workspaceId) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  return path.join(HOME, "channels", workspaceId + ".json");
+}
+
+function readChannelDisk(workspaceId) {
+  const data = readJsonFile(channelStatePath(workspaceId));
+  return data && typeof data === "object" ? data : { v: 1, offset: 0, seen: [], sessions: {}, primed: false, manualStop: false, deferred: [] };
+}
+
+function writeChannelDisk(workspaceId, data) {
+  const file = channelStatePath(workspaceId);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  atomicWrite(file, JSON.stringify({ v: 1, offset: data.offset || 0, seen: data.seen || [], sessions: data.sessions || {}, primed: data.primed === true, manualStop: data.manualStop === true, deferred: Array.isArray(data.deferred) ? data.deferred.slice(0, 50) : [] }));
+  try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("channels:writeChannelDisk", e); }
+}
+
+function readChannelSecrets(workspaceId) {
+  const owner = connectorVaultOwner(workspaceId);
+  const get = (name) => { try { return vaultGet(owner, "item:conn:telegram:" + name) || ""; } catch (e) { logCatch("channels:readChannelSecrets", e); return ""; } };
+  const item = workspaceConnectors(readConnectorStore(), workspaceId).items["conn:telegram"];
+  return {
+    enabled: !!(item && item.enabled !== false),
+    token: String(get("TELEGRAM_BOT_TOKEN") || ""),
+    allowlistRaw: String(get("TELEGRAM_ALLOWED_CHATS") || ""),
+    ownerChatId: String(get("TELEGRAM_OWNER_CHAT_ID") || ""),
+    ownerUserId: String(get("TELEGRAM_OWNER_USER_ID") || ""),
+    revoked: get("TELEGRAM_REVOKED") === "1",
+  };
+}
+
+function publicChannelStatus(workspaceId) {
+  const loaded = readChannelSecrets(workspaceId);
+  const allowlist = String(loaded.allowlistRaw || "").split(/[\s,]+/).filter((id) => /^-?\d{1,20}$/.test(id));
+  return {
+    enabled: loaded.enabled,
+    polling: channelPollers.has(workspaceId),
+    allowlistCount: allowlist.length,
+    ownerSet: /^-?\d{1,20}$/.test(loaded.ownerChatId),
+    ownerUserSet: /^\d{1,20}$/.test(loaded.ownerUserId),
+    manualStop: (() => { try { return readChannelDisk(workspaceId).manualStop === true; } catch (e) { logCatch("channels:publicChannelStatus", e); return false; } })(),
+    revoked: loaded.revoked,
+    transport: "long-poll",
+  };
+}
+
+function rememberChannelSecret(workspaceId, name) {
+  const store = readConnectorStore();
+  const bucket = store.workspaces[workspaceId];
+  const item = bucket && bucket.items && bucket.items["conn:telegram"];
+  if (!item) return;
+  item.secretNames = [...new Set([...(item.secretNames || []), name])];
+  writeConnectorStore(store);
+}
+
+function forgetChannelSecret(workspaceId, name) {
+  const store = readConnectorStore();
+  const bucket = store.workspaces[workspaceId];
+  const item = bucket && bucket.items && bucket.items["conn:telegram"];
+  if (!item) return;
+  item.secretNames = (item.secretNames || []).filter((n) => n !== name);
+  writeConnectorStore(store);
+}
+
+const channelAuditLimiters = new Map();
+let channelAuditLimiterFactory = null;
+function auditChannel(workspaceId, entry) {
+  const line = JSON.stringify(entry);
+  if (/\d{6,}:[A-Za-z0-9_-]{20,}/.test(line) || /bot\d{6,}:[A-Za-z0-9_-]{8,}/i.test(line)) return;
+  // Deny/dedupe/poll-error spam: at most one row per action+chat per minute.
+  if (["deny", "dedupe", "poll-error"].includes(entry.action) && channelAuditLimiterFactory) {
+    let limiter = channelAuditLimiters.get(workspaceId);
+    if (!limiter) { limiter = channelAuditLimiterFactory(); channelAuditLimiters.set(workspaceId, limiter); }
+    if (!limiter.shouldLog(entry.action + ":" + (entry.reason || "") + ":" + (entry.chatId || ""))) return;
+  }
+  try { emitWorkspace(ws(workspaceId), { type: "winkit", event: "channel-action", ...entry }); } catch (e) { logCatch("channels:auditChannel", e); }
+  try {
+    const file = path.join(HOME, "channels", workspaceId + ".audit.jsonl");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    // Rotate: keep the tail once the audit log grows past ~512 KiB.
+    try {
+      if (fs.statSync(file).size > 512 * 1024) {
+        const tail = fs.readFileSync(file, "utf8").split("\n").slice(-500).join("\n");
+        atomicWrite(file, tail.endsWith("\n") || !tail ? tail : tail + "\n");
+        try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("channels:auditChannel", e); }
+      }
+    } catch (e) { logCatch("channels:auditChannel", e); }
+    fs.appendFileSync(file, line + "\n", { mode: 0o600 });
+  } catch (e) { logCatch("channels:auditChannel", e); }
+}
+
+function channelQuietNow(workspaceId) {
+  try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch (e) { logCatch("channels:channelQuietNow", e); return false; }
+}
+
+function channelQueueItem(workspaceId, queueId) {
+  if (!queueId) return null;
+  try { return readSchedulerStore().queue.find((q) => q.id === queueId && q.workspaceId === workspaceId) || null; } catch (e) { logCatch("channels:channelQueueItem", e); return null; }
+}
+
+function readJournalChunk(runId, byteOffset) {
+  if (!/^[A-Za-z0-9-]{1,80}$/.test(String(runId || ""))) return { byteOffset, events: [] };
+  const file = path.join(RUNS_DIR, runId + ".ndjson");
+  let st;
+  try { st = fs.statSync(file); } catch (e) { logCatch("channels:readJournalChunk", e); return { byteOffset, events: [] }; }
+  const start = Math.max(0, Number(byteOffset) || 0);
+  if (st.size <= start) return { byteOffset: start, events: [] };
+  const len = Math.min(st.size - start, 200_000);
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, start);
+    const events = [];
+    for (const row of buf.toString("utf8").split("\n")) {
+      if (!row.trim()) continue;
+      try { events.push(JSON.parse(row)); } catch (e) { logCatch("channels:readJournalChunk", e); }
+    }
+    return { byteOffset: start + len, events };
+  } catch (e) { logCatch("channels:readJournalChunk", e);
+    return { byteOffset: start, events: [] };
+  } finally {
+    if (fd != null) try { fs.closeSync(fd); } catch (e) { logCatch("channels:readJournalChunk", e); }
+  }
+}
+
+function channelSleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) return resolve();
+    const timer = setTimeout(resolve, ms);
+    if (signal) signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+}
+
+function sessionDisk(sessions) {
+  const out = {};
+  for (const [key, session] of sessions) {
+    out[key] = {
+      queueId: session.queueId || null,
+      chatId: session.chatId,
+      progressMessageId: session.progressMessageId || null,
+      runId: session.runId || null,
+      byteOffset: session.byteOffset || 0,
+      outcomeSent: !!session.outcomeSent,
+      resultText: typeof session.resultText === "string" ? session.resultText.slice(0, 1500) : "",
+    };
+  }
+  return out;
+}
+
+async function channelSend(tg, token, chatId, text, keyboard, signal) {
+  return tg.telegramSendMessage({ token, chatId, text, keyboard, signal });
+}
+
+async function performChannelActions(workspaceId, loaded, actions, ch, tg, sessions, signal, deferred) {
+  for (const action of actions || []) {
+    if (signal.aborted) return;
+    try {
+      if (action.type === "claim-owner") {
+        vaultSet(connectorVaultOwner(workspaceId), "item:conn:telegram:TELEGRAM_OWNER_CHAT_ID", action.chatId);
+        rememberChannelSecret(workspaceId, "TELEGRAM_OWNER_CHAT_ID");
+        if (action.userId) {
+          vaultSet(connectorVaultOwner(workspaceId), "item:conn:telegram:TELEGRAM_OWNER_USER_ID", action.userId);
+          rememberChannelSecret(workspaceId, "TELEGRAM_OWNER_USER_ID");
+          loaded.ownerUserId = action.userId;
+        }
+        loaded.ownerChatId = action.chatId;
+        loaded.config = ch.normalizeChannelConfig(loaded);
+        auditChannel(workspaceId, ch.channelAuditEntry({ action: "claim-owner", chatId: action.chatId }, [loaded.token]));
+      } else if (action.type === "defer") {
+        if (deferred.length < 50) deferred.push({ type: "enqueue", chatId: action.chatId, sessionKey: action.sessionKey, prompt: action.prompt, name: action.name || "channel", messageId: action.messageId || "", dedupeKey: action.dedupeKey || null, imageOmitted: !!action.imageOmitted });
+      } else if (action.type === "reply") {
+        await channelSend(tg, loaded.token, action.chatId, action.text, action.keyboard, signal);
+      } else if (action.type === "answer-callback") {
+        await tg.telegramAnswerCallback({ token: loaded.token, callbackId: action.callbackId, text: action.text || "", signal });
+      } else if (action.type === "enqueue") {
+        const item = enqueueManualRun(workspaceId, {
+          prompt: action.prompt, name: action.name || "channel", tier: "grunt",
+          dedupeKey: action.dedupeKey || (action.messageId ? "telegram:" + action.messageId : null),
+          tokenCap: action.tokenCap || ch.CHANNEL_TOKEN_CAP,
+          spendCapUsd: action.spendCapUsd || ch.CHANNEL_SPEND_CAP_USD,
+          source: ch.CHANNEL_SOURCE,
+        });
+        const session = { queueId: item.id, chatId: action.chatId, progressMessageId: null, runId: null, byteOffset: 0, outcomeSent: false, throttle: ch.createProgressThrottle() };
+        sessions.set(action.sessionKey, session);
+        const sent = await channelSend(tg, loaded.token, action.chatId, action.imageOmitted ? "Image omitted — working from the caption.\nWinkit is on it…" : "Winkit is on it…", null, signal);
+        session.progressMessageId = sent && sent.message_id ? sent.message_id : null;
+        auditChannel(workspaceId, ch.channelAuditEntry({ action: "enqueue", chatId: action.chatId, messageId: action.messageId, queueId: item.id }, [loaded.token]));
+      } else if (action.type === "status" || action.type === "stop") {
+        const session = sessions.get(action.sessionKey);
+        const item = session ? channelQueueItem(workspaceId, session.queueId) : null;
+        if (action.type === "stop") {
+          if (!session || !item || !["queued", "running", "paused"].includes(item.status)) {
+            await channelSend(tg, loaded.token, action.chatId, "No active run.", null, signal);
+          } else {
+            cancelQueuedRun(ws(workspaceId), session.queueId);
+            await channelSend(tg, loaded.token, action.chatId, "Stopping.", null, signal);
+            auditChannel(workspaceId, ch.channelAuditEntry({ action: "command", command: "stop", chatId: action.chatId, queueId: session.queueId }, [loaded.token]));
+          }
+        } else {
+          const text = !item ? "No channel run yet." : (item.status === "queued" || item.status === "running" || item.status === "paused")
+            ? "Status: " + item.status + (item.runId ? "\nTrajectory: " + ch.trajectoryPathForRun(item.runId) : "")
+            : ch.finalEvidence({ outcome: item.status === "done" ? "completed" : item.status, trajectoryPath: ch.trajectoryPathForRun(item.runId), costUsd: item.costUsd, tokens: item.tokensUsed });
+          await channelSend(tg, loaded.token, action.chatId, text, null, signal);
+        }
+      } else if (action.type === "approval") {
+        const resolved = resolveApproval(ws(workspaceId), action.approvalId, action.decision);
+        auditChannel(workspaceId, ch.channelAuditEntry({ action: "approval", chatId: action.chatId, approvalId: action.approvalId, decision: resolved.status }, [loaded.token]));
+      }
+    } catch (e) {
+      const reason = String(e && e.message ? e.message : e).slice(0, 180);
+      auditChannel(workspaceId, ch.channelAuditEntry({ action: "error", reason, chatId: action.chatId }, [loaded.token]));
+    }
+  }
+}
+
+async function watchChannelSessions(workspaceId, loaded, ch, tg, sessions, signal) {
+  for (const session of sessions.values()) {
+    if (signal.aborted || session.outcomeSent) continue;
+    const item = channelQueueItem(workspaceId, session.queueId);
+    if (!item) continue;
+    if (!session.throttle) session.throttle = ch.createProgressThrottle();
+    if (item.runId && item.runId !== session.runId) {
+      session.runId = item.runId;
+      session.byteOffset = 0;
+    }
+    if (session.runId) {
+      const chunk = readJournalChunk(session.runId, session.byteOffset);
+      session.byteOffset = chunk.byteOffset;
+      for (const event of chunk.events) {
+        if (event && event.type === "result" && typeof event.result === "string") {
+          session.resultText = ch.redactSecrets(event.result, [loaded.token]).slice(0, 1500);
+        }
+        for (const update of session.throttle.push(event)) {
+          if (update.kind === "final") continue;
+          if (session.progressMessageId) {
+            try { await tg.telegramEditMessage({ token: loaded.token, chatId: session.chatId, messageId: session.progressMessageId, text: update.text, signal }); } catch (e) { logCatch("channels:watchChannelSessions", e); }
+          }
+          auditChannel(workspaceId, ch.channelAuditEntry({ action: "progress", chatId: session.chatId, runId: session.runId, queueId: session.queueId }, [loaded.token]));
+        }
+      }
+    }
+    if (item.finishedAt || ["done", "error", "stopped", "cancelled"].includes(item.status)) {
+      const outcome = item.status === "done" ? "completed" : item.status;
+      const text = ch.finalEvidence({ outcome, trajectoryPath: ch.trajectoryPathForRun(item.runId), costUsd: item.costUsd, tokens: item.tokensUsed, resultText: session.resultText || "", secrets: [loaded.token] });
+      try {
+        if (session.progressMessageId) await tg.telegramEditMessage({ token: loaded.token, chatId: session.chatId, messageId: session.progressMessageId, text, signal });
+        else await channelSend(tg, loaded.token, session.chatId, text, null, signal);
+      } catch (e) { logCatch("channels:watchChannelSessions", e); }
+      session.outcomeSent = true;
+      auditChannel(workspaceId, ch.channelAuditEntry({ action: "evidence", chatId: session.chatId, queueId: session.queueId, runId: item.runId, outcome, trajectory: ch.trajectoryPathForRun(item.runId) }, [loaded.token]));
+    }
+  }
+  if (!loaded.config.ownerChatId || loaded.config.revoked) return;
+  // Approval notices only while a channel-originated run is active — the
+  // owner is not paged on Telegram for unrelated workspace approvals.
+  const channelActive = [...sessions.values()].some((session) => {
+    if (session.outcomeSent) return false;
+    const item = channelQueueItem(workspaceId, session.queueId);
+    return item && ["queued", "running", "paused"].includes(item.status);
+  });
+  if (!channelActive) return;
+  let pending = [];
+  try { pending = listApprovals(ws(workspaceId)).filter((rec) => rec && rec.status === "pending"); } catch (e) { logCatch("channels:watchChannelSessions", e); pending = []; }
+  const poller = channelPollers.get(workspaceId);
+  if (!poller) return;
+  const pendingIds = new Set(pending.map((rec) => rec.id));
+  for (const id of [...poller.notified]) if (!pendingIds.has(id)) poller.notified.delete(id);
+  for (const rec of pending) {
+    if (poller.notified.has(rec.id)) continue;
+    const notice = ch.approvalNotice(rec);
+    if (!notice) continue;
+    try {
+      await channelSend(tg, loaded.token, loaded.config.ownerChatId, notice.text, notice.keyboard, signal);
+      poller.notified.add(rec.id); // only after a successful send
+      auditChannel(workspaceId, ch.channelAuditEntry({ action: "approval", chatId: loaded.config.ownerChatId, approvalId: notice.approvalId }, [loaded.token]));
+    } catch (e) { logCatch("channels:watchChannelSessions", e); }
+  }
+}
+
+async function channelPollLoop(workspaceId, state) {
+  const ch = await import("../daemon/channels/adapter.mjs");
+  const tg = await import("../daemon/channels/telegram.mjs");
+  channelAuditLimiterFactory = () => ch.createAuditRateLimiter();
+  const disk = readChannelDisk(workspaceId);
+  const dedupe = ch.createDedupe({ seen: disk.seen || [] });
+  let offset = Number(disk.offset) || 0;
+  let primed = disk.primed === true;
+  const sessions = new Map(Object.entries(disk.sessions || {}).map(([key, value]) => [key, { ...value }]));
+  // Quiet-hours deferrals survive a daemon restart.
+  const deferred = (Array.isArray(disk.deferred) ? disk.deferred : []).filter((d) => d && d.type === "enqueue" && typeof d.prompt === "string").slice(0, 50);
+  const persist = (sessionsArg) => {
+    try { writeChannelDisk(workspaceId, { offset, seen: dedupe.export(), sessions: sessionDisk(sessionsArg), primed, manualStop: readChannelDisk(workspaceId).manualStop === true, deferred }); } catch (e) { logCatch("channels:channelPollLoop", e); }
+  };
+  while (!state.stopped) {
+    const loaded = readChannelSecrets(workspaceId);
+    loaded.config = ch.normalizeChannelConfig(loaded);
+    if (!loaded.enabled || !channelTokenOk(loaded.token)) {
+      await channelSleep(5_000, state.abort.signal);
+      continue;
+    }
+    if (!primed) {
+      // First poll ever: drop the pending backlog instead of replaying it.
+      try {
+        offset = await tg.telegramPrimeOffset({ token: loaded.token, signal: state.abort.signal });
+        primed = true;
+        persist(sessions);
+      } catch (e) {
+        if (state.stopped || state.abort.signal.aborted) return;
+        auditChannel(workspaceId, ch.channelAuditEntry({ action: "poll-error", reason: String(e && e.message ? e.message : e) }, [loaded.token]));
+        await channelSleep(3_000, state.abort.signal);
+        continue;
+      }
+    }
+    const quiet = channelQuietNow(workspaceId);
+    if (!quiet && deferred.length) {
+      const pending = deferred.splice(0, deferred.length);
+      await performChannelActions(workspaceId, loaded, pending, ch, tg, sessions, state.abort.signal, deferred);
+      persist(sessions);
+    }
+    let page;
+    try {
+      page = await tg.telegramGetUpdates({ token: loaded.token, offset, timeoutS: 25, signal: state.abort.signal });
+    } catch (e) {
+      if (state.stopped || state.abort.signal.aborted) return;
+      auditChannel(workspaceId, ch.channelAuditEntry({ action: "poll-error", reason: String(e && e.message ? e.message : e) }, [loaded.token]));
+      await channelSleep(3_000, state.abort.signal);
+      continue;
+    }
+    for (const update of page.updates) {
+      const decision = ch.ingestTelegramUpdate(tg.parseTelegramUpdate(update), { config: loaded.config, dedupe, inQuiet: quiet, secrets: [loaded.token] });
+      for (const entry of decision.audit) auditChannel(workspaceId, entry);
+      await performChannelActions(workspaceId, loaded, decision.actions, ch, tg, sessions, state.abort.signal, deferred);
+      // Persist offset+dedupe per update: a crash mid-batch cannot replay
+      // work already enqueued (the queue dedupeKey covers the enqueue window).
+      const updateId = Number(update && update.update_id);
+      if (Number.isFinite(updateId) && updateId + 1 > offset) offset = updateId + 1;
+      persist(sessions);
+    }
+    offset = Math.max(offset, page.nextOffset);
+    await watchChannelSessions(workspaceId, loaded, ch, tg, sessions, state.abort.signal);
+    persist(sessions);
+  }
+}
+
+function ensureChannelPoller(workspaceId) {
+  if (!isValidWorkspaceId(workspaceId)) return;
+  const existing = channelPollers.get(workspaceId);
+  if (existing && !existing.stopped) return;
+  const state = { stopped: false, abort: new AbortController(), notified: new Set() };
+  channelPollers.set(workspaceId, state);
+  channelPollLoop(workspaceId, state).catch((e) => {
+    const msg = String(e && e.message ? e.message : e);
+    console.error(/\d{6,}:[A-Za-z0-9_-]{20,}/.test(msg) ? "telegram poll error" : "telegram poll error: " + msg.slice(0, 180));
+  }).finally(() => {
+    // A failed import / crashed loop must not wedge the workspace forever:
+    // drop the state so the next refresh retries.
+    if (channelPollers.get(workspaceId) === state) channelPollers.delete(workspaceId);
+  });
+}
+
+function stopChannelPoller(workspaceId) {
+  const current = channelPollers.get(workspaceId);
+  if (!current) return;
+  current.stopped = true;
+  try { current.abort.abort(); } catch (e) { logCatch("channels:stopChannelPoller", e); }
+  channelPollers.delete(workspaceId);
+}
+
+function setChannelManualStop(workspaceId, manualStop) {
+  try {
+    const disk = readChannelDisk(workspaceId);
+    writeChannelDisk(workspaceId, { ...disk, manualStop });
+  } catch (e) { logCatch("channels:setChannelManualStop", e); }
+}
+
+function refreshChannelPollers() {
+  const store = readConnectorStore();
+  const live = new Set();
+  for (const [workspaceId, bucket] of Object.entries(store.workspaces || {})) {
+    const item = bucket && bucket.items && bucket.items["conn:telegram"];
+    if (item && item.enabled !== false) {
+      live.add(workspaceId);
+      // A manual /stop survives the refresh timer (and restarts) until /start.
+      let manualStop = false;
+      try { manualStop = readChannelDisk(workspaceId).manualStop === true; } catch (e) { logCatch("channels:refreshChannelPollers", e); }
+      if (!manualStop) ensureChannelPoller(workspaceId);
+    }
+  }
+  for (const id of [...channelPollers.keys()]) if (!live.has(id)) stopChannelPoller(id);
+}
+
+function channelBoot() {
+  try { refreshChannelPollers(); } catch (e) { logCatch("channels:channelBoot", e); }
+  const timer = setInterval(() => { try { refreshChannelPollers(); } catch (e) { logCatch("channels:channelBoot", e); } }, 20_000);
+  if (typeof timer.unref === "function") timer.unref();
+}
+
+async function handleChannelRoute(sub, req, res, target, bodyFor) {
+  if (!sub.startsWith("/channels/telegram")) return false;
+  if (!target) throw new HttpError(400, "workspace required");
+  if (sub === "/channels/telegram/status" && req.method === "GET") {
+    json(res, 200, publicChannelStatus(target.id));
+    return true;
+  }
+  if (sub === "/channels/telegram/start" && req.method === "POST") {
+    setChannelManualStop(target.id, false);
+    ensureChannelPoller(target.id);
+    json(res, 200, publicChannelStatus(target.id));
+    return true;
+  }
+  if (sub === "/channels/telegram/stop" && req.method === "POST") {
+    setChannelManualStop(target.id, true);
+    stopChannelPoller(target.id);
+    json(res, 200, publicChannelStatus(target.id));
+    return true;
+  }
+  if (sub === "/channels/telegram/identity" && req.method === "POST") {
+    const body = await bodyFor();
+    const owner = connectorVaultOwner(target.id);
+    if (body.revoke === true) {
+      vaultSet(owner, "item:conn:telegram:TELEGRAM_REVOKED", "1");
+      rememberChannelSecret(target.id, "TELEGRAM_REVOKED");
+    } else {
+      vaultDelete(owner, "item:conn:telegram:TELEGRAM_REVOKED");
+      forgetChannelSecret(target.id, "TELEGRAM_REVOKED");
+    }
+    auditChannel(target.id, { provider: "telegram", action: body.revoke === true ? "revoke" : "restore", at: new Date().toISOString() });
+    json(res, 200, publicChannelStatus(target.id));
+    return true;
+  }
+  json(res, 404, { error: "not found" });
+  return true;
+}
 
 function loadOperatorToken() {
   const tokenFile = path.join(HOME, "token");
@@ -16181,6 +16688,7 @@ export function startDaemon() {
   autonomousBoot(); // resume 24/7 supervisors that were active when the daemon last died
   schedulerBoot(); // resume durable run schedules + queued runs
   recurringBoot(); // recurring template tasks -> scheduler queue + notify
+  channelBoot(); // telegram long-poll; no-ops until a vault token is saved
   thermalPoll();
 
   server.listen(PORT, HOST, () => {
