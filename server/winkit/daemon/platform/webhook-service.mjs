@@ -785,7 +785,9 @@ export class WebhookService {
             err.code = "timeout";
             reject(err);
           }, this.transportTimeoutMs);
-          timer.unref?.();
+          // No unref: dispatch awaiting this race must observe the
+          // timeout even if the hung transport holds no handles; the
+          // finally below clears the timer on settle.
         }),
       ]).finally(() => clearTimeout(timer));
       status = res?.status ?? null;
