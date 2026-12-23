@@ -1,6 +1,4 @@
-/* Winkit delivery receipt: the signature end-of-run report (spec #629 §4).
-   Built only from recorded run data. Missing data is named, never invented:
-   unknown cost is null (not $0), unverified/uncertain never get green. */
+/* Delivery receipt (#629): recorded data only; missing named, unknown cost null. */
 (function (root) {
   "use strict";
   var SECRET = /\b(sk-[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9]{12,}|Bearer\s+[A-Za-z0-9._-]{12,})/g;
@@ -76,11 +74,11 @@
     var uncertain = [];
     if (state === "UNCERTAIN") uncertain.push("Final outcome could not be established.");
     if (state === "Unverified") uncertain.push("Output was not verified against checks.");
-    if (!checks.length) uncertain.push("No verification checks were recorded.");
-    if (!tok.total) uncertain.push("Token usage was not recorded by the provider.");
-    if (cost === null) uncertain.push("Cost unknown: provider did not report a price for this run.");
+    if (!checks.length) uncertain.push("No verification checks recorded.");
+    if (!tok.total) uncertain.push("Token usage not recorded.");
+    if (cost === null) uncertain.push("Cost unknown: not reported.");
     if (!sources.length) uncertain.push("No sources were recorded.");
-    if (run.truncated) uncertain.push("Output or journal was truncated to fit storage/share limits.");
+    if (run.truncated) uncertain.push("Output/journal truncated.");
     journal.forEach(function (e) {
       if (e && /error|fail/i.test(e.kind || "") && uncertain.length < 8)
         uncertain.push("Error during run: " + scrub(e.text || "").slice(0, 200));
@@ -132,7 +130,7 @@
       "<h3>Deliverables</h3>" + list(r.deliverables.map(esc), "No deliverables recorded.") +
       "<h3>Verification checks</h3>" + list(r.checks.map(function (c) {
         return (c.ok ? "Passed" : "Failed") + ": " + esc(c.name) + (c.evidence ? " — " + esc(c.evidence) : "");
-      }), "No checks recorded — treat the output as unverified.") +
+      }), "No checks recorded — unverified.") +
       "<h3>Sources</h3>" + list(r.sources.map(function (s) {
         return "<a href=\"" + esc(s) + "\" target=\"_blank\" rel=\"noopener noreferrer\">" + esc(s) + "</a>";
       }), "No sources recorded.") +
@@ -154,7 +152,7 @@
     (r.deliverables.length ? r.deliverables : ["No deliverables recorded."]).forEach(function (d) { lines.push("- " + d); });
     lines.push("", "## Verification checks", "");
     (r.checks.length ? r.checks.map(function (c) { return (c.ok ? "Passed" : "Failed") + ": " + c.name + (c.evidence ? " — " + c.evidence : ""); })
-      : ["No checks recorded — treat the output as unverified."]).forEach(function (c) { lines.push("- " + c); });
+      : ["No checks recorded — unverified."]).forEach(function (c) { lines.push("- " + c); });
     lines.push("", "## Sources", "");
     (r.sources.length ? r.sources : ["No sources recorded."]).forEach(function (s) { lines.push("- " + s); });
     lines.push("", "## Uncertain / unproven", "");
