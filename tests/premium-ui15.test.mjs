@@ -41,7 +41,9 @@ test("print: task state, wide tables, headings and figures survive paper", () =>
   assert.match(layer, /@media print\{/, "print finish present");
   assert.match(layer, /\.md-task input\[type="checkbox"\]\{[^}]*display:inline-grid!important/,
     "printed task checkboxes visible despite print input hide");
-  assert.match(layer, /\.md-task input\[type="checkbox"\]:checked\{[^}]*print-color-adjust:exact/,
+  assert.match(layer, /\.md-task input\[type="checkbox"\]\{[^}]*print-color-adjust:exact/,
+    "task checkbox colours print exact");
+  assert.match(layer, /\.md-task input\[type="checkbox"\]:checked\{[^}]*background:#ffc43d!important/,
     "done state prints in amber, not blank");
   assert.match(layer, /\.md-table\{[^}]*overflow:visible!important/,
     "wide tables unclip in print");
@@ -57,9 +59,9 @@ test("print: task state, wide tables, headings and figures survive paper", () =>
 });
 
 test("screen: footnote landing is visible, visited links quiet down", () => {
-  assert.match(layer, /\.md-footnotes :where\(li\):target\{[^}]*background:/,
+  assert.match(layer, /:where\(\.md-footnotes\) :where\(li\):target\{[^}]*background:/,
     "jumped-to footnote is highlighted");
-  assert.match(layer, /\.md-fn-ref:target\{[^}]*background:/,
+  assert.match(layer, /:where\(\.md-fn-ref\):target\{[^}]*background:/,
     "backlink landing highlighted too");
   assert.match(layer, /scroll-margin-top:/, "anchors clear the sticky bar");
   assert.match(layer, /:where\(a\):visited\{[^}]*color:color-mix/,
