@@ -47,6 +47,8 @@ import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } f
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
 import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
 import { terminateRunProc } from "../daemon/runs/registry.mjs";
+import { NotificationHub } from "../daemon/runs/continuity.mjs";
+export { NotificationHub };
 
 const VERSION = "0.2.0";
 
@@ -6374,6 +6376,7 @@ async function startRun(w, req, res, body, opts = {}) {
         if (w.seenApprovals.has(a.id)) continue;
         w.seenApprovals.add(a.id);
         send({ type: "winkit", event: "approval:pending", approvalId: a.id, tool: a.tool, reason: a.reason });
+        notifyRunEvent({ kind: "approval-pending", workspaceId: w.id, runId, approvalId: a.id, title: "Approval needed", body: String(a.tool || "action") + (a.reason ? " — " + String(a.reason).slice(0, 180) : "") });
       }
       send(ev);
     };
@@ -6448,6 +6451,7 @@ async function startRun(w, req, res, body, opts = {}) {
       if (routingHealth && Object.keys(routingHealth).length) send({ type: "winkit", event: "routing_health", health: routingHealth });
     } catch (e) { logCatch("b2:site4952", e); }
     journal.finish(stopped ? "stopped" : exitCode === 0 ? "completed" : "error", { exitCode, sessionId: journal.meta.sessionId });
+    notifyRunEvent({ kind: "run-finished", workspaceId: w.id, runId, status: journal.meta.status, title: journal.meta.status === "completed" ? "Run finished" : "Run " + journal.meta.status, body: String(body.prompt || "").slice(0, 200) });
     releaseFinishedJournals();
     resetRunScopedState(w);
     w.run = null;
@@ -17014,6 +17018,23 @@ const server = http.createServer(async (req, res) => {
       }
       return json(res, 405, { error: "method not allowed" });
     }
+    if (sub === "/notifications" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const after = Math.max(0, Number.parseInt(url.searchParams.get("after") || "0", 10) || 0);
+      return json(res, 200, { notifications: notifications.since(target.id, after), cursor: notifications.cursor });
+    }
+    if (sub === "/notifications/stream" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const after = Math.max(0, Number.parseInt(url.searchParams.get("after") || req.headers["last-event-id"] || "0", 10) || 0);
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", "x-accel-buffering": "no" });
+      const writer = createSseWriter(res);
+      writer.write(": connected\n\n");
+      for (const n of notifications.since(target.id, after)) writer.write("id: " + n.id + "\ndata: " + JSON.stringify(n) + "\n\n");
+      const unsub = notifications.subscribe((n) => { if (n.workspaceId === target.id) writer.write("id: " + n.id + "\ndata: " + JSON.stringify(n) + "\n\n"); });
+      const ka = setInterval(() => { if (!res.writableEnded) writer.write(": keepalive\n\n", false, { droppable: true }); }, 15000);
+      req.on("close", () => { clearInterval(ka); unsub(); });
+      return;
+    }
     if (sub === "/providers" && req.method === "GET") {
       return json(res, 200, { profiles: listDaemonProfiles() });
     }
@@ -17413,6 +17434,31 @@ const server = http.createServer(async (req, res) => {
 server.on("upgrade", (req, socket, head) => {
   handleUpgrade(req, socket, head).catch(() => socket.destroy());
 });
+
+export const notifications = new NotificationHub({
+  inQuiet: (workspaceId) => { try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch (e) { logCatch("notifications:inQuiet", e); return false; } },
+  onDeliver: (note) => channelNotify(note),
+});
+
+/** Channel hook: Telegram owner chat, reusing the existing channel config/vault. */
+async function channelNotify(note) {
+  const loaded = readChannelSecrets(note.workspaceId);
+  const ownerChatId = String(loaded.ownerChatId || "");
+  if (!loaded.enabled || loaded.revoked || !channelTokenOk(loaded.token) || !/^-?\d{1,20}$/.test(ownerChatId)) return;
+  const ch = await import("../daemon/channels/adapter.mjs");
+  const tg = await import("../daemon/channels/telegram.mjs");
+  if (note.kind === "approval-pending" && note.approvalId) {
+    const rec = listApprovals(ws(note.workspaceId)).find((a) => a.id === note.approvalId);
+    const notice = rec && ch.approvalNotice(rec);
+    if (notice) return tg.telegramSendMessage({ token: loaded.token, chatId: ownerChatId, text: notice.text, keyboard: notice.keyboard });
+  }
+  const text = [note.title, note.body, note.trajectory ? "Trajectory: " + note.trajectory : ""].filter(Boolean).join("\n");
+  return tg.telegramSendMessage({ token: loaded.token, chatId: ownerChatId, text: ch.redactSecrets(text, [loaded.token]) });
+}
+
+export function notifyRunEvent(note) {
+  try { return notifications.publish(note); } catch (e) { logCatch("notifications:notifyRunEvent", e); return null; }
+}
 
 /* ───────────────────────── channels: telegram long-poll (additive) ─────────────────────────
  * Incoming Telegram updates become deduped runner-queue tasks. Progress edits and the
