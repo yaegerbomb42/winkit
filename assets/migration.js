@@ -162,7 +162,7 @@
     return [
       { id: "import", label: "Bring your life over", hint: "ChatGPT, Claude, Cursor, OpenCode, GitHub, bookmarks", done: imported > 0 },
       { id: "model", label: "Connect a model", hint: "330+ providers, free tiers, or local Ollama", done: !!modelConnected },
-      { id: "task", label: "Start the work, walk away", hint: "Trajectory, checkpoints, proof — or UNCERTAIN", done: !!taskTyped },
+      { id: "task", label: "Start the work, walk away", hint: "Progress is saved as it goes. You get proof — or an honest “could not finish”", done: !!taskTyped },
     ];
   }
   const api = { parseImport, mergeImports, summarize, suggestions, firstRunSteps, redact, MAX_ITEMS };

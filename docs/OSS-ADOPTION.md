@@ -1,130 +1,124 @@
-# OSS adoption register (clean-room)
+# OSS adoption audit — permissive code only, RunnerAdapter seam
 
-Status: audit/spec only; **no new third-party code is adopted by this document**. Checked 2026-12-23. Before an adoption PR, re-fetch the exact pinned tag/commit's LICENSE and notices, inspect the actual files and transitive dependencies, run security review, and update `THIRD_PARTY_NOTICES.md` in that same PR. License names below are candidate signals, not a substitute for exact-version verification. This is not legal advice.
+Audit date: 2026-12-23. Scope: AutoGPT, OpenCode, Pi, Codex CLI, Aider, Cline, Goose, OpenHands, Browser Use, Cua Driver, models.dev. Proprietary systems (Manus, Devin, Dot, Muse, Grok Bot) are covered in §6 as clean-room specs, no code.
 
-## Legal boundary and handling rules
+## 0. Rules used
 
-Permissive MIT/Apache-2.0/BSD/ISC code can be adopted only with license conditions met, required notices preserved, and a pinned version. GPL/AGPL and source-available/restrictive licenses are inspiration-only unless Winkit explicitly accepts the obligations after counsel review. Do not copy proprietary code, prompts, text, icons, logos, or assets. Competitor products (Manus, Devin, Dot/Dots, Muse, Grok Bot, Skydive) are behavior-only references. AutoGPT's PolyForm Shield platform is not permissive for a competing product; treat as inspiration-only. No code adoption is authorized merely because a project appears in a list.
+- License evidence = the repo's own LICENSE file or the GitHub API `license.spdx_id`, read 2026-12-23. "File read" means the LICENSE text itself was read; "API" means only the SPDX id was read.
+- MIT / Apache-2.0 / BSD / ISC → code may be adopted with attribution. GPL / AGPL / Polyform / FSL / "NOASSERTION" → inspiration only.
+- Evidence level per row: **verified** = path (and line, where given) was opened in a clone at the pinned SHA this session. **candidate** = known to exist or plausible, path/lines NOT opened this session; must be verified at pin time in the adoption PR before any copy.
+- Pins below are the `main`/`dev` HEAD SHAs cloned this session unless a release tag is shown. Production adoption should re-pin to the latest release tag and re-run this check.
+- Winkit is Node `.mjs`. Verbatim TypeScript can be vendored; Rust/Python is a **port** (derivative work, attribution still required) or an **adapter** (spawn the tool as compute, no code copied).
 
-## Candidate register
+## 1. Architecture: RunnerAdapter (competitors become compute)
 
-| Project | Candidate license (verify exact revision) | Candidate scope / path to inspect | Integration seam | Decision |
+Winkit owns deadline, budget, approvals, checkpoints, verification, replay. A runner only executes steps.
+
+Existing seam: `server/winkit/daemon/runs/claude-engine-adapters.mjs` already defines a frozen adapter with `id` and `buildInvocation({prompt, sessionId, extraArgs, env}) → {command, args, env}` (`createClaudeCodeAdapter`, top of file). Runs spawn that process from `daemon/runs/claude-code.mjs`. `docs/PRODUCT-GAPS.md` #2 already names OpenCode/Pi/Codex adapters as the way to remove the single-engine dependency. No `RunnerAdapter` identifier exists in the repo (grep: zero hits), so this is the first definition.
+
+Proposed contract (one file, `daemon/runs/runner-adapter.mjs`, ~80 lines):
+
+```
+RunnerAdapter {
+  id, license, pinnedVersion,
+  detect(env)            -> { available, version, installHint }   // preflight BEFORE reserving budget
+  buildInvocation(task)  -> { command, args, env, cwd }
+  parseStream(line)      -> RunEvent | null    // normalised: step, tool_call, usage, final, error
+  capabilities           -> { resume, mcp, edit, browser, computer }
+  gates                  -> "wrapped"          // Winkit approvals/ledger sit outside the runner
+}
+```
+
+Rules: Winkit never trusts a runner's own "done"; the verification phase decides verified/unverified/UNCERTAIN (`daemon/runs/pillar1.mjs:68-93`). Runner tool calls that are consequential are flagged and notified today, not pre-gated (`docs/walkaway.md` honest limits) — adapters must route through the pretool hook (`server/winkit/vm/pretool-hook.cjs`) or run with the runner's own approval mode set to "ask" and bridged to `daemon/platform/approvals.mjs:95`.
+
+## 2. License and pin table
+
+| Project | License evidence | Evidence level | Pin used | Notes |
 |---|---|---|---|---|
-| AutoGPT | AutoGPT Classic reported MIT; platform reported PolyForm Shield | Classic repository `autogpt/`; exclude `autogpt_platform/` from copying | Adapter or isolated reference only | Classic eligible for audit; platform inspiration only; verify subdirectory boundaries at pinned revision |
-| OpenCode | MIT | `packages/opencode/src/` (inspect tool execution, session and permission modules at pinned revision) | RunnerAdapter first; dependency only if protocol/API is stable | Candidate for task execution compatibility; do not wholesale vendor |
-| Pi | MIT | `packages/agent/src/` / relevant repository agent runtime paths (confirm names at pinned revision) | RunnerAdapter | Compare minimal agent loop and streaming semantics; no adoption selected |
-| OpenAI Codex CLI | Apache-2.0 | `codex-rs/` (inspect sandbox/approval and exec paths at pinned revision) | RunnerAdapter or subprocess protocol | Strong candidate for coding runner; sandbox security review mandatory |
-| Aider | Apache-2.0 | `aider/` (inspect repo map, edit and git integration modules at pinned revision) | RunnerAdapter | Candidate for repository editing; avoid mixing its UI/copy into Winkit |
-| Cline | Apache-2.0 | `src/` (inspect tool/approval and browser interfaces at pinned revision) | Adapter; no direct UI reuse | Candidate for approval patterns and tool protocol; review extension permissions |
-| Goose | Apache-2.0 | `crates/` and `extensions/` (inspect execution, MCP and extension isolation) | RunnerAdapter + MCP boundary | Candidate for MCP/tool execution; extension sandbox review first |
-| OpenHands | MIT | `openhands/` or current runtime package paths (verify repository layout) | RunnerAdapter / isolated runtime | Candidate for workspace execution and checkpoint research; dependency footprint/security review |
-| Browser Use | MIT | `browser_use/` (inspect browser/session/control and extraction modules) | BrowserDriver adapter behind Winkit approvals | Highest-value browser candidate; user-session isolation, auth, prompt injection, and action verification required |
-| Cua Driver | MIT | repository driver packages (verify current layout and exact LICENSE) | ComputerControl adapter | Candidate only after capability probing and explicit user takeover/consent tests |
-| models.dev | MIT | catalog/source modules at pinned revision | Existing catalog data/dependency seam | Already used per repository records; audit notice/version in package lock and `THIRD_PARTY_NOTICES.md` before modifying |
+| OpenAI Codex CLI (`openai/codex`) | Apache-2.0; LICENSE read; NOTICE read (only mentions Ratatui, irrelevant to the file we adopted) | file read | `254fb6369c0ee81c68cdcf0c996116e7156410a4` (main; latest release `rust-v0.180.0`) | Rust. First adoption (§4) |
+| OpenCode (`anomalyco/opencode`, formerly `sst/opencode`, redirect) | MIT; LICENSE read ("Copyright (c) 2025 opencode") | file read | `176e95d3a6f4ac78d9f1e2102abb65219419c7e9` (dev; latest release `v2.6.7`) | TypeScript monorepo; edit tool is Effect-coupled (§3) |
+| Pi (`earendil-works/pi`, formerly `badlogic/pi-mono`, redirect) | MIT; LICENSE read ("Copyright (c) 2026 Earendil Inc.") | file read | not cloned this session | TS; modules **candidate** |
+| Cline (`cline/cline`) | Apache-2.0; LICENSE read | file read | `9989d14323e87ca176c90916100e9437751b9129` (main; latest `v4.1.30`) | Mostly VS Code-bound code |
+| Goose (`aaif-goose/goose`, formerly `block/goose`, redirect) | Apache-2.0; LICENSE read | file read | `2c15ebd09365436b0e81a1d482f0e9bfef1708f8` (main; latest `v1.64.0`) | Rust |
+| Aider (`Aider-AI/aider`) | Apache-2.0; `LICENSE.txt` read | file read | `5dc9490bb35f9729ef2c95d00a19ccd30c26339c` (main; latest `v0.86.0`, last push 2026-05) | Python; slow-moving |
+| OpenHands (`OpenHands/OpenHands`, formerly `All-Hands-AI`) | MIT; root LICENSE read ("Copyright © 2025 OpenHands contributors") | file read | not cloned; latest `v1.58.0` | **Check subtree licenses at pin** — some subdirectories in this project family carry separate terms; adopt only files under the MIT root and re-confirm per directory |
+| Browser Use (`browser-use/browser-use`) | MIT; LICENSE read ("Copyright (c) 2024 Gregor Zunic") | file read | `68dd14f0b5203a086dac0f50acee6b3322e4bd7f` (main; latest `1.0.12`) | Python library; cloud product is separate and paid |
+| Cua Driver (`trycua/cua`) | MIT by API SPDX; root LICENSE path 404 on raw `LICENSE` (file name differs) | API only | not cloned; latest tag seen `cua-spaces-v0.44.1` | **Sub-products differ**: `docs/computer-control.md:2` records Spaces = FSL-1.1-MIT and cua-som = AGPL → excluded. Only the driver subtree may be used, after reading its own license file |
+| models.dev (`anomalyco/models.dev`, formerly `sst/models.dev`) | MIT by API SPDX | API only | not cloned | Winkit already bundles a catalog derived from it (`docs/adapter-conformance.md`: 330 providers / 10,714 models). **Gap:** `THIRD_PARTY_NOTICES.md` has no models.dev entry — add it as adopted *data* (follow-up #1) |
+| AutoGPT (`Significant-Gravitas/AutoGPT`) | Root LICENSE read: `autogpt_platform/` = **Polyform Shield**, everything else MIT; GitHub API reports `NOASSERTION` | file read | latest `autogpt-platform-beta-v0.12.8` | Platform = inspiration only. MIT-licensed non-platform code (classic agent/Forge) is adoptable but low value for our loop |
 
-Projects/repos to verify from upstream, not untrusted mirrors: [AutoGPT](https://github.com/Significant-Gravitas/AutoGPT), [OpenCode](https://github.com/anomalyco/opencode), [Pi](https://github.com/badlogic/pi-mono), [Codex CLI](https://github.com/openai/codex), [Aider](https://github.com/Aider-AI/aider), [Cline](https://github.com/cline/cline), [Goose](https://github.com/block/goose), [OpenHands](https://github.com/All-Hands-AI/OpenHands), [Browser Use](https://github.com/browser-use/browser-use), [Cua](https://github.com/trycua/cua), [models.dev](https://github.com/models-dev/models.dev). URLs identify audit targets only; live license text and exact revision were not fetched in this turn. Thus this table is deliberately **not license evidence**.
+## 3. Modules worth adopting (verified paths only)
 
-## Ranked adoption work for overnight personal runs
+| # | Source module (path:lines @ pin) | What it does | Seam | Verdict |
+|---|---|---|---|---|
+| A | `openai/codex` `codex-rs/apply-patch/src/seek_sequence.rs:1-115` (+ tests `:117-164`) | Finds a block of lines in a file by trying exact, trailing-space-insensitive, trim, then Unicode-punctuation-normalised matching | **Port** to JS (vendored derivative) | **Adopted in this PR** (§4) |
+| B | `Aider-AI/aider` `aider/coders/editblock_coder.py:146` `perfect_replace`, `:157` `replace_most_similar_chunk`, `:243` `replace_part_with_missing_leading_whitespace` | Search/replace edit blocks with fuzzy fallbacks incl. missing leading whitespace | Port idea only; overlaps A | Defer. Useful follow-up: re-indent the replacement by the indentation delta, which A does not do (§4 risk) |
+| C | `Aider-AI/aider` `aider/repomap.py:42` `RepoMap`, `:103` `get_repo_map`, `:365` `get_ranked_tags`, `:525` `nx.pagerank` | Repo map: tags → graph → PageRank → token-budgeted map | None | **Do not port.** Winkit already has its own implementation `daemon/runs/repo-map.mjs:178` (`pageRank`), `:281` (`buildRepoMap`); the gap is that it is unwired in the main run path (`docs/PRODUCT-GAPS.md` #7). Wiring beats adopting |
+| D | `aaif-goose/goose` `crates/goose/src/permission/{permission_inspector,permission_judge,permission_store}.rs`; `crates/goose/src/security/{security_inspector,adversary_inspector,egress_inspector,scanner,patterns}.rs` | Tool-call permission levels with a remembered store; prompt-injection pattern scanner; egress inspection | Port patterns/data + architecture to JS; line ranges to be pinned in the PR | Best next for **tool sandboxing** (§5 #3). Files verified to exist; contents not read this session |
+| E | `browser-use/browser-use` `browser_use/browser/{browser.py,local.py}` | Browser session management (library) | **Adapter**: run as an MCP server, consume through `daemon/computer/adapters.mjs:88` `createMcpAdapter`; never vendor | Value: browser control for runs. Winkit's adapter already refuses unadvertised tools (`docs/computer-control.md`) |
+| F | `trycua/cua` driver subtree | macOS desktop control via MCP (`cua-driver mcp`) | **Adapter** over MCP (same seam as E) | Computer control; macOS-only; requires subtree-license read at pin |
+| G | `openai/codex`, `anomalyco/opencode`, Pi, Cline CLI, Goose CLI as **runners** | Non-interactive agent CLIs | **RunnerAdapter** (§1): spawn, parse stream, no code copied | Removes the Claude-binary dependency (`docs/PRODUCT-GAPS.md` #2). Flags/streams for each CLI are **candidate**, verify at pin |
+| H | `OpenHands/OpenHands` runtime / event-stream | Sandboxed action execution with an event log | RunnerAdapter or reference only | Large, Python/Docker; defer. Verify subtree licenses first |
+| I | `anomalyco/opencode` `packages/core/src/tool/plugin/edit.ts` (393 lines), test `packages/core/test/tool-edit.test.ts` (974 lines) | Edit tool | None | **Rejected for verbatim copy**: opened and found it Effect-ecosystem-coupled (`import { Effect, Schema } from "effect"`, `Permission`, `FileMutation` internals) and it contains no fuzzy-replacer ladder. Porting cost > rewrite |
+| J | `cline/cline` apps/vscode prompts and diff code | VS Code-bound | None | Searched for `levenshtein` / `BlockAnchor` / `constructNewFileContent`: no hits at this pin. Nothing adopted |
+| K | `anomalyco/models.dev` data | Provider/model catalog | Already vendored data | Keep; add notice (follow-up #1); refresh by script, not by hand |
 
-Effort is rough engineering sizing for one engineer, including tests but excluding upstream review/approval delays. Selection is conditional on exact-revision audit.
+Checkpointing: nothing adopted. Winkit's own checkpoint layer is stricter (exclusive publish, terminal-absorbing, symlink refusal: `daemon/runs/checkpoints.mjs:76,163,210`) than anything we found worth porting.
 
-| Rank | Slice | Effort | Acceptance tests |
-|---:|---|---:|---|
-| 1 | Browser-control adapter (Browser Use as candidate, Winkit-owned browser policy and UI) | 5–8 engineer-days | adapter capability probe fails closed; isolated profile per admin/run; no secret/cookie in model transcript or logs; prompt-injection page cannot authorize external action; consequential click pauses for payload-bound grant; resume does not replay completed side effects; stop/cancel and uncertainty receipt tested |
-| 2 | RunnerAdapter conformance + OpenCode/Codex candidate adapters | 4–7 days each | pinned runner version; argv-only launch, cwd constrained to workspace, allowlisted env/key references, deadline/cancel, stdout/stderr redaction; malformed/truncated output classified; timeout and crash become `UNCERTAIN`; terminal event exactly once; no host escape in adversarial fixtures |
-| 3 | Checkpoint/replay compatibility research (not wholesale checkpoint import) | 3–5 days | process restart restores journal and workspace identity; expired or unsafe state refuses resume; side-effect boundary marked; exactly-once terminal transition; replay hash/receipt stable |
-| 4 | Sandboxed tool execution comparison (Codex/OpenHands/Goose candidates) | 5–10 days | deny-by-default filesystem/network; resource ceilings; mount and symlink escape tests; no privileged host socket; tool allowlist; secrets absent from child environment except scoped references; kill tree on budget/deadline |
-| 5 | Repository editing (Aider/Codex/OpenCode candidates) | 3–6 days | diff scoped to workspace; preserve user changes; test command timeout; no implicit commit/push; verify diff and report changed paths; failure leaves recoverable workspace |
-| 6 | Cua computer control | 5–9 days | capability negotiation only; takeover signal pauses agent; visible indicator; screen/keyboard permissions tested; sensitive-screen exclusion; resume requires fresh state check; no silent unattended destructive actions |
+## 4. First adoption (in this PR): Codex `seek_sequence` → `daemon/tools/seek-sequence.mjs`
 
-Do not ship a fork or vendor a large runtime before measuring whether RunnerAdapter can cover the needed behavior. Prefer upstream dependency/subprocess seams; if code is copied, record exact source commit, paths/line ranges, modifications, and notices here and in `THIRD_PARTY_NOTICES.md`.
+- **What it fixes:** `applyPatch` was exact-substring only (`daemon/tools/coding.mjs:79` before the PR). Models routinely drift on indentation, trailing spaces and typographic quotes; one miss fails a step in an overnight run.
+- **Change:** new `server/winkit/daemon/tools/seek-sequence.mjs` (JS port, attribution header with SHA + license + modifications). `applyPatchDetailed` in `coding.mjs` tries exact first (unchanged), then the ladder. `applyPatchesAtomic` now returns `match: "exact" | "fuzzy:<level>"` per file, so receipts never present drift as exact.
+- **Differences from upstream:** returns the matched level; port follows the upstream *code* where its doc comment disagrees (upstream docs say "fall back to searching from start" for `eof`, the code does not; the port does not either, and a test pins that).
+- **Safety additions that are ours:** a second match at any level → "not unique" (refuse, never guess); whitespace-only anchors never fuzzy-match; whitespace-significant files (`.py .yaml .yml Makefile Dockerfile` …) stay exact-only (`WHITESPACE_SIGNIFICANT` in `coding.mjs`), because the replacement is inserted as written and a re-indented block could change meaning; all-or-nothing atomic write unchanged.
+- **Attribution/NOTICE:** Apache-2.0 §4 satisfied by (a) the header in the ported file, (b) a copy of the license at `legal/third-party/openai-codex-LICENSE-Apache-2.0.txt`, (c) new "Adopted source" section in `THIRD_PARTY_NOTICES.md`, generated from `ADOPTED_SOURCES` in `ops/scripts/lib/oss-attribution.mjs`, so the existing CI freshness check (`oss-notices.mjs --check`) now enforces it. Upstream NOTICE only concerns Ratatui, which this file does not use.
+- **Security review:** pure function over strings; no I/O, no regex built from input, no eval. Cost O(lines x pattern lines x 4 levels), bounded by the tool input size limits (`TOOL_RUNTIME_LIMITS`, `daemon/tools/registry.mjs:33`). Paths are still jailed by `jailPath` (`coding.mjs:14`) before any read/write. Residual risk: `fuzzy:trim` on a whitespace-insensitive language can re-indent a block; accepted and labelled. Follow-up: indent-delta re-indent (idea B).
+- **Tests ported/added:** `server/winkit/tests/seek-sequence.test.mjs` — the four upstream tests (exact, rstrip, trim, pattern-longer-than-input) + empty-pattern/eof/unicode-level, exact path unchanged, indentation drift applies and says so, ambiguity refused (two cases), whitespace-only refused, `fuzzy:false`, atomic no-write on failure, whitespace-significant files exact-only. `tests/oss-attribution.test.mjs` gained a check that every adopted entry has a full-SHA pin, a permissive license, an existing license text and file headers.
+- **Results (local):** seek-sequence + code-loop + custom-tools + search-browser + coding-grep suites pass; `oss-notices.mjs --check` passes (542 packages, 0 violations).
 
-## Security review checklist
+## 5. Ranking for overnight autonomous runs (value / effort)
 
-- Pin immutable commit and verify signed release/checksum where available; capture LICENSE, NOTICE, SBOM, and dependency tree.
-- Check license of every copied file and vendored/transitive component, including generated assets. Reject incompatible or ambiguous provenance pending legal review.
-- Review subprocess construction, shell injection, path traversal/symlinks, archive extraction, network egress/SSRF, browser profile/cookie handling, prompt injection, credential propagation, telemetry, update mechanism, and deserialization.
-- Threat-model overnight operation: resource exhaustion, stale approval, duplicate execution after crash, malicious repo/web page, daemon compromise, and false completion claims.
-- Run static/dependency scanners plus adversarial tests; document exceptions and rollback procedure. Never treat upstream sandbox labels as proof of Winkit isolation.
+| Rank | Adoption | Area | Value | Effort | Acceptance test |
+|---|---|---|---|---|---|
+| 1 | Codex `seek_sequence` port | repo editing | High | S — **done** | tests in §4 |
+| 2 | RunnerAdapter contract + Codex CLI adapter | repo editing / compute | High (removes single-engine dependency, adds a second model family runner) | M, 2-3 d | Fake-binary conformance test: `detect()` missing → install hint before budget reserve; stream fixture → normalised events; runner "done" with failing verification → not verified |
+| 3 | Goose permission + injection scanner patterns (port) | tool sandboxing | High (untrusted web content during unattended browsing) | M, 3 d | Fixture corpus of injection strings is flagged; benign pages are not; flagged tool result is quarantined and the run records UNCERTAIN for any dependent external action |
+| 4 | Browser Use as MCP adapter | browser control | Medium-High | M, 2-3 d | `createMcpAdapter` probe passes; unadvertised tool refused; run through approval gate for send/pay kinds |
+| 5 | Cua Driver as MCP adapter (after subtree license read) | computer control | Medium (macOS only) | M, 2-3 d | Same probe test; takeover mid-action returns `HUMAN_CONTROL` with no verify claim (`docs/computer-control.md`) |
+| 6 | OpenCode / Pi / Cline / Goose CLIs as additional RunnerAdapters | compute | Medium | S each once #2 exists | Same conformance suite |
+| 7 | Wire existing repo-map into the main run path | token economy | Medium | S-M | Measured before/after tokens on a code task (pillar 2) |
+| 8 | OpenHands runtime | sandboxing | Medium-Low | L | Defer |
 
-## First adoption PR proposal (not opened here)
+Checkpointing: no adoption (Winkit ahead). Browser control #4, computer control #5, repo editing #1/#2, tool sandboxing #3.
 
-Start with a **thin browser-driver capability adapter**, not a vendor drop. First PR should either select a specific MIT revision with archived license evidence and tests, or keep the interface/stub only if audit cannot establish the exact license/version. Scope: capability negotiation, browser session ownership, action policy hooks, structured outcomes; no competitor UI or copy. Keep changes isolated under computer-control adapter seam and add notice only if code/dependency is actually added. Block merge on all acceptance tests above, security review, CI green, and explicit manual smoke test. This document does not claim that an adoption PR has been opened.
+## 6. Proprietary systems: patterns only, clean-room spec (no code)
 
-## Winkit evidence and references
+Each spec is a behavior Winkit implements in its own words and code. Sources in `docs/COMPETITOR-PARITY.md` §2.
 
-- Existing adapter boundary and fail-closed capability probing: `docs/computer-control.md`.
-- Existing worker-adapter notes: `docs/CEO-COMMS.md` step 99; confirm current implementation/tests before reusing.
-- Existing notices: `THIRD_PARTY_NOTICES.md`; current app dependency manifests include `apps/winkit/package.json` and lockfile.
-- Product/competitor legal boundaries: `docs/COMPETITOR-PARITY.md`.
+| Source system | Observed pattern | Winkit clean-room spec |
+|---|---|---|
+| Devin | Sessions boot from a frozen environment snapshot; idle sessions sleep and wake on a message; child sessions have their own budget and wake the parent | Per-run workspace created from a named template (repo + install steps) recorded in the journal; idle run suspends (no budget burn) and resumes from checkpoint on any inbound message; sub-runs take a slice of the parent ledger |
+| Manus | Editable plan before run; test-run for automations; failed-on-vendor tasks refunded | Plan preview (COMPETITOR-PARITY #6); `test` flag on triggered runs that is metered but never performs external sends; ledger entries for provider-side failures marked non-chargeable |
+| Dot (OpenAI) | Four rule levels per action class; advance approval scoped to channel/kind/time; sensitive steps handed to the user | Per-tool policy `auto / when-asked / ask / handoff` stored with the admin profile; approvals carry `{scope: once|run|window, expiresAt}`; password/money kinds hard-coded to `handoff` |
+| Muse | Policy/monitor process separate from the agent's runtime; secrets held outside the agent's reach | Approval/secrets service in a separate process from the runner; runner receives short-lived scoped handles, never raw provider keys (matches vault design `docs/browser-vault.md`) |
+| Grok Bot | Event-triggered routines with rate caps; approval cards that expire | Trigger runs honour per-trigger hourly caps; unanswered approvals expire into a paused run, not a silent skip |
 
----
+## 7. Follow-ups (not done here)
 
-# OSS adoption — license-verified 2026-12-22
+1. Add models.dev catalog data (MIT) to `ADOPTED_SOURCES` and ship its license text.
+2. Open the RunnerAdapter PR (#2 above) with the Codex CLI adapter; verify `codex exec` flags and JSON stream schema at the pinned release first (not verified this session).
+3. Read Goose `permission/` and `security/` sources and pin line ranges before porting.
+4. Re-confirm Cua Driver and OpenHands subtree licenses by reading each directory's own license file.
+5. Indent-delta re-indent for fuzzy edits (idea B), then consider enabling fuzzy in whitespace-significant files.
 
-Verified by reading the LICENSE file at the pinned commit in each
-official repo (GitHub API), not third-party summaries. Re-verify at
-the exact commit before adopting anything. Not legal advice.
-Prefer subprocess/dependency over vendored copies: fewer notices,
-easier updates. THIRD_PARTY_NOTICES.md changes only when code or a
-dependency is actually adopted — the OpenCode adapter below spawns an
-unmodified user-installed binary, so no notice entry is added.
+## 8. PR status
 
-| Project | Pinned commit | License (verified) | Use |
-|---|---|---|---|
-| AutoGPT `autogpt_platform/` | `2e2a1db3` | PolyForm Shield (root LICENSE split) | Inspiration only. Never copy or run inside Winkit (competing use barred). |
-| AutoGPT, rest of repo | `2e2a1db3` | MIT (root LICENSE split) | Allowed with notice |
-| OpenHands (OpenHands/OpenHands) | `c49f1584` | MIT (LICENSE); `enterprise/` excluded | Dependency/adapter, exclude `enterprise/` |
-| OpenCode (anomalyco/opencode) | `46a94d48` | MIT | **Subprocess adapter — shipped** `daemon/platform/opencode-runner.mjs` |
-| Pi (earendil-works/pi) | `24110871` | MIT | Subprocess adapter candidate |
-| Codex CLI (openai/codex) | `254fb636` | Apache-2.0 | Subprocess adapter candidate; study its sandbox |
-| Cline (cline/cline) | `9989d143` | Apache-2.0 | Study checkpoints; JetBrains plugin not open source |
-| Aider (Aider-AI/aider) | `5dc9490b` | Apache-2.0 | Low priority: no push since 2026-05-22 |
-| Goose (aaif-goose/goose) | `2c15ebd0` | Apache-2.0 | Optional adapter |
-| Browser Use (browser-use/browser-use) | `68dd14f0` | MIT | Dependency only if it beats current grounding |
-| Cua (trycua/cua) | `db61eeea` | MIT (LICENSE.md) | Cua Driver as separate MCP process |
-| models.dev (anomalyco/models.dev) | `d936c3bf` | MIT | Snapshot data with attribution (already used) |
+Code, tests, notices and docs are committed on local branch `docs/competitor-parity-oss-adoption` of a clone of `yaegerbomb42/winkit`; a patch is provided. **A GitHub PR was not opened and CI was not run from this environment** (no push credentials). `DONE WHEN` items "PR opened" and "CI green" are therefore open; everything else is evidenced above.
 
-## Traps (verified in upstream READMEs at the pins above)
+## Adopted: Codex seek_sequence port (2026-12-23)
 
-- **Two OpenCodes.** `opencode-ai/opencode` is an older, different
-  codebase (last push 2025-09-18). Pin `anomalyco/opencode`.
-- **No sandbox.** Pi README: "Pi does not include a built-in
-  permission system… containerize or sandbox Pi." OpenCode likewise
-  has no built-in sandbox. The shipped adapter refuses to launch
-  without `sandbox: "container"` attestation.
-- **Browser Use defaults to cloud.** README: default model and
-  browser are Browser Use Cloud (one key pays for both), telemetry
-  events on by default, pin exactly (`browser-use==1.0.12`, never
-  `>=`). Set a local browser explicitly, disable/review telemetry,
-  keep any local debug/CDP port inside a container.
-- **Cua deprecated packages.** README: cuabot "Do not run it: it has
-  known security issues." Optional OmniParser path pulls AGPL-3.0
-  artifacts (Ultralytics/OmniParser model) — network use can trigger
-  AGPL source obligations. Use Cua Driver only, out of process.
+Apache-2.0 port in server/winkit/daemon/tools/seek-sequence.mjs, license at legal/third-party/openai-codex-LICENSE-Apache-2.0.txt, listed in THIRD_PARTY_NOTICES.md. Fuzzy applyPatch refuses ambiguity; whitespace-significant files exact-only.
 
-## Obligations
+## Shipped: OpenCode second RunnerAdapter (#670)
 
-- MIT: keep copyright + permission notice.
-- Apache-2.0: include license, keep notices, carry NOTICE contents,
-  mark modified files.
-- GPL/AGPL/PolyForm/source-available: inspiration only.
-
-## Priority for overnight runs
-
-1. Sandboxing: every adapter inside the Winkit container; compare
-   Codex CLI's sandbox. (OpenCode adapter enforces attestation.)
-2. Checkpointing: compare Cline checkpoints with Winkit's journal.
-3. Repo editing: Claude Code wired first; OpenCode is the second
-   RunnerAdapter proving the seam (`opencode-runner.mjs`:
-   detect/version, auth-by-key-name, capabilities, headless JSONL
-   events into trajectory, deadline UNCERTAIN, exit 0 =
-   CompletedUnverified). Next candidate: Codex CLI.
-4. Computer control: trial Cua Driver out of process.
-5. Browser control: benchmark Browser Use (local mode) against
-   existing AX>DOM>CDP>vision grounding before adopting.
-
-Proprietary patterns only (clean-room): independent action gate
-(worker proposes, separate process holds credentials/egress),
-run-level budget approved before work, durable approvals that never
-default to yes.
+Merged on main before this extraction; see git history for the union doc version.

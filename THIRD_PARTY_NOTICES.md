@@ -557,3 +557,18 @@ manifest-sha256: 5d575c88af920ed4943ce670c6d69c70111a7d03cbabdfc7477f574a6a1f458
 | yocto-queue | 0.1.0 | MIT | dev | apps, server |
 | zod | 4.6.7 | MIT | prod | apps, server |
 | zod-validation-error | 4.0.2 | MIT | dev | apps, server |
+
+## Adopted source (copied or ported code)
+
+Code below was adapted from permissively licensed projects. Each file carries
+an attribution header; the upstream license text is kept in the listed file.
+
+### openai/codex — apply-patch seek_sequence
+
+- License: Apache-2.0 (Copyright 2025 OpenAI)
+- Upstream: https://github.com/openai/codex/blob/254fb6369c0ee81c68cdcf0c996116e7156410a4/codex-rs/apply-patch/src/seek_sequence.rs
+- Pinned commit: 254fb6369c0ee81c68cdcf0c996116e7156410a4
+- Changes: Ported Rust -> JavaScript; added match-level reporting
+- Files: `server/winkit/daemon/tools/seek-sequence.mjs`, `server/winkit/tests/seek-sequence.test.mjs`
+- License text: `legal/third-party/openai-codex-LICENSE-Apache-2.0.txt`
+

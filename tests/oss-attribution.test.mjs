@@ -114,3 +114,18 @@ test("CLI --check exits 0 on the real repo and reports counts", () => {
   assert.match(out, /oss-attribution: \d+ packages/);
   assert.match(out, /violations 0/);
 });
+
+test("adopted source entries carry license evidence, a pinned SHA, and existing files", async () => {
+  const { ADOPTED_SOURCES } = await import("../ops/scripts/lib/oss-attribution.mjs");
+  const { existsSync, readFileSync } = await import("node:fs");
+  assert.ok(ADOPTED_SOURCES.length >= 1);
+  for (const a of ADOPTED_SOURCES) {
+    assert.match(a.pinned, /^[0-9a-f]{40}$/, `${a.name}: pin a full commit SHA`);
+    assert.ok(["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC"].includes(a.license), `${a.name}: license not permissive`);
+    const licensePath = new URL(`../${a.licenseText}`, import.meta.url);
+    assert.ok(existsSync(licensePath), `${a.name}: license text missing`);
+    for (const f of a.files) assert.ok(existsSync(new URL(`../${f}`, import.meta.url)), `${a.name}: missing ${f}`);
+    const header = readFileSync(new URL(`../${a.files[0]}`, import.meta.url), "utf8").slice(0, 600);
+    assert.ok(header.includes(a.pinned) && header.includes(a.license), `${a.name}: source file lacks attribution header`);
+  }
+});
