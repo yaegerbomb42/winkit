@@ -950,3 +950,28 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 @media(forced-colors:active){
 :where(#studio,.wrap,#provider-picker) :where(abbr[title]){text-decoration-color:CanvasText}
 }
+
+/* Premium custom UI slice 18: disclosure motion + composer finish.
+   The summary chevron already animates (180ms) but the panel under
+   it snapped; #task auto-grows in JS while the chat/contract
+   textareas scrolled inside two fixed rows; number spinners and
+   the scroll-to-text highlight stayed UA chrome. Progressive:
+   unsupported engines keep today's snap/fixed box. :where()
+   zero-specificity, amber wink only. */
+:where(#studio,.wrap,#provider-picker){interpolate-size:allow-keywords;
+& :where(details)::details-content{height:0;opacity:0;overflow:clip;overflow-clip-margin:6px;transition:height 240ms cubic-bezier(.2,0,0,1),opacity 200ms ease,content-visibility 240ms allow-discrete}
+& :where(details[open])::details-content{height:auto;opacity:1}
+& :where(textarea:not(#task)){field-sizing:content;max-height:38dvh}
+& :where(input[type="number"])::-webkit-inner-spin-button,& :where(input[type="number"])::-webkit-outer-spin-button{opacity:.35}
+& :where(input[type="number"]):hover::-webkit-inner-spin-button,& :where(input[type="number"]):focus::-webkit-inner-spin-button{opacity:1}
+}
+:where(#studio,.wrap,#provider-picker) ::target-text{background:color-mix(in srgb,#ffc43d 38%,transparent);color:inherit}
+@media(prefers-reduced-motion:reduce){
+:where(#studio,.wrap,#provider-picker) :where(details)::details-content{transition:none}
+}
+@media print{
+:is(#studio,.wrap) details::details-content{height:auto!important;opacity:1!important}
+}
+@media(forced-colors:active){
+:where(#studio,.wrap,#provider-picker) ::target-text{background:Highlight;color:HighlightText}
+}
