@@ -100,9 +100,12 @@ const sha256 = (t) => crypto.createHash("sha256").update(t).digest("hex");
 export function sliceRequestToolResults(req, { economy = null, query = "",
   thresholdTokens = Number(process.env.WINKIT_SLICE_THRESHOLD_TOKENS) > 0
     ? Number(process.env.WINKIT_SLICE_THRESHOLD_TOKENS) : 4000,
-  dedupeMinTokens = 256 } = {}) {
-  if (!req || !Array.isArray(req.messages)) return { req, sliced: 0, deduped: 0, savedTokens: 0 };
-  let sliced = 0, deduped = 0, savedTokens = 0, messages = null;
+  dedupeMinTokens = 256,
+  inputThresholdTokens = Number(process.env.WINKIT_INPUT_ELIDE_THRESHOLD_TOKENS) > 0
+    ? Number(process.env.WINKIT_INPUT_ELIDE_THRESHOLD_TOKENS) : 1500 } = {}) {
+  if (!req || !Array.isArray(req.messages))
+    return { req, sliced: 0, deduped: 0, inputElided: 0, savedTokens: 0 };
+  let sliced = 0, deduped = 0, inputElided = 0, savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
     if (messages[i] === req.messages[i])
@@ -157,7 +160,55 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       sliced++; savedTokens += r.saved;
     });
   });
-  return { req: messages ? { ...req, messages } : req, sliced, deduped, savedTokens };
+  // 3. Elide oversized string fields in EXECUTED tool_use inputs.
+  // Measured 2026-12-23: a 12,718-token write_file content field resent
+  // verbatim every turn (steps 1-2 touch tool_result text only;
+  // compaction shrinks inputs only once over budget). The call already
+  // ran — its result is in history — so the model needs the shape and
+  // short fields (path, command head), not the payload; it can re-read
+  // the file for exact bytes. Marker depends only on content hash +
+  // size, so elided bytes are identical every later turn (cache-stable
+  // prefix). Pending calls (no matching tool_result) are never touched:
+  // approval/dispatch payloads stay exact. Provider-bound copy only —
+  // the caller's request is not mutated.
+  const executed = new Set();
+  for (const m of req.messages) for (const b of m.content || [])
+    if (b.type === "tool_result" && (b.toolUseId || b.tool_use_id))
+      executed.add(String(b.toolUseId || b.tool_use_id));
+  const elideValue = (value, depth) => {
+    if (typeof value === "string") {
+      const rawTokens = estimateTokens(value);
+      if (rawTokens <= inputThresholdTokens) return value;
+      const marker = `[pillar2 tool input elided: ~${rawTokens} tokens, `
+        + `sha256:${sha256(value).slice(0, 12)}; executed call, payload `
+        + `not resent — re-read the target for exact bytes] `
+        + JSON.stringify(value.slice(0, 160));
+      if (estimateTokens(marker) >= rawTokens / 2) return value;
+      inputElided++; savedTokens += rawTokens - estimateTokens(marker);
+      return marker;
+    }
+    if (depth >= 6 || !value || typeof value !== "object") return value;
+    if (Array.isArray(value))
+      return value.map((v) => elideValue(v, depth + 1));
+    return Object.fromEntries(Object.entries(value)
+      .map(([k, v]) => [k, elideValue(v, depth + 1)]));
+  };
+  req.messages.forEach((m, i) => {
+    (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_use" || !b.id || !executed.has(String(b.id)))
+        return;
+      if (!b.input || typeof b.input !== "object") return;
+      const before = inputElided;
+      const input = elideValue(b.input, 0);
+      if (inputElided === before) return;
+      if (!messages) messages = req.messages.slice();
+      if (messages[i] === req.messages[i])
+        messages[i] = { ...req.messages[i], content: req.messages[i].content.slice() };
+      messages[i].content[j] = { ...messages[i].content[j], input };
+    });
+  });
+  return { req: messages ? { ...req, messages } : req, sliced, deduped,
+    inputElided, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {

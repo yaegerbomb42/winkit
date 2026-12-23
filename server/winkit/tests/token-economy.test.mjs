@@ -137,3 +137,65 @@ test("long single line keeps a head slice, not dropped whole", () => {
   assert.ok(r.text.includes('"id":0'), "head of the line retained");
   assert.equal(r.exhaustive, false);
 });
+
+test("executed tool_use inputs: oversized string fields elided, structure kept", () => {
+  // Measured 2026-12-23: a 12,718-token write_file content field resent
+  // verbatim every turn (sliced 0, saved 0) — pillar2 only touched
+  // tool_result text; compaction shrinks inputs only over budget.
+  const content = code(800);
+  assert.ok(estimateTokens(content) > 10_000);
+  const req = { messages: [
+    { role: "assistant", content: [{ type: "tool_use", id: "t1",
+      name: "write_file", input: { path: "src/api.mjs", content,
+        opts: { note: "short", nested: [content] } } }] },
+    { role: "user", content: [{ type: "tool_result", toolUseId: "t1",
+      text: "wrote src/api.mjs" }] },
+    { role: "user", content: [{ type: "text", text: "now add tests" }] },
+  ] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.inputElided, 2, "top-level + nested oversized strings");
+  assert.ok(out.savedTokens > 20_000, `saved ${out.savedTokens}`);
+  const input = out.req.messages[0].content[0].input;
+  assert.equal(input.path, "src/api.mjs", "short fields verbatim");
+  assert.equal(input.opts.note, "short");
+  assert.match(input.content, /pillar2 tool input elided/);
+  assert.match(input.content, /sha256:[0-9a-f]{12}/);
+  assert.ok(estimateTokens(input.content) < 120,
+    `marker+preview bounded: ${estimateTokens(input.content)}`);
+  assert.equal(req.messages[0].content[0].input.content, content,
+    "input request not mutated");
+  // Byte-stable: same history next turn elides to identical bytes
+  // (cache prefix), regardless of the new user query.
+  const again = sliceRequestToolResults(req, { query: "different" });
+  assert.equal(again.req.messages[0].content[0].input.content,
+    input.content);
+});
+
+test("tool_use input elision: pending, small, and id-less calls untouched", () => {
+  const content = code(800);
+  const pending = { messages: [
+    { role: "assistant", content: [{ type: "tool_use", id: "t9",
+      name: "write_file", input: { path: "a.mjs", content } }] },
+    { role: "user", content: [{ type: "text", text: "?" }] },
+  ] };
+  const outP = sliceRequestToolResults(pending, {});
+  assert.equal(outP.inputElided, 0, "no matching result: never elide");
+  assert.equal(outP.req, pending, "unchanged request returned as-is");
+  const small = { messages: [
+    { role: "assistant", content: [{ type: "tool_use", id: "t2",
+      name: "edit_file", input: { path: "a.mjs", old: "x".repeat(400) } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "t2",
+      text: "ok" }] },
+  ] };
+  assert.equal(sliceRequestToolResults(small, {}).inputElided, 0,
+    "small fields ride verbatim (exact old_string stays available)");
+  // Opt-out via threshold above the field size.
+  const big = { messages: [
+    { role: "assistant", content: [{ type: "tool_use", id: "t3",
+      name: "write_file", input: { content } }] },
+    { role: "user", content: [{ type: "tool_result", toolUseId: "t3",
+      text: "ok" }] },
+  ] };
+  assert.equal(sliceRequestToolResults(big,
+    { inputThresholdTokens: 99_999 }).inputElided, 0);
+});
