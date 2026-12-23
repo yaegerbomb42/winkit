@@ -34,7 +34,7 @@ import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, conte
 import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, RESERVED_ANON_IDS, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
-import { armGatewayStreamIdle, writeGatewayChunk } from "../shared/provider-health.mjs";
+import { armGatewayStreamIdle, writeGatewayChunk, readProviderBodyCapped, safeFailure, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES } from "../shared/provider-health.mjs";
 import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
 import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
 import { terminateRunProc } from "../daemon/runs/registry.mjs";
@@ -13728,7 +13728,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
         if (w) w.activeRoute = { profileId: cand.profileId || null, provider: cand.providerId || cand.label || providerLabelFromBaseUrl(cand.baseUrl), model };
         break;
       }
-      const text = (await r.text().catch(() => "")).slice(0, 2000);
+      const text = (await readProviderBodyCapped(r, PROVIDER_ERROR_BODY_BYTES).then((c) => c.text, () => "")).slice(0, 2000);
       const ra = Number(r.headers.get("retry-after"));
       if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, status: r.status, retryAfterMs: ra > 0 ? ra * 1000 : undefined, latencyMs: Date.now() - t0 });
       last = { status: r.status, text };
@@ -13787,7 +13787,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   }
 
   if (!b.stream) {
-    const j = await r.json().catch(() => ({}));
+    const capped = await readProviderBodyCapped(r, PROVIDER_COMPLETION_BODY_BYTES).then((c) => c, () => null);
+    if (!capped || capped.truncated) return aerr(502, safeFailure(502));
+    const j = safeJson(capped.text) || {};
     const msg = canonicalToAnthropicMessage(adapter.parseResponse(j), model);
     if (w && msg.usage) recordContextPressure(w, { lastInputTokens: msg.usage.input_tokens || 0, lastOutputTokens: msg.usage.output_tokens || 0, model });
     return json(res, msg.type === "error" ? 502 : 200, msg);
