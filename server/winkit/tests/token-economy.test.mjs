@@ -2705,10 +2705,16 @@ test("ps factoring: user + tty/stat/start + cmd head -> legend (0x)", () => {
 });
 
 test("ps safeguards: few/fenced/$x/prose/JSON verbatim (0x)", () => {
-  const row = (i) => `yaeger      ${1000 + i * 37} 0.1  0.4 `
-    + `${200000 + i * 9137} ${18000 + i * 731} ?        Ssl   `
-    + `Dec23   0:${String(i % 60).padStart(2, "0")} `
-    + `/usr/bin/node /home/yaeger/services/svc-${i}/server.mjs`;
+  // Varied user/cpu/stat/cmd-head so template 0g does not win
+  // first (homogeneous rows are its territory, saved more).
+  const row = (i) => `${["yaeger", "root", "www-data"][i % 3].padEnd(10)} `
+    + `${1000 + i * 37} ${(i % 7) * 0.3 + 0.1}  ${(i % 9) * 0.2 + 0.4} `
+    + `${200000 + i * 9137} ${18000 + i * 731} `
+    + `${(i % 4 ? "?" : "pts/0").padEnd(8)} `
+    + `${["Ssl", "Sl", "S"][i % 3].padEnd(5)} Dec23   `
+    + `${i % 9}:${String(i % 60).padStart(2, "0")} `
+    + `${["/usr/bin/node", "/usr/bin/python3"][i % 2]} `
+    + `/home/yaeger/services/svc-${i}/server.mjs --port ${3000 + i}`;
   const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
   const good = Array.from({ length: 40 }, (_, i) => row(i)).join("\n");
   const fenced = "```text\n" + good + "\n```";
