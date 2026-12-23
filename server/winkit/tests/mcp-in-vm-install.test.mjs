@@ -241,6 +241,15 @@ test("health probe: initialize + tools/list, failure and timeout shapes", async 
   );
   assert.equal(slow.ok, false);
   assert.match(slow.error, /timed out/);
+
+  // A flooding server (megabytes, no newline) fails fast on the line cap
+  // instead of growing the probe buffer until the timeout.
+  const flood = await daemon.probeMcpStdio(
+    () => spawn(process.execPath, ["-e", "process.stdout.write('x'.repeat(3_000_000)); setTimeout(() => {}, 10000)"], { stdio: ["pipe", "pipe", "pipe"] }),
+    { timeoutMs: 5000 },
+  );
+  assert.equal(flood.ok, false);
+  assert.match(flood.error, /line cap/);
 });
 
 test("uninstall removes lock entry and installed directory completely", async () => {
