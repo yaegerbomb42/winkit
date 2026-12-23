@@ -2623,3 +2623,117 @@ test("ls safeguards: few/fenced/$l/prose/JSON verbatim (0w)", () => {
     { lsMinSavedTokens: 999999 }).lsFactored || 0, 0,
     "opt-out floor");
 });
+
+test("ps factoring: user + tty/stat/start + cmd head -> legend (0x)", () => {
+  // Measured 2026-12-23: ps aux 40 rows = 1,342 tok resent
+  // verbatim every turn; steps 0a-0w saved 0 on the homogeneous
+  // fixture (128 ws-collapse only on varied commands; git-log
+  // 588/0, jest 531/0, npm-outdated 654/0 probed). Varied
+  // pid/cpu/vsz/rss/time defeat template 0g; user, tty/stat/
+  // start and the command head repeat as infixes.
+  const words = ["auth", "billing", "session", "cache", "queue",
+    "search", "profile", "notify", "upload", "export", "gateway",
+    "worker", "api", "web", "db", "redis", "metrics", "audit",
+    "cron", "proxy"];
+  const users = ["yaeger", "root", "www-data", "postgres", "redis"];
+  const cmd = (i) => [
+    `/usr/bin/node /home/yaeger/services/${words[i % 20]}/server.mjs --port ${3000 + i}`,
+    `/usr/lib/postgresql/16/bin/postgres -D /var/lib/postgresql/data-${i % 4}`,
+    `nginx: worker process ${i % 8}`,
+    `/usr/bin/python3 /opt/${words[i % 20]}/agent.py --config /etc/${words[i % 20]}.yaml`,
+    `sshd: yaeger@pts/${i % 6}`,
+  ][i % 5];
+  const rows = Array.from({ length: 40 }, (_, i) =>
+    `${users[i % 5].padEnd(10)} ${String(1000 + i * 37).padStart(6)} `
+    + `${(i % 7) * 0.3 + 0.1}  ${(i % 9) * 0.2 + 0.4} `
+    + `${200000 + i * 9137} ${18000 + i * 731} `
+    + `${(i % 4 ? "?" : "pts/0").padEnd(8)} `
+    + `${["Ssl", "Sl", "S", "Rl"][i % 4].padEnd(5)} `
+    + `${i % 3 ? "Dec23" : "Nov30"}   ${i % 9}:`
+    + `${String(i % 60).padStart(2, "0")} ${cmd(i)}`);
+  rows[2] = rows[2].replace(/nginx:.*$/,
+    "/usr/bin/node error-handler.mjs --fatal");
+  const listing = "USER       PID %CPU %MEM    VSZ   RSS TTY      "
+    + "STAT START   TIME COMMAND\n" + rows.join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: listing }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.psFactored >= 50, `ps occurrences ${out.psFactored}`);
+  assert.ok(out.savedTokens > 220, `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 ps factored:"),
+    "header names ps legend");
+  const expand = (text) => {
+    const lines = text.split("\n");
+    const legend = {};
+    let bodyAt = 0;
+    while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+      for (const m of lines[bodyAt]
+        .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+        legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+      bodyAt++;
+    }
+    assert.ok(Object.keys(legend).length >= 5, "legend entries");
+    let expanded = lines.slice(bodyAt).join("\n");
+    for (let pass = 0; pass < 4; pass++)
+      expanded = expanded
+        .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
+    return expanded;
+  };
+  // ws-collapse (earlier step) may single-space alignment;
+  // ps factoring expands byte-exact to that post-ws text.
+  const collapsed = listing.split("\n")
+    .map((l) => isProtectedLine(l) ? l : l.replace(/ {2,}/g, " "))
+    .join("\n");
+  assert.ok([listing, collapsed].includes(expand(block.text)),
+    "expand = raw or post-ws exact bytes");
+  assert.ok(block.text.includes(rows[2]),
+    "protected error row verbatim");
+  assert.equal(req.messages[0].content[0].text, listing,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).psFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+  // With ws-collapse floored off, raw aligned listing factors and
+  // expands byte-exact to the original.
+  const raw = sliceRequestToolResults(req,
+    { wsCollapseMinSavedTokens: 999999 });
+  assert.ok(raw.psFactored >= 50, "raw aligned rows factor");
+  assert.equal(expand(raw.req.messages[0].content[0].text), listing,
+    "raw expand = exact bytes");
+});
+
+test("ps safeguards: few/fenced/$x/prose/JSON verbatim (0x)", () => {
+  // Varied user/cpu/stat/cmd-head so template 0g does not win
+  // first (homogeneous rows are its territory, saved more).
+  const row = (i) => `${["yaeger", "root", "www-data"][i % 3].padEnd(10)} `
+    + `${1000 + i * 37} ${(i % 7) * 0.3 + 0.1}  ${(i % 9) * 0.2 + 0.4} `
+    + `${200000 + i * 9137} ${18000 + i * 731} `
+    + `${(i % 4 ? "?" : "pts/0").padEnd(8)} `
+    + `${["Ssl", "Sl", "S"][i % 3].padEnd(5)} Dec23   `
+    + `${i % 9}:${String(i % 60).padStart(2, "0")} `
+    + `${["/usr/bin/node", "/usr/bin/python3"][i % 2]} `
+    + `/home/yaeger/services/svc-${i}/server.mjs --port ${3000 + i}`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const good = Array.from({ length: 40 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $x1 already here";
+  const prose = Array.from({ length: 40 }, (_, i) =>
+    `the process number ${i} is running and healthy today`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 40 }, (_, i) =>
+    ({ user: "yaeger", pid: 1000 + i, cmd: "/usr/bin/node" })));
+  for (const text of [few, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).psFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).psFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { psMinSavedTokens: 999999 }).psFactored || 0, 0,
+    "opt-out floor");
+});
