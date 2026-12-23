@@ -117,3 +117,54 @@ test("exact output: no match-offset digits leak into the marker", () => {
   assert.equal(redactString("key sk-abcdefghijklmnop end"), "key [redacted] end");
   assert.equal(redactString("Cookie: session=abc123def456"), "Cookie: [redacted]");
 });
+
+test("key-name gaps: credential key names wholesale, benign key names survive", () => {
+  // Queued audit 2026-12-23: these credential-bearing names passed
+  // isSecretKey, so redactValue persisted their values verbatim into
+  // journals/shares/telemetry whenever the value shape was unknown.
+  const secretKeys = [
+    "pwd", "dbPwd", "passphrase", "passPhrase", "passcode", "otp", "totp",
+    "mnemonic", "seedPhrase", "dsn", "connectionString", "databaseUrl",
+    "webhookUrl", "signingKey", "encryptionKey", "masterKey", "vaultKey",
+    "sshKey", "gpgKey", "hmacKey", "licenseKey", "activationKey",
+    "subscriptionKey", "serviceRoleKey", "anonKey", "accountKey",
+    "storageKey", "clientKey", "consumerKey", "sharedKey", "recoveryKey",
+    "authKey", "verificationCode", "recoveryCode", "backupCode",
+    "pairingCode", "authCode", "mfaCode", "pinCode",
+  ];
+  for (const k of secretKeys) assert.equal(isSecretKey(k), true, k);
+  const benignKeys = [
+    "key", "cacheKey", "sortKey", "partitionKey", "rowKey", "hotkey",
+    "keyword", "keyName", "keyId", "publicKey", "sshPublicKey",
+    "publishableKey", "statusCode", "errorCode", "countryCode", "zipCode",
+    "monkey", "keyboard", "maxTokens", "tokenCount", "tokensUsed",
+    "clientId", "sessionSummary", "webhookId", "databaseName",
+  ];
+  for (const k of benignKeys) assert.equal(isSecretKey(k), false, k);
+  const out = redactValue({ signingKey: "fakevalue123", nested: { dbPwd: "fakevalue456", keep: "z" }, publicKey: "ssh-rsa AAAAfake" });
+  assert.equal(out.signingKey, "[redacted]");
+  assert.equal(out.nested.dbPwd, "[redacted]");
+  assert.equal(out.nested.keep, "z");
+  assert.equal(out.publicKey, "ssh-rsa AAAAfake");
+});
+
+test("key-name gaps: free-text assignments and query params redact", () => {
+  const cases = [
+    ["DB_PWD=fakevalue123", "fakevalue123"],
+    ["passphrase: fakevalue123", "fakevalue123"],
+    ["signing_key=fakevalue123", "fakevalue123"],
+    ["webhook_url=https://example.com/hook/fakevalue123", "fakevalue123"],
+    ["connection_string=Server=db;User Id=app;fakevalue123", "fakevalue123"],
+    ["seed_phrase=fakevalue123", "fakevalue123"],
+    ["otp=fakevalue123", "fakevalue123"],
+    ["https://example.com/cb?code=fakevalue123&state=ok", "fakevalue123"],
+    ["https://example.com/cb?pwd=fakevalue123", "fakevalue123"],
+  ];
+  for (const [input, needle] of cases) {
+    const out = redactString(input);
+    assert.ok(!out.includes(needle), `leaked: ${input} -> ${out}`);
+  }
+  // Benign assignments survive.
+  assert.equal(redactString("status_code=200 sort_key=name"), "status_code=200 sort_key=name");
+  assert.equal(redactString("see https://winkit.live/docs?page=2&sort=asc"), "see https://winkit.live/docs?page=2&sort=asc");
+});
