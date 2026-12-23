@@ -41,6 +41,12 @@ function payloadFingerprint(action, connector, args) {
     .digest("hex");
 }
 
+/** True when stored payload still matches its enqueue-time fingerprint. */
+function payloadIntact(entry) {
+  if (!entry || typeof entry.payloadFingerprint !== "string") return false;
+  return payloadFingerprint(entry.action, entry.connector ?? null, entry.args ?? {}) === entry.payloadFingerprint;
+}
+
 const userKey = (userId) => crypto.createHash("sha256").update(String(userId)).digest("hex").slice(0, 32);
 
 function codedError(code, message) {
@@ -194,9 +200,12 @@ export class ApprovalQueue {
     if (idx < 0) throw codedError("not_found", "approval not found");
     const current = entries[idx];
     if (current.status !== "pending") throw codedError("already_resolved", "approval already " + current.status);
+    if (decision === "approve" && !payloadIntact(current))
+      throw codedError("payload_mismatch", "approval payload does not match its fingerprint; refusing to approve a substituted action");
     const now = this.now();
     const next = {
       ...current,
+      approvedPayloadFingerprint: decision === "approve" ? current.payloadFingerprint : null,
       status: decision === "approve" ? "approved" : "denied",
       resolvedAt: now,
       updatedAt: now,
@@ -221,6 +230,14 @@ export class ApprovalQueue {
     if (current.status === "uncertain") throw codedError("uncertain_no_auto_resend", "outcome was UNCERTAIN and is never auto-resent; re-authorize explicitly");
     if (current.status !== "approved") throw codedError("not_approved", "approval is " + current.status);
     if (dispatchStatus === "dispatching") throw codedError("already_dispatched", "approval dispatch is in progress");
+    if (!payloadIntact(current) || (current.approvedPayloadFingerprint && current.approvedPayloadFingerprint !== current.payloadFingerprint)) {
+      const deniedAt = this.now();
+      this.writeUser(userId, entries.map((e) => (e.id === id ? {
+        ...current, status: "denied", updatedAt: deniedAt,
+        resolutionNote: "payload mismatch at dispatch: substituted action denied, never executed",
+      } : e)));
+      throw codedError("payload_mismatch", "approval payload does not match the approved fingerprint; substituted action denied");
+    }
     this.inFlight.add(flightKey);
 
     const now = this.now();
@@ -295,6 +312,8 @@ export class ApprovalQueue {
     const current = entries[idx];
     if (current.status !== "uncertain") throw codedError("not_uncertain", "approval is " + current.status + ", not uncertain");
     if (confirm !== true) throw codedError("confirm_required", "re-authorizing an UNCERTAIN action requires confirm: true");
+    if (!payloadIntact(current))
+      throw codedError("payload_mismatch", "approval payload does not match its fingerprint; refusing to re-authorize a substituted action");
     const now = this.now();
     const next = {
       ...current,
@@ -303,6 +322,7 @@ export class ApprovalQueue {
       resolvedAt: now,
       approvedBy: String(actor || userId),
       resolutionNote: redactTelemetryString(String(note || "")).slice(0, 1000),
+      approvedPayloadFingerprint: current.payloadFingerprint,
       reauthorizedAt: now,
       dispatch: current.dispatch ? { ...current.dispatch, status: "reauthorized", reauthorizedAt: now } : null,
     };
