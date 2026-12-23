@@ -5803,7 +5803,7 @@ export function resolveServiceSecrets(workspaceId, bodyConnectors = {}) {
   const store = readConnectorStore();
   const { items } = workspaceConnectors(store, workspaceId);
   const owner = connectorVaultOwner(workspaceId);
-  const get = (n) => { try { return vaultGet(owner, n); } catch { return null; } };
+  const get = (n) => { try { return vaultGet(owner, n); } catch (e) { logCatch("connectors:vaultGet", e); return null; } };
   const out = {};
   for (const [service, def] of Object.entries(SERVICE_CONNECTORS)) {
     const owners = def.connectorIds.map((id) => items[id]).filter(Boolean);
@@ -5903,7 +5903,7 @@ async function verifyPimConnector(service, bundleRaw, { fetchImpl = fetch, timeo
     };
     const access = await googleAccessToken(bundle, { fetchImpl });
     const res = await fetchImpl(urls[service], { headers: { authorization: "Bearer " + access, accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
-    const j = await res.json().catch(() => null);
+    const j = await res.json().catch((e) => { logCatch("connectors:json", e); return null; });
     if (res.status === 401 || res.status === 403) return { service, status: "invalid", detail: "Invalid token", checkedAt };
     if (!res.ok) return { service, status: "unchecked", detail: label + " returned HTTP " + res.status, checkedAt };
     const who = (j && (j.emailAddress || j.id || (j.user && (j.user.emailAddress || j.user.displayName)))) || "";
@@ -5945,8 +5945,8 @@ export async function verifyServiceConnector(workspaceId, idOrService, { fetchIm
   } catch {
     return { service, status: "unchecked", detail: "could not reach " + SERVICE_CONNECTORS[service].label, checkedAt };
   }
-  const text = typeof res.text === "function" ? await res.text().catch(() => "") : "";
-  const j = text ? safeJson(text) : await res.json().catch(() => null);
+  const text = typeof res.text === "function" ? await res.text().catch((e) => { logCatch("connectors:text", e); return ""; }) : "";
+  const j = text ? safeJson(text) : await res.json().catch((e) => { logCatch("connectors:json", e); return null; });
   if (res.status === 401 || res.status === 403 || (spec.invalid && spec.invalid(j))) {
     return { service, status: "invalid", detail: "Invalid token", checkedAt };
   }
@@ -5985,7 +5985,7 @@ const parseBundle = (raw) => {
   if (!raw) return {};
   if (typeof raw === "object") return raw;
   try { const j = JSON.parse(String(raw)); return j && typeof j === "object" ? j : { GOOGLE_ACCESS_TOKEN: String(raw) }; }
-  catch { return { GOOGLE_ACCESS_TOKEN: String(raw) }; }
+  catch (e) { logCatch("connectors:parseBundle", e); return { GOOGLE_ACCESS_TOKEN: String(raw) }; }
 };
 
 /** In-memory Google access-token cache keyed by refresh-token digest (never logged). */
@@ -6014,11 +6014,11 @@ async function fetchWithRetry(fetchImpl, input, init = {}, { maxAttempts = 3, ba
       const res = await fetchImpl(input, init);
       if (res.status === 401 || res.status === 403 || res.status === 402) {
         const code = res.status === 402 ? "payment_required" : res.status === 401 ? "unauthorized" : "forbidden";
-        const body = await res.text().catch(() => "");
+        const body = await res.text().catch((e) => { logCatch("connectors:fetchWithRetry", e); return ""; });
         throw new Error(code + ": " + (body ? String(body).slice(0, 120) : res.statusText || "request failed"));
       }
       if (RETRYABLE_STATUS.has(res.status) && attempt < maxAttempts - 1) {
-        await res.text().catch(() => {});
+        await res.text().catch((e) => { logCatch("connectors:fetchWithRetry", e); });
         await sleepMs(baseMs * (1 << attempt));
         continue;
       }
@@ -6057,7 +6057,7 @@ export async function googleAccessToken(bundleRaw, { fetchImpl = fetch, now = Da
     redirect: "manual",
     signal: AbortSignal.timeout(15_000),
   });
-  const j = await res.json().catch(() => null);
+  const j = await res.json().catch((e) => { logCatch("connectors:json", e); return null; });
   if (!res.ok || !j || !j.access_token) throw new Error("Google token refresh failed (HTTP " + res.status + "); re-authorize the connector");
   googleTokenCache.set(key, { token: String(j.access_token), expiresAt: now + Math.max(60, Number(j.expires_in) || 3600) * 1000 });
   return String(j.access_token);
@@ -6218,7 +6218,7 @@ function tlsLines({ host, port, timeoutMs = 20_000 }) {
         const check = () => { const m = buf.match(re); if (m) { const out = buf.slice(0, m.index + m[0].length); buf = buf.slice(out.length); res(out); return true; } return false; };
         if (!check()) waiters.push({ check, rej });
       }),
-      close: () => { try { sock.end(); } catch {} },
+      close: () => { try { sock.end(); } catch (e) { logCatch("connectors:tlsClose", e); } },
     };
     sock.setTimeout(timeoutMs, () => { sock.destroy(); reject(new Error("mail server timed out")); });
     sock.on("data", (c) => { buf += c.toString("utf8"); for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].check()) waiters.splice(i, 1); });
@@ -6253,7 +6253,7 @@ async function imapSession(bundle, fn) {
     };
     return await fn(cmd, raw);
   } finally {
-    try { c.send("w99 LOGOUT"); } catch {}
+    try { c.send("w99 LOGOUT"); } catch (e) { logCatch("connectors:imapLogout", e); }
     c.close();
   }
 }
@@ -6329,7 +6329,7 @@ export function caldavUrlOk(raw) {
     if (host === "169.254.169.254" || host.startsWith("169.254.") || host === "metadata.google.internal") return false;
     if (u.protocol === "https:") return true;
     return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(host);
-  } catch { return false; }
+  } catch (e) { logCatch("connectors:caldavUrlOk", e); return false; }
 }
 
 async function caldavAction(bundle, action, args, deps) {
