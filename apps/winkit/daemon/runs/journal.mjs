@@ -283,7 +283,12 @@ export class RunJournal {
     } finally { this.queue.length = 0; this.notifying = false; }
   }
   append(event) {
+    // Recovered probes (journalFor after restart) are writer-less snapshots.
+    // Two probes appending at the same seq both reported success and the
+    // second frame landed as duplicate-seq corruption — exactly-once resume
+    // requires probes to never write; redispatch creates a new run.
     if (!["running", "paused"].includes(this.meta.status)) throw new Error("journal already finished");
+    if (!this.writer) throw new Error("journal is a recovered read-only probe, not a writer");
     const payload = JSON.parse(JSON.stringify(event));
     delete payload.journalHash;
     const frame = { ...payload, seq: this.seq + 1, t: this.now(), journalPrev: this.meta.head || genesis };
@@ -365,6 +370,7 @@ export class RunJournal {
   }
   /** Clean pause (machine sleep / heartbeat loss): journaled, status flips to paused, replay stays open. Idempotent. */
   pause({ reason = "machine-heartbeat-lost", checkpointSha = null, checkpointError = null } = {}) {
+    if (!this.writer) return false; // recovered probe: never write (see append)
     // Idempotent retry: paused in memory + frame durable, but meta never
     // landed — re-attempt the persist instead of no-oping forever.
     if (this.meta.status === "paused") return this.metaDirty ? this.flushMeta() : false;
@@ -386,6 +392,7 @@ export class RunJournal {
   }
   /** Resume a paused run in place; the trajectory continues at the next seq. Idempotent. */
   resume({ reason = "machine-returned" } = {}) {
+    if (!this.writer) return false; // recovered probe: never write (see append)
     // Idempotent retry: running in memory + frame durable, meta unlanded.
     if (this.meta.status === "running") return this.metaDirty ? this.flushMeta() : false;
     if (this.meta.status !== "paused") return false;
@@ -401,6 +408,10 @@ export class RunJournal {
     return true;
   }
   finish(status, extra = {}) {
+    // A writer-less probe must not finish a running/paused run (double-finish
+    // at the same seq). The terminal metaDirty retry below stays allowed:
+    // finish() itself flips writer=false before persisting.
+    if (!this.writer && (this.meta.status === "running" || this.meta.status === "paused")) return false;
     if (this.meta.status !== "running" && this.meta.status !== "paused") {
       // Terminal in memory but meta never landed: retry the persist (first
       // terminal status wins) instead of stranding disk at "running".
@@ -608,7 +619,12 @@ export function releaseFinishedJournals() {
 export function loadRunMeta(runId, dir = RUNS_DIR) {
   if (!RUN_ID_RE.test(String(runId))) return null;
   try {
-    return JSON.parse(fs.readFileSync(path.join(dir, runId + ".meta.json"), "utf8"));
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, runId + ".meta.json"), "utf8"));
+    // Corrupt-shaped meta ({}, [], 123) is corrupt, not a dateless run:
+    // returning it made prune treat ended as epoch 0 and delete a fresh
+    // journal immediately, and defeated the orphan sweep's corrupt check.
+    if (!meta || typeof meta !== "object" || Array.isArray(meta) || typeof meta.status !== "string") return null;
+    return meta;
   } catch {
     return null;
   }
@@ -729,7 +745,12 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
       try { replace(path.join(dir, id + ".meta.json"), JSON.stringify(meta)); } catch {}
       journals.delete(id);
     }
-    const ended = Date.parse(meta.endedAt || meta.pausedAt || meta.startedAt || "") || 0;
+    // No parseable date: judge retention from last write, never epoch 0
+    // (which deleted dateless journals on the first prune).
+    let ended = Date.parse(meta.endedAt || meta.pausedAt || meta.startedAt || "") || 0;
+    if (!ended) {
+      try { ended = fs.statSync(path.join(dir, id + ".meta.json")).mtimeMs; } catch { ended = now; }
+    }
     if (now - ended < retentionMs) continue;
     for (const x of [id + ".meta.json", id + ".ndjson"]) {
       try { fs.unlinkSync(path.join(dir, x)); } catch {}

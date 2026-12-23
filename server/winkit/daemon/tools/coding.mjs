@@ -15,12 +15,27 @@ export function jailPath(root, rel) {
   const base = fs.realpathSync(root);
   const target = path.resolve(base, String(rel || ""));
   if (target !== base && !target.startsWith(base + path.sep)) throw new Error("path escapes workspace root");
-  if (fs.existsSync(target)) {
-    const real = fs.realpathSync(target);
-    if (real !== base && !real.startsWith(base + path.sep)) throw new Error("symlink escapes workspace root");
-    return real;
+  // A not-yet-existing target under a symlinked directory would be written
+  // through the link, outside the jail. Resolve the nearest existing
+  // ancestor (lstat, so a dangling final symlink is seen too) and require
+  // its real path to stay inside; only the non-existing tail is lexical.
+  let ancestor = target;
+  const tail = [];
+  for (;;) {
+    let st = null;
+    try { st = fs.lstatSync(ancestor); } catch { /* does not exist: keep walking up */ }
+    if (st) {
+      let real;
+      try { real = fs.realpathSync(ancestor); }
+      catch { throw new Error("symlink escapes workspace root"); } // dangling link
+      if (real !== base && !real.startsWith(base + path.sep)) throw new Error("symlink escapes workspace root");
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    }
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) throw new Error("path escapes workspace root");
+    tail.push(path.basename(ancestor));
+    ancestor = parent;
   }
-  return target;
 }
 
 const JS_DEF = /^\s*(?:export\s+)?(?:async\s+)?(?:function\s+(\w+)|class\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?\()/;
