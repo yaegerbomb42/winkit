@@ -1,0 +1,21 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const idx = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const log = fs.readFileSync(new URL("../changelog.html", import.meta.url), "utf8");
+test("changelog has dated real entries and honest gated roadmap", () => {
+  assert.match(log, /2026-12-22/);
+  for (const pr of ["#624","#619","#614","#604"]) assert.ok(log.includes(pr), pr);
+  assert.match(log, /Before strangers/);
+  assert.match(log, /waitlist-only, not available/);
+});
+test("feedback links in footer, waitlist, faq", () => {
+  assert.ok((idx.match(/winkit\/issues/g) || []).length >= 3);
+  assert.ok((idx.match(/security\/advisories\/new/g) || []).length >= 3);
+  assert.ok(idx.includes('/changelog.html'));
+});
+test("example gallery visible with 20 copy-paste tasks and expected outputs", () => {
+  assert.ok(idx.includes('id="examples"'));
+  assert.equal((idx.match(/copy-task/g) || []).length >= 20, true);
+  assert.equal((idx.match(/Expected:/g) || []).length, 20);
+});
