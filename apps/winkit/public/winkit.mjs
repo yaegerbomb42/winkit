@@ -5682,15 +5682,19 @@ export function writePromptToStdin(proc, prompt) {
   });
 }
 
-function stopRun(w) {
-  if (!w.run) return;
+function stopRun(w, runId = null) {
+  if (!w.run) return false;
+  // Exact-run stop: a caller naming a run must never kill a neighbouring
+  // lane that happens to be live in the same workspace (server parity).
+  if (runId != null && w.run.runId !== runId) return false;
   w.run.stopRequested = true;
-  if (!w.run.proc) return;
+  if (!w.run.proc) return true;
   // Paused runs are SIGSTOPped: SIGTERM alone stays pending forever.
   // terminateRunProc sends SIGCONT, SIGTERM, then SIGKILL after grace.
   const grace = Number(process.env.WINKIT_STOP_GRACE_MS);
   terminateRunProc(w.run.proc, { graceMs: Number.isFinite(grace) && grace >= 0 ? Math.min(60000, grace) : 5000 });
   run("docker", ["exec", w.name, "sh", "-c", "pkill -CONT -u winkit -f claude; pkill -u winkit -f claude; true"]);
+  return true;
 }
 
 /** True when this run's workspace is held by a human: a live HITL lock (hitlStatus
@@ -9580,7 +9584,7 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
     if (!q || typeof q !== "object" || !isValidWorkspaceId(q.workspaceId) || !SCHEDULER_ID_RE.test(String(q.id)) || seen.has(q.id)) continue;
     if (typeof q.prompt !== "string" || !q.prompt.trim()) continue;
     seen.add(q.id);
-    let status = ["queued", "running", ...QUEUE_FINAL_STATUS].includes(q.status) ? q.status : "cancelled";
+    let status = ["queued", "running", "paused", ...QUEUE_FINAL_STATUS].includes(q.status) ? q.status : "cancelled";
     let error = typeof q.error === "string" ? q.error.slice(0, 500) : null;
     if (status === "running" && Number(q.pid) !== pid) {
       status = "error";
@@ -9606,6 +9610,9 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       enqueuedAt: Number(q.enqueuedAt) || now,
       startedAt: Number(q.startedAt) || null,
       finishedAt: Number(q.finishedAt) || null,
+      accountingPending: q.accountingPending === true,
+      usageRecorded: q.usageRecorded === true,
+      bootId: status === "running" && typeof q.bootId === "string" ? q.bootId.slice(0, 40) : null,
     });
   }
   return store;
@@ -10012,15 +10019,21 @@ export function cancelQueuedRun(w, id, now = Date.now()) {
     const item = store.queue.find((q) => q.id === id && q.workspaceId === w.id);
     if (!item) throw new HttpError(404, "queue item not found");
     if (item.status === "running") {
-      stopRun(w);
-      item.status = "stopped";
-    } else if (item.status === "queued") {
+      // Exact run only — never neighbouring lanes. No runId yet means the
+      // pump is still initializing; it re-checks status after reservation.
+      if (item.runId) stopRun(w, item.runId);
+      // A started run has usage to account after it winds down; flag it
+      // (preserved by normalizeSchedulerStore) for exactly-once recording.
+      if (item.runId && !item.usageRecorded) item.accountingPending = true;
+      item.status = item.runId ? "stopped" : "cancelled";
+    } else if (item.status === "queued" || item.status === "paused") {
       item.status = "cancelled";
     } else {
       throw new HttpError(409, "queue item already finished");
     }
     item.finishedAt = now;
     item.pid = null;
+    item.bootId = null;
     return item;
   });
 }
