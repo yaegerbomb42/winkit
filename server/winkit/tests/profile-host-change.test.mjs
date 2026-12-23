@@ -7,6 +7,8 @@ import { tmp } from "./helpers.mjs";
 
 const profiles = await import("../src/lib/server/profiles.ts");
 const daemon = await import("../public/winkit.mjs");
+// Daemon HOME is an import-time const; profiles.ts reads env dynamically.
+const DAEMON_HOME = process.env.WINKIT_HOME;
 
 test("profile origin change without a fresh key refuses to re-aim the vaulted secret", () => {
   process.env.WINKIT_HOME = tmp("winkit-host-change-");
@@ -50,7 +52,8 @@ test("profile origin change without a fresh key refuses to re-aim the vaulted se
 });
 
 test("agent set_key cannot repoint an existing profile to a new origin", () => {
-  const home = process.env.WINKIT_HOME;
+  process.env.WINKIT_HOME = DAEMON_HOME;
+  const home = DAEMON_HOME;
   const p1 = {
     id: "p1", owner: "local", label: "P1", providerId: "openai", protocol: "openai-chat",
     authScheme: "bearer", baseUrl: "https://api.example.com/v1", model: "m1", models: ["m1"],
