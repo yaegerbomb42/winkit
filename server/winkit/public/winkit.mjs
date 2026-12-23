@@ -2025,7 +2025,7 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
       // one-time grant minted by a daemon-resolved approval (see
       // consumeApprovalGrant). The in-VM hook asking is not sufficient,
       // because the agent can forge the shared approval files.
-      if (approvalGate && APPROVAL_GATED_ACTIONS.has(payload.action) && !approvalGate(payload.action, approvalTargetsFromArgs(payload.args))) {
+      if (approvalGate && APPROVAL_GATED_ACTIONS.has(payload.action) && !approvalGate(payload.action, approvalTargetsFromArgs(payload.args), payload.args)) {
         return fail(403, "approval required: " + payload.action + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
       }
       try {
@@ -2040,13 +2040,6 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
     const route = routeSecretRequest(req.method, url);
     if (!route.ok) return fail(route.status, route.reason);
     const routePath = new URL(route.upstreamUrl).pathname;
-    const gateNeedsBody = proxyApprovalNeedsBody(route.service, req.method, routePath);
-    if (approvalGate && !gateNeedsBody) {
-      const gated = proxyApprovalAction(route.service, req.method, routePath);
-      if (gated && !approvalGate(gated, proxyApprovalTargets(route.service, req.method, routePath, undefined, route.upstreamUrl))) {
-        return fail(403, "approval required: " + gated + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
-      }
-    }
     // Buffer before credential injection so body-dependent gate verdicts
     // (batchModify TRASH, trashed:true, GraphQL mutation, ...) are decided
     // before any vault credential is touched or dispatched.
@@ -2059,7 +2052,8 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
     }
     let confirmDispatch = null;
     let outBody = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
-    if (approvalGate && gateNeedsBody) {
+    // Gate after buffering, for every route: grant binds exact payload.
+    if (approvalGate) {
       const gated = proxyApprovalAction(route.service, req.method, routePath, outBody);
       if (gated && !approvalGate(gated, proxyApprovalTargets(route.service, req.method, routePath, outBody, route.upstreamUrl))) {
         return fail(403, "approval required: " + gated + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
@@ -2791,7 +2785,7 @@ const secretHandlerFor = (w) =>
     translator: (req, res, subPath) => handleTranslatorRequest(req, res, subPath, w),
     takeNudges: () => drainNudgesForGateway(w),
     log: (m) => console.error(m),
-    approvalGate: (action, targets) => consumeApprovalGrant(w, action, Date.now(), process.env, targets),
+    approvalGate: (action, targets, payload) => consumeApprovalGrant(w, action, Date.now(), process.env, targets, payload),
     connectorAction: (payload) =>
       executeConnectorAction({
         secrets: w.secrets || {},
@@ -15138,8 +15132,9 @@ export function proxyApprovalTargets(service, method, pathname, body = undefined
 
 /** True when dispatch targets are exactly the approved targets (no substitution, no extras). */
 function approvalTargetsMatch(approved, dispatch) {
-  if (!approved || !Object.keys(approved).length) return true;
-  if (!dispatch) return true; // legacy action-only caller
+  if (!approved || !Object.keys(approved).length)
+    return !dispatch || !Object.keys(dispatch).filter((k) => k !== "title").length;
+  if (!dispatch) return false;
   const aKeys = Object.keys(approved);
   const dKeys = Object.keys(dispatch);
   // Subject/title is display text, not identity: bind it only when both sides carry it.
@@ -15147,6 +15142,87 @@ function approvalTargetsMatch(approved, dispatch) {
   if (identity(aKeys).length !== identity(dKeys).length) return false;
   return aKeys.every((k) => dispatch[k] === undefined ? k === "title" : dispatch[k] === approved[k])
     && dKeys.every((k) => approved[k] !== undefined || k === "title");
+}
+
+
+/** Canonical JSON (sorted keys) for payload hashing. */
+function canonicalApprovalJson(v) {
+  if (Array.isArray(v)) return v.map(canonicalApprovalJson);
+  if (v && typeof v === "object")
+    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonicalApprovalJson(v[k])]));
+  return v;
+}
+
+/**
+ * Semantic payload of a gated action, in one vocabulary across shapes:
+ * connector-tool args, direct secret-proxy dispatch ({__proxy}), and the
+ * shell command a human approved. Identity AND content (body/text/title)
+ * are included, so approving one message cannot dispatch another.
+ */
+export function semanticApprovalPayload(action, source) {
+  if (!source || typeof source !== "object") return null;
+  let args = source;
+  if (source.__proxy && typeof source.__proxy === "object") {
+    const { service, method, path: p, body } = source.__proxy;
+    const b = proxyGateBody(body) || {};
+    args = { ...proxyApprovalTargets(service, method, p, body), ...b };
+    if (typeof b.raw === "string" && service === "gmail") {
+      try {
+        const text = Buffer.from(b.raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+        const split = text.split(/\r?\n\r?\n/);
+        args = { ...args, rawBody: split.slice(1).join("\n\n") };
+        delete args.raw;
+      } catch { /* keep raw */ }
+    }
+    if (action === "pr.merge") args = { owner: args.owner, repo: args.repo, pr: args.pr, commit_title: args.commit_title ?? args.title, commit_message: args.commit_message, merge_method: args.merge_method, sha: args.sha };
+  }
+  const pick = (...fields) => Object.fromEntries(fields.filter((f) => args[f] !== undefined).map((f) => [f, args[f]]));
+  switch (action) {
+    case "email.send": return pick("to", "cc", "bcc", "subject", "title", "body", "text", "rawBody", "draftId", "id");
+    case "email.delete": return pick("id", "ids", "messageId", "threadId");
+    case "calendar.delete": return pick("calendarId", "id", "eventId");
+    case "drive.delete": return pick("id", "fileId", "trashed");
+    case "issue.create": return pick("owner", "repo", "title", "body", "labels", "assignees");
+    case "pr.create": return pick("owner", "repo", "title", "body", "head", "base", "draft");
+    case "pr.merge": {
+      const out = pick("owner", "repo", "pr", "pull_number", "commit_title", "commit_message", "merge_method", "sha");
+      if (out.pr === undefined && out.pull_number !== undefined) out.pr = out.pull_number;
+      delete out.pull_number;
+      if (out.pr !== undefined) out.pr = String(out.pr);
+      if (out.owner) out.owner = String(out.owner).toLowerCase();
+      if (out.repo) out.repo = String(out.repo).toLowerCase();
+      return out;
+    }
+    case "slack.post": return pick("channel", "text", "blocks", "thread_ts", "user");
+    default: return args;
+  }
+}
+
+/** SHA-256 of the canonical semantic payload; null when there is no payload to bind. */
+export function approvalPayloadHash(action, source) {
+  const semantic = semanticApprovalPayload(action, source);
+  if (!semantic || !Object.keys(semantic).length) return null;
+  return crypto.createHash("sha256").update(JSON.stringify(canonicalApprovalJson({ action, payload: semantic }))).digest("hex");
+}
+
+/**
+ * Extract the dispatch a shell command would make (method/path/body) so a
+ * shell-minted grant binds the same payload the proxy will verify.
+ * Returns null when no gated route is recognizable.
+ */
+export function shellApprovalDispatch(command) {
+  const text = String(command || "");
+  const urlMatch = text.match(/https?:\/\/[^\s'"]+?(\/(?:gmail|github|gcal|gdrive|slack)\/[^\s'"]*)/);
+  if (!urlMatch) return null;
+  const fullPath = urlMatch[1];
+  const service = fullPath.split("/")[1];
+  const methodMatch = text.match(/(?:-X|--request)\s+([A-Za-z]+)/);
+  const method = (methodMatch ? methodMatch[1] : "GET").toUpperCase();
+  let body;
+  const dataMatch = text.match(/(?:-d|--data(?:-raw|-binary)?)\s+'([^']*)'/) || text.match(/(?:-d|--data(?:-raw|-binary)?)\s+"((?:\\.|[^"\\])*)"/);
+  if (dataMatch) { try { body = JSON.parse(dataMatch[1]); } catch { body = dataMatch[1]; } }
+  const pathOnly = fullPath.replace(/^\/(gmail|github|gcal|gdrive|slack)/, "") || "/";
+  return { __proxy: { service, method, path: service === "github" ? pathOnly : fullPath, body } };
 }
 
 /** Parses a proxied request body for gate inspection; undefined = unparseable/absent. */
@@ -15245,8 +15321,20 @@ export function recordApprovalGrant(w, rec, now = Date.now()) {
   st.grants = st.grants.filter((g) => now - g.at < APPROVAL_GRANT_TTL_MS);
   const action = canonicalApprovalActionForRecord(rec.tool, rec.input);
   let targets = {};
-  try { targets = approvalTargetsFromArgs(JSON.parse(String(rec.input || ""))); } catch { targets = {}; }
-  st.grants.push({ id: rec.id, actions: action ? [action] : [], targets, at: now });
+  let payloadHash = null;
+  let parsed = null;
+  try { parsed = JSON.parse(String(rec.input || "")); } catch { parsed = null; }
+  if (action && parsed && typeof parsed.command === "string") {
+    const dispatch = shellApprovalDispatch(parsed.command);
+    if (dispatch) {
+      targets = proxyApprovalTargets(dispatch.__proxy.service, dispatch.__proxy.method, dispatch.__proxy.path, dispatch.__proxy.body);
+      payloadHash = approvalPayloadHash(action, dispatch);
+    }
+  } else if (parsed && typeof parsed === "object") {
+    targets = approvalTargetsFromArgs(parsed);
+    if (action) payloadHash = approvalPayloadHash(action, parsed);
+  }
+  st.grants.push({ id: rec.id, actions: action ? [action] : [], targets, payloadHash, at: now });
   return st.grants.length;
 }
 
@@ -15254,14 +15342,16 @@ export function recordApprovalGrant(w, rec, now = Date.now()) {
  * True when a gated action may dispatch: gate disabled by operator, HITL
  * mode "never" (host-tracked), or a matching unexpired grant is consumed.
  */
-export function consumeApprovalGrant(w, action, now = Date.now(), env = process.env, dispatchTargets = null) {
+export function consumeApprovalGrant(w, action, now = Date.now(), env = process.env, dispatchTargets = null, dispatchPayload = null) {
   if (/^(0|false|no|off)$/i.test(env.WINKIT_APPROVAL_GATE || "")) return true;
   if (!APPROVAL_GATED_ACTIONS.has(action)) return true;
   if (daemonHitlMode(w) === "never") return true;
   const st = approvalGateState(w);
   st.grants = st.grants.filter((g) => now - g.at < APPROVAL_GRANT_TTL_MS);
   const dispatch = dispatchTargets ? approvalTargetsFromArgs(dispatchTargets) : null;
-  const i = st.grants.findIndex((g) => g.actions.includes(action) && approvalTargetsMatch(g.targets, dispatch));
+  const dispatchHash = dispatchPayload ? approvalPayloadHash(action, dispatchPayload) : null;
+  const i = st.grants.findIndex((g) => g.actions.includes(action) && approvalTargetsMatch(g.targets, dispatch)
+    && (g.payloadHash ? dispatchHash === g.payloadHash : !dispatchHash));
   if (i < 0) return false;
   st.grants.splice(i, 1);
   return true;
