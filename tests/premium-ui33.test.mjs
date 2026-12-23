@@ -50,12 +50,12 @@ test("slice-33 CSS layer: cascade-last, warm-only, no assets", () => {
 
 test("WebKit track fills amber to the cursor, hairline after", () => {
   assert.match(layer,
-    /#replay-scrub::-webkit-slider-runnable-track\{background:linear-gradient\(90deg,var\(--wk-amber,#ffc43d\) var\(--wk-scrub-pct,0%\),var\(--wk-hairline-strong,#f5f1e859\) var\(--wk-scrub-pct,0%\)\)\}/,
+    /:is\(#studio,\.wrap,#provider-picker\) #replay-scrub::-webkit-slider-runnable-track\{background:linear-gradient\(90deg,var\(--wk-amber,#ffc43d\) var\(--wk-scrub-pct,0%\),var\(--wk-hairline-strong,#f5f1e859\) var\(--wk-scrub-pct,0%\)\)\}/,
     "gradient stop at --wk-scrub-pct: amber played, hairline ahead, 0% before first render");
   assert.match(layer, /@media\(forced-colors:active\)\{/,
     "forced-colors block present");
   assert.match(layer,
-    /#replay-scrub::-webkit-slider-runnable-track\{background:linear-gradient\(90deg,Highlight var\(--wk-scrub-pct,0%\),ButtonText var\(--wk-scrub-pct,0%\)\)\}/,
+    /:is\(#studio,\.wrap,#provider-picker\) #replay-scrub::-webkit-slider-runnable-track\{background:linear-gradient\(90deg,Highlight var\(--wk-scrub-pct,0%\),ButtonText var\(--wk-scrub-pct,0%\)\)\}/,
     "forced-colors fill follows the system, never invisible");
   assert.match(layer, /@media print\{/, "print block present");
   assert.match(layer,

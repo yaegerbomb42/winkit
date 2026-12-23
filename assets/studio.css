@@ -1292,3 +1292,22 @@ html:has(dialog[open]){overflow:visible}
 body:has(dialog[open]) #studio{overflow:visible}
 :where(dialog){max-height:none;overflow:visible}
 }
+
+/* Premium custom UI slice 33: replay-scrub fill finish. The
+   trajectory scrubber is the only range input; slice 7 gave
+   Firefox an amber ::-moz-range-progress fill, but WebKit/Blink
+   have no progress pseudo-element, so their runnable track
+   stayed a uniform hairline — thumb visible, played portion
+   not. renderReplay now sets --wk-scrub-pct on every cursor
+   move (scrub, Prev/Next, Play, showResult all funnel through
+   it) and this layer paints the WebKit track amber up to the
+   cursor, hairline ahead. Forced-colors follows the system;
+   print keeps the fill. Selector carries the slice-7
+   :is() scope so it outranks that layer's track rule. */
+:is(#studio,.wrap,#provider-picker) #replay-scrub::-webkit-slider-runnable-track{background:linear-gradient(90deg,var(--wk-amber,#ffc43d) var(--wk-scrub-pct,0%),var(--wk-hairline-strong,#f5f1e859) var(--wk-scrub-pct,0%))}
+@media(forced-colors:active){
+:is(#studio,.wrap,#provider-picker) #replay-scrub::-webkit-slider-runnable-track{background:linear-gradient(90deg,Highlight var(--wk-scrub-pct,0%),ButtonText var(--wk-scrub-pct,0%))}
+}
+@media print{
+#replay-scrub{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+}
