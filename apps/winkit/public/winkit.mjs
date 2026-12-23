@@ -13952,19 +13952,29 @@ function bearer(req) {
  * Authenticates a browser request. Accepts a scoped session token (Bearer or cookie) and, for
  * backwards compatibility with manual pairing, the persistent operator token from ~/.winkit/token.
  */
-function authenticate(req) {
+export function authenticate(req) {
+  // This daemon never mints admin sessions and has no admin routes or
+  // admin-auth revalidation (the server daemon re-checks scope:"admin"
+  // against auth.json on every request so rotation/demotion revokes
+  // immediately). A foreign admin/unknown-scope record in the shared
+  // sessions.json must therefore fail closed here instead of granting
+  // unbound host-operator authority for its full TTL. Reject without
+  // revoking: the record belongs to the server daemon, and dropping it
+  // would erase it from the shared file on the next save.
+  const sessionAuth = (kind, token) => {
+    const s = sessions.verify(token);
+    if (!s || s.scope !== "workspace") return null;
+    return { kind, scope: s.scope, digest: s.digest, namespace: s.namespace || null };
+  };
   const token = bearer(req);
   if (token) {
-    const s = sessions.verify(token);
-    if (s) return { kind: "session", scope: s.scope, digest: s.digest, namespace: s.namespace || null };
+    const auth = sessionAuth("session", token);
+    if (auth) return auth;
     if (safeEqual(token, TOKEN)) return { kind: "operator", scope: "workspace", digest: sha256("operator:" + TOKEN), namespace: null };
     return null;
   }
   const cookie = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-  if (cookie) {
-    const s = sessions.verify(cookie);
-    if (s) return { kind: "cookie", scope: s.scope, digest: s.digest, namespace: s.namespace || null };
-  }
+  if (cookie) return sessionAuth("cookie", cookie);
   return null;
 }
 
