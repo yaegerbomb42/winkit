@@ -1,5 +1,5 @@
 {
-  "generatedFrom": "main measurement 2026-12-22 via PR #649 CI perf-budget (landing baseline regenerated after intentional UI lanes; absolute vs 224KB warn/288KB fail); regenerate: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
+  "generatedFrom": "main 07f3606a + PR#653 task-contract measurement 2026-12-22; landing growth = exec-mode/first-task/human-usability lanes since #582 baseline + task contract panel/module; regenerate when a surface intentionally changes size: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
   "surfaces": [
     {
       "surface": "app:winkit",
@@ -14,10 +14,10 @@
     {
       "surface": "landing",
       "measured": {
-        "gzipBytes": 202899,
-        "largestGzipBytes": 90810,
+        "gzipBytes": 200426,
+        "largestGzipBytes": 89455,
         "requests": 20,
-        "inlineScriptBytes": 251088
+        "inlineScriptBytes": 252458
       }
     },
     {

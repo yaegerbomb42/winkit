@@ -386,6 +386,18 @@
         </div>
         <p class="exec-status" id="exec-mode-status" aria-live="polite">This run stays in this tab. Pair a daemon to keep work running with the tab closed.</p>
       </fieldset>
+      <section id="contract-panel" hidden aria-labelledby="contract-title" style="border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-top:12px;text-align:left">
+        <h2 id="contract-title" style="font-size:15px;margin:0 0 4px">Task contract — check before Start</h2>
+        <p class="quiet" style="margin:0 0 10px">Sensible defaults, edit anything. This is saved with the run and checked at delivery. Nothing consequential is authorized just because the task text implies it.</p>
+        <div style="display:grid;gap:8px">
+          <label>Goal <textarea id="contract-goal" rows="2" style="width:100%;box-sizing:border-box;font:inherit;font-size:14px;background:rgba(255,255,255,.04);color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-top:4px"></textarea></label>
+          <label>Deliverable <textarea id="contract-deliverable" rows="2" style="width:100%;box-sizing:border-box;font:inherit;font-size:14px;background:rgba(255,255,255,.04);color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-top:4px"></textarea></label>
+          <label>Done when <textarea id="contract-doneWhen" rows="2" style="width:100%;box-sizing:border-box;font:inherit;font-size:14px;background:rgba(255,255,255,.04);color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-top:4px"></textarea></label>
+          <label>Boundaries <textarea id="contract-boundaries" rows="2" style="width:100%;box-sizing:border-box;font:inherit;font-size:14px;background:rgba(255,255,255,.04);color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-top:4px"></textarea></label>
+          <label>Approval required <textarea id="contract-approvals" rows="2" style="width:100%;box-sizing:border-box;font:inherit;font-size:14px;background:rgba(255,255,255,.04);color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-top:4px"></textarea></label>
+        </div>
+        <p class="quiet" id="contract-budget" style="margin:8px 0 0"></p>
+      </section>
       <div class="choices" id="run-choices" aria-label="Run choices"></div>
       <p class="quiet" id="preset-hint" aria-live="polite"></p>
       <p class="keepalive-warning" id="keepalive-warning" role="note" hidden></p>
@@ -2260,7 +2272,38 @@ function verificationNote(run) {
    cannot rubber-stamp its own reasoning. Caps keep the proof call cheap
    (tiny-proof token budget); truncation is disclosed to the verifier,
    which must then say uncertain about anything it could not see. */
-function verifyMessages(task, output, level) {
+
+/* Task contract (spec #629): defaults from assets/task-contract.js,
+   user edits preserved, captured at Start, journaled, verified against. */
+const contractDirty = new Set();
+function contractApi() { return window.WinkitTaskContract || null; }
+function renderContract() {
+  const api = contractApi(); const panel = $("contract-panel");
+  if (!api || !panel) return;
+  const task = (($("prompt") && $("prompt").value) || $("task").value || "").trim();
+  panel.hidden = !task;
+  if (!task) return;
+  const preset = currentPreset();
+  const d = api.defaultContract(task, { presetLabel: preset.label, budget: runConfig().budget });
+  for (const f of ["goal","deliverable","doneWhen","boundaries","approvals"]) {
+    const el = $("contract-" + f);
+    if (el && !contractDirty.has(f)) el.value = d[f];
+  }
+  $("contract-budget").textContent = "Deadline: " + d.deadline + " · Budget: " + d.budget + " · Edits after Start need a checkpoint note and are journaled as amendments.";
+}
+function readContract(task) {
+  const api = contractApi();
+  if (!api) return null;
+  const preset = currentPreset();
+  const base = api.defaultContract(task, { presetLabel: preset.label, budget: runConfig().budget });
+  for (const f of ["goal","deliverable","doneWhen","boundaries","approvals"]) {
+    const el = $("contract-" + f);
+    if (el && el.value.trim()) base[f] = el.value.trim();
+  }
+  return api.normalizeContract(base);
+}
+let pendingContract = null;
+function verifyMessages(task, output, level, contract) {
   const t = String(task || ""), o = String(output || "");
   const strict = level === "adversarial"
     ? "Be adversarial: hunt for unsupported claims, missing requirements, and invented facts."
@@ -2277,7 +2320,7 @@ function verifyMessages(task, output, level) {
       "Say verified only if the output fully satisfies the task with no blocking issues. " +
       "If anything required is missing, unsupported, truncated, or you cannot tell, say uncertain — never guess verified." },
     { role: "user", content:
-      "Task:\n" + t.slice(0, 1500) + (t.length > 1500 ? "\n[task truncated for verification]" : "") +
+      "Task:\n" + t.slice(0, 1500) + (contract && contractApi() ? "\n\n" + contractApi().promptBlock(contract) + "\nJudge Done when strictly: verified only if every Done when check is established from the output." : "") + (t.length > 1500 ? "\n[task truncated for verification]" : "") +
       "\n\nOutput to verify:\n" + o.slice(0, 6000) + (o.length > 6000 ? "\n[output truncated for verification — you cannot verify the unseen remainder]" : "") }
   ];
 }
@@ -2765,6 +2808,7 @@ function showOutput(run) {
     "Status: " + run.status + " · budget " + run.presetLabel + " · ran " + fmtDuration(run.elapsedMs),
     "Engine: " + run.engine + (run.model ? " · " + run.model : ""),
     "Verification: " + verificationNote(run),
+    ...(run.contract && contractApi() ? ["Contract receipt:", ...contractApi().receiptChecks(run.contract, run).map((c) => "  [" + c.state + "] " + c.label + (c.note ? " — " + c.note : ""))] : []),
     "Started " + new Date(run.startedAt).toLocaleString()
   ];
   $("output-meta").textContent = bits.join("\n");
@@ -3476,7 +3520,7 @@ function newRun(task, preset, engine, model) {
     startedAt: Date.now(), endedAt: null, elapsedMs: 0,
     status: "running", engine, providerId: settings.providerId, model: model || "", output: "", journal: [],
     verification: "unverified", daemonId: null, daemonBase: null, tokens: { prompt: 0, completion: 0, total: 0, calls: 0 },
-    taskId: newTaskId(), qualified: false, attemptFlags: null, registryJournal: [], checkpoint: null, config: normalizeRunConfig(runConfig())
+    contract: pendingContract, taskId: newTaskId(), qualified: false, attemptFlags: null, registryJournal: [], checkpoint: null, config: normalizeRunConfig(runConfig())
   };
 }
 function journal(kind, text) {
@@ -3515,6 +3559,7 @@ function startClock() {
 }
 function beginRunView(run) {
   $("run-task").textContent = run.task;
+  if (run.contract && contractApi()) setTimeout(() => { if (active && active.run === run) journal("contract", contractApi().promptBlock(run.contract)); }, 0);
   $("run-journal").innerHTML = "";
   $("run-pause").textContent = "Pause";
   killArmed = false;
@@ -3832,7 +3877,7 @@ async function runViaDaemon(base, task, preset) {
     ? { kind: "ollama", protocol: "openai-chat", baseUrl: (settings.ollamaUrl || PROVIDERS.ollama.base).replace(/\/+$/, ""), apiKey: "", model: effectiveModel(settings.providerId) }
     : { kind: "openai", protocol: "openai-chat", baseUrl: PROVIDERS[settings.providerId].base, apiKey: settings.keys[settings.providerId] || "", model: effectiveModel(settings.providerId) };
   const fallbackChain = fallbackCandidates(settings.providerId).map((c) => ({ provider: c.id, model: c.model }));
-  const payload = JSON.stringify({ prompt: task, task, budgetMs: preset.ms, preset: preset.id, provider: providerBody, model: settings.model,
+  const payload = JSON.stringify({ prompt: task, task, contract: run.contract, budgetMs: preset.ms, preset: preset.id, provider: providerBody, model: settings.model,
     config: normalizeRunConfig(runConfig()), fallbackChain });
   try {
     started = await daemonJson(base, "/runs", { method: "POST", body: payload });
@@ -4133,6 +4178,7 @@ async function chatWithRetries(id, key, model, messages, deadlineMs, opts) {
   }
 }
 async function runInBrowser(task, preset, resume) {
+  if (!pendingContract) pendingContract = readContract(task);
   const id = resume ? resume.providerId : settings.providerId;
   const p = PROVIDERS[id];
   const key = p.local ? "" : settings.keys[id];
@@ -4272,7 +4318,7 @@ async function runInBrowser(task, preset, resume) {
       if (!active || active.killed) { finishRun("killed", finalOutput + "\n\nRun killed during the verify pass; the output above is unverified."); return; }
       lastCallAt = active.elapsedMs;
       const verdictText = await chatWithRetries(id, key, model,
-        verifyMessages(task, finalOutput, runConfig().verification), null);
+        verifyMessages(task, finalOutput, runConfig().verification, run.contract), null);
       if (!active || active.killed) { finishRun("killed", finalOutput + "\n\nRun killed during the verify pass; the output above is unverified."); return; }
       journal("verification", applyVerdict(run, parseVerdict(verdictText), run.model || model));
     } catch (err) {
@@ -4301,6 +4347,7 @@ async function maybeRequestVm(base, force) {
 async function startRun(task) {
   if (active || starting) return;
   starting = true;
+  pendingContract = readContract(task);
   const preset = currentPreset();
   const cfg = runConfig();
   applyPowerChoice();
@@ -4375,7 +4422,20 @@ $("bar-form").addEventListener("submit", (e) => {
 $("task").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("bar-form").requestSubmit(); }
 });
-$("task").addEventListener("input", () => { autoGrow(); refreshStart(); renderOnboarding(); if ($("task").value.trim()) $("home-notice").textContent = ""; });
+$("task").addEventListener("input", () => { autoGrow(); refreshStart(); renderOnboarding(); renderContract(); if ($("task").value.trim()) $("home-notice").textContent = ""; });
+for (const f of ["goal","deliverable","doneWhen","boundaries","approvals"]) { const el = $("contract-" + f); if (el) el.addEventListener("input", () => contractDirty.add(f)); }
+/* Studio is the visible compose surface; mount the same contract panel
+   under it (one panel, moved not duplicated) and sync from #prompt. */
+function mountContractPanel() {
+  const panel = $("contract-panel"), compose = $("compose");
+  if (panel && compose && panel.parentElement !== compose.parentElement) compose.after(panel);
+  const prompt = $("prompt");
+  if (prompt && !prompt.dataset.contractBound) {
+    prompt.dataset.contractBound = "1";
+    prompt.addEventListener("input", renderContract);
+  }
+}
+setInterval(mountContractPanel, 1000); mountContractPanel();
 $("model-link").addEventListener("click", openSetup);
 $("past-link").addEventListener("click", renderPast);
 $("home-result-link").addEventListener("click", () => { const last = loadResultWorkspace(); if (last) showOutput(last); });
@@ -5184,6 +5244,7 @@ if ("serviceWorker" in navigator) {
 <script src="./assets/memory-vault.js"></script>
 <script src="./assets/wink-splash.js"></script>
 <script src="./assets/keep-alive.js"></script>
+<script src="./assets/task-contract.js"></script>
 <script src="./assets/studio.js"></script>
 </body>
 </html>
