@@ -502,3 +502,32 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 .pp-env-unmapped ul{margin:0;padding-left:18px;display:grid;gap:4px}
 .pp-env-unmapped code{color:#ffc43d;overflow-wrap:anywhere}
 @media(max-width:700px){.pp-envbar{flex-direction:column;align-items:stretch}.pp-envbar button,.pp-env-file{justify-content:center;min-height:52px;width:100%}.pp-env-check input,.pp-env-more input{width:24px;height:24px}.pp-env-review .pp-actions button{width:100%}#pp-env-text{font-size:16px}}
+
+/* Premium custom UI slice 4: system-preference + touch finish.
+   The OS is part of the design system: coarse pointers, forced
+   colors, contrast and transparency preferences get the same
+   hand-built treatment as the default dark stage. Desktop
+   fine-pointer density and layout are untouched. */
+#studio input,#studio textarea,.wrap input,.wrap textarea{caret-color:var(--wk-amber)}
+.wrap ::selection{background:#ffc43d66;color:#171204}
+.wrap{scrollbar-color:#3a352a transparent}
+@media(pointer:coarse){
+:root{--wk-tap:44px}
+#studio .chip,#studio .pill,#studio #tabs button,#studio .topnav button,.pp-filters button,.ext-chip,.pp-env-more summary,.wrap .preset,.wrap .tpl-chip,.wrap .dash-tab,.wrap .chip,.wrap .linkish,.wrap .choice-tab,.wrap .choice-opts .preset,.wrap .sched-row select,.wrap .advanced>summary{min-height:44px;align-content:center}
+}
+@media(forced-colors:active){
+#studio :focus-visible,.wrap :focus-visible{outline:2px solid Highlight;outline-offset:2px}
+#studio #studio-start,#studio #tabs button[aria-pressed="true"],.wrap .preset[aria-pressed="true"]{background:Highlight;color:HighlightText}
+#studio .chip,#studio .pill,#studio .rail,#studio #compose,#studio #trajectory-card,.wrap .preset,.wrap .bar{border-color:CanvasText}
+#studio .glow{display:none}
+#studio .rail,#studio #compose,#studio #studio-start,.pp-card{box-shadow:none}
+}
+@media(prefers-contrast:more){
+#studio{--wk-muted:#c9c2b4;--wk-dim:#b3ab9c;--wk-hairline:#f5f1e83d;--wk-hairline-strong:#f5f1e859}
+:root{--muted:#c9c2b4;--line:#4a463f}
+}
+@media(prefers-reduced-transparency:reduce){
+#studio .bar{background:var(--wk-bg);backdrop-filter:none}
+#studio #compose,#studio #direct-form{background:var(--wk-panel);backdrop-filter:none}
+#provider-picker::backdrop,#studio dialog::backdrop{backdrop-filter:none}
+}
