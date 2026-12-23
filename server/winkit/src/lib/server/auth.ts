@@ -9,6 +9,7 @@
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { winkitHome, writePrivateFile } from "./vault";
 
@@ -90,6 +91,145 @@ interface AuthBackend {
   deleteUserSessions(userId: string): Promise<void>;
 }
 
+const authFile = (home: string) => path.join(home, "auth.json");
+const lockError = (e: unknown) => new Error("auth store lock unavailable (" + String((e as NodeJS.ErrnoException)?.code || (e as Error)?.message || "error") + "); refusing unlocked write");
+const lockTimeoutError = () => new Error("auth store is locked by another process; refusing unlocked write (retry, or remove a stale auth.json.lock)");
+
+/* ───────────── auth.json cross-process RMW lock ─────────────
+ * Three processes write auth.json (daemon admin-auth, Next
+ * FileAuthBackend, seed-admin script). Every read-modify-write holds
+ * auth.json.lock, created O_EXCL ("wx"), across load->mutate->save.
+ * Contention waits a bounded time, then fails closed — an unlocked
+ * write is never the fallback. A lock is stolen only when provably
+ * stale: same-host owner pid dead, or lock older than the stale bound
+ * (critical sections are load+save, milliseconds; a holder older than
+ * that crashed or wedged). Steal is rename-verify-restore so a fresh
+ * lock that replaced the stale one in the race window is put back,
+ * never displaced. Release unlinks only our own token. Reads stay
+ * unlocked: saves are atomic renames, so readers see a complete old
+ * or new file. The protocol is duplicated in each writer (daemon,
+ * Next auth.ts both mirrors, seed-admin both mirrors) because they
+ * cannot import each other; tests/auth-rmw-lock.test.mjs guards parity.
+ * Not a network-filesystem lock: same-host processes only.
+ */
+const heldAuthLocks = new Set<string>();
+
+/** Best-effort cleanup; false if it already failed, verdict unchanged. */
+function bestEffortSync(fn: () => void) {
+  try {
+    fn();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function authLockTiming(): { timeoutMs: number; staleMs: number } {
+  const clamp = (v: string | undefined, dflt: number, lo: number, hi: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && v !== undefined && v !== "" ? Math.min(hi, Math.max(lo, n)) : dflt;
+  };
+  return {
+    timeoutMs: clamp(process.env.WINKIT_AUTH_LOCK_TIMEOUT_MS, 10_000, 0, 60_000),
+    staleMs: clamp(process.env.WINKIT_AUTH_LOCK_STALE_MS, 30_000, 100, 600_000),
+  };
+}
+
+function sleepSync(ms: number) {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function pidAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return !!(e as NodeJS.ErrnoException)?.code && (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function acquireAuthLock(home: string): { lock: string; token: string } | null {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const lock = authFile(home) + ".lock";
+  if (heldAuthLocks.has(lock)) return null; // re-entrant: same call stack, sync code cannot interleave
+  const { timeoutMs, staleMs } = authLockTiming();
+  const token = crypto.randomBytes(12).toString("hex");
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const fd = fs.openSync(lock, "wx", 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, hostname: os.hostname(), token, createdAt: new Date().toISOString() }));
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      heldAuthLocks.add(lock);
+      return { lock, token };
+    } catch (e) {
+      if (!(e as NodeJS.ErrnoException) || (e as NodeJS.ErrnoException).code !== "EEXIST") throw lockError(e);
+    }
+    // Someone else holds it. Inspect before deciding to wait or steal.
+    let stat: fs.Stats | null = null;
+    let raw: string | null = null;
+    try {
+      stat = fs.statSync(lock);
+      raw = fs.readFileSync(lock, "utf8");
+    } catch {
+      // Holder released between create and inspect; retry at once.
+      if (Date.now() >= deadline) throw lockTimeoutError();
+      continue;
+    }
+    let owner: { pid?: unknown; hostname?: unknown; token?: unknown } | null = null;
+    try { owner = JSON.parse(raw); } catch { owner = null; }
+    const ageMs = Date.now() - (stat as fs.Stats).mtimeMs;
+    const deadSameHost = !!owner && owner.hostname === os.hostname()
+      && Number.isInteger(owner.pid) && (owner.pid as number) > 0 && !pidAlive(owner.pid as number);
+    if (ageMs > staleMs || (deadSameHost && ageMs > 1_000)) {
+      // Steal by rename: exactly one stealer wins the rename. If the
+      // renamed content is not the stale lock we inspected, a fresh
+      // holder replaced it in the race window — restore it untouched.
+      const renamed = lock + ".stale." + process.pid + "." + crypto.randomBytes(6).toString("hex");
+      try {
+        fs.renameSync(lock, renamed);
+      } catch {
+        if (Date.now() >= deadline) throw lockTimeoutError();
+        continue;
+      }
+      let displaced: string | null = null;
+      try { displaced = fs.readFileSync(renamed, "utf8"); } catch { displaced = null; }
+      if (displaced !== raw) {
+        bestEffortSync(() => fs.linkSync(renamed, lock)); // slot may already be retaken
+      }
+      bestEffortSync(() => fs.unlinkSync(renamed));
+      if (Date.now() >= deadline) throw lockTimeoutError();
+      continue;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw lockTimeoutError();
+    sleepSync(Math.min(remaining, 10 + Math.floor(Math.random() * 15)));
+  }
+}
+
+function releaseAuthLock(handle: { lock: string; token: string } | null) {
+  if (!handle) return;
+  heldAuthLocks.delete(handle.lock);
+  // Already stolen/removed is fine: nothing of ours to release.
+  bestEffortSync(() => {
+    const owner = JSON.parse(fs.readFileSync(handle.lock, "utf8"));
+    if (owner && owner.token === handle.token) fs.unlinkSync(handle.lock);
+  });
+}
+
+export function withAuthStoreLock<T>(home: string, fn: () => T): T {
+  const handle = acquireAuthLock(home);
+  try {
+    return fn();
+  } finally {
+    releaseAuthLock(handle);
+  }
+}
+
 type FileShape = { v: 1; users: UserRecord[]; sessions: SessionRecord[] };
 
 class FileAuthBackend implements AuthBackend {
@@ -133,40 +273,50 @@ class FileAuthBackend implements AuthBackend {
   async findUserById(id: string) {
     return this.load().users.find((u) => u.id === id) ?? null;
   }
+  // Every mutation is one locked load->mutate->save (see lock protocol
+  // above); reads stay unlocked because saves are atomic renames.
+  private mutate<T>(fn: (d: FileShape) => T): T {
+    return withAuthStoreLock(winkitHome(), () => {
+      const d = this.load();
+      const result = fn(d);
+      this.save(d);
+      return result;
+    });
+  }
   async insertUser(u: UserRecord) {
-    const d = this.load();
-    if (d.users.some((x) => x.email === u.email)) throw new Error("email already registered");
-    d.users.push(u);
-    this.save(d);
+    this.mutate((d) => {
+      if (d.users.some((x) => x.email === u.email)) throw new Error("email already registered");
+      d.users.push(u);
+    });
   }
   async updateUser(id: string, patch: Partial<UserRecord>) {
-    const d = this.load();
-    const u = d.users.find((x) => x.id === id);
-    if (!u) return null;
-    Object.assign(u, patch, { id: u.id, updatedAt: new Date().toISOString() });
-    this.save(d);
-    return u;
+    return this.mutate((d) => {
+      const u = d.users.find((x) => x.id === id);
+      if (!u) return null;
+      Object.assign(u, patch, { id: u.id, updatedAt: new Date().toISOString() });
+      return u;
+    });
   }
   async countUsers() {
     return this.load().users.length;
   }
   async insertSession(s: SessionRecord) {
-    const d = this.load();
-    d.sessions.push(s);
-    this.save(d);
+    this.mutate((d) => {
+      d.sessions.push(s);
+    });
   }
   async findSession(tokenHash: string) {
     return this.load().sessions.find((s) => s.tokenHash === tokenHash) ?? null;
   }
   async deleteSession(tokenHash: string) {
-    const d = this.load();
-    d.sessions = d.sessions.filter((s) => s.tokenHash !== tokenHash);
-    this.save(d);
+    this.mutate((d) => {
+      d.sessions = d.sessions.filter((s) => s.tokenHash !== tokenHash);
+    });
   }
   async deleteUserSessions(userId: string) {
-    const d = this.load();
-    d.sessions = d.sessions.filter((s) => s.userId !== userId);
-    this.save(d);
+    this.mutate((d) => {
+      d.sessions = d.sessions.filter((s) => s.userId !== userId);
+    });
   }
 }
 

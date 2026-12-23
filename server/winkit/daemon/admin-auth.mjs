@@ -27,6 +27,7 @@
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export class AdminAuthError extends Error {
@@ -114,6 +115,144 @@ function saveAuth(home, data) {
   try { fs.chmodSync(file, 0o600); } catch {}
 }
 
+const lockError = (e) => new AdminAuthError(503, "auth store lock unavailable (" + String(e?.code || e?.message || "error") + "); refusing unlocked write");
+const lockTimeoutError = () => new AdminAuthError(503, "auth store is locked by another process; refusing unlocked write (retry, or remove a stale auth.json.lock)");
+
+/* ───────────── auth.json cross-process RMW lock ─────────────
+ * Three processes write auth.json (daemon admin-auth, Next
+ * FileAuthBackend, seed-admin script). Every read-modify-write holds
+ * auth.json.lock, created O_EXCL ("wx"), across load->mutate->save.
+ * Contention waits a bounded time, then fails closed — an unlocked
+ * write is never the fallback. A lock is stolen only when provably
+ * stale: same-host owner pid dead, or lock older than the stale bound
+ * (critical sections are load+save, milliseconds; a holder older than
+ * that crashed or wedged). Steal is rename-verify-restore so a fresh
+ * lock that replaced the stale one in the race window is put back,
+ * never displaced. Release unlinks only our own token. Reads stay
+ * unlocked: saves are atomic renames, so readers see a complete old
+ * or new file. The protocol is duplicated in each writer (daemon,
+ * Next auth.ts both mirrors, seed-admin both mirrors) because they
+ * cannot import each other; tests/auth-rmw-lock.test.mjs guards parity.
+ * Not a network-filesystem lock: same-host processes only.
+ */
+const heldAuthLocks = new Set();
+
+/** Best-effort cleanup; false if it already failed, verdict unchanged. */
+function bestEffortSync(fn) {
+  try {
+    fn();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function authLockTiming() {
+  const clamp = (v, dflt, lo, hi) => {
+    const n = Number(v);
+    return Number.isFinite(n) && v !== undefined && v !== "" ? Math.min(hi, Math.max(lo, n)) : dflt;
+  };
+  return {
+    timeoutMs: clamp(process.env.WINKIT_AUTH_LOCK_TIMEOUT_MS, 10_000, 0, 60_000),
+    staleMs: clamp(process.env.WINKIT_AUTH_LOCK_STALE_MS, 30_000, 100, 600_000),
+  };
+}
+
+function sleepSync(ms) {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return !!e && e.code === "EPERM";
+  }
+}
+
+function acquireAuthLock(home) {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const lock = authFile(home) + ".lock";
+  if (heldAuthLocks.has(lock)) return null; // re-entrant: same call stack, sync code cannot interleave
+  const { timeoutMs, staleMs } = authLockTiming();
+  const token = crypto.randomBytes(12).toString("hex");
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const fd = fs.openSync(lock, "wx", 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, hostname: os.hostname(), token, createdAt: new Date().toISOString() }));
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      heldAuthLocks.add(lock);
+      return { lock, token };
+    } catch (e) {
+      if (!e || e.code !== "EEXIST") throw lockError(e);
+    }
+    // Someone else holds it. Inspect before deciding to wait or steal.
+    let stat = null;
+    let raw = null;
+    try {
+      stat = fs.statSync(lock);
+      raw = fs.readFileSync(lock, "utf8");
+    } catch {
+      // Holder released between create and inspect; retry at once.
+      if (Date.now() >= deadline) throw lockTimeoutError();
+      continue;
+    }
+    let owner = null;
+    try { owner = JSON.parse(raw); } catch { owner = null; }
+    const ageMs = Date.now() - stat.mtimeMs;
+    const deadSameHost = !!owner && owner.hostname === os.hostname()
+      && Number.isInteger(owner.pid) && owner.pid > 0 && !pidAlive(owner.pid);
+    if (ageMs > staleMs || (deadSameHost && ageMs > 1_000)) {
+      // Steal by rename: exactly one stealer wins the rename. If the
+      // renamed content is not the stale lock we inspected, a fresh
+      // holder replaced it in the race window — restore it untouched.
+      const renamed = lock + ".stale." + process.pid + "." + crypto.randomBytes(6).toString("hex");
+      try {
+        fs.renameSync(lock, renamed);
+      } catch {
+        if (Date.now() >= deadline) throw lockTimeoutError();
+        continue;
+      }
+      let displaced = null;
+      try { displaced = fs.readFileSync(renamed, "utf8"); } catch { displaced = null; }
+      if (displaced !== raw) {
+        bestEffortSync(() => fs.linkSync(renamed, lock)); // slot may already be retaken
+      }
+      bestEffortSync(() => fs.unlinkSync(renamed));
+      if (Date.now() >= deadline) throw lockTimeoutError();
+      continue;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw lockTimeoutError();
+    sleepSync(Math.min(remaining, 10 + Math.floor(Math.random() * 15)));
+  }
+}
+
+function releaseAuthLock(handle) {
+  if (!handle) return;
+  heldAuthLocks.delete(handle.lock);
+  // Already stolen/removed is fine: nothing of ours to release.
+  bestEffortSync(() => {
+    const owner = JSON.parse(fs.readFileSync(handle.lock, "utf8"));
+    if (owner && owner.token === handle.token) fs.unlinkSync(handle.lock);
+  });
+}
+
+export function withAuthStoreLock(home, fn) {
+  const handle = acquireAuthLock(home);
+  try {
+    return fn();
+  } finally {
+    releaseAuthLock(handle);
+  }
+}
+
 const epochOf = (u) => (Number.isInteger(u?.sessionEpoch) && u.sessionEpoch > 0 ? u.sessionEpoch : 0);
 
 const publicUser = (u) => u && ({
@@ -128,7 +267,7 @@ function findAdmin(home) {
   return loadAuth(home).users.find((u) => u.role === "admin") || null;
 }
 
-function upsertAdmin(home, email, passwordHash) {
+function upsertAdminLocked(home, email, passwordHash) {
   const data = loadAuth(home);
   const now = new Date().toISOString();
   let user = data.users.find((u) => u.email === email);
@@ -150,6 +289,10 @@ function upsertAdmin(home, email, passwordHash) {
   });
   saveAuth(home, data);
   return { user: publicUser(user), action };
+}
+
+function upsertAdmin(home, email, passwordHash) {
+  return withAuthStoreLock(home, () => upsertAdminLocked(home, email, passwordHash));
 }
 
 /** Public status: never leaks the admin email or any credential material. */
@@ -195,19 +338,24 @@ export function seedAdminFromEnv({ home, env = process.env } = {}) {
   if (password) {
     const problem = adminPasswordProblem(password);
     if (problem) return { seeded: false, reason: problem };
-    // Avoid re-hashing (and churn) when the stored hash already matches.
-    const existing = loadAuth(home).users.find((u) => u.email === email);
-    if (existing && existing.role === "admin" && verifyAdminPassword(password, existing.passwordHash)) {
-      return { seeded: true, action: "unchanged", user: publicUser(existing) };
-    }
-    return { seeded: true, ...upsertAdmin(home, email, hashAdminPassword(password)) };
+    // Avoid churn when the stored hash already matches. The unchanged
+    // check and the upsert are one locked RMW: two concurrent seeds of
+    // the same credential must not each write a fresh hash and bump
+    // the session epoch. Hashing happens before the lock.
+    const freshHash = hashAdminPassword(password);
+    return withAuthStoreLock(home, () => {
+      const existing = loadAuth(home).users.find((u) => u.email === email);
+      if (existing && existing.role === "admin" && verifyAdminPassword(password, existing.passwordHash)) {
+        return { seeded: true, action: "unchanged", user: publicUser(existing) };
+      }
+      return { seeded: true, ...upsertAdminLocked(home, email, freshHash) };
+    });
   }
   return { seeded: false, reason: "no admin credential env set" };
 }
 
 /** First-run setup: only with the env setup token, only before an admin exists. */
 export function setupAdmin({ home, env = process.env, email: emailRaw, password, setupToken } = {}) {
-  if (findAdmin(home)) throw new AdminAuthError(409, "admin already configured");
   const seedEmail = normalizeAdminEmail(env.WINKIT_ADMIN_EMAIL);
   const expectedToken = String(env.WINKIT_ADMIN_SETUP_TOKEN || "");
   if (!isValidAdminEmail(seedEmail) || expectedToken.length < 16) {
@@ -221,7 +369,13 @@ export function setupAdmin({ home, env = process.env, email: emailRaw, password,
   if (email !== seedEmail) throw new AdminAuthError(403, "email does not match the seeded admin email");
   const problem = adminPasswordProblem(password);
   if (problem) throw new AdminAuthError(400, problem);
-  return upsertAdmin(home, email, hashAdminPassword(password)).user;
+  const passwordHash = hashAdminPassword(password);
+  // Existence check + create are one locked RMW: two concurrent setups
+  // must not both pass the check and overwrite each other's password.
+  return withAuthStoreLock(home, () => {
+    if (findAdmin(home)) throw new AdminAuthError(409, "admin already configured");
+    return upsertAdminLocked(home, email, passwordHash).user;
+  });
 }
 
 /** Returns the public admin user, or null. Always runs scrypt (timing). */
