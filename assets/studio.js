@@ -1783,6 +1783,11 @@
     } catch { graphNotice = "That graph link could not be read — it may be truncated. Ask for a fresh link."; }
   }
   $("prompt").addEventListener("input", renderFirstRun);
+  /* Picker connect/disconnect happens outside studio: refresh the
+     engine label, Start state and first-run card, or studio keeps
+     claiming "No model yet" after a successful connect (and ready
+     after a disconnect). */
+  window.addEventListener("winkit:provider-changed", () => { layout(); renderFirstRun(); });
   const restoredDraft = taskDraftToRestore(storage.get("taskDraft", ""));
   if (restoredDraft && !$("prompt").value) setPrompt(restoredDraft);
   layout();
