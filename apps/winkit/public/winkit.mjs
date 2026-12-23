@@ -6480,7 +6480,7 @@ export async function resumeRunById(w, runId, body = {}) {
         }
       }
     } });
-  runPromise.catch(() => {});
+  runPromise.catch((e) => logCatch("continuity:resumeContinuation", e));
   if (supersedeFailed) throw new HttpError(409, "original run could not be superseded; continuation aborted");
   if (!newRunId) {
     // Preflight (422 provider/model/key) or reserve conflict: surface the
