@@ -19086,7 +19086,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       const query = (lastUser?.content || []).filter((b) => b.type === "text")
         .map((b) => b.text).join(" ").slice(0, 200);
       const sliced = sliceRequestToolResults(canonicalBase, { economy, query });
-      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified || sliced.ansiStripped || sliced.base64Elided || sliced.repeatCollapsed || sliced.pathPrefixFactored || sliced.linePrefixFactored || sliced.dictFactored || sliced.templateFactored || sliced.wsCollapsed || sliced.jsonKeysFactored) {
+      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified || sliced.ansiStripped || sliced.base64Elided || sliced.repeatCollapsed || sliced.pathPrefixFactored || sliced.linePrefixFactored || sliced.dictFactored || sliced.templateFactored || sliced.wsCollapsed || sliced.jsonKeysFactored || sliced.jsonValuesFactored) {
         canonicalReq = sliced.req;
         journalCompaction(owner?.runId, { reason: "pillar2-slice",
           toolResults: sliced.sliced, deduped: sliced.deduped || 0,
@@ -19102,6 +19102,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
           templateFactored: sliced.templateFactored || 0,
           wsCollapsed: sliced.wsCollapsed || 0,
           jsonKeysFactored: sliced.jsonKeysFactored || 0,
+          jsonValuesFactored: sliced.jsonValuesFactored || 0,
           savedTokens: sliced.savedTokens });
       }
     } catch { canonicalReq = canonicalBase; }
