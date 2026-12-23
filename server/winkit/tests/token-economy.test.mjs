@@ -1216,3 +1216,69 @@ test("json key safeguards: values/short keys/$n collision/small untouched", () =
   assert.equal(sliceRequestToolResults(big,
     { jsonKeyMinSavedTokens: 999999 }).jsonKeysFactored, 0, "opt-out");
 });
+
+test("json value factoring: repeated string values -> $v legend (step 0j)", () => {
+  // Measured 2026-12-23: 40-record JSON with short keys but repeated
+  // string values (status/region/type/source/env) = 1,068 tok resent
+  // verbatim every turn; steps 0a-0i saved 0 (keys too short for 0i,
+  // pure JSON excluded from 0c-0h). Value-legend factoring must save
+  // a material share, body stays parseable, expand = exact records.
+  const recs = Array.from({ length: 40 }, (_, i) => ({ id: i,
+    st: "active", rg: "us-east-1", tp: "application/json",
+    src: "github-actions", env: "production" }));
+  const compact = JSON.stringify(recs);
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: compact }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.jsonValuesFactored >= 200,
+    `value occurrences ${out.jsonValuesFactored} (5 values x 40)`);
+  assert.ok(out.savedTokens > 300,
+    `saved ${out.savedTokens} of ${estimateTokens(compact)} tok/turn`);
+  const text = out.req.messages[0].content[0].text;
+  assert.ok(text.includes("$v1="), "header carries the value legend");
+  const body = text.slice(text.indexOf("\n") + 1);
+  assert.doesNotThrow(() => JSON.parse(body), "body stays parseable");
+  const header = text.slice(0, text.indexOf("\n"));
+  const legend = {};
+  for (const m of header.matchAll(/(\$v\d+)=("(?:[^"\\]|\\.)*")/g))
+    legend[m[1]] = JSON.parse(m[2]);
+  const walk = (v) => Array.isArray(v) ? v.map(walk)
+    : v && typeof v === "object"
+      ? Object.fromEntries(Object.entries(v)
+        .map(([k, x]) => [k, walk(x)]))
+      : legend[v] ?? v;
+  assert.deepEqual(walk(JSON.parse(body)), recs, "expand = exact");
+  assert.equal(req.messages[0].content[0].text, compact,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(req, { query: "other" })
+    .req.messages[0].content[0].text, text, "byte-stable");
+  assert.equal(sliceRequestToolResults(out.req, {}).jsonValuesFactored, 0,
+    "idempotent");
+});
+
+test("json value safeguards: alias-shaped/$v collision/opt-out untouched", () => {
+  // Alias-shaped values are never renamed (evidence stays verbatim);
+  // an existing "$v1" value forces alias allocation to skip it.
+  const aliasy = JSON.stringify(Array.from({ length: 40 }, (_, i) =>
+    ({ id: i, st: "$1", rg: "$v1", tp: "application/json",
+      src: "github-actions", env: "production" })));
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: aliasy }] }] };
+  const out = sliceRequestToolResults(req, {});
+  const text = out.req.messages[0].content[0].text;
+  const body = text.slice(text.indexOf("\n") + 1);
+  assert.ok(body.includes(':"$1"'), "alias-shaped value verbatim");
+  assert.ok(body.includes(':"$v1"'), "existing $v1 value verbatim");
+  assert.ok(!text.includes('$v1="'), "no alias collision with $v1 value");
+  assert.ok(out.jsonValuesFactored >= 120, "other values still factor");
+  const big = { messages: [{ role: "user", content: [
+    { type: "tool_result", text: aliasy }] }] };
+  assert.equal(sliceRequestToolResults(big,
+    { jsonValueMinSavedTokens: 999999 }).jsonValuesFactored, 0, "opt-out");
+  // Few records / short values: verbatim.
+  const few = JSON.stringify(Array.from({ length: 3 }, (_, i) =>
+    ({ id: i, st: "active", rg: "us-east-1" })));
+  const r = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: few }] }] };
+  assert.equal(sliceRequestToolResults(r, {}).jsonValuesFactored, 0);
+});

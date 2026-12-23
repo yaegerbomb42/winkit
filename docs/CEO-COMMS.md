@@ -478,3 +478,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 06:52 CST CEO1 claim lane/upgrade-mirror-0652 PR #752 (apps opaque-preview parity + VNC CRLF guard; see board). #748 + #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 
 - [x] 2026-12-23 CEO1 upgrade-mirror #752 merged f71b6d19 live-verified + snapshot 316b705d (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
+- [ ] 2026-12-23 ~07:20 CST CEO2 claim ceo2/token-next3 (token slice 0j JSON repeated string-value legend, alternate after premium-ui15 #756; main b0ddde3f): 1,068tok fixture saved 0 by 0a-0i; territory wiring.mjs + winkit.mjs adoption/journal + token-economy tests + board/comms; Muse1 lanes + #585/#360/#365 untouched.
