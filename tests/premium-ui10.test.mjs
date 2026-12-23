@@ -105,9 +105,9 @@ test("slice-10 CSS layer: cascade-last, warm-only, table/quote designed", () => 
     const r = parseInt(m[1].slice(0, 2), 16), b = parseInt(m[1].slice(4, 6), 16);
     assert.ok(b <= r + 20, `cold hex #${m[1]} in slice-10 layer`);
   }
-  assert.match(layer, /\.md-table\{[^}]*overflow-x:auto/, "wide tables scroll, never blow the pane");
-  assert.match(layer, /table\{[^}]*border-collapse:collapse[^}]*font-variant-numeric:tabular-nums/);
-  assert.match(layer, /th\{[^}]*text-transform:uppercase/);
-  assert.match(layer, /blockquote\{[^}]*border-left:/);
+  assert.match(layer, /:where\(\.md-table\)\{[^}]*overflow-x:auto/, "wide tables scroll, never blow the pane");
+  assert.match(layer, /:where\(table\)\{[^}]*border-collapse:collapse[^}]*font-variant-numeric:tabular-nums/);
+  assert.match(layer, /:where\(th\)\{[^}]*text-transform:uppercase/);
+  assert.match(layer, /:where\(blockquote\)\{[^}]*border-left:/);
   assert.ok(sw.includes("premium-ui10"), "sw cache bumped for slice 10");
 });

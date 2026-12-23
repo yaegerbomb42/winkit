@@ -708,3 +708,30 @@ body{padding:0!important}
 :where(#studio,.wrap,#provider-picker) :where(p):not([class]){margin:0 0 12px;text-wrap:pretty}
 :where(#studio,.wrap,#provider-picker) :where(p):not([class]):last-child{margin-bottom:0}
 :where(#studio,.wrap,#provider-picker) :where(small){font-size:.82em;color:color-mix(in srgb,currentColor 72%,transparent)}
+
+/* Premium custom UI slice 10: agent-output markdown finish.
+   Slices 1-9 designed the stage, controls and prose, but run output
+   itself leaked raw markdown: renderMarkdown emitted only
+   h2/h3/ul/pre/p/code/strong, so tables, blockquotes, ordered lists
+   and links in agent output rendered as literal pipe/>/1. text, and
+   no table/blockquote rules existed anywhere. Hand-built reading
+   finish in the same warm language: hairline rows, tabular numerals,
+   muted small-caps-feel headers, warm quote rule, currentColor-mixed
+   neutrals so one layer sits on the dark stage and the light .wrap;
+   no amber (wink/CTA only), :where() zero-specificity so designed
+   rules keep winning. Wide tables scroll inside .md-table, never
+   blowing the pane on mobile. */
+:where(#studio,.wrap,#provider-picker) :where(.md-table){overflow-x:auto;margin:14px 0;max-width:100%}
+:where(#studio,.wrap,#provider-picker) :where(.md-table)>:where(table){border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:.92em;line-height:1.45;min-width:min(100%,420px)}
+:where(#studio,.wrap,#provider-picker) :where(.md-table) :where(th){text-align:left;font-size:.78em;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:color-mix(in srgb,currentColor 62%,transparent);padding:8px 14px 8px 0;border-bottom:1px solid color-mix(in srgb,currentColor 28%,transparent);white-space:nowrap}
+:where(#studio,.wrap,#provider-picker) :where(.md-table) :where(td){padding:8px 14px 8px 0;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent);vertical-align:top}
+:where(#studio,.wrap,#provider-picker) :where(.md-table) :where(th,td):last-child{padding-right:0}
+:where(#studio,.wrap,#provider-picker) :where(.md-table) :where(tbody tr:last-child td){border-bottom:0}
+:where(#studio,.wrap,#provider-picker) :where(blockquote){margin:14px 0;padding:2px 0 2px 16px;border-left:2px solid color-mix(in srgb,currentColor 30%,transparent);color:color-mix(in srgb,currentColor 78%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(blockquote) :where(p){margin:0 0 8px}
+:where(#studio,.wrap,#provider-picker) :where(blockquote) :where(p):last-child{margin-bottom:0}
+:where(#studio,.wrap,#provider-picker) :where(s){text-decoration-color:color-mix(in srgb,currentColor 45%,transparent)}
+@media(forced-colors:active){
+:where(#studio,.wrap,#provider-picker) :where(.md-table) :where(th,td){border-bottom-color:CanvasText}
+:where(#studio,.wrap,#provider-picker) :where(blockquote){border-left-color:CanvasText;color:CanvasText}
+}
