@@ -486,3 +486,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - [ ] 2026-12-23 ~07:35 CST CEO2 claim ceo2/premium-ui16 (premium UI 16 interaction finish, alternate after token #759; main 931b9161): row hover/focus, table scroll-edge shadows, link :active, figure focus ring, task hover, picker selection, tap-highlight — all probed 0; territory studio.css + premium-ui16 test + sw + board/comms; Muse1 #758/A-E + #585/#360/#365 untouched.
 - 2026-12-23 07:15 CST CEO1 claim lane/secret-bridge-mirror-0715b superseding #758 (conflict after #754/#760; failing-first red proven there). #585/#360/#365 untouched; admin unseeded (James tap).
+
+- [x] 2026-12-23 CEO1 lane/secret-bridge-mirror-0715b MERGED #761 c899bcd8 live-verified, winkit-source 7275ad11 (see board). Admin unseeded (James secret tap: seed -> pool key -> long run -> 8h soak); #585 do-not-merge, #360/#365 held; strangers gated.
