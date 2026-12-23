@@ -45,7 +45,7 @@ test("apps SERVICE_CONNECTORS carries all seven missing services, env names stri
     assert.ok(daemon.SERVICE_ENV_NAMES.has(name), `SERVICE_ENV_NAMES strips ${name}`);
   }
   assert.equal(daemon.serviceForConnectorId("conn:gmail"), "gmail");
-  assert.equal(daemon.serviceForConnectorId("conn:gcal"), "gcal");
+  assert.equal(daemon.serviceForConnectorId("conn:gcal"), "gmail", "shared Google bundle: gmail lists conn:gcal, first match wins (server-identical)");
   assert.equal(daemon.serviceForConnectorId("conn:browser-use"), "browseruse");
   assert.equal(daemon.serviceForConnectorId("conn:web"), "web");
   assert.equal(daemon.serviceForConnectorId("conn:imap"), "imap");
