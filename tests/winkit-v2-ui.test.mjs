@@ -534,7 +534,7 @@ assert.ok(html.includes("No human has to watch while work gets done"), "walk-awa
 assert.ok(html.includes("asks only for consequential actions"), "consequential-only approvals copy");
 for (const v of ["agent-decides","random","shipping","verification","RUN_PRESETS","Agent decides","Random"]) assert.ok(js.includes(v), "control option "+v);
 assert.ok(js.includes("github-running-app"), "GitHub famous-job template present");
-assert.ok(html.includes("--bg:#090b10"), "zip dark workspace palette adopted");
+assert.ok(html.includes("--bg:#0a0a09"), "premium warm-black palette adopted");
 assert.ok(!html.includes("Demo desktop") && !html.includes("Winkit OS"), "no simulated desktop from zip");
 console.log("dead-simple config checks passed");
 
