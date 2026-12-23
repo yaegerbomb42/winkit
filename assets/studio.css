@@ -975,3 +975,24 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 @media(forced-colors:active){
 :where(#studio,.wrap,#provider-picker) ::target-text{background:Highlight;color:HighlightText}
 }
+
+/* Premium custom UI slice 19: dialog motion finish.
+   Buttons, chips and chevrons animate 180ms, but the three
+   showModal() dialogs (provider picker, popup, diagnostics)
+   snapped open/closed with a hard backdrop cut, and modal
+   scroll chained to the page behind on desktop. Entry rises
+   10px and settles, exit fades in the top layer, backdrop
+   follows. Progressive: engines without @starting-style /
+   allow-discrete keep today's snap. :where() zero-specificity. */
+:where(dialog){opacity:0;transform:translateY(10px) scale(.985);overscroll-behavior:contain;transition:opacity 200ms ease,transform 240ms cubic-bezier(.22,1,.36,1),display 240ms allow-discrete,overlay 240ms allow-discrete}
+:where(dialog[open]){opacity:1;transform:none}
+:where(dialog)::backdrop{opacity:1;transition:opacity 200ms ease,display 240ms allow-discrete,overlay 240ms allow-discrete}
+:where(dialog:not([open]))::backdrop{opacity:0}
+@starting-style{
+:where(dialog[open]){opacity:0;transform:translateY(10px) scale(.985)}
+:where(dialog[open])::backdrop{opacity:0}
+}
+@media(prefers-reduced-motion:reduce){
+:where(dialog){transition:none}
+:where(dialog)::backdrop{transition:none}
+}
