@@ -155,6 +155,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   pyReprMinSavedTokens =
     Number(process.env.WINKIT_PY_REPR_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_PY_REPR_MIN_SAVED_TOKENS) : 64,
+  cargoMinSavedTokens =
+    Number(process.env.WINKIT_CARGO_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_CARGO_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -166,7 +169,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       templateFactored: 0, wsCollapsed: 0, jsonKeysFactored: 0,
       jsonValuesFactored: 0, hexdumpFactored: 0, lineNumbersFactored: 0,
       ndjsonFactored: 0, csvFactored: 0, markupFactored: 0, formFactored: 0,
-      sqlFactored: 0, pyReprFactored: 0,
+      sqlFactored: 0, pyReprFactored: 0, cargoFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
@@ -174,7 +177,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     templateFactored = 0, wsCollapsed = 0, jsonKeysFactored = 0,
     jsonValuesFactored = 0, hexdumpFactored = 0, lineNumbersFactored = 0,
     ndjsonFactored = 0, csvFactored = 0, markupFactored = 0, formFactored = 0,
-    sqlFactored = 0, pyReprFactored = 0,
+    sqlFactored = 0, pyReprFactored = 0, cargoFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -1909,6 +1912,118 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+  // 0s. Cargo build-log verb-lead / registry-path legend factoring.
+  // Measured 2026-12-23: 40 Compiling lines = 1,253 tok resent
+  // verbatim every turn; steps 0a-0r saved 0 (varied crate
+  // names/versions defeat template 0g, the registry path is an
+  // infix fragment so dict 0f maximal tokens differ per crate,
+  // indent-led lines are excluded from line-prefix 0e, and it is
+  // not JSON/CSV/markup/form/SQL/py-repr). The right-aligned verb
+  // lead ("   Compiling ") and the parenthesized registry path
+  // prefix (" (/home/.../.cargo/registry/src/index.crates.io-
+  // <hash>/") repeat per line even when crate names vary: rename
+  // both to $b1..$bn under one legend header -- lossless, each
+  // $bn expands to its exact bytes; crate name/version, the path
+  // tail, and all other lines (Finished/Running/warnings/errors)
+  // verbatim. >=8 cargo lines, protected/fenced/pure-JSON lines
+  // verbatim, existing $bn refs refuse (no collisions). Runs last
+  // of the 0x steps so earlier steps keep their wins, before
+  // dedupe. Deterministic (gain order, value tie-break;
+  // cache-stable prefix), provider-bound copy only; under the
+  // min-savings floor the result rides verbatim.
+  const parseCargoLine = (line) => {
+    const m = /^(\s*(?:Compiling|Checking|Documenting|Downloading|Downloaded|Fresh) )\S+ v\S+/.exec(line);
+    if (!m) return null;
+    const spans = [{ start: 0, end: m[1].length, value: m[1] }];
+    const tail = / \(([^()]*)\)$/.exec(line);
+    if (tail) {
+      const path = tail[1];
+      const cut = Math.max(path.lastIndexOf("/"),
+        path.lastIndexOf("\\"));
+      if (cut >= 8) {
+        const start = line.length - tail[0].length;
+        spans.push({ start, end: start + 2 + cut + 1,
+          value: line.slice(start, start + 2 + cut + 1) });
+      }
+    }
+    return spans;
+  };
+  const factorCargo = (text) => {
+    if (/\$b\d/.test(text)) return null; // $bn refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const parsed = new Array(lines.length).fill(null);
+    let inFence = false, cargoLines = 0;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || isProtectedLine(line)
+          || line.startsWith("[pillar2 ")) return;
+      parsed[idx] = parseCargoLine(line);
+      if (parsed[idx]) cargoLines++;
+    });
+    if (cargoLines < 8) return null;
+    const counts = new Map();
+    for (const spans of parsed) if (spans)
+      for (const t of spans)
+        counts.set(t.value, (counts.get(t.value) || 0) + 1);
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$b${k + 1}`; });
+    const byValue = new Map(entries.map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const spans = parsed[idx];
+      if (!spans) return line;
+      let result = line;
+      for (const t of [...spans].reverse()) {
+        const ref = byValue.get(t.value);
+        if (!ref) continue;
+        factored++;
+        result = result.slice(0, t.start) + ref
+          + result.slice(t.end);
+      }
+      return result;
+    });
+    if (!factored) return null;
+    const header = `[pillar2 cargo factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 each $bn expands to its exact bytes; `
+      + `other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorCargo(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < cargoMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      cargoFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -2080,7 +2195,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
     jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
     ndjsonFactored, csvFactored, markupFactored, formFactored, sqlFactored,
-    pyReprFactored, savedTokens };
+    pyReprFactored, cargoFactored, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {

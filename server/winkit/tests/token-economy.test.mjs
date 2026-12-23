@@ -2055,7 +2055,7 @@ test("cargo factoring: verb lead + registry path -> legend, expand exact (0s)", 
   const expanded = block.text.slice(nl + 1)
     .replace(/\$b\d+/g, (ref) => legend[ref] ?? ref);
   assert.equal(expanded, cargo, "expand = exact bytes");
-  assert.ok(block.text.includes("auth-search v0.0.0"),
+  assert.ok(block.text.includes("auth-upload v0.0.0"),
     "varied crate names verbatim");
   assert.ok(block.text.includes("Finished `release` profile"),
     "non-cargo lines verbatim");
@@ -2068,13 +2068,18 @@ test("cargo factoring: verb lead + registry path -> legend, expand exact (0s)", 
 });
 
 test("cargo safeguards: few/distinct/fenced/$b/prose/JSON verbatim (0s)", () => {
-  const row = (i) => `   Compiling crate-${i} v1.0.${i} `
+  const words = ["auth", "billing", "session", "cache", "queue",
+    "search", "profile", "notify", "upload", "export"];
+  const name = (i) => `${words[i % 10]}-${words[(i + 3) % 10]}-${i}`;
+  const row = (i) => `   Compiling ${name(i)} v1.0.${i} `
     + `(/home/yaeger/.cargo/registry/src/`
-    + `index.crates.io-6f17d22bba15001f/crate-${i}-1.0.${i})`;
+    + `index.crates.io-6f17d22bba15001f/${name(i)}-1.0.${i})`;
   const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const verbs = ["Compiling", "Checking", "Documenting",
+    "Downloading", "Downloaded", "Fresh"];
   const distinct = Array.from({ length: 30 }, (_, i) =>
-    `   Compiling crate-${i} v1.0.${i} `
-    + `(/srv/build-${i}/registry-${i}/crate-${i}-1.0.${i})`).join("\n");
+    `${" ".repeat(i % 5)}${verbs[i % 6]} ${name(i)} v1.0.${i} `
+    + `(/srv/build-${i}/registry-${i}/${name(i)}-1.0.${i})`).join("\n");
   const good = Array.from({ length: 30 }, (_, i) => row(i)).join("\n");
   const fenced = "```text\n" + good + "\n```";
   const collision = good + "\nnote $b1 already here";
@@ -2099,21 +2104,30 @@ test("cargo safeguards: few/distinct/fenced/$b/prose/JSON verbatim (0s)", () => 
   // Mixed verbs + Windows registry paths expand byte-exact.
   const mixed = Array.from({ length: 30 }, (_, i) => {
     const verb = ["   Compiling", "    Checking", "  Downloaded"][i % 3];
-    return `${verb} crate-${i} v2.1.${i} `
+    return `${verb} ${name(i)} v2.1.${i} `
       + `(C:\\Users\\yaeger\\.cargo\\registry\\src\\`
-      + `index.crates.io-6f17d22bba15001f\\crate-${i}-2.1.${i})`;
+      + `index.crates.io-6f17d22bba15001f\\${name(i)}-2.1.${i})`;
   }).join("\n");
   const mReq = { messages: [{ role: "user", content: [
     { type: "tool_result", toolUseId: "t1", text: mixed }] }] };
   const mOut = sliceRequestToolResults(mReq, {});
   assert.ok(mOut.cargoFactored > 0, "windows/mixed fixture factors");
   const block = mOut.req.messages[0].content[0];
-  const nl = block.text.indexOf("\n");
+  // Dict step 0f may factor the registry hash token first on
+  // backslash paths; expand every pillar2 legend header on top.
+  const lines = block.text.split("\n");
   const legend = {};
-  for (const m of block.text.slice(0, nl)
-    .matchAll(/(\$b\d+)=("(?:[^"\\]|\\.)*")/g))
-    legend[m[1]] = JSON.parse(m[2]);
-  const expanded = block.text.slice(nl + 1)
-    .replace(/\$b\d+/g, (ref) => legend[ref] ?? ref);
+  let bodyAt = 0;
+  while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+    for (const m of lines[bodyAt]
+      .matchAll(/(\$b?\d+)=("(?:[^"\\]|\\.)*"|\S+?)(?=[ \]])/g))
+      legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+    bodyAt++;
+  }
+  assert.ok(bodyAt >= 1, "legend header(s) present");
+  let expanded = lines.slice(bodyAt).join("\n");
+  for (let pass = 0; pass < 4; pass++) // $b expansion may reveal $n
+    expanded = expanded
+      .replace(/\$b?\d+/g, (ref) => legend[ref] ?? ref);
   assert.equal(expanded, mixed, "windows expand = exact bytes");
 });
