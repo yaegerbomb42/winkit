@@ -311,8 +311,13 @@ export function deriveResumeState(meta = {}, frames = []) {
   const metaLastSeq = Number.isSafeInteger(Number(meta.lastSeq)) && Number(meta.lastSeq) > 0
     ? Number(meta.lastSeq) : 0;
   const seenMax = ordered.length ? ordered[ordered.length - 1].seq : 0;
+  // Declared gaps (tombstone/journal-gap frames the derivation saw) keep
+  // the established contract: redispatch with an UNCERTAIN reconcile
+  // clause. Only ranges never presented to derivation are blind.
+  let unseen = false;
   const addGap = (from, to) => {
     if (from > to) return;
+    unseen = true;
     if (!journalGaps.some((g) => g.from <= from && to <= g.to)) journalGaps.push({ from, to });
   };
   let prevSeen = 0;
@@ -322,7 +327,7 @@ export function deriveResumeState(meta = {}, frames = []) {
   }
   if (metaLastSeq > seenMax) addGap(seenMax + 1, metaLastSeq);
   journalGaps.sort((a, b) => a.from - b.from);
-  const journalIncomplete = journalGaps.length > 0;
+  const journalIncomplete = unseen;
   const completedTools = toolCalls.filter((c) => c.resolved).map((c) => c.name);
   const uncertainTools = toolCalls.filter((c) => !c.resolved)
     .map((c) => ({ id: c.id, name: c.name, seq: c.seq }));
