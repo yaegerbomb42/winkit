@@ -107,15 +107,18 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     ? Number(process.env.WINKIT_JSON_MINIFY_MIN_TOKENS) : 256,
   ansiStripMinSavedTokens = Number(process.env.WINKIT_ANSI_STRIP_MIN_SAVED_TOKENS) > 0
     ? Number(process.env.WINKIT_ANSI_STRIP_MIN_SAVED_TOKENS) : 16,
+  base64ElideMinSavedTokens =
+    Number(process.env.WINKIT_BASE64_ELIDE_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_BASE64_ELIDE_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
     ? Math.floor(Number(process.env.WINKIT_IMAGE_KEEP_RECENT)) : 3 } = {}) {
   if (!req || !Array.isArray(req.messages))
     return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
-      jsonMinified: 0, ansiStripped: 0, savedTokens: 0 };
+      jsonMinified: 0, ansiStripped: 0, base64Elided: 0, savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
-    jsonMinified = 0, ansiStripped = 0,
+    jsonMinified = 0, ansiStripped = 0, base64Elided = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -173,6 +176,64 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       ansiStripped++; savedTokens += saved;
     }));
     if (stripped) req = { ...req, messages: stripped };
+  }
+  // 0b. Base64/data-URI blob elision. Measured 2026-12-23: gh-api
+  // contents JSON, HTML with a data: URI, and `base64 file` output each
+  // ~8.1-8.4 KB / ~2,030-2,108 tok resent verbatim every turn, blob
+  // ~95% of payload; steps 0a/0-4 saved 0 (under the 4,000-tok slice
+  // threshold, not JSON-whitespace, not a duplicate). The model cannot
+  // usefully read 8k chars of base64 inline — it needs the shape, size,
+  // and hash, and can re-run/re-read for exact bytes. Elide runs of
+  // >=512 base64 chars, including uniform-width wrapped forms (60-char
+  // gh-api lines with literal \\n separators inside JSON strings,
+  // 76-char coreutils, 64-char PEM) and data: URI payloads (scheme/mime
+  // kept). Short ids stay verbatim: git shas (40), sha256 (64), UUIDs,
+  // JWT segments, and small icons are all under the floor. Wrapped
+  // candidates must be uniform width (40-80, last line may be short) so
+  // a listing of long paths never joins into a fake blob. Marker is
+  // quote/backslash-free, so elision inside a JSON string keeps the
+  // document parseable for step 0; deterministic (cache-stable prefix),
+  // provider-bound copy only. Under the min-savings floor the result
+  // rides verbatim, so small payloads the user is debugging survive.
+  const BLOB_RE =
+    /[A-Za-z0-9+/]{40,}={0,2}(?:(?:\\n|\r?\n)[A-Za-z0-9+/]{40,}={0,2})*/g;
+  const elideBlobs = (text) => {
+    let count = 0;
+    const out = text.replace(BLOB_RE, (m) => {
+      const chunks = m.split(/\\n|\r?\n/);
+      const payload = chunks.join("");
+      if (payload.length < 512) return m;
+      if (chunks.length > 1) {
+        const width = chunks[0].length;
+        if (width < 40 || width > 80) return m;
+        if (!chunks.slice(0, -1).every((c) => c.length === width))
+          return m; // not uniform wrapping: not a blob
+        if (chunks.at(-1).length > width) return m;
+      }
+      count++;
+      return `[pillar2 base64 elided: ~${estimateTokens(payload)} tokens, `
+        + `${payload.length} chars, sha256:${sha256(payload).slice(0, 12)}; `
+        + `re-run/re-read for exact bytes]`;
+    });
+    return count ? { out, count } : null;
+  };
+  {
+    let elidedBlobs = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = elideBlobs(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < base64ElideMinSavedTokens) return; // must pay for itself
+      if (!elidedBlobs) elidedBlobs = req.messages.slice();
+      if (elidedBlobs[i] === req.messages[i])
+        elidedBlobs[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      elidedBlobs[i].content[j] = { ...elidedBlobs[i].content[j], text: r.out };
+      base64Elided += r.count; savedTokens += saved;
+    }));
+    if (elidedBlobs) req = { ...req, messages: elidedBlobs };
   }
   // 0. Lossless pretty-JSON minification. Measured 2026-12-23: a
   // 200-record pretty-printed JSON tool result (gh api / curl|jq shape)
@@ -388,7 +449,8 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     }
   }
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
-    inputElided, imagesElided, jsonMinified, ansiStripped, savedTokens };
+    inputElided, imagesElided, jsonMinified, ansiStripped,
+    base64Elided, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {

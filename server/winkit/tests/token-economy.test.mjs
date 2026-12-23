@@ -448,7 +448,7 @@ test("base64 blob tax elided: gh-api JSON, data URI, wrapped cmd output", () => 
   const b64 = blobB64(6000);
   const gh = JSON.stringify({ name: "logo.png", path: "assets/logo.png",
     sha: "a".repeat(40), size: 6000, encoding: "base64",
-    content: b64.match(/.{1,60}/g).join("\\n") }, null, 2);
+    content: b64.match(/.{1,60}/g).join("\n") }, null, 2);
   const html = `<html><body><h1>Hi</h1><img src="data:image/png;base64,${b64}">`
     + `<p>exit_code: 0 done</p></body></html>`;
   const cmd = "$ base64 icon.png\n" + b64.match(/.{1,76}/g).join("\n")
@@ -504,7 +504,7 @@ test("base64 elide: short ids/hashes/code untouched, opt-out, min-savings", () =
     { base64ElideMinSavedTokens: 999999 }).base64Elided, 0, "opt-out");
 });
 
-test("same blob in two results elides identically, then dedupes", () => {
+test("same blob in two results elides to identical bytes", () => {
   const b64 = blobB64(3000);
   const text = `assets/logo.png data:image/png;base64,${b64}\nexit_code: 0`;
   const req = { messages: [
@@ -514,7 +514,9 @@ test("same blob in two results elides identically, then dedupes", () => {
   ] };
   const out = sliceRequestToolResults(req, {});
   assert.equal(out.base64Elided, 2);
-  assert.equal(out.deduped, 1, "identical elided copies dedupe");
-  assert.match(out.req.messages[0].content[0].text, /duplicate elided/);
+  // Elided copies are byte-identical (cache-stable) and now far under
+  // the dedupe floor, so no stub is needed on top.
+  assert.equal(out.req.messages[0].content[0].text,
+    out.req.messages[2].content[0].text);
   assert.match(out.req.messages[2].content[0].text, /base64 elided/);
 });
