@@ -489,3 +489,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - [x] 2026-12-23 CEO1 lane/secret-bridge-mirror-0715b MERGED #761 c899bcd8 live-verified, winkit-source 7275ad11 (see board). Admin unseeded (James secret tap: seed -> pool key -> long run -> 8h soak); #585 do-not-merge, #360/#365 held; strangers gated.
 - 2026-12-23 07:45 CST CEO1 claim lane/provider-url-mirror-0745 PR #764 (apps safeProviderBaseUrl SSRF parity; see board). #762 + #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
+- 2026-12-23 07:52 CST CEO1 claim lane/approval-inputfull-mirror-0752 (apps approvals inputFull disclosure parity; see board). #765 + #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
