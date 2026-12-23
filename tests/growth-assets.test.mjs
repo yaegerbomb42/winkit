@@ -643,3 +643,27 @@ console.log("growth-assets: served bundle one-offer ok");
   assert.match(meta, /Verified 2026-12-23/, "repo-meta verification date is current");
   console.log("growth-assets: ST7 qualified SQL ok");
 }
+
+/* ST7 panel + interview counter (2026-12-23 16:31 growth lane):
+   aggregateMetrics/metricsClient carried st7 and funnel CLI printed it,
+   but BusinessPanel rendered none of it — quotable qualified ST7 was
+   invisible in the dashboard. recordTaskCompleted was never called, so
+   FeedbackPanel's post-second-task interview could never trigger. */
+{
+  for (const name of ["apps/winkit/src/components/BusinessPanel.tsx",
+                      "server/winkit/src/components/BusinessPanel.tsx"]) {
+    const text = read(name);
+    assert.ok(text.includes("summary.st7"), `${name} renders ST7 summary`);
+    assert.ok(text.includes("qualifiedRate"), `${name} shows qualified (quotable) ST7`);
+    assert.ok(text.includes("n/a yet"), `${name} shows immature ST7 as n/a, never 0%`);
+    assert.ok(text.includes("immatureFirstTaskUsers"),
+              `${name} names immature first-task users`);
+  }
+  for (const name of ["apps/winkit/src/components/Workspace.tsx",
+                      "server/winkit/src/components/Workspace.tsx"]) {
+    const text = read(name);
+    assert.ok(text.includes('if (outcome === "success") recordTaskCompleted();'),
+              `${name} records completed tasks for the interview counter`);
+  }
+  console.log("growth-assets: ST7 panel + interview counter ok");
+}
