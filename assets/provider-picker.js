@@ -921,14 +921,23 @@
     };
     rev.addEventListener("keydown", (e) => { if (e.key === "Escape" && $q("#pp-env-back")) { e.preventDefault(); backTo(); } });
     $q("#pp-env-text").addEventListener("input", () => { $q("#pp-env-note").textContent = ""; });
-    fileIn.addEventListener("change", (e) => { const f = e.target.files && e.target.files[0]; if (f) envReadFile(f); e.target.value = ""; });
+    fileIn.addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) void envReadFile(f);
+      e.target.value = "";
+    });
     drop.onclick = () => fileIn.click();
     drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); } });
     const onDrag = (e) => { e.preventDefault(); drop.classList.add("over"); };
     dlg.addEventListener("dragover", onDrag);
     dlg.addEventListener("dragenter", onDrag);
     dlg.addEventListener("dragleave", () => drop.classList.remove("over"));
-    dlg.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) envReadFile(f); });
+    dlg.addEventListener("drop", (e) => {
+      e.preventDefault();
+      drop.classList.remove("over");
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) void envReadFile(f);
+    });
     dlg.addEventListener("keydown", (e) => {
       const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
       if (e.key === "/" && !typing) { e.preventDefault(); dlg.querySelector("#pp-search").focus(); }
@@ -1006,7 +1015,10 @@
 
   async function envReadFile(f) {
     const note = document.getElementById("pp-env-note"), kb = Math.round(envLim().maxChars / 1024);
-    if (f.size > envLim().maxChars * 4) return (note.textContent = "File too large (" + Math.round(f.size / 1024) + " KB) — trim under " + kb + " KB.");
+    if (f.size > envLim().maxChars * 4) {
+      note.textContent = "File too large (" + Math.round(f.size / 1024) + " KB) — trim under " + kb + " KB.";
+      return;
+    }
     try { envOpen(await f.text(), "File"); }
     catch { note.textContent = "Could not read that file — paste its contents instead."; }
   }
