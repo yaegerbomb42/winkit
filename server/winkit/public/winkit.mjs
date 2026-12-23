@@ -19086,7 +19086,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       const query = (lastUser?.content || []).filter((b) => b.type === "text")
         .map((b) => b.text).join(" ").slice(0, 200);
       const sliced = sliceRequestToolResults(canonicalBase, { economy, query });
-      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified || sliced.ansiStripped || sliced.base64Elided || sliced.repeatCollapsed || sliced.pathPrefixFactored || sliced.linePrefixFactored || sliced.dictFactored || sliced.templateFactored || sliced.wsCollapsed) {
+      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified || sliced.ansiStripped || sliced.base64Elided || sliced.repeatCollapsed || sliced.pathPrefixFactored || sliced.linePrefixFactored || sliced.dictFactored || sliced.templateFactored || sliced.wsCollapsed || sliced.jsonKeysFactored) {
         canonicalReq = sliced.req;
         journalCompaction(owner?.runId, { reason: "pillar2-slice",
           toolResults: sliced.sliced, deduped: sliced.deduped || 0,
@@ -19101,6 +19101,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
           dictFactored: sliced.dictFactored || 0,
           templateFactored: sliced.templateFactored || 0,
           wsCollapsed: sliced.wsCollapsed || 0,
+          jsonKeysFactored: sliced.jsonKeysFactored || 0,
           savedTokens: sliced.savedTokens });
       }
     } catch { canonicalReq = canonicalBase; }
@@ -19610,7 +19611,7 @@ function writeLocalPairSecret() {
       const st = fs.lstatSync(file);
       if (st.isSymbolicLink() || !st.isFile()) fs.rmSync(file, { force: true });
     } catch {}
-    fs.writeFileSync(file, secret + "\n", { mode: 0o600 });
+    atomicWrite(file, secret + "\n");
     fs.chmodSync(file, 0o600);
     localPairSecret = secret;
   } catch (e) {
@@ -19902,6 +19903,7 @@ async function handleUpgrade(req, socket, head) {
       const k = req.rawHeaders[i];
       const lk = k.toLowerCase();
       if (lk === "host" || lk === "origin" || lk === "cookie" || lk === "authorization") continue;
+      if (/[\r\n]/.test(k) || /[\r\n]/.test(String(req.rawHeaders[i + 1]))) continue;
       lines.push(k + ": " + req.rawHeaders[i + 1]);
     }
     lines.push("Host: 127.0.0.1:" + w.vncHostPort);

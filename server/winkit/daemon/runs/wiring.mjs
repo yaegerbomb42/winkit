@@ -128,6 +128,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   wsCollapseMinSavedTokens =
     Number(process.env.WINKIT_WS_COLLAPSE_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_WS_COLLAPSE_MIN_SAVED_TOKENS) : 64,
+  jsonKeyMinSavedTokens =
+    Number(process.env.WINKIT_JSON_KEY_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_JSON_KEY_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -136,12 +139,12 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
       jsonMinified: 0, ansiStripped: 0, base64Elided: 0, repeatCollapsed: 0,
       pathPrefixFactored: 0, linePrefixFactored: 0, dictFactored: 0,
-      templateFactored: 0, wsCollapsed: 0,
+      templateFactored: 0, wsCollapsed: 0, jsonKeysFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
     pathPrefixFactored = 0, linePrefixFactored = 0, dictFactored = 0,
-    templateFactored = 0, wsCollapsed = 0,
+    templateFactored = 0, wsCollapsed = 0, jsonKeysFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -305,6 +308,120 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       jsonMinified++; savedTokens += saved;
     }));
     if (minified) req = { ...req, messages: minified };
+  }
+  // 0i. JSON record-key legend factoring. Measured 2026-12-23:
+  // compact 30-record JSON (gh api shape) = 2,081 tok and nested
+  // {items:[...]} = 2,094 tok resent verbatim every turn; steps
+  // 0a-0h saved 0 (already compact; pure JSON excluded from
+  // 0c-0h; pretty form minifies only its whitespace). The same
+  // long keys repeat per record (~1/3 of payload): rename keys
+  // occurring >=4x to $1..$n under one legend header, saving
+  // ~634 tok/turn (30%) per fixture. Span replacement only --
+  // string values (incl. alias-shaped "$1"), >2^53 integers,
+  // duplicate keys, and number spellings survive verbatim, never
+  // re-serialized; the body under the header stays parseable
+  // JSON and expanding $n keys via the legend recovers the exact
+  // field names. Aliases skip any $n key already in the document
+  // (no collisions); short/rare keys ride verbatim. Runs after
+  // JSON minify (pretty input factors on its compact form),
+  // before dedupe. Deterministic (gain order, key tie-break;
+  // cache-stable prefix), provider-bound copy only; under the
+  // min-savings floor the result rides verbatim.
+  const factorJsonKeys = (text) => {
+    const t = text.trim();
+    if (t[0] !== "{" && t[0] !== "[") return null;
+    try { JSON.parse(t); } catch { return null; }
+    const spans = []; // {start, end, key} object-key string tokens
+    let i = 0;
+    const ws = () => { while (i < t.length && " \t\n\r".includes(t[i])) i++; };
+    const stringToken = () => {
+      const start = i; i++; // opening quote
+      while (i < t.length) {
+        if (t[i] === "\\") i += 2;
+        else if (t[i] === '"') { i++; break; }
+        else i++;
+      }
+      return { start, end: i, key: JSON.parse(t.slice(start, i)) };
+    };
+    const value = (depth) => {
+      if (depth > 512) throw new Error("too deep");
+      ws();
+      if (t[i] === "{") {
+        i++; ws();
+        if (t[i] === "}") { i++; return; }
+        for (;;) {
+          ws(); spans.push(stringToken()); ws(); i++; // colon
+          value(depth + 1); ws();
+          if (t[i] === ",") { i++; continue; }
+          i++; return; // }
+        }
+      }
+      if (t[i] === "[") {
+        i++; ws();
+        if (t[i] === "]") { i++; return; }
+        for (;;) {
+          value(depth + 1); ws();
+          if (t[i] === ",") { i++; continue; }
+          i++; return; // ]
+        }
+      }
+      if (t[i] === '"') { stringToken(); return; }
+      while (i < t.length && !",}] \t\n\r".includes(t[i])) i++;
+    };
+    try { value(0); } catch { return null; }
+    const counts = new Map(); // key -> {n, raw}
+    for (const sp of spans) {
+      const c = counts.get(sp.key) || { n: 0, raw: 0 };
+      c.n++; c.raw += sp.end - sp.start;
+      counts.set(sp.key, c);
+    }
+    const entries = [...counts]
+      .filter(([key, c]) => c.n >= 4 && key.length >= 4)
+      .map(([key, c]) => ({ key, n: c.n,
+        gain: c.raw - c.n * 5 - key.length - 10 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.key < b.key ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    let aliasN = 0;
+    for (const e of entries) {
+      do { aliasN++; } while (counts.has(`$${aliasN}`));
+      e.alias = `$${aliasN}`;
+    }
+    const byKey = new Map(entries.map((e) => [e.key, e.alias]));
+    let factored = 0, out = "", last = 0;
+    for (const sp of spans) {
+      const alias = byKey.get(sp.key);
+      if (!alias) continue;
+      out += t.slice(last, sp.start) + JSON.stringify(alias);
+      last = sp.end; factored++;
+    }
+    out += t.slice(last);
+    const header = `[pillar2 json keys factored: ${factored} key `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.alias}=${JSON.stringify(e.key)}`).join(" ")
+      + ` \u2014 JSON body below stays parseable; expand $n keys via `
+      + `the legend for exact field names, values verbatim]`;
+    return { out: header + "\n" + out, factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorJsonKeys(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < jsonKeyMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j], text: r.out };
+      jsonKeysFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
   }
   // 0c. Repeated-line / blank-run collapse. Measured 2026-12-23:
   // under-threshold build (3,672 tok, same 2 deprecation warnings x60
@@ -988,7 +1105,8 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
     inputElided, imagesElided, jsonMinified, ansiStripped,
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
-    dictFactored, templateFactored, wsCollapsed, savedTokens };
+    dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
+    savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {

@@ -179,15 +179,18 @@ export function createSecurityPolicy({ port, appOrigin, bindHost, extraHosts = [
 /**
  * Validates an incoming request (HTTP or WS upgrade).
  * - Host must be an allowed loopback name on the daemon port (blocks DNS rebinding).
- * - A present Origin must be allowlisted; the literal "null" origin is rejected.
+ * - A present Origin must be allowlisted; the literal "null" origin is rejected except
+ *   for preview WS relays (sandboxed Live Preview iframes have an opaque origin);
+ *   those still require a valid preview ticket.
  * - Cross-site browser requests without an allowed Origin are rejected, except top-level
  *   navigations (the pairing link) and no-cors subresources (noVNC static assets).
  */
-export function validateRequest(policy, req, { websocket = false } = {}) {
+export function validateRequest(policy, req, { websocket = false, allowOpaqueOrigin = false } = {}) {
   const headers = req.headers || {};
   if (!policy.checkHost(headers.host, headers)) return { ok: false, status: 421, reason: "misdirected host" };
   const origin = headers.origin;
   if (origin !== undefined) {
+    if (origin === "null" && allowOpaqueOrigin) return { ok: true, origin };
     if (!policy.isAllowedOrigin(origin)) return { ok: false, status: 403, reason: "origin not allowed" };
     return { ok: true, origin };
   }
@@ -13956,15 +13959,24 @@ async function handlePair(req, res) {
   if (!rl.ok) return json(res, 429, { error: "too many pairing attempts" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
   const body = safeJson(await readBody(req, 16 * 1024)) || {};
   const code = typeof body.code === "string" ? body.code.trim() : "";
+  // Validate the request shape BEFORE redeeming: a valid one-time code must not
+  // be burned by a malformed request (invalid workspace id -> 400, retry works).
+  const namespace = pairWorkspace(req, body);
   let method = null;
-  const redeemed = pairing.redeem(code);
-  if (redeemed.ok) method = "code";
-  else if (code && safeEqual(code, TOKEN)) method = "operator-token";
+  // Operator token is an explicit alternate credential: check it FIRST so a
+  // manual operator pairing never burns the one-time pairing code's failure
+  // budget (5 wrong-looking attempts would otherwise revoke the real code).
+  if (code && safeEqual(code, TOKEN)) method = "operator-token";
+  let redeemed = null;
+  if (!method) {
+    redeemed = pairing.redeem(code);
+    if (redeemed.ok) method = "code";
+  }
   if (!method) {
     if (!pairing.active && !redeemed.revoked) issuePairingCode("previous code expired or was used");
     return json(res, 401, { error: redeemed.reason || "invalid pairing code", revoked: !!redeemed.revoked });
   }
-  const s = sessions.create({ scope: "workspace", label: String(req.headers.origin || "local"), namespace: pairWorkspace(req, body) });
+  const s = sessions.create({ scope: "workspace", label: String(req.headers.origin || "local"), namespace });
   const secure = requestIsSecure(req);
   const origin = req.headers.origin ? originOf(req.headers.origin) : null;
   const crossSite = !!origin && origin.replace(/^https?:\/\//, "") !== req.headers.host;
@@ -14214,10 +14226,13 @@ function rejectUpgrade(socket, status, message) {
 
 async function handleUpgrade(req, socket, head) {
   const url = new URL(req.url || "/", "http://x");
-  const check = validateRequest(policy, req, { websocket: true });
-  if (!check.ok) return rejectUpgrade(socket, check.status, "Forbidden");
-  // Live-preview HMR: ticket-gated relay to a dev server inside the VM.
+  // Live-preview HMR: ticket-gated relay to a dev server inside the VM. The sandboxed
+  // preview iframe has an opaque origin (Origin: null on its WebSocket upgrade), so
+  // preview ws routes opt into accepting it; the ticket check inside
+  // handlePreviewUpgrade still gates the relay. Every other route keeps rejecting it.
   const preview = previewRoute(url.pathname);
+  const check = validateRequest(policy, req, { websocket: true, allowOpaqueOrigin: preview?.kind === "ws" });
+  if (!check.ok) return rejectUpgrade(socket, check.status, "Forbidden");
   if (preview && preview.kind === "ws") return handlePreviewUpgrade(req, socket, head, preview, url);
   const route = vncRoute(url.pathname);
   if (!route || route.rest !== "" || !isValidWorkspaceId(route.id)) return rejectUpgrade(socket, 404, "Not Found");
@@ -14244,6 +14259,7 @@ async function handleUpgrade(req, socket, head) {
       const k = req.rawHeaders[i];
       const lk = k.toLowerCase();
       if (lk === "host" || lk === "origin" || lk === "cookie" || lk === "authorization") continue;
+      if (/[\r\n]/.test(k) || /[\r\n]/.test(String(req.rawHeaders[i + 1]))) continue;
       lines.push(k + ": " + req.rawHeaders[i + 1]);
     }
     lines.push("Host: 127.0.0.1:" + w.vncHostPort);
