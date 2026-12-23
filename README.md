@@ -103,8 +103,10 @@ tests/              site/UI guard tests
 - Site: edit `index.html`, run UI tests in `tests/`, PR only — never push main.
 - Daemon: `server/winkit/daemon/runs/{pillar1,pillar2,pillar3,wiring,learning}.mjs`
   with node:test suites beside them.
-- Deploy: Pages via merge to main; VPS daemon only via `ops/scripts/vps.mjs`
-  after reading `ops/AGENTS.md`. Never touch the hand-written NPM `55.conf`.
+- Deploy: merge to main auto-deploys via GitHub Actions (site + daemon,
+  health-verified, auto-rollback). Manual VPS work only via
+  `ops/scripts/vps.mjs` after reading `ops/AGENTS.md`, one operator at a
+  time. Never touch the hand-written NPM `55.conf`.
 
 Zero secrets live in this repo. Provider keys stay in the user's browser or
 on their own machine.
