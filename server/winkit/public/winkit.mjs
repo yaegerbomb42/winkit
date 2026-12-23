@@ -18793,6 +18793,25 @@ export function planTpmBudget({ estimatedInputTokens = 0, slimmedInputTokens = n
       + "); not dispatched, connect a higher-TPM provider or narrow the task" };
 }
 
+/** Align wire output with the TPM budget the plan and ledger reserve
+ * against. Known-TPM candidate: wire max_tokens is capped to the headroom
+ * (tpm - estimated input) so estimated + wire <= tpm — the ledger then
+ * reserves exactly that instead of the full default maxTokens clamped to
+ * the whole window (which starved parallel runs in-flight and let the
+ * wire emit output the plan never budgeted). Headroom under the 256-token
+ * floor the plan reserves means this candidate cannot usefully serve the
+ * call: fits:false, caller skips it like a ledger 429. Unknown TPM is
+ * never invented into a cap. */
+export function capOutputForTpm({ estimatedInputTokens = 0, requestedMaxTokens = 0, tpm = null } = {}) {
+  const requested = Math.max(0, Math.floor(Number(requestedMaxTokens) || 0));
+  const limit = Number(tpm);
+  if (!Number.isFinite(limit) || limit <= 0) return { maxTokens: requested, capped: false, fits: true };
+  const headroom = Math.floor(limit - Math.max(0, Number(estimatedInputTokens) || 0));
+  if (headroom < 256) return { maxTokens: Math.max(0, headroom), capped: true, fits: false };
+  if (requested > 0 && requested <= headroom) return { maxTokens: requested, capped: false, fits: true };
+  return { maxTokens: headroom, capped: true, fits: true };
+}
+
 /** Slim harness overhead (system, tool descriptions/schemas, reminder
  * blocks, old bulk) toward an input budget. Task text and tool names /
  * schema structure are preserved; only guidance prose is elided, with
@@ -19168,6 +19187,16 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       // (alias/failover/retry included); explicit negative metadata wins.
       const caps = candidateCapabilities(cand, canonical.model || cand.model);
       if (!caps.vision) canonical = stripImagesForTextModel(canonical, canonical.model || cand.model).req;
+      // Wire/reserve alignment: cap wire max_tokens to known-TPM headroom
+      // before buildRequest, so the ledger reserve below (estimated +
+      // canonical.maxTokens) matches what can actually be emitted. No
+      // useful headroom on this candidate = skip it (failover), never a
+      // doomed dispatch the provider 429s after counting the prompt.
+      const tpmCap = capOutputForTpm({ estimatedInputTokens: contextTokens,
+        requestedMaxTokens: Number(canonical.max_tokens || canonical.maxTokens || MAX_TOKENS) || 0,
+        tpm: candidateTokenLimits(cand, canonical.model || cand.model).tpm });
+      if (!tpmCap.fits) { skipped = true; last ??= { status: 429, text: "" }; continue; }
+      if (tpmCap.capped) canonical = { ...canonical, maxTokens: tpmCap.maxTokens };
       const spec = adapter.buildRequest(canonical, cand, cand.sampling || null);
       const settle = reserveProvider(w, cand, canonical.model || cand.model || "");
       if (!settle) { skipped = true; last ??= { status: 429, text: "" }; continue; }
