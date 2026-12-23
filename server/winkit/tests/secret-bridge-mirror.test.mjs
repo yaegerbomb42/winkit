@@ -42,3 +42,4 @@ test('serialized secretBridge references no daemon-scope helpers', () => {
       name + ': env port fallback present');
   }
 });
+// retrigger: winkit-ci paths filter skipped apps-only fix head
