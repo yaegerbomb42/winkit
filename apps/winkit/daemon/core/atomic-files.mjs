@@ -32,3 +32,35 @@ export function writeFileAtomicSync(file, data, { mode = 0o600 } = {}) {
     throw e;
   }
 }
+
+/**
+ * Fail-closed JSON store load. Returns the parsed value, or null when the
+ * file does not exist yet (the only "fresh store" case). A corrupt,
+ * symlinked, oversized, or unreadable file throws `store_corrupt` and is
+ * never reset: silently treating it as empty lets the next write erase the
+ * evidence (auth records, revocations, scope grants) with no trace.
+ */
+export function readJsonStoreSync(file, { maxBytes = 16 * 1024 * 1024, label = "store" } = {}) {
+  const corrupt = () => {
+    const err = new Error(label + " file is corrupt or unreadable; refusing to reset it (restore or archive it manually)");
+    err.code = "store_corrupt";
+    return err;
+  };
+  let raw;
+  try {
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) throw corrupt();
+    raw = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    if (e.code === "store_corrupt") throw e;
+    throw corrupt();
+  }
+  try { return JSON.parse(raw); } catch { throw corrupt(); }
+}
+
+export function storeCorruptError(label = "store") {
+  const err = new Error(label + " file is corrupt or unreadable; refusing to reset it (restore or archive it manually)");
+  err.code = "store_corrupt";
+  return err;
+}
