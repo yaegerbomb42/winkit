@@ -39,13 +39,13 @@ test('60 task replay: frozen fe7d0cf vs all-pro vs live resolver', () => {
   assert.equal(original.labels, 52);
   assert.ok(engine.labels >= 57 && engine.labels > original.labels);
   assert.equal(engine.adequate, allPro.adequate);
-  // Measured 2026-12-22: engine usd 5.57812 vs allPro 8.49285 (66%),
-  // labels 60/60, adequate 60/60, local 30/60. The resolver drifted
-  // quality-first (28 pro / 2 active) past the original <60% cost target
-  // and meanMs now exceeds all-pro (slow local lane). Bound below is the
-  // measured characterization, NOT the pillar-2 target — restoring <60%
-  // without losing labels is queued on the CEO board.
-  assert.ok(engine.usd < 0.7 * allPro.usd);
+  // Pillar-2 target restored 2026-12-22: quality saturates above the tier
+  // floor in selectRoleModel, so standard work stays on the adequate
+  // mid-tier lane instead of drifting to pro (was 28 pro / 2 active,
+  // usd 5.57812 = 66% of allPro 8.49285). Labels/adequate must not drop.
+  assert.equal(engine.labels, 60);
+  assert.ok(engine.usd < 0.6 * allPro.usd,
+    `engine usd ${engine.usd} must be <60% of allPro ${allPro.usd}`);
   assert.equal(rows.filter(([, id]) => id === 'local').length, 30);
 });
 
