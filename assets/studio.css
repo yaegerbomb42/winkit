@@ -1016,3 +1016,22 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 @media(forced-colors:active){
 :where(.wrap,#provider-picker) ::-webkit-scrollbar-thumb{background:ButtonText}
 }
+
+/* Premium custom UI slice 21: editing-chrome finish.
+   Form states were designed, but the act of typing leaked UA
+   chrome: the provider picker kept a default caret beside its
+   designed placeholders, spelling/grammar squiggles stayed UA
+   red/green against the warm palette, the two resize:vertical
+   fields showed a UA grip, and both-axis scrollers a square UA
+   corner beside the slice-20 bars. Same warm language, feedback
+   tinted never removed. :where() zero-specificity. */
+:where(#provider-picker) :where(input,textarea){caret-color:var(--wk-amber,#ffc43d)}
+:where(#studio,.wrap,#provider-picker) ::spelling-error{text-decoration:underline wavy color-mix(in srgb,#e08a7a 72%,transparent);text-underline-offset:3px}
+:where(#studio,.wrap,#provider-picker) ::grammar-error{text-decoration:underline wavy color-mix(in srgb,currentColor 48%,transparent);text-underline-offset:3px}
+:where(#studio,.wrap,#provider-picker) ::-webkit-resizer{background:linear-gradient(135deg,transparent 58%,color-mix(in srgb,currentColor 34%,transparent) 58%,color-mix(in srgb,currentColor 34%,transparent) 68%,transparent 68%,transparent 78%,color-mix(in srgb,currentColor 34%,transparent) 78%)}
+:where(#studio,.wrap,#provider-picker) ::-webkit-scrollbar-corner{background:transparent}
+@media(forced-colors:active){
+:where(#studio,.wrap,#provider-picker) ::spelling-error{text-decoration-color:MarkText}
+:where(#studio,.wrap,#provider-picker) ::grammar-error{text-decoration-color:CanvasText}
+:where(#studio,.wrap,#provider-picker) ::-webkit-resizer{background:none}
+}
