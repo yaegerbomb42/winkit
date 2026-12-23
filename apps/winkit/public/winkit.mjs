@@ -4903,7 +4903,7 @@ export function activateWorkspaceConnectors(workspaceId, mcpServers, secretEnv =
   const owner = connectorVaultOwner(workspaceId);
   const purposes = {};
   const disabledEnv = new Set();
-  const get = (n) => { try { return vaultGet(owner, n); } catch (e) { logCatch("connectors:vaultGet", e); return null; } };
+  const get = (n) => { try { return vaultGet(owner, n); } catch { return null; } };
   for (const [id, it] of Object.entries(items)) {
     for (const n of it.secretNames || []) {
       if (it.enabled === false) { disabledEnv.add(n); continue; }
