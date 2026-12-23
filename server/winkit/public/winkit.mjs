@@ -40,7 +40,7 @@ import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, conte
 import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, RESERVED_ANON_IDS, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
-import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway } from "../daemon/runs/registry.mjs";
+import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, terminateRunProc, drainNudgesForGateway } from "../daemon/runs/registry.mjs";
 import { RING_CAPACITY, RING_MAX_BYTES, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, journalFor, RUN_STALE_MS, pruneRunJournals } from "../daemon/runs/journal.mjs";
 import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, resumeFrames, pauseLiveRun, resumeLiveRun } from "../daemon/runs/continuity.mjs";
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
@@ -7697,6 +7697,12 @@ export function writePromptToStdin(proc, prompt) {
   });
 }
 
+/** SIGTERM->SIGKILL grace for stop, env-tunable, clamped 0..60s. */
+function stopGraceMs() {
+  const n = Number(process.env.WINKIT_STOP_GRACE_MS);
+  return Number.isFinite(n) && n >= 0 ? Math.min(60000, n) : 5000;
+}
+
 /**
  * Stop one run (runId given) or every active run (legacy /run/stop).
  * Per-run stop kills the host docker-exec client and the in-VM pid recorded
@@ -7707,10 +7713,13 @@ function stopRun(w, runId = null) {
   const { targets, pkill } = stopRunPlan(w, runId);
   for (const target of targets) {
     target.stopRequested = true;
-    if (target.proc) { try { target.proc.kill("SIGTERM"); } catch {} }
-    if (!pkill && target.mode !== "runner") run("docker", ["exec", w.name, "sh", "-c", 'kill $(cat "$1" 2>/dev/null) 2>/dev/null; rm -f "$1"; true', "winkit-stop", runPidFile(target.runId)]);
+    // Paused runs are SIGSTOPped: SIGTERM alone stays pending forever and
+    // wedges the run + its concurrency slot. terminateRunProc sends
+    // SIGCONT, SIGTERM, then SIGKILL after the grace window.
+    terminateRunProc(target.proc, { graceMs: stopGraceMs() });
+    if (!pkill && target.mode !== "runner") run("docker", ["exec", w.name, "sh", "-c", 'kill -CONT $(cat "$1" 2>/dev/null) 2>/dev/null; kill $(cat "$1" 2>/dev/null) 2>/dev/null; rm -f "$1"; true', "winkit-stop", runPidFile(target.runId)]);
   }
-  if (pkill && targets.some((t) => t.mode !== "runner")) run("docker", ["exec", w.name, "pkill", "-u", "winkit", "-f", "claude"]);
+  if (pkill && targets.some((t) => t.mode !== "runner")) run("docker", ["exec", w.name, "sh", "-c", "pkill -CONT -u winkit -f claude; pkill -u winkit -f claude; true"]);
   return targets.map((t) => t.runId);
 }
 

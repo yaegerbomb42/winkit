@@ -83,10 +83,11 @@ try {
 }
 assert.equal(controlSpawnOptions.detached, process.platform !== "win32");
 if (process.platform !== "win32") {
-  assert.deepEqual(processSignals, [[-12345, "SIGSTOP"], [-12345, "SIGCONT"], [-12345, "SIGTERM"]]);
+  // stop() unfreezes (SIGCONT) before SIGTERM so a paused child can die
+  assert.deepEqual(processSignals, [[-12345, "SIGSTOP"], [-12345, "SIGCONT"], [-12345, "SIGCONT"], [-12345, "SIGTERM"]]);
   assert.deepEqual(childSignals, []);
 } else {
-  assert.deepEqual(childSignals, [["child", "SIGSTOP"], ["child", "SIGCONT"], ["child", "SIGTERM"]]);
+  assert.deepEqual(childSignals, [["child", "SIGSTOP"], ["child", "SIGCONT"], ["child", "SIGCONT"], ["child", "SIGTERM"]]);
 }
 
 const mercBin = path.join(dir, "fake-claude-merc");

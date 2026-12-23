@@ -36,6 +36,7 @@ import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
 import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
+import { terminateRunProc } from "../daemon/runs/registry.mjs";
 
 const VERSION = "0.2.0";
 
@@ -5619,8 +5620,11 @@ function stopRun(w) {
   if (!w.run) return;
   w.run.stopRequested = true;
   if (!w.run.proc) return;
-  try { w.run.proc.kill("SIGTERM"); } catch (e) { logCatch("b1:stopRun", e); }
-  run("docker", ["exec", w.name, "pkill", "-u", "winkit", "-f", "claude"]);
+  // Paused runs are SIGSTOPped: SIGTERM alone stays pending forever.
+  // terminateRunProc sends SIGCONT, SIGTERM, then SIGKILL after grace.
+  const grace = Number(process.env.WINKIT_STOP_GRACE_MS);
+  terminateRunProc(w.run.proc, { graceMs: Number.isFinite(grace) && grace >= 0 ? Math.min(60000, grace) : 5000 });
+  run("docker", ["exec", w.name, "sh", "-c", "pkill -CONT -u winkit -f claude; pkill -u winkit -f claude; true"]);
 }
 
 /** True when this run's workspace is held by a human: a live HITL lock (hitlStatus
