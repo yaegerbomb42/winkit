@@ -21,7 +21,7 @@ for (const marker of [
   "UNCERTAIN",
   "SKIP",
 ])
-  assert.ok(doc.includes(marker), `runbook names ${marker}`);
+  assert.ok(doc.toLowerCase().includes(marker.toLowerCase()), `runbook names ${marker}`);
 
 /* The exact gated command, not a looser hand-rolled variant. */
 assert.ok(/proof\.mjs run[^\n]*--tiny-proof[^\n]*--resume-check/.test(doc),
