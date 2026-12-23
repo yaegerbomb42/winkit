@@ -1511,3 +1511,84 @@ test("line-number gutter guards: non-sequential/fenced/prose verbatim", () => {
     { lineNumberMinSavedTokens: 999999 }).lineNumbersFactored, 0,
     "opt-out floor");
 });
+
+test("ndjson factoring: per-line records -> legend, lines stay parseable (0m)", () => {
+  // Measured 2026-12-23: NDJSON (docker logs / jq -c / API event
+  // streams) 30 records = ~2,160 tok resent verbatim every turn;
+  // steps 0a-0l saved 133 (dict, uniform) / 0 (varied) because the
+  // 0i/0j whole-text JSON.parse gate rejects multi-root text. The
+  // same records as one JSON array save ~897 tok via 0i/0j.
+  const lv = ["info", "debug", "warn", "info"];
+  const sv = ["gateway", "runner", "catalog", "billing"];
+  const pr = ["openrouter", "groq", "mistral", "google"];
+  const recs = Array.from({ length: 30 }, (_, i) => ({
+    timestamp: `2026-12-23T08:${String(i).padStart(2, "0")}:12.123Z`,
+    level: lv[i % 4], service: sv[i % 4],
+    request_id: `req_${100000 + i * 37}`,
+    status: [200, 201, 404, 500][i % 4], duration_ms: 37 + i * 13,
+    provider: pr[i % 4],
+    message: `handled request ${i} in shard ${i % 7} cache ${i % 3 ? "hit" : "miss"}`,
+  }));
+  const ndjson = recs.map((r) => JSON.stringify(r)).join("\n");
+  const spaced = recs.map((r) => JSON.stringify(r)
+    .replace(/:/g, ": ").replace(/,/g, ", ")).join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: ndjson },
+    { type: "tool_result", toolUseId: "t2", text: spaced },
+  ] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.ndjsonFactored, 60, "30 records x 2 results");
+  assert.ok(out.jsonKeysFactored >= 300,
+    `key occurrences ${out.jsonKeysFactored}`);
+  assert.ok(out.savedTokens > 700,
+    `saved ${out.savedTokens} tok/turn across both results`);
+  for (const block of out.req.messages[0].content) {
+    assert.ok(block.text.includes("[pillar2 ndjson"),
+      "header names ndjson legend");
+    const body = block.text.slice(block.text.indexOf("\n") + 1);
+    const lines = body.split("\n").filter(Boolean);
+    assert.equal(lines.length, 30, "one record per line kept");
+    const header = block.text.slice(0, block.text.indexOf("\n"));
+    const legend = {};
+    for (const m of header.matchAll(/(\$v?\d+)=("(?:[^"\\]|\\.)*")/g))
+      legend[m[1]] = JSON.parse(m[2]);
+    const expand = (v) => Array.isArray(v) ? v.map(expand)
+      : v && typeof v === "object"
+        ? Object.fromEntries(Object.entries(v)
+          .map(([k, x]) => [legend[k] || k, expand(x)]))
+        : legend[v] ?? v;
+    // Every line still parses; expanding the legend is exact.
+    assert.deepEqual(lines.map((l) => expand(JSON.parse(l))), recs);
+  }
+  assert.equal(req.messages[0].content[0].text, ndjson,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).ndjsonFactored || 0, 0,
+    "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, out.req.messages[0].content[0].text,
+    "byte-stable");
+});
+
+test("ndjson safeguards: mixed/prose/few/short lines ride verbatim (0m)", () => {
+  const rec = (i) => JSON.stringify({ timestamp: "2026-12-23T08:00:00Z",
+    service: "winkit-daemon", request_id: `req_${i}`, status: 200,
+    message: "request completed successfully" });
+  const good = Array.from({ length: 20 }, (_, i) => rec(i)).join("\n");
+  const mixed = good + "\nplain log line not json at all here";
+  const few = Array.from({ length: 5 }, (_, i) => rec(i)).join("\n");
+  const scalars = Array.from({ length: 20 }, (_, i) => `${i}`).join("\n");
+  const shortKeys = Array.from({ length: 20 }, (_, i) =>
+    JSON.stringify({ id: i, ok: true })).join("\n");
+  for (const text of [mixed, few, scalars, shortKeys]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).ndjsonFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.equal(sliceRequestToolResults(req,
+    { jsonKeyMinSavedTokens: 999999,
+      jsonValueMinSavedTokens: 999999 }).ndjsonFactored || 0, 0,
+    "opt-out floors");
+});
