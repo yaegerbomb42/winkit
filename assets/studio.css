@@ -501,10 +501,4 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 .pp-env-unmapped h4{margin:0 0 6px;font-size:13px}
 .pp-env-unmapped ul{margin:0;padding-left:18px;display:grid;gap:4px}
 .pp-env-unmapped code{color:#c4b5fd;overflow-wrap:anywhere}
-@media(max-width:700px){
- .pp-envbar{flex-direction:column;align-items:stretch}
- .pp-envbar button,.pp-env-file{justify-content:center;min-height:52px;width:100%}
-  .pp-env-check input,.pp-env-more input{width:24px;height:24px}
- .pp-env-review .pp-actions button{width:100%}
- #pp-env-text{font-size:16px}
-}
+@media(max-width:700px){.pp-envbar{flex-direction:column;align-items:stretch}.pp-envbar button,.pp-env-file{justify-content:center;min-height:52px;width:100%}.pp-env-check input,.pp-env-more input{width:24px;height:24px}.pp-env-review .pp-actions button{width:100%}#pp-env-text{font-size:16px}}
