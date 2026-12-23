@@ -305,6 +305,13 @@ export function aggregateMetrics(events, now = Date.now()) {
   };
   const ttfo = [];
   let runCount = 0;
+  // Client errors (consent-gated, category-only from the landing page):
+  // counted here or they are stored but invisible — landing breakage must
+  // be measurable against visits. Categories are the ingestion allowlist,
+  // zero-filled so consumers never guess at missing keys.
+  const clientErrorCategories = Object.fromEntries(CLIENT_ERROR_CATEGORIES.map((c) => [c, 0]));
+  const clientErrorUsers = new Set();
+  let clientErrorTotal = 0;
   // ST7 (docs/distribution/metrics-st7.md): second distinct task within 7d
   // of first_run, over first_run users with a full 7d observation window.
   // Immature users are excluded from the denominator (never counted as
@@ -354,6 +361,11 @@ export function aggregateMetrics(events, now = Date.now()) {
       if (e.type === "feedback" && Number.isFinite(e.rating)) {
         feedbackRatings.push(e.rating);
         if (e.category) feedbackCategories[e.category] = (feedbackCategories[e.category] || 0) + 1;
+      }
+      if (e.type === "client_error") {
+        clientErrorTotal += 1;
+        clientErrorUsers.add(anonId);
+        if (Object.hasOwn(clientErrorCategories, e.category)) clientErrorCategories[e.category] += 1;
       }
       if (e.type !== "run_finished") continue;
       runCount += 1;
@@ -436,6 +448,12 @@ export function aggregateMetrics(events, now = Date.now()) {
         ? Math.round((feedbackRatings.reduce((a, b) => a + b, 0) / feedbackRatings.length) * 100) / 100
         : null,
       categories: { ...feedbackCategories },
+    },
+    clientErrors: {
+      total: clientErrorTotal,
+      users: clientErrorUsers.size,
+      categories: clientErrorCategories,
+      rateFromVisit: rate(clientErrorUsers.size, stageUsers.visit.size),
     },
     runs: {
       total: runCount,
