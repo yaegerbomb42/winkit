@@ -240,7 +240,7 @@ test("daemon feedback: text requires consent, keys redacted, corrupt fails close
 
 test("public ingestion: funnel-only types, small batch, spoofed outcomes rejected", async () => {
   const { sanitizePublicMetricBatch, PUBLIC_METRIC_EVENT_TYPES } = await import("../shared/metrics.mjs");
-  assert.deepEqual(PUBLIC_METRIC_EVENT_TYPES, ["visit", "connect", "first_run", "second_task", "landing_vote", "waitlist"]);
+  assert.deepEqual(PUBLIC_METRIC_EVENT_TYPES, ["visit", "connect", "first_run", "second_task", "landing_vote", "waitlist", "client_error"]);
   const batch = sanitizePublicMetricBatch([
     ev("visit", "anon-aaaaaaaa", NOW, { utmSource: "hn", prompt: "strip" }),
     ev("run_finished", "anon-aaaaaaaa", NOW, { outcome: "success" }), // spoofable: auth-only

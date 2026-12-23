@@ -29,6 +29,7 @@ export const METRIC_EVENT_TYPES = [
   "paid",
   "landing_vote",
   "feedback",
+  "client_error",
 ];
 
 export const FUNNEL_STAGES = ["visit", "connect", "first_run", "second_task", "retained_7d", "waitlist", "paid"];
@@ -38,7 +39,10 @@ export const RUN_OUTCOMES = ["success", "uncertain", "error", "stopped"];
 /** Event types accepted on the PUBLIC anonymous ingestion route. Funnel-only:
  * run outcomes/feedback/paid stay on the authenticated route so anonymous
  * traffic cannot spoof success rates or revenue. */
-export const PUBLIC_METRIC_EVENT_TYPES = ["visit", "connect", "first_run", "second_task", "landing_vote", "waitlist"];
+export const PUBLIC_METRIC_EVENT_TYPES = ["visit", "connect", "first_run", "second_task", "landing_vote", "waitlist", "client_error"];
+/** Client-error categories: counts only. Message/stack/URL/task text are
+ * never accepted fields, so they can never be stored. */
+export const CLIENT_ERROR_CATEGORIES = ["script_error", "unhandled_rejection", "resource_error"];
 
 const ANON_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 // UTM values: short slugs only. Anything with spaces, slashes, @, or length
@@ -136,6 +140,10 @@ export function sanitizeMetricEvent(input, now = Date.now()) {
     if (category) event.category = category;
     // Free-text feedback is NEVER a metric: it only travels via the
     // consent-gated /feedback endpoint, never into funnel aggregation.
+  }
+  if (input.type === "client_error") {
+    if (!CLIENT_ERROR_CATEGORIES.includes(input.category)) return null;
+    event.category = input.category;
   }
   if (input.type === "run_finished") {
     if (!RUN_OUTCOMES.includes(input.outcome)) return null;
