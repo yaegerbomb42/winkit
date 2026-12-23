@@ -651,3 +651,41 @@ body{padding:0!important}
 :is(#studio,.wrap,#provider-picker) :is(input[type="checkbox"],input[type="radio"],input[type="file"]::file-selector-button){transition:none}
 :is(#studio,.wrap,#provider-picker) :is(input[type="checkbox"],input[type="radio"])::after{transition:none}
 }
+
+/* Premium custom UI slice 8: prose / reading-surface finish.
+   Slices 1-7 designed the stage, states, disclosure, print and the
+   controls, but the words users read still leaked UA defaults:
+   inline code was mono-only with no chip, bare links rendered UA
+   blue/visited, prose lists kept full-ink UA markers, tab
+   stops were UA 8, progress was accent-color paint on an OS bar,
+   and JS-generated hr was a UA groove. Hand-built reading finish in
+   the same warm language: currentColor-mixed neutrals so one layer
+   sits on the dark stage and the light .wrap, amber wink on link
+   hover and progress fill only. Layout and density untouched;
+   card lists keep their earlier list-style resets. */
+:is(#studio,.wrap,#provider-picker) :not(pre)>code{background:color-mix(in srgb,currentColor 7%,transparent);border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:6px;padding:.08em .34em;font-size:.92em;overflow-wrap:anywhere;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+:is(#studio,.wrap,#provider-picker) pre{border:1px solid color-mix(in srgb,currentColor 14%,transparent);tab-size:2}
+:is(#studio,.wrap,#provider-picker) pre>code{background:transparent;border:0;padding:0;font-size:inherit}
+:is(#studio,.wrap,#provider-picker) li::marker{color:color-mix(in srgb,currentColor 48%,transparent)}
+:is(#studio,.wrap,#provider-picker) ol>li::marker{font-variant-numeric:tabular-nums;font-weight:600}
+:is(#studio,.wrap,#provider-picker) :is(ul,ol):not([class]){padding-left:22px}
+:is(#studio,.wrap,#provider-picker) :is(ul,ol):not([class])>li+li{margin-top:4px}
+:is(#studio,.wrap,#provider-picker) a:not([class]){color:inherit;text-decoration-line:underline;text-decoration-thickness:1px;text-decoration-color:color-mix(in srgb,currentColor 38%,transparent);text-underline-offset:3px;transition:text-decoration-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+:is(#studio,.wrap,#provider-picker) a:not([class]):hover{text-decoration-color:var(--wk-amber,#ffc43d)}
+:is(#studio,.wrap,#provider-picker) a:not([class]):focus-visible{outline:2px solid var(--wk-amber,#ffc43d);outline-offset:2px;border-radius:4px}
+:is(#studio,.wrap,#provider-picker) progress{appearance:none;-webkit-appearance:none;border:0;height:6px;border-radius:999px;background:color-mix(in srgb,currentColor 14%,transparent);overflow:hidden;vertical-align:middle}
+:is(#studio,.wrap,#provider-picker) progress::-webkit-progress-bar{background:transparent}
+:is(#studio,.wrap,#provider-picker) progress::-webkit-progress-value{background:var(--wk-amber,#ffc43d);border-radius:999px}
+:is(#studio,.wrap,#provider-picker) progress::-moz-progress-bar{background:var(--wk-amber,#ffc43d);border-radius:999px}
+:is(#studio,.wrap,#provider-picker) hr{border:0;border-top:1px solid color-mix(in srgb,currentColor 16%,transparent);margin:18px 0}
+@media(forced-colors:active){
+:is(#studio,.wrap,#provider-picker) :not(pre)>code{border-color:CanvasText;background:Canvas}
+:is(#studio,.wrap,#provider-picker) li::marker{color:CanvasText}
+:is(#studio,.wrap,#provider-picker) progress{border:1px solid CanvasText}
+:is(#studio,.wrap,#provider-picker) progress::-webkit-progress-value{background:Highlight}
+:is(#studio,.wrap,#provider-picker) progress::-moz-progress-bar{background:Highlight}
+:is(#studio,.wrap,#provider-picker) hr{border-top-color:CanvasText}
+}
+@media(prefers-reduced-motion:reduce){
+:is(#studio,.wrap,#provider-picker) a:not([class]){transition:none}
+}
