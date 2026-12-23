@@ -18,6 +18,11 @@ The rule everywhere: **a missing signal is never a pass**.
 `UNCERTAIN` exits nonzero on purpose: "could not tell" must not look green in
 CI. A plan (`--dry-run`) is always `UNCERTAIN` because it proves nothing.
 
+Running it with a real provider key for the first time? Follow the
+owner checklist in [REAL-KEY-PROOF.md](REAL-KEY-PROOF.md) — picker-only
+key entry, one key per provider, `--tiny-proof` + `--resume-check` in one
+command, evidence recorded with the numbers.
+
 ## Quick start
 
 Local daemon (`make winkit-local` starts it on `:7777` if needed):
