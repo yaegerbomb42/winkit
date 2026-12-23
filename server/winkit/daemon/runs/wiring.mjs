@@ -149,6 +149,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   formMinSavedTokens =
     Number(process.env.WINKIT_FORM_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_FORM_MIN_SAVED_TOKENS) : 64,
+  sqlMinSavedTokens =
+    Number(process.env.WINKIT_SQL_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_SQL_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -160,6 +163,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       templateFactored: 0, wsCollapsed: 0, jsonKeysFactored: 0,
       jsonValuesFactored: 0, hexdumpFactored: 0, lineNumbersFactored: 0,
       ndjsonFactored: 0, csvFactored: 0, markupFactored: 0, formFactored: 0,
+      sqlFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
@@ -167,6 +171,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     templateFactored = 0, wsCollapsed = 0, jsonKeysFactored = 0,
     jsonValuesFactored = 0, hexdumpFactored = 0, lineNumbersFactored = 0,
     ndjsonFactored = 0, csvFactored = 0, markupFactored = 0, formFactored = 0,
+    sqlFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -1663,6 +1668,108 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+  // 0q. SQL INSERT prefix/literal legend factoring. Measured
+  // 2026-12-23: 60 INSERT lines = 2,470 tok resent verbatim every
+  // turn; steps 0a-0p saved 0 (varied ids/emails defeat template
+  // 0g, fragments defeat dict 0f, not JSON/CSV/markup/form). The
+  // INSERT INTO ...(cols) VALUES ( prefix and categorical quoted
+  // literals ('active', 'pro') repeat per line even when row
+  // values vary: rename both to $s1..$sn under one legend header
+  // -- lossless, each $sn expands to its exact bytes; varied
+  // values and all other lines verbatim. >=8 INSERT lines,
+  // protected/fenced/pure-JSON lines verbatim, existing $sn refs
+  // refuse (no collisions). Runs last of the 0x steps so earlier
+  // steps keep their wins, before dedupe. Deterministic (gain
+  // order, value tie-break; cache-stable prefix), provider-bound
+  // copy only; under the min-savings floor the result rides
+  // verbatim.
+  const parseSqlLine = (line) => {
+    const m = /^INSERT INTO\s+.+?\bVALUES\s*\(/i.exec(line);
+    if (!m || m[0].length < 20) return null;
+    return { prefix: m[0], rest: line.slice(m[0].length) };
+  };
+  const factorSql = (text) => {
+    if (/\$s\d/.test(text)) return null; // $sn refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const parsed = new Array(lines.length).fill(null);
+    let inFence = false, sqlLines = 0;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || isProtectedLine(line)
+          || line.startsWith("[pillar2 ")) return;
+      parsed[idx] = parseSqlLine(line);
+      if (parsed[idx]) sqlLines++;
+    });
+    if (sqlLines < 8) return null;
+    const counts = new Map();
+    for (const p of parsed) if (p) {
+      counts.set(p.prefix, (counts.get(p.prefix) || 0) + 1);
+      for (const lit of p.rest.match(/'(?:[^'\\]|''|\\.)*'/g) || [])
+        if (lit.length >= 5)
+          counts.set(lit, (counts.get(lit) || 0) + 1);
+    }
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$s${k + 1}`; });
+    const byValue = new Map(entries.map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const p = parsed[idx];
+      if (!p) return line;
+      let head2 = p.prefix;
+      const prefixRef = byValue.get(p.prefix);
+      if (prefixRef) { factored++; head2 = prefixRef + " "; }
+      const rest = p.rest.replace(/'(?:[^'\\]|''|\\.)*'/g,
+        (lit) => {
+          const ref = byValue.get(lit);
+          if (!ref) return lit;
+          factored++;
+          return ref;
+        });
+      return head2 + rest;
+    });
+    if (!factored) return null;
+    const header = `[pillar2 sql factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 each $sn expands to its exact bytes (a space after a `
+      + `line-leading $sn is the separator, not part of the row); `
+      + `other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorSql(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < sqlMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      sqlFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -1833,7 +1940,8 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
     jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
-    ndjsonFactored, csvFactored, markupFactored, formFactored, savedTokens };
+    ndjsonFactored, csvFactored, markupFactored, formFactored, sqlFactored,
+    savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {

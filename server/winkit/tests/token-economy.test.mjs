@@ -1850,3 +1850,73 @@ test("form safeguards: few/distinct/fenced/$f/prose/JSON verbatim (0p)", () => {
     { formMinSavedTokens: 999999 }).formFactored || 0, 0,
     "opt-out floor");
 });
+
+test("sql factoring: INSERT prefix/literals -> legend, expand exact (0q)", () => {
+  // Measured 2026-12-23: 60 SQL INSERT lines = 2,470 tok resent
+  // verbatim every turn; steps 0a-0p saved 0 (varied ids/emails
+  // defeat template 0g, fragments defeat dict 0f, not JSON/CSV/
+  // markup/form). The INSERT INTO ...(cols) VALUES ( prefix and
+  // categorical quoted literals repeat per line.
+  const sql = Array.from({ length: 60 }, (_, i) =>
+    `INSERT INTO user_accounts (user_id, display_name, email_address, `
+    + `account_status, subscription_tier) VALUES (${1000 + i}, `
+    + `'user_${i}', 'user${i}@example.com', 'active', 'pro');`)
+    .join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: sql }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.sqlFactored >= 120,
+    `sql occurrences ${out.sqlFactored}`);
+  assert.ok(out.savedTokens > 1000,
+    `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 sql factored:"),
+    "header names sql legend");
+  const nl = block.text.indexOf("\n");
+  const legend = {};
+  for (const m of block.text.slice(0, nl)
+    .matchAll(/(\$s\d+)=("(?:[^"\\]|\\.)*")/g))
+    legend[m[1]] = JSON.parse(m[2]);
+  assert.ok(Object.keys(legend).length >= 3, "legend entries");
+  const expanded = block.text.slice(nl + 1)
+    .replace(/(\$s\d+) ?/g, (m, ref) => legend[ref] ?? m);
+  assert.equal(expanded, sql, "expand = exact bytes");
+  assert.ok(block.text.includes("1000,"), "varied values verbatim");
+  assert.ok(block.text.includes("'user_0'"), "varied values verbatim");
+  assert.equal(req.messages[0].content[0].text, sql,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).sqlFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+});
+
+test("sql safeguards: few/distinct/fenced/$s/prose/JSON verbatim (0q)", () => {
+  const row = (i) =>
+    `INSERT INTO user_accounts (user_id, display_name, email_address, `
+    + `account_status, subscription_tier) VALUES (${1000 + i}, `
+    + `'user_${i}', 'user${i}@example.com', 'active', 'pro');`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const distinct = Array.from({ length: 30 }, (_, i) =>
+    `INSERT INTO table_${i} (col_${i}) VALUES (${i});`).join("\n");
+  const good = Array.from({ length: 30 }, (_, i) => row(i)).join("\n");
+  const fenced = "```sql\n" + good + "\n```";
+  const collision = good + "\n-- note $s1 already here";
+  const prose = Array.from({ length: 30 }, (_, i) =>
+    `the insert into user_accounts note ${i} here`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 30 }, (_, i) =>
+    ({ user_id: 1000 + i, account_status: "active" })));
+  for (const text of [few, distinct, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).sqlFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).sqlFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { sqlMinSavedTokens: 999999 }).sqlFactored || 0, 0,
+    "opt-out floor");
+});
