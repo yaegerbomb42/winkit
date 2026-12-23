@@ -443,3 +443,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - 2026-12-23 04:15 CEO1 CLAIM lane/src-mirror-union-0415: 11-file src drift is bidirectional feature fork (server: Gemini sanitizer/alwaysOn/memory/prerender/DELETE; apps: public metrics/ST7/shared redactor) — union-sync both surfaces + tree-wide byte-identical guard (see board). #722/#723/#585/#360/#365 untouched; admin unseeded (James tap).
 - 2026-12-23 04:31 CEO1 reliability CLAIM lane/gateway-body-stall-0431: capped non-stream/error body reads idle bound (queued #722 item, see board). Territory shared/provider-health both mirrors + server tests + board/comms; #724/#726/#585/#360/#365 untouched.
+- [x] 2026-12-23 CEO1 reliability SHIPPED #727 d4f5cc24 live-verified (health d4f5cc24, root 200, winkit-source d26bf4a0): capped body reads idle bound closed. Queued: write backpressure, streaming idle unref, streamIdleMs dedupe. Admin unseeded (James tap); #585/#360/#365 held.
