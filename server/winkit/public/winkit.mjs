@@ -657,6 +657,17 @@ export function namespaceAllows(namespace, id) {
   return id === ns;
 }
 
+/**
+ * Host-global authority: the operator token or an unbound local session
+ * (the single-user host owner). A namespace-bound session is a tenant of
+ * one workspace family and must never mint pairing codes, overwrite the
+ * operator's provider vault, pause every queue, or start host runtimes —
+ * scope alone cannot express this (every session is scope "workspace").
+ */
+export function isHostOperator(auth) {
+  return !!auth && !auth.namespace;
+}
+
 /** Brain-state snapshot visible to a session namespace (operator: all). */
 export function brainStateSnapshot(namespace, entries) {
   const states = [...entries].filter(([id, state]) => state && namespaceAllows(namespace, id)).map(([, state]) => state);
@@ -18803,7 +18814,8 @@ function json(res, status, body, headers = {}) {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
   res.end(JSON.stringify(body));
 }
-const readBody = (req, limit = 512 * 1024 * 1024) =>
+export const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
+const readBody = (req, limit = MAX_REQUEST_BODY_BYTES) =>
   new Promise((resolve, reject) => {
     const chunks = [];
     let n = 0;
@@ -19729,6 +19741,9 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (p === "/auth/pair/new" && req.method === "POST") {
+      // Minting a pairing code is privilege escalation for a bound session:
+      // the code redeems into a fresh, possibly unbound, session.
+      if (!isHostOperator(auth)) return json(res, 403, { error: "pairing codes are minted by the host operator only" });
       issuePairingCode("requested");
       return json(res, 200, { ok: true, expiresInMs: PAIR_TTL_MS });
     }
@@ -19797,8 +19812,10 @@ const server = http.createServer(async (req, res) => {
       return await handlePreviewProxy(req, res, target, pm[1], pm[2] || "/", url.search);
     }
     if (sub === "/docker/start" && req.method === "POST") {
-      // Host-level runtime control is reserved for the local operator/admin session.
-      if (auth.scope !== "workspace" && auth.scope !== "admin") throw new HttpError(403, "docker runtime control requires an admin session");
+      // Host-level runtime control is reserved for the host operator
+      // (unbound session / operator token); a bound tenant session is
+      // scope "workspace" too, so scope cannot gate this.
+      if (!isHostOperator(auth)) throw new HttpError(403, "docker runtime control requires the host operator session");
       const body = await bodyFor();
       const logs = [];
       const auto = body.auto === true || (body.cpus === undefined && body.memGb === undefined);
@@ -19984,7 +20001,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (sub === "/providers" && req.method === "GET") {
-      return json(res, 200, { profiles: listDaemonProfiles() });
+      // Profiles live in the host vault under the operator owner; a bound
+      // tenant session gets none of their metadata or key fingerprints.
+      return json(res, 200, { profiles: isHostOperator(auth) ? listDaemonProfiles() : [] });
     }
     if (sub === "/providers/free" && req.method === "GET") {
       return json(res, 200, freeProviderCatalog());
@@ -19995,6 +20014,10 @@ const server = http.createServer(async (req, res) => {
       return json(res, result.ok ? 200 : 422, result);
     }
     if (sub === "/providers/configure" && req.method === "POST") {
+      // Writes the operator's vault slot (owner "local", id free-<provider>):
+      // a bound tenant session must not overwrite the host's key, with or
+      // without validation.
+      if (!isHostOperator(auth)) return json(res, 403, { ok: false, error: "provider configuration is host-operator only" });
       const body = await bodyFor();
       try {
         const result = await configureFreeProvider({
@@ -20057,9 +20080,11 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { enabled: metricsEnabled(), ...deleteMetricsForAnon(body?.anonId) });
     }
     if (sub === "/metrics/summary" && req.method === "GET") {
+      if (!isHostOperator(auth)) return json(res, 403, { error: "host-wide aggregates are host-operator only" });
       return json(res, 200, metricsSummary());
     }
     if (sub === "/metrics/export" && req.method === "GET") {
+      if (!isHostOperator(auth)) return json(res, 403, { error: "host-wide aggregates are host-operator only" });
       const summary = metricsSummary();
       return json(res, 200, summary, { "content-disposition": 'attachment; filename="winkit-metrics.json"', "cache-control": "no-store" });
     }
@@ -20073,6 +20098,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { sending: false, ...plan });
     }
     if (sub === "/experiments" && req.method === "GET") {
+      if (!isHostOperator(auth)) return json(res, 403, { error: "host-wide aggregates are host-operator only" });
       const summary = metricsSummary();
       return json(res, 200, { enabled: summary.enabled, experiments: evaluateRegistry(summary.experiments || {}) });
     }
@@ -20086,6 +20112,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, out);
     }
     if (sub === "/feedback/summary" && req.method === "GET") {
+      if (!isHostOperator(auth)) return json(res, 403, { error: "host-wide aggregates are host-operator only" });
       return json(res, 200, feedbackSummary());
     }
     if (sub === "/scheduler" && req.method === "GET") {
@@ -20096,7 +20123,7 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/recurring" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       const store = recurringPump().reload();
-      return json(res, 200, { tasks: store.tasks.filter((t) => !t.workspaceId || t.workspaceId === target.id), notifyEnabled: notifySenderEnabled(notifySenderConfig()) });
+      return json(res, 200, { tasks: store.tasks.filter((t) => t.workspaceId ? t.workspaceId === target.id : isHostOperator(auth)), notifyEnabled: notifySenderEnabled(notifySenderConfig()) });
     }
     if (sub === "/recurring" && req.method === "POST") {
       const body = await bodyFor();
@@ -20123,7 +20150,10 @@ const server = http.createServer(async (req, res) => {
       const pump = recurringPump();
       const store = pump.reload();
       const task = getRecurringTask(store, rcm[1]);
-      if (!task) return json(res, 404, { error: "recurring task not found" });
+      // Workspace-owned tasks are invisible outside their namespace;
+      // workspace-less tasks are host-global. Uniform 404 either way.
+      const visible = task && (task.workspaceId ? namespaceAllows(auth.namespace, task.workspaceId) : isHostOperator(auth));
+      if (!visible) return json(res, 404, { error: "recurring task not found" });
       if (rcm[2] === "pause" && req.method === "POST") pauseRecurringTask(task);
       else if (rcm[2] === "resume" && req.method === "POST") resumeRecurringTask(task, Date.now());
       else if (!rcm[2] && req.method === "DELETE") removeRecurringTask(store, rcm[1]);
@@ -20176,8 +20206,12 @@ const server = http.createServer(async (req, res) => {
       const target = w || workspaceFrom(req, url, null, auth);
       return json(res, 200, runnerStatusSnapshot(readSchedulerStore(), target.id, { vmAttached: target.vm === "running" }));
     }
-    if (sub === "/runner/pause-all" && req.method === "POST") return json(res, 200, setQueuePausedAll(true));
+    if (sub === "/runner/pause-all" && req.method === "POST") {
+      if (!isHostOperator(auth)) return json(res, 403, { error: "pausing every queue is host-operator only" });
+      return json(res, 200, setQueuePausedAll(true));
+    }
     if (sub === "/runner/resume-all" && req.method === "POST") {
+      if (!isHostOperator(auth)) return json(res, 403, { error: "resuming every queue is host-operator only" });
       const out = setQueuePausedAll(false);
       schedulerTick();
       return json(res, 200, out);

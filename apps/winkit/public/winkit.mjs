@@ -403,6 +403,17 @@ export function namespaceAllows(namespace, id) {
 }
 
 /**
+ * Host-global authority: the operator token or an unbound local session
+ * (the single-user host owner). A namespace-bound session is a tenant of
+ * one workspace family and must never mint pairing codes, overwrite the
+ * operator's provider vault, pause every queue, or start host runtimes —
+ * scope alone cannot express this (every session is scope "workspace").
+ */
+export function isHostOperator(auth) {
+  return !!auth && !auth.namespace;
+}
+
+/**
  * Session cookie attributes. Local HTTP gets SameSite=Strict. HTTPS deployments where the app
  * origin is cross-site with the daemon need SameSite=None; Secure; Partitioned (CHIPS).
  */
@@ -13659,7 +13670,8 @@ function json(res, status, body, headers = {}) {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
   res.end(JSON.stringify(body));
 }
-const readBody = (req, limit = 512 * 1024 * 1024) =>
+export const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
+const readBody = (req, limit = MAX_REQUEST_BODY_BYTES) =>
   new Promise((resolve, reject) => {
     const chunks = [];
     let n = 0;
@@ -14430,6 +14442,9 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (p === "/auth/pair/new" && req.method === "POST") {
+      // Minting a pairing code is privilege escalation for a bound session:
+      // the code redeems into a fresh, possibly unbound, session.
+      if (!isHostOperator(auth)) return json(res, 403, { error: "pairing codes are minted by the host operator only" });
       issuePairingCode("requested");
       return json(res, 200, { ok: true, expiresInMs: PAIR_TTL_MS });
     }
@@ -14487,8 +14502,10 @@ const server = http.createServer(async (req, res) => {
       return await handlePreviewProxy(req, res, target, pm[1], pm[2] || "/", url.search);
     }
     if (sub === "/docker/start" && req.method === "POST") {
-      // Host-level runtime control is reserved for the local operator/admin session.
-      if (auth.scope !== "workspace" && auth.scope !== "admin") throw new HttpError(403, "docker runtime control requires an admin session");
+      // Host-level runtime control is reserved for the host operator
+      // (unbound session / operator token); a bound tenant session is
+      // scope "workspace" too, so scope cannot gate this.
+      if (!isHostOperator(auth)) throw new HttpError(403, "docker runtime control requires the host operator session");
       const body = await bodyFor();
       const logs = [];
       const auto = body.auto === true || (body.cpus === undefined && body.memGb === undefined);
