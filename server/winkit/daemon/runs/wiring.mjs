@@ -110,15 +110,19 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   base64ElideMinSavedTokens =
     Number(process.env.WINKIT_BASE64_ELIDE_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_BASE64_ELIDE_MIN_SAVED_TOKENS) : 64,
+  repeatCollapseMinSavedTokens =
+    Number(process.env.WINKIT_REPEAT_COLLAPSE_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_REPEAT_COLLAPSE_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
     ? Math.floor(Number(process.env.WINKIT_IMAGE_KEEP_RECENT)) : 3 } = {}) {
   if (!req || !Array.isArray(req.messages))
     return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
-      jsonMinified: 0, ansiStripped: 0, base64Elided: 0, savedTokens: 0 };
+      jsonMinified: 0, ansiStripped: 0, base64Elided: 0, repeatCollapsed: 0,
+      savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
-    jsonMinified = 0, ansiStripped = 0, base64Elided = 0,
+    jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -282,6 +286,76 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       jsonMinified++; savedTokens += saved;
     }));
     if (minified) req = { ...req, messages: minified };
+  }
+  // 0c. Repeated-line / blank-run collapse. Measured 2026-12-23:
+  // under-threshold build (3,672 tok, same 2 deprecation warnings x60
+  // interleaved), eslint (1,801 tok, same 2 warnings x40), and poll
+  // (3,153 tok, identical waiting line x140 + 60 blank lines) tool
+  // results resent verbatim every turn; steps 0a/0b/0-4 saved 0 (the
+  // slicer's duplicate collapse only runs past the 4,000-tok slice
+  // threshold, and then lossily). Collapse exact-duplicate lines
+  // (>=16 trimmed chars, slicer parity) to their first occurrence and
+  // blank runs to one blank line, with one honest marker carrying
+  // counts. Safeguards: protected lines (errors/exit/test totals/diff)
+  // keep every occurrence verbatim; fenced code blocks are verbatim
+  // and never seed the seen-set; pure-JSON results are structure and
+  // untouched; short lines keep structure. Runs after JSON minify,
+  // before dedupe, so copies differing only in repeat count keep
+  // distinct markers and never false-dedupe. Deterministic
+  // (cache-stable prefix), provider-bound copy only; under the
+  // min-savings floor (or <3 omitted lines) the result rides verbatim.
+  const collapseRepeats = (text) => {
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") return null; // JSON structure
+    const counts = new Map(); // trimmed line -> occurrences
+    const out = [];
+    let dup = 0, blanks = 0, blankRun = 0, inFence = false;
+    for (const line of text.split("\n")) {
+      const trimmed = line.trim();
+      if (/^(```|~~~)/.test(trimmed)) {
+        inFence = !inFence; blankRun = 0; out.push(line); continue;
+      }
+      if (inFence) { blankRun = 0; out.push(line); continue; }
+      if (trimmed === "") {
+        if (++blankRun > 1) { blanks++; continue; }
+        out.push(line); continue;
+      }
+      blankRun = 0;
+      if (trimmed.length >= 16 && !isProtectedLine(line)) {
+        const n = (counts.get(trimmed) || 0) + 1;
+        counts.set(trimmed, n);
+        if (n > 1) { dup++; continue; }
+      }
+      out.push(line);
+    }
+    if (dup + blanks < 3) return null;
+    const distinct = [...counts.values()].filter((n) => n > 1);
+    const marker = `[pillar2 repeated lines collapsed: ${dup} duplicate `
+      + `line(s) (${distinct.length} distinct, max x${Math.max(0, ...distinct)})`
+      + (blanks ? ` and ${blanks} blank line(s)` : "")
+      + ` omitted; first occurrences + protected lines kept verbatim `
+      + `\u2014 re-run/re-read for exact output]`;
+    const joined = out.join("\n");
+    return { out: joined + (joined.endsWith("\n") || !joined ? "" : "\n")
+      + marker, omitted: dup + blanks };
+  };
+  {
+    let collapsed = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = collapseRepeats(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < repeatCollapseMinSavedTokens) return; // must pay
+      if (!collapsed) collapsed = req.messages.slice();
+      if (collapsed[i] === req.messages[i])
+        collapsed[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      collapsed[i].content[j] = { ...collapsed[i].content[j], text: r.out };
+      repeatCollapsed += r.omitted; savedTokens += saved;
+    }));
+    if (collapsed) req = { ...req, messages: collapsed };
   }
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
@@ -450,7 +524,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   }
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
     inputElided, imagesElided, jsonMinified, ansiStripped,
-    base64Elided, savedTokens };
+    base64Elided, repeatCollapsed, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
