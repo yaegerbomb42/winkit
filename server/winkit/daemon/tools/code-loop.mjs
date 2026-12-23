@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import {
   applyPatchesAtomic, astSlice, estimateTokens, grepTree, jailPath, listSymbols,
 } from "./coding.mjs";
+import { elideMiddle } from "./result-budget.mjs";
 
 const SKIP_DIR = new Set(["node_modules", ".git", ".next", "out", "dist", "coverage"]);
 const CODE_EXT = new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".json"]);
@@ -102,8 +103,10 @@ function runCmd(root, cmd, args, timeoutMs) {
   return {
     command: [cmd, ...args].join(" "),
     exitCode: r.status,
-    stdout: String(r.stdout || "").slice(-4000),
-    stderr: String(r.stderr || "").slice(-4000),
+    // Head+tail within the same 4k cap (was tail-only, no marker):
+    // first error + final summary both survive, elision disclosed.
+    stdout: elideMiddle(String(r.stdout || ""), 4000),
+    stderr: elideMiddle(String(r.stderr || ""), 4000),
     ok: r.status === 0,
   };
 }

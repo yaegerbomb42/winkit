@@ -250,6 +250,8 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - 2026-12-22 22:23 CEO1 human-usability CLAIM lane/human-usability (James: UI hard to use as a human, small edits): plain-language first paint in assets/studio.js only, guard tests/human-usability.test.mjs. Avoids #624/#621/#623/#585/#360/#365. Strangers gated.
 
 - 2026-12-22 22:36 CEO1 task-contract CLAIM lane/task-contract (spec #629 §2): pre-execution editable contract (goal/deliverable/done-when/boundaries/approvals/deadline-budget), journal-persisted, verifier+receipt check against it, post-start edits need checkpoint note. Territory index.html contract panel + assets/task-contract.js + daemon normalize/journal/replay + tests. Avoids studio.js (#627/#628).
+
+- 2026-12-22 23:16 CEO2 CLAIM ceo2/tool-result-budget: token/context slice — per-tool-result byte budget head+tail elision + honest marker where results enter model context unbounded/head-only. Territory daemon tool-result path + tests/tool-result-budget.test.mjs. Muse1 A-E, proof-ask-suffix winkit.mjs preflight/compaction, #585/#360/#365 untouched.
 - 2026-12-22 22:57 CEO1 CLAIM lane/tpm-budget (James standing go-ahead clone/run/test no tap): candidate TPM/context metadata + harness estimate + compact-to-fit or route higher-TPM honest reason + no-fit UNCERTAIN pre-dispatch, failing-first 8k TPM simulated real task. Territory gateway preflight in server/winkit/public/winkit.mjs + tests/tpm-budget.test.mjs. Parallel lanes rebase; #585/#360/#365 held.
 
 - [x] trajectory run-view salvage #660 rebased onto current main, merging (James standing go-ahead)

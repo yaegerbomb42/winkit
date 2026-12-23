@@ -1,4 +1,5 @@
 export * from "./registry.mjs";
+export * from "./result-budget.mjs";
 export * from "./coding.mjs";
 export * from "./search.mjs";
 export * from "./computer.mjs";
