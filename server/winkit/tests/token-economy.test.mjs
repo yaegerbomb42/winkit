@@ -3163,3 +3163,111 @@ test("list-timers safeguards: few/fenced/$r/prose/JSON verbatim (0ab)", () => {
     { timersMinSavedTokens: 999999 }).timersFactored || 0, 0,
     "opt-out floor");
 });
+
+test("iptables factoring: target/prot/iface/cidr/tail -> legend (0ac)", () => {
+  // Measured 2026-12-23: iptables -L -n -v 40 varied rows
+  // = 1,310 tok resent verbatim every turn; steps 0a-0ab
+  // saved 0 (tar-tvf 908/0, apt-list 870/0, npm-outdated
+  // 586/0, ip-neigh 550/0 probed; ESTABLISHED rows are
+  // protected via the errno pattern, so ws-collapse skips
+  // them). Target+pad, prot+opt, in/out, source/destination
+  // CIDR+pad and tail phrases repeat as infixes.
+  const targets = ["ACCEPT", "DROP", "REJECT", "LOG", "DOCKER-USER"];
+  const prots = ["tcp", "udp", "icmp", "all"];
+  const ifaces = ["eth0", "eth1", "lo", "docker0", "*"];
+  const srcs = ["0.0.0.0/0", "192.168.1.0/24", "172.17.0.0/16"];
+  const tails = ["tcp dpt:22", "tcp dpt:443", "udp dpt:53",
+    "state RELATED,ESTABLISHED", "state NEW,ESTABLISHED",
+    "tcp dpt:8080 state NEW", "multiport dports 80,443",
+    "icmp type 8", "ctstate ESTABLISHED", "udp dpt:123"];
+  const rows = Array.from({ length: 40 }, (_, i) =>
+    `${String(i * 137 % 9999).padStart(6)} `
+    + `${String(i * 7919 % 999999).padStart(7)} `
+    + `${targets[i % 5].padEnd(11)}${prots[i % 4].padEnd(5)}--  `
+    + `${ifaces[i % 5].padEnd(8)}${"*".padEnd(8)}`
+    + `${srcs[i % 3].padEnd(21)}${"0.0.0.0/0".padEnd(21)}`
+    + `${tails[i % 10]}`);
+  rows[1] = rows[1].replace("DROP", "error-drop".padEnd(11).trimEnd());
+  const listing = "Chain INPUT (policy DROP 123 packets, 4567 bytes)\n"
+    + " pkts bytes target     prot opt in     out     source"
+    + "               destination\n"
+    + rows.join("\n") + "\n\nChain FORWARD (policy DROP 0 packets, 0 bytes)";
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: listing }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.iptablesFactored >= 100,
+    `iptables occurrences ${out.iptablesFactored}`);
+  assert.ok(out.savedTokens > 150, `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 iptables factored:"),
+    "header names iptables legend");
+  const expand = (text) => {
+    const lines = text.split("\n");
+    const legend = {};
+    let bodyAt = 0;
+    while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+      for (const m of lines[bodyAt]
+        .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+        legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+      bodyAt++;
+    }
+    assert.ok(Object.keys(legend).length >= 5, "legend entries");
+    let expanded = lines.slice(bodyAt).join("\n");
+    for (let pass = 0; pass < 4; pass++)
+      expanded = expanded
+        .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
+    return expanded;
+  };
+  // ws-collapse (earlier step) may single-space alignment on
+  // unprotected rows; iptables factoring expands byte-exact
+  // to that post-ws text.
+  const collapsed = listing.split("\n")
+    .map((l) => isProtectedLine(l) ? l : l.replace(/ {2,}/g, " "))
+    .join("\n");
+  assert.ok([listing, collapsed].includes(expand(block.text)),
+    "expand = raw or post-ws exact bytes");
+  assert.ok(block.text.includes(rows[1]),
+    "protected error row verbatim");
+  assert.equal(req.messages[0].content[0].text, listing,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).iptablesFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+  const raw = sliceRequestToolResults(req,
+    { wsCollapseMinSavedTokens: 999999 });
+  assert.ok(raw.iptablesFactored >= 100, "raw aligned rows factor");
+  assert.equal(expand(raw.req.messages[0].content[0].text), listing,
+    "raw expand = exact bytes");
+});
+
+test("iptables safeguards: few/fenced/$i/prose/JSON verbatim (0ac)", () => {
+  const row = (i) => `${String(i * 137).padStart(6)} `
+    + `${String(i * 7919).padStart(7)} `
+    + `${"ACCEPT".padEnd(11)}${"tcp".padEnd(5)}--  `
+    + `${"eth0".padEnd(8)}${"*".padEnd(8)}`
+    + `${"192.168.1.0/24".padEnd(21)}${"0.0.0.0/0".padEnd(21)}`
+    + `tcp dpt:${[22, 80, 443][i % 3]} state NEW,ESTABLISHED`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const good = Array.from({ length: 40 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $i1 already here";
+  const prose = Array.from({ length: 40 }, (_, i) =>
+    `the firewall rule number ${i} accepts tcp traffic and is healthy`)
+    .join("\n");
+  const json = JSON.stringify(Array.from({ length: 40 }, (_, i) =>
+    ({ target: "ACCEPT", prot: "tcp", source: "0.0.0.0/0", i })));
+  for (const text of [few, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).iptablesFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).iptablesFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { iptablesMinSavedTokens: 999999 }).iptablesFactored || 0, 0,
+    "opt-out floor");
+});
