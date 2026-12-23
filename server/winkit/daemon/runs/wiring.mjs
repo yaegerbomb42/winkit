@@ -102,10 +102,16 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     ? Number(process.env.WINKIT_SLICE_THRESHOLD_TOKENS) : 4000,
   dedupeMinTokens = 256,
   inputThresholdTokens = Number(process.env.WINKIT_INPUT_ELIDE_THRESHOLD_TOKENS) > 0
-    ? Number(process.env.WINKIT_INPUT_ELIDE_THRESHOLD_TOKENS) : 1500 } = {}) {
+    ? Number(process.env.WINKIT_INPUT_ELIDE_THRESHOLD_TOKENS) : 1500,
+  imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
+    && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
+    && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
+    ? Math.floor(Number(process.env.WINKIT_IMAGE_KEEP_RECENT)) : 3 } = {}) {
   if (!req || !Array.isArray(req.messages))
-    return { req, sliced: 0, deduped: 0, inputElided: 0, savedTokens: 0 };
-  let sliced = 0, deduped = 0, inputElided = 0, savedTokens = 0, messages = null;
+    return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
+      savedTokens: 0 };
+  let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
+    savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
     if (messages[i] === req.messages[i])
@@ -207,8 +213,78 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       messages[i].content[j] = { ...messages[i].content[j], input };
     });
   });
+  // 4. Image-history budget: keep only the most recent images verbatim.
+  // Measured 2026-12-23: 20 screenshots in history = ~32,000 tokens
+  // (1,600/image, matching canonicalBlockTokens) + 4,002,774 request
+  // bytes resent every turn; steps 1-3 saved 0 and compaction elides
+  // images only past 80% of budget. Older frames were already acted on;
+  // the latest frames are current state (hot), older ones go cold to a
+  // deterministic hash+media+size marker — re-screenshot for pixels.
+  // Marker depends only on the image bytes, so elided bytes are
+  // identical every later turn (cache-stable prefix). Provider-bound
+  // copy only — the caller's request is not mutated.
+  const IMAGE_TOKEN_ESTIMATE = 1600;
+  const imageUnits = []; // {i, j, k|null} in history order
+  req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+    if (b.type === "image" || b.type === "image_url")
+      imageUnits.push({ i, j, k: null });
+    else if (b.type === "tool_result" && Array.isArray(b.images))
+      b.images.forEach((_, k) => imageUnits.push({ i, j, k }));
+  }));
+  const keepImages = Math.max(0, Math.floor(imageKeepRecent) || 0);
+  const coldImages = imageUnits.slice(0,
+    Math.max(0, imageUnits.length - keepImages));
+  if (coldImages.length) {
+    const markerFor = (img) => {
+      const data = typeof img?.data === "string" ? img.data
+        : typeof img?.url === "string" ? img.url : "";
+      const media = img?.mediaType || img?.media_type
+        || /^data:([^;,]+)/.exec(data)?.[1] || "image";
+      const kb = data ? Math.round(data.length * 0.75 / 1024) : 0;
+      return `[pillar2 image elided: older image ~${IMAGE_TOKEN_ESTIMATE} `
+        + `tokens, ${media}${kb ? `, ~${kb} KB` : ""}, `
+        + `sha256:${sha256(data).slice(0, 12)}; most recent `
+        + `${keepImages} image(s) retained — re-screenshot/re-read `
+        + `for current pixels]`;
+    };
+    const mutableContent = (i) => {
+      if (!messages) messages = req.messages.slice();
+      if (messages[i] === req.messages[i])
+        messages[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      return messages[i].content;
+    };
+    // Group tool_result images per block so text appends once.
+    const byBlock = new Map();
+    for (const u of coldImages) {
+      const key = `${u.i}:${u.j}`;
+      if (!byBlock.has(key)) byBlock.set(key, []);
+      byBlock.get(key).push(u);
+    }
+    for (const units of byBlock.values()) {
+      const { i, j } = units[0];
+      const block = req.messages[i].content[j];
+      const content = mutableContent(i);
+      if (units[0].k === null) {
+        const marker = markerFor(block.image || block.source
+          || block.image_url);
+        content[j] = { type: "text", text: marker };
+        imagesElided++;
+        savedTokens += IMAGE_TOKEN_ESTIMATE - estimateTokens(marker);
+      } else {
+        const cold = new Set(units.map((u) => u.k));
+        const markers = units.map((u) => markerFor(block.images[u.k]));
+        content[j] = { ...block,
+          images: block.images.filter((_, k) => !cold.has(k)),
+          text: [block.text, ...markers].filter(Boolean).join("\n") };
+        imagesElided += units.length;
+        for (const marker of markers)
+          savedTokens += IMAGE_TOKEN_ESTIMATE - estimateTokens(marker);
+      }
+    }
+  }
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
-    inputElided, savedTokens };
+    inputElided, imagesElided, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
