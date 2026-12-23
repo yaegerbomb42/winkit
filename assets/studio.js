@@ -813,7 +813,7 @@
   put("content-o", '<div id="versions"></div><div id="result-view"></div>');
   put(
     "content-s",
-    `<div id="studio-choices"></div><div id="runtime-details"></div>${row(button("pair-studio", "Pair daemon") + button("model-studio", "Set up provider / Ollama") + button("pick-runtime", "Models"))}<div class="row"><label>Claude model <select id="cc-model"><option value="">Machine default</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="opus">Opus</option></select></label><label>Estimated USD cap <input style="width:100px" type="number" min="0.01" max="10000" step="0.01" id="cc-cap" placeholder="None"></label><label><input type="checkbox" id="cc-plan"> Plan mode</label></div>${empty("Claude Code only. The CLI cap is estimated and can be exceeded. Requires support on the paired machine.")}<label>Next deadline <select id="next-deadline">${options}</select></label>${row(button("notifications", "Enable notifications") + button("density", "Compact density") + button("black", "Black theme"))}${row(button("classic", "Classic workspace") + '<a href="/apps/winkit/">Full settings ↗</a>')}`,
+    `<div id="studio-choices"></div><div id="runtime-details"></div>${row(button("pair-studio", "Pair daemon") + button("model-studio", "Set up provider / Ollama") + button("pick-runtime", "Models"))}<div class="row"><label>Claude model <select id="cc-model"><option value="">Machine default</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="opus">Opus</option></select></label><label>USD cost cap <input style="width:100px" type="number" min="0.01" max="10000" step="0.01" id="cc-cap" placeholder="None"></label><label><input type="checkbox" id="cc-plan"> Plan mode</label></div>${empty("Claude Code only. At your cap Winkit pauses and asks (outcome UNCERTAIN); absolute stop at 2x the cap. Mid-run cost is estimated from provider-reported tokens, so the final provider total can differ — set a provider-side spend limit as the ultimate guard. Requires support on the paired machine.")}<label>Next deadline <select id="next-deadline">${options}</select></label>${row(button("notifications", "Enable notifications") + button("density", "Compact density") + button("black", "Black theme"))}${row(button("classic", "Classic workspace") + '<a href="/apps/winkit/">Full settings ↗</a>')}`,
   );
   for (const id of ["cc-model", "cc-cap", "cc-plan"]) {
     const el = $(id),
@@ -1716,11 +1716,12 @@
         if ($("cc-model").value) opts.model = $("cc-model").value;
         if ($("cc-plan").checked) opts.planOnly = true;
         if (!$("cc-cap").validity.valid)
-          throw Error("Check estimated USD cap in Settings.");
+          throw Error("Check USD cost cap in Settings.");
         if ($("cc-cap").value) opts.maxBudgetUsd = Number($("cc-cap").value);
+        const daemonState = Object.keys(opts).length ? await api("/claude/state") : null;
         if (
-          Object.keys(opts).length &&
-          !(await api("/claude/state")).studioOptions
+          (opts.model || opts.planOnly) && !daemonState?.studioOptions ||
+          opts.maxBudgetUsd != null && !daemonState?.costCap
         )
           throw Error(
             "This daemon does not support the selected Claude settings.",
