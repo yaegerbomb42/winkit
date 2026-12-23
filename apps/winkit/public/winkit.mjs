@@ -1624,7 +1624,7 @@ export function routeSecretRequest(method, rawUrl) {
 
 const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length"]);
 
-export function createSecretProxyHandler({ getSecrets, translator, takeNudges = null, log = () => {} }) {
+export function createSecretProxyHandler({ getSecrets, translator, takeNudges = null, log = () => {}, approvalGate = null }) {
   return async function handle(req, res) {
     const fail = (status, message) => {
       if (res.headersSent) return res.end();
@@ -1643,6 +1643,34 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
 
     const route = routeSecretRequest(req.method, url);
     if (!route.ok) return fail(route.status, route.reason);
+    const routePath = new URL(route.upstreamUrl).pathname;
+    // Buffer before credential injection so body-dependent gate verdicts
+    // (batchModify TRASH, trashed:true, GraphQL mutation, ...) are decided
+    // before any vault credential is touched or dispatched.
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > 256 * 1024 * 1024) return fail(413, "request too large");
+      chunks.push(c);
+    }
+    let outBody = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
+    // Gate after buffering, for every route: grant binds exact payload.
+    // The payload must reach the gate in the same {__proxy} shape
+    // shellApprovalDispatch mints grants from, or payload-bound grants can
+    // never consume here and unhashed grants dispatch on targets alone.
+    // Query params merge into the gate body (Slack writes ride GET query);
+    // body fields win, mirroring shell-side extraction.
+    if (approvalGate) {
+      const gated = proxyApprovalAction(route.service, req.method, routePath, outBody);
+      let gateBody = proxyGateBody(outBody);
+      const query = Object.fromEntries(new URL(route.upstreamUrl).searchParams);
+      if (Object.keys(query).length) gateBody = { ...query, ...(gateBody && typeof gateBody === "object" && !Array.isArray(gateBody) ? gateBody : {}) };
+      else if (gateBody === undefined) gateBody = outBody;
+      if (gated && !approvalGate(gated, proxyApprovalTargets(route.service, req.method, routePath, outBody, route.upstreamUrl), { __proxy: { service: route.service, method: req.method, path: routePath, body: gateBody } })) {
+        return fail(403, "approval required: " + gated + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
+      }
+    }
     const secret = secrets[route.service];
     if (!secret) return fail(503, "no " + route.service + " credential configured for this workspace");
 
@@ -1662,14 +1690,6 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
       SECRET_SERVICES[route.service].inject(secret, headers);
     }
 
-    const chunks = [];
-    let size = 0;
-    for await (const c of req) {
-      size += c.length;
-      if (size > 256 * 1024 * 1024) return fail(413, "request too large");
-      chunks.push(c);
-    }
-    let outBody = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
     if (route.service === "anthropic" && String(req.method).toUpperCase() === "POST" && outBody && /\/v1\/messages$/.test(route.upstreamUrl.split("?")[0])) {
       const nudges = takeNudges ? takeNudges() : [];
       if (secrets.sampling || (nudges && nudges.length)) {
@@ -2365,6 +2385,7 @@ const secretHandlerFor = (w) =>
       return nudges;
     },
     log: (m) => console.error(m),
+    approvalGate: (action, targets, payload) => consumeApprovalGrant(w, action, Date.now(), process.env, targets, payload),
   });
 
 function allowContainerAccess(file, mode) {
@@ -11610,7 +11631,7 @@ export function hitlStatus(w) {
   return {
     locked: !!lock,
     lock,
-    mode: (() => { try { return fs.readFileSync(path.join(w.runDir, "hitl.mode"), "utf8").trim(); } catch { return "high_stakes"; } })(),
+    mode: daemonHitlMode(w),
     approvals: listApprovals(w),
     delta: readJsonFile(path.join(w.runDir, "hitl.delta.json")),
     loopGuard: w.loopGuard ? { strikes: w.loopGuard.strikes } : { strikes: 0 },
@@ -11677,8 +11698,413 @@ export function resolveApproval(w, id, decision, note = "") {
     }
     journal.append({ type: "winkit", event: "approval:resolved", approvalId: id, tool: rec.tool, decision, status: next.status });
   }
+  if (decision === "approve") recordApprovalGrant(w, next);
   const { inputFull, ...publicNext } = next;
   return publicNext;
+}
+
+/* ── Host-side approval gate for credentialed actions ──
+ * The approval files live on the /run/winkit bind mount, which the in-VM
+ * agent (same uid as the pretool hook, passwordless sudo) can write: it can
+ * forge an "approved" record, delete hitl.lock, or set hitl.mode=never.
+ * The file protocol therefore only ever proves the hook asked; it cannot
+ * prove a human answered. The daemon closes that gap for the actions it
+ * executes with vault credentials (connector actions + direct secret-proxy
+ * send/delete/merge routes): an approval resolved through this daemon
+ * (UI or Telegram, both authenticated host-side) mints a one-time grant in
+ * daemon memory, and the secret proxy consumes one matching grant before
+ * dispatching a gated action. Forged files mint nothing. Mode is likewise
+ * tracked in daemon memory (seeded once from hitl.mode, then only changed
+ * through the authenticated /hitl/mode route), so editing the file from
+ * inside the VM cannot switch the gate off. WINKIT_APPROVAL_GATE=off is the
+ * operator escape hatch (e.g. authority-profile yolo setups). */
+export const APPROVAL_GATED_ACTIONS = new Set([
+  "email.send", "email.delete", "calendar.delete", "drive.delete",
+  "issue.create", "pr.create", "pr.merge", "slack.post",
+  // Deny-by-default bucket for GitHub GraphQL mutations that do not map to a
+  // canonical action above (deleteIssue, closePullRequest, addComment, ...).
+  "github.mutation",
+]);
+export const APPROVAL_GRANT_TTL_MS = 15 * 60 * 1000;
+
+const APPROVAL_ACTION_PATTERNS = [
+  ["email.send", /email[._]send|send[._]email|messages\/send|drafts\/send/i],
+  ["email.delete", /email[._]delete|(?:messages|threads)\/[^/\s"']*\/trash|batchDelete|batchModify[\s\S]{0,200}TRASH/i],
+  ["calendar.delete", /calendar[._]delete|status["']?\s*:\s*["']cancelled/i],
+  ["drive.delete", /drive[._]delete|trashed["']?\s*:\s*true/i],
+  ["issue.create", /issue[._]create|createIssue/i],
+  ["pr.create", /pr[._]create|createPullRequest/i],
+  ["pr.merge", /pr[._]merge|pulls\/\d+\/merge|mergePullRequest/i],
+  ["slack.post", /post[._]message|send[._]message|chat\.post(?:Message|Ephemeral)/i],
+  ["github.mutation", /graphql|\bmutation\b/i],
+];
+
+/** Canonical gated actions a text mentions. Inspection only: never mint grants from raw text. */
+export function canonicalApprovalActions(text) {
+  const s = String(text || "");
+  return APPROVAL_ACTION_PATTERNS.filter(([, re]) => re.test(s)).map(([a]) => a);
+}
+
+const APPROVAL_TOOL_ACTIONS = new Map([
+  ["email_send", "email.send"], ["send_email", "email.send"], ["email.send", "email.send"],
+  ["email_delete", "email.delete"], ["delete_email", "email.delete"], ["email.delete", "email.delete"],
+  ["calendar_delete", "calendar.delete"], ["calendar.delete", "calendar.delete"],
+  ["drive_delete", "drive.delete"], ["drive.delete", "drive.delete"],
+  ["issue_create", "issue.create"], ["create_issue", "issue.create"], ["issue.create", "issue.create"],
+  ["pr_create", "pr.create"], ["create_pr", "pr.create"], ["pr.create", "pr.create"],
+  ["pr_merge", "pr.merge"], ["merge_pr", "pr.merge"], ["pr.merge", "pr.merge"],
+  ["slack_post", "slack.post"], ["post_message", "slack.post"], ["slack.post", "slack.post"],
+]);
+
+/**
+ * The single gated action an approval record authorizes, or null.
+ * A known tool name decides alone: words inside the input (an email body
+ * saying "do not pr_merge") must never mint grants for actions the human
+ * did not approve. Only shell-like tools fall back to scanning the command,
+ * with quoted spans stripped (payloads live in quotes; routes do not), and
+ * a command naming two distinct gated actions mints nothing: the human
+ * approves one action at a time, so compound commands need split approvals.
+ */
+export function canonicalApprovalActionForRecord(tool, input) {
+  const leaf = String(tool || "").split("__").pop().trim().toLowerCase();
+  const byTool = APPROVAL_TOOL_ACTIONS.get(leaf);
+  if (byTool) return byTool;
+  let text = String(input || "");
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed.command === "string") text = parsed.command;
+  } catch (e) { logCatch("approval:raw-command-text", e); /* raw command text */ }
+  const unquoted = text.replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/'[^']*'/g, "''");
+  const found = canonicalApprovalActions(unquoted);
+  return found.length === 1 ? found[0] : null;
+}
+
+const APPROVAL_TARGET_FIELDS = ["to", "cc", "draftId", "id", "calendarId", "owner", "repo", "pr", "channel", "title", "head", "base"];
+const APPROVAL_TARGET_ALIASES = { recipient: "to", recipients: "to", pull_number: "pr", pullNumber: "pr", number: "pr", messageId: "id", eventId: "id", fileId: "id" };
+
+function normalizeApprovalTarget(field, value) {
+  if (Array.isArray(value)) value = value.join(",");
+  if (value == null || typeof value === "object") return null;
+  let v = String(value).trim();
+  if (!v) return null;
+  if (field === "to" || field === "cc") {
+    v = v.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean).sort().join(",");
+  } else if (field === "owner" || field === "repo") v = v.toLowerCase();
+  return v.slice(0, 500);
+}
+
+/** Target identity of a gated call (recipient/id/owner+repo+pr/...), normalized for comparison. */
+export function approvalTargetsFromArgs(args) {
+  const out = {};
+  if (!args || typeof args !== "object") return out;
+  for (const [k, v] of Object.entries(args)) {
+    const field = APPROVAL_TARGET_FIELDS.includes(k) ? k : APPROVAL_TARGET_ALIASES[k];
+    if (!field || out[field] !== undefined) continue;
+    const n = normalizeApprovalTarget(field, v);
+    if (n !== null) out[field] = n;
+  }
+  return out;
+}
+
+/**
+ * Target identity of a direct secret-proxy dispatch, in the same field
+ * vocabulary as approvalTargetsFromArgs, so an MCP-tool approval binds the
+ * equivalent REST call (and vice versa). Unknown shapes yield {} (action-only).
+ */
+export function proxyApprovalTargets(service, method, pathname, body = undefined, upstreamUrl = "") {
+  const p = String(pathname || "");
+  const b = proxyGateBody(body) || {};
+  let m;
+  if (service === "github" && (m = p.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/pulls\/(\d+)\/merge)?/))) {
+    const out = { owner: decodeURIComponent(m[1]).toLowerCase(), repo: decodeURIComponent(m[2]).toLowerCase() };
+    if (m[3]) out.pr = m[3];
+    for (const f of ["title", "head", "base"]) if (typeof b[f] === "string") out[f] = b[f].slice(0, 500);
+    return out;
+  }
+  if (service === "gmail") {
+    if ((m = p.match(/\/(?:messages|threads)\/([^/]+)\/trash$/))) return { id: decodeURIComponent(m[1]) };
+    if (/\/messages\/batchDelete$/.test(p) && Array.isArray(b.ids)) return { id: b.ids.map(String).sort().join(",").slice(0, 500) };
+    if (/\/drafts\/send$/.test(p) && typeof b.id === "string") return { draftId: b.id };
+    if (/\/messages\/send$/.test(p) && typeof b.raw === "string") {
+      // Decode only the header block: bind To/Cc/Subject the human approved.
+      try {
+        const head = Buffer.from(b.raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8").split(/\r?\n\r?\n/)[0];
+        const out = {};
+        for (const line of head.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/)) {
+          const hm = line.match(/^(To|Cc|Subject):\s*(.+)$/i);
+          if (!hm) continue;
+          const field = hm[1].toLowerCase() === "subject" ? "title" : hm[1].toLowerCase();
+          const n = normalizeApprovalTarget(field === "title" ? "title" : field, hm[2].replace(/<([^>]+)>/g, "$1"));
+          if (n !== null && out[field] === undefined) out[field] = n;
+        }
+        return out;
+      } catch { return {}; }
+    }
+    return {};
+  }
+  if (service === "gcal" && (m = p.match(/\/calendars\/([^/]+)\/events\/([^/]+)$/))) return { calendarId: decodeURIComponent(m[1]), id: decodeURIComponent(m[2]) };
+  if (service === "gdrive" && (m = p.match(/^\/drive\/v3\/files\/([^/]+)$/))) return { id: decodeURIComponent(m[1]) };
+  if (service === "slack") {
+    let channel = typeof b.channel === "string" ? b.channel : null;
+    if (!channel && upstreamUrl) { try { channel = new URL(upstreamUrl).searchParams.get("channel"); } catch { channel = null; } }
+    return channel ? { channel } : {};
+  }
+  return {};
+}
+
+/** True when dispatch targets are exactly the approved targets (no substitution, no extras). */
+function approvalTargetsMatch(approved, dispatch) {
+  if (!approved || !Object.keys(approved).length)
+    return !dispatch || !Object.keys(dispatch).filter((k) => k !== "title").length;
+  if (!dispatch) return false;
+  const aKeys = Object.keys(approved);
+  const dKeys = Object.keys(dispatch);
+  // Subject/title is display text, not identity: bind it only when both sides carry it.
+  const identity = (keys) => keys.filter((k) => k !== "title");
+  if (identity(aKeys).length !== identity(dKeys).length) return false;
+  return aKeys.every((k) => dispatch[k] === undefined ? k === "title" : dispatch[k] === approved[k])
+    && dKeys.every((k) => approved[k] !== undefined || k === "title");
+}
+
+
+/** Canonical JSON (sorted keys) for payload hashing. */
+function canonicalApprovalJson(v) {
+  if (Array.isArray(v)) return v.map(canonicalApprovalJson);
+  if (v && typeof v === "object")
+    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonicalApprovalJson(v[k])]));
+  return v;
+}
+
+/**
+ * Semantic payload of a gated action, in one vocabulary across shapes:
+ * connector-tool args, direct secret-proxy dispatch ({__proxy}), and the
+ * shell command a human approved. Identity AND content (body/text/title)
+ * are included, so approving one message cannot dispatch another.
+ */
+export function semanticApprovalPayload(action, source) {
+  if (!source || typeof source !== "object") return null;
+  let args = source;
+  if (source.__proxy && typeof source.__proxy === "object") {
+    const { service, method, path: p, body } = source.__proxy;
+    const b = proxyGateBody(body) || {};
+    args = { ...proxyApprovalTargets(service, method, p, body), ...b };
+    // An unparseable body still binds: digest the raw bytes so a substituted
+    // opaque payload cannot ride a grant minted for different (or no) bytes.
+    if (body != null && proxyGateBody(body) === undefined && String(Buffer.isBuffer(body) ? body.toString("utf8") : body).trim())
+      args.__rawBodyDigest = crypto.createHash("sha256").update(Buffer.isBuffer(body) ? body : String(body)).digest("hex");
+    if (typeof b.raw === "string" && service === "gmail") {
+      try {
+        const text = Buffer.from(b.raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+        const split = text.split(/\r?\n\r?\n/);
+        args = { ...args, rawBody: split.slice(1).join("\n\n") };
+        delete args.raw;
+      } catch (e) { logCatch("approval:keep-raw", e); /* keep raw */ }
+    }
+    if (action === "pr.merge") args = { owner: args.owner, repo: args.repo, pr: args.pr, commit_title: args.commit_title ?? args.title, commit_message: args.commit_message, merge_method: args.merge_method, sha: args.sha, __rawBodyDigest: args.__rawBodyDigest };
+  }
+  const pick = (...fields) => Object.fromEntries([...fields, "__rawBodyDigest"].filter((f) => args[f] !== undefined).map((f) => [f, args[f]]));
+  switch (action) {
+    case "email.send": return pick("to", "cc", "bcc", "subject", "title", "body", "text", "rawBody", "draftId", "id");
+    case "email.delete": return pick("id", "ids", "messageId", "threadId");
+    case "calendar.delete": return pick("calendarId", "id", "eventId");
+    case "drive.delete": return pick("id", "fileId", "trashed");
+    case "issue.create": return pick("owner", "repo", "title", "body", "labels", "assignees");
+    case "pr.create": return pick("owner", "repo", "title", "body", "head", "base", "draft");
+    case "pr.merge": {
+      const out = pick("owner", "repo", "pr", "pull_number", "commit_title", "commit_message", "merge_method", "sha");
+      if (out.pr === undefined && out.pull_number !== undefined) out.pr = out.pull_number;
+      delete out.pull_number;
+      if (out.pr !== undefined) out.pr = String(out.pr);
+      if (out.owner) out.owner = String(out.owner).toLowerCase();
+      if (out.repo) out.repo = String(out.repo).toLowerCase();
+      return out;
+    }
+    case "slack.post": return pick("channel", "text", "blocks", "thread_ts", "user");
+    default: return args;
+  }
+}
+
+/** SHA-256 of the canonical semantic payload; null when there is no payload to bind. */
+export function approvalPayloadHash(action, source) {
+  const semantic = semanticApprovalPayload(action, source);
+  if (!semantic || !Object.keys(semantic).length) return null;
+  return crypto.createHash("sha256").update(JSON.stringify(canonicalApprovalJson({ action, payload: semantic }))).digest("hex");
+}
+
+/**
+ * Extract the dispatch a shell command would make (method/path/body) so a
+ * shell-minted grant binds the same payload the proxy will verify.
+ * Returns null when no gated route is recognizable.
+ */
+export function shellApprovalDispatch(command) {
+  const text = String(command || "");
+  const urlMatch = text.match(/https?:\/\/[^\s'"]+?(\/(?:gmail|github|gcal|gdrive|slack)\/[^\s'"]*)/);
+  if (!urlMatch) return null;
+  const fullPath = urlMatch[1].split("?")[0];
+  const service = fullPath.split("/")[1];
+  const methodMatch = text.match(/(?:-X|--request)\s+([A-Za-z]+)/);
+  const method = (methodMatch ? methodMatch[1] : "GET").toUpperCase();
+  let body;
+  const dataMatch = text.match(/(?:-d|--data(?:-raw|-binary)?)\s+'([^']*)'/) || text.match(/(?:-d|--data(?:-raw|-binary)?)\s+"((?:\\.|[^"\\])*)"/);
+  if (dataMatch) { try { body = JSON.parse(dataMatch[1]); } catch { body = dataMatch[1]; } }
+  // Query params bind like body fields (Slack GET writes); body wins.
+  const q = urlMatch[1].indexOf("?");
+  if (q >= 0) {
+    const query = Object.fromEntries(new URLSearchParams(urlMatch[1].slice(q + 1)));
+    if (Object.keys(query).length && (body === undefined || (body && typeof body === "object" && !Array.isArray(body))))
+      body = { ...query, ...(body || {}) };
+  }
+  const pathOnly = fullPath.replace(/^\/(gmail|github|gcal|gdrive|slack)/, "") || "/";
+  return { __proxy: { service, method, path: service === "github" ? pathOnly : fullPath, body } };
+}
+
+/** Parses a proxied request body for gate inspection; undefined = unparseable/absent. */
+function proxyGateBody(body) {
+  if (body == null) return undefined;
+  if (typeof body === "object" && !Buffer.isBuffer(body)) return body;
+  const text = Buffer.isBuffer(body) ? body.toString("utf8") : String(body);
+  if (!text.trim()) return undefined;
+  try { return JSON.parse(text); } catch { return undefined; }
+}
+
+/** True when the gate verdict for this route depends on the request body. */
+export function proxyApprovalNeedsBody(service, method, pathname) {
+  const M = String(method || "GET").toUpperCase();
+  const p = String(pathname || "");
+  if (service === "github" && M === "POST" && p === "/graphql") return true;
+  if (service === "gmail" && M === "POST" && /\/(?:messages\/(?:batchModify|[^/]+\/modify)|threads\/[^/]+\/modify)$/.test(p)) return true;
+  if (service === "gdrive" && (M === "PATCH" || M === "PUT") && /^\/drive\/v3\/files\/[^/]+$/.test(p)) return true;
+  if (service === "gcal" && (M === "PATCH" || M === "PUT") && /\/events\/[^/]+$/.test(p)) return true;
+  return false;
+}
+
+/**
+ * Gated canonical action for a direct secret-proxy route, or null. Method-aware:
+ * reads never gate. Semantic equivalents of the gated REST shapes gate too:
+ * GraphQL mutations, batchModify/modify adding TRASH, Drive trashed:true,
+ * Calendar status:"cancelled", Slack chat.postEphemeral. Body-dependent routes
+ * deny by default when the body cannot be inspected; a body that provably is
+ * not the destructive shape (GraphQL query, benign label/name/status patch)
+ * stays ungated so read/label paths keep working.
+ */
+export function proxyApprovalAction(service, method, pathname, body = undefined) {
+  const M = String(method || "GET").toUpperCase();
+  const p = String(pathname || "");
+  if (service === "gmail" && M === "POST" && /\/(messages\/send|drafts\/send)$/.test(p)) return "email.send";
+  if (service === "gmail" && ((M === "POST" && /\/(?:messages|threads)\/[^/]+\/trash$/.test(p)) || (M === "POST" && /\/messages\/batchDelete$/.test(p)) || M === "DELETE")) return "email.delete";
+  if (service === "gmail" && M === "POST" && /\/(?:messages\/(?:batchModify|[^/]+\/modify)|threads\/[^/]+\/modify)$/.test(p)) {
+    const b = proxyGateBody(body);
+    if (b === undefined) return "email.delete";
+    return Array.isArray(b.addLabelIds) && b.addLabelIds.includes("TRASH") ? "email.delete" : null;
+  }
+  if (service === "gcal" && M === "DELETE") return "calendar.delete";
+  if (service === "gcal" && (M === "PATCH" || M === "PUT") && /\/events\/[^/]+$/.test(p)) {
+    const b = proxyGateBody(body);
+    return b && b.status === "cancelled" ? "calendar.delete" : null;
+  }
+  if (service === "gdrive" && M === "DELETE") return "drive.delete";
+  if (service === "gdrive" && (M === "PATCH" || M === "PUT") && /^\/drive\/v3\/files\/[^/]+$/.test(p)) {
+    const b = proxyGateBody(body);
+    return b && b.trashed === true ? "drive.delete" : null;
+  }
+  // Slack write methods also execute over GET with query params; gate any method.
+  if (service === "slack" && /\/chat\.post(?:Message|Ephemeral)$/.test(p)) return "slack.post";
+  if (service === "github" && M === "POST" && p === "/graphql") {
+    const b = proxyGateBody(body);
+    const ops = (Array.isArray(b) ? b : [b]).map((o) => o && typeof o.query === "string" ? o.query : null);
+    if (ops.some((q) => q === null)) return "github.mutation";
+    // Strip string literals/comments so a query merely mentioning "mutation" stays a read.
+    const code = ops.join("\n").replace(/"""[\s\S]*?"""/g, '""').replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/#[^\n]*/g, "");
+    if (!/(?:^|[}\s])mutation\b/.test(code)) return null;
+    if (/\bmergePullRequest\b/.test(code)) return "pr.merge";
+    if (/\bcreatePullRequest\b/.test(code)) return "pr.create";
+    if (/\bcreateIssue\b/.test(code)) return "issue.create";
+    return "github.mutation";
+  }
+  if (service === "github" && M === "POST" && /^\/repos\/[^/]+\/[^/]+\/issues$/.test(p)) return "issue.create";
+  if (service === "github" && M === "POST" && /^\/repos\/[^/]+\/[^/]+\/pulls$/.test(p)) return "pr.create";
+  if (service === "github" && M === "PUT" && /^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/merge$/.test(p)) return "pr.merge";
+  return null;
+}
+
+function approvalGateState(w) {
+  if (!w.approvalGate) w.approvalGate = { mode: null, grants: [] };
+  return w.approvalGate;
+}
+
+/** HITL mode as the daemon believes it: seeded once from disk, then host-tracked. */
+export function daemonHitlMode(w) {
+  const st = approvalGateState(w);
+  if (st.mode === null) {
+    let m = "high_stakes";
+    try { m = fs.readFileSync(path.join(w.runDir, "hitl.mode"), "utf8").trim() || "high_stakes"; } catch { m = "high_stakes"; }
+    st.mode = ["never", "high_stakes", "all_writes"].includes(m) ? m : "high_stakes";
+  }
+  return st.mode;
+}
+
+export function setDaemonHitlMode(w, mode) {
+  approvalGateState(w).mode = mode;
+  return mode;
+}
+
+/** Mints a one-time grant from an approval this daemon resolved as approved. */
+export function recordApprovalGrant(w, rec, now = Date.now()) {
+  const st = approvalGateState(w);
+  st.grants = st.grants.filter((g) => now - g.at < APPROVAL_GRANT_TTL_MS);
+  // Large payloads: the hook stores a capped summary in rec.input for the
+  // human and the bounded full redacted payload in rec.inputFull. Mint from
+  // the full payload (the canonical form dispatch verifies), never from the
+  // summary. A truncated record without inputFull, or whose inputFull does
+  // not match the disclosed SHA-256, mints nothing: fail closed rather than
+  // bind a grant to a payload the human did not approve.
+  const fullInput = typeof rec.inputFull === "string" && rec.inputFull ? rec.inputFull : null;
+  if (rec.truncated && !fullInput) {
+    st.grants.push({ id: rec.id, actions: [], targets: {}, payloadHash: null, at: now });
+    return st.grants.length;
+  }
+  if (fullInput && rec.inputSha256
+      && crypto.createHash("sha256").update(fullInput).digest("hex") !== rec.inputSha256) {
+    st.grants.push({ id: rec.id, actions: [], targets: {}, payloadHash: null, at: now });
+    return st.grants.length;
+  }
+  const sourceInput = fullInput || rec.input;
+  const action = canonicalApprovalActionForRecord(rec.tool, sourceInput);
+  let targets = {};
+  let payloadHash = null;
+  let parsed = null;
+  try { parsed = JSON.parse(String(sourceInput || "")); } catch { parsed = null; }
+  if (action && parsed && typeof parsed.command === "string") {
+    const dispatch = shellApprovalDispatch(parsed.command);
+    if (dispatch) {
+      targets = proxyApprovalTargets(dispatch.__proxy.service, dispatch.__proxy.method, dispatch.__proxy.path, dispatch.__proxy.body);
+      payloadHash = approvalPayloadHash(action, dispatch);
+    }
+  } else if (parsed && typeof parsed === "object") {
+    targets = approvalTargetsFromArgs(parsed);
+    if (action) payloadHash = approvalPayloadHash(action, parsed);
+  }
+  st.grants.push({ id: rec.id, actions: action ? [action] : [], targets, payloadHash, at: now });
+  return st.grants.length;
+}
+
+/**
+ * True when a gated action may dispatch: gate disabled by operator, HITL
+ * mode "never" (host-tracked), or a matching unexpired grant is consumed.
+ */
+export function consumeApprovalGrant(w, action, now = Date.now(), env = process.env, dispatchTargets = null, dispatchPayload = null) {
+  if (/^(0|false|no|off)$/i.test(env.WINKIT_APPROVAL_GATE || "")) return true;
+  if (!APPROVAL_GATED_ACTIONS.has(action)) return true;
+  if (daemonHitlMode(w) === "never") return true;
+  const st = approvalGateState(w);
+  st.grants = st.grants.filter((g) => now - g.at < APPROVAL_GRANT_TTL_MS);
+  const dispatch = dispatchTargets ? approvalTargetsFromArgs(dispatchTargets) : null;
+  const dispatchHash = dispatchPayload ? approvalPayloadHash(action, dispatchPayload) : null;
+  const i = st.grants.findIndex((g) => g.actions.includes(action) && approvalTargetsMatch(g.targets, dispatch)
+    && (g.payloadHash ? dispatchHash === g.payloadHash : !dispatchHash));
+  if (i < 0) return false;
+  st.grants.splice(i, 1);
+  return true;
 }
 
 /** Writes Claude Code hook config into the per-workspace home so PreToolUse runs the safety hook. */
@@ -16421,6 +16847,7 @@ const server = http.createServer(async (req, res) => {
       const mode = String((body && body.mode) || "");
       if (!["never", "high_stakes", "all_writes"].includes(mode)) throw new HttpError(400, "mode must be never, high_stakes or all_writes");
       atomicWrite(path.join(target.runDir, "hitl.mode"), mode);
+      setDaemonHitlMode(target, mode);
       return json(res, 200, hitlStatus(target));
     }
     if (sub === "/approvals" && req.method === "GET") {
