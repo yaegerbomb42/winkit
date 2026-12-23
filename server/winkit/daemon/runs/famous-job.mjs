@@ -15,6 +15,23 @@ import { existsSync, readFileSync, writeFileSync, readdirSync, statSync } from "
 import { join, resolve, extname } from "node:path";
 import { createServer } from "node:http";
 
+// Logging-only helper for previously silent catches (apps catchgate:
+// no noop catches). Messages only, never secret values.
+function logCatch(tag, err) {
+  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR" || err.code === "ESRCH")) return;
+  console.error(`[winkit:famous-job:${tag}] ${err && err.code ? err.code + " " : ""}${String((err && err.message) || err || "").slice(0, 300)}`);
+}
+
+// Repo code (install scripts are --ignore-scripts, but the app itself
+// runs) must never inherit the daemon environment: provider keys and
+// operator tokens live there. Allowlist only what toolchains need.
+const CHILD_ENV_KEYS = ["PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "NODE_ENV", "SystemRoot", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
+function childEnv(extra = {}) {
+  const env = {};
+  for (const k of CHILD_ENV_KEYS) if (process.env[k] !== undefined) env[k] = process.env[k];
+  return { ...env, ...extra };
+}
+
 export const RECIPES = {
   static: { install: null, start: null, note: "served directly, no install" },
   "node-entry": { install: "npm install --ignore-scripts --no-audit --no-fund", start: ["node", "{entry}"], env: { PORT: "{port}" } },
@@ -31,12 +48,13 @@ export const RECIPES = {
 export function detectProject(dir) {
   const has = (f) => existsSync(join(dir, f));
   let pkg = null;
-  if (has("package.json")) { try { pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")); } catch { pkg = null; } }
+  if (has("package.json")) { try { pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")); } catch (e) { if (!(e instanceof SyntaxError)) logCatch("detect:package-json", e); pkg = null; } }
   const deps = { ...(pkg?.dependencies || {}), ...(pkg?.devDependencies || {}) };
   if (deps.next) return { kind: "next", recipe: "next" };
   if (deps.vite) return { kind: deps.react ? "vite-react" : deps.vue ? "vue" : deps.svelte ? "svelte" : "vite", recipe: "vite" };
   if (deps.astro) return { kind: "astro", recipe: "astro" };
-  const entryCandidates = (pkg || !has("index.html") ? [pkg?.main, "server.js", "index.js", "app.js"] : []).filter(Boolean);
+  const entryCandidates = (pkg || !has("index.html") ? [pkg?.main, "server.js", "index.js", "app.js"] : [])
+    .filter((f) => typeof f === "string" && f && !f.startsWith("/") && !f.split("/").some((s) => s === ".." || s === ""));
   let entry = entryCandidates.find((f) => has(f)) || null;
   if (!entry && typeof pkg?.scripts?.start === "string") {
     const m = pkg.scripts.start.trim().match(/^node\s+([\w./-]+)$/);
@@ -73,11 +91,13 @@ function staticServer(rootDir) {
       const urlPath = decodeURIComponent(new URL(req.url, "http://127.0.0.1").pathname);
       let file = resolve(join(root, "." + urlPath));
       if (file !== root && !file.startsWith(root + "/")) { res.statusCode = 403; return res.end("forbidden"); }
+      // Dotfiles/dotdirs (.env, .git, .winkit) are never preview assets.
+      if (urlPath.split("/").some((s) => s.length > 1 && s.startsWith("."))) { res.statusCode = 403; return res.end("forbidden"); }
       if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
       if (!existsSync(file)) { res.statusCode = 404; return res.end("not found"); }
       res.setHeader("content-type", MIME[extname(file)] || "application/octet-stream");
       res.end(readFileSync(file));
-    } catch { res.statusCode = 500; res.end("error"); }
+    } catch (e) { logCatch("static-serve", e); res.statusCode = 500; res.end("error"); }
   });
 }
 
@@ -95,7 +115,7 @@ async function fetchAsset(port, ref) {
     const ar = await fetch(`http://127.0.0.1:${port}${path}`);
     let text = "";
     if (ar.ok && isScriptPath(path)) text = "\n" + (await ar.text()).slice(0, 200000);
-    else await ar.arrayBuffer().catch(() => {});
+    else await ar.arrayBuffer().catch((e) => logCatch("fetch-asset-drain", e));
     return { asset: { path, status: ar.status }, text };
   } catch (e) {
     return { asset: { path, status: 0, error: String(e.cause?.code || e.message) }, text: "" };
@@ -115,7 +135,7 @@ async function transitiveModules(port, body, seen) {
       const text = (await sr.text()).slice(0, 200000);
       extra += "\n" + text;
       queue.push(...moduleRefs(text));
-    } catch { /* evidence-gathering only */ }
+    } catch (e) { logCatch("transitive-module", e); /* evidence-gathering only */ }
   }
   return extra;
 }
@@ -152,9 +172,9 @@ const NEXT_STEP = {
 
 async function runInstallStep(dir, cmd, args, installTimeoutMs) {
   return new Promise((res) => {
-    const proc = spawn(cmd, args, { cwd: dir });
+    const proc = spawn(cmd, args, { cwd: dir, env: childEnv() });
     let tail = "";
-    const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch { /* gone */ } res({ code: "timeout", tail: tail.trim() }); }, installTimeoutMs);
+    const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch (e) { logCatch("install-kill", e); } res({ code: "timeout", tail: tail.trim() }); }, installTimeoutMs);
     proc.stderr?.on("data", (d) => { tail = (tail + d).slice(-1000); });
     proc.stdout?.on("data", (d) => { tail = (tail + d).slice(-1000); });
     proc.on("close", (code) => { clearTimeout(timer); res({ code, tail: tail.trim() }); });
@@ -240,7 +260,7 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
     // closeAllConnections: fetch keep-alive sockets otherwise hold the
     // process open long after the job is done (measured: test hang).
     if (server) { server.close(); server.closeAllConnections?.(); server = null; }
-    if (proc) { try { process.kill(-proc.pid, "SIGTERM"); } catch { try { proc.kill("SIGTERM"); } catch { /* gone */ } } proc = null; }
+    if (proc) { try { process.kill(-proc.pid, "SIGTERM"); } catch (e) { logCatch("preview-group-kill", e); try { proc.kill("SIGTERM"); } catch (e2) { logCatch("preview-kill", e2); } } proc = null; }
   };
   const start = async () => {
     procExit = null; procTail = "";
@@ -249,7 +269,7 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
       await new Promise((r) => server.listen(port, "127.0.0.1", r));
     } else {
       const argv = det.start.map((a) => a.replace("{port}", String(port)));
-      const env = { ...process.env, PORT: String(port) };
+      const env = childEnv({ PORT: String(port) });
       for (const [k, v] of Object.entries(det.env || {})) env[k] = v.replace("{port}", String(port));
       proc = spawn(argv[0], argv.slice(1), { cwd: dir, env, detached: true });
       proc.stdout?.on("data", (d) => { procTail = (procTail + d).slice(-1000); });
@@ -275,7 +295,10 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
     ev("preview-verified", `HTTP ${first.preview.status}, assets ${first.preview.assets.length} ok, external skipped ${first.preview.skippedExternal}`);
 
     if (change) {
-      const target = join(dir, change.file);
+      const target = resolve(join(dir, change.file));
+      if (target !== resolve(dir) && !target.startsWith(resolve(dir) + "/")) {
+        return fail("change-file-missing", `change target ${change.file} escapes the repo directory`, { kind: det.kind, recipe: det.recipe });
+      }
       if (!existsSync(target)) return fail("change-file-missing", `change target ${change.file} does not exist in this repo`, { kind: det.kind, recipe: det.recipe });
       const before = readFileSync(target, "utf8");
       if (!before.includes(change.from)) return fail("followup-target-missing", `${JSON.stringify(change.from)} not found in ${change.file}`, { kind: det.kind, recipe: det.recipe });
