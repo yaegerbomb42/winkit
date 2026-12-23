@@ -19610,7 +19610,7 @@ function writeLocalPairSecret() {
       const st = fs.lstatSync(file);
       if (st.isSymbolicLink() || !st.isFile()) fs.rmSync(file, { force: true });
     } catch {}
-    fs.writeFileSync(file, secret + "\n", { mode: 0o600 });
+    atomicWrite(file, secret + "\n");
     fs.chmodSync(file, 0o600);
     localPairSecret = secret;
   } catch (e) {

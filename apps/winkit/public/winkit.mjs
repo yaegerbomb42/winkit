@@ -13956,15 +13956,24 @@ async function handlePair(req, res) {
   if (!rl.ok) return json(res, 429, { error: "too many pairing attempts" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
   const body = safeJson(await readBody(req, 16 * 1024)) || {};
   const code = typeof body.code === "string" ? body.code.trim() : "";
+  // Validate the request shape BEFORE redeeming: a valid one-time code must not
+  // be burned by a malformed request (invalid workspace id -> 400, retry works).
+  const namespace = pairWorkspace(req, body);
   let method = null;
-  const redeemed = pairing.redeem(code);
-  if (redeemed.ok) method = "code";
-  else if (code && safeEqual(code, TOKEN)) method = "operator-token";
+  // Operator token is an explicit alternate credential: check it FIRST so a
+  // manual operator pairing never burns the one-time pairing code's failure
+  // budget (5 wrong-looking attempts would otherwise revoke the real code).
+  if (code && safeEqual(code, TOKEN)) method = "operator-token";
+  let redeemed = null;
+  if (!method) {
+    redeemed = pairing.redeem(code);
+    if (redeemed.ok) method = "code";
+  }
   if (!method) {
     if (!pairing.active && !redeemed.revoked) issuePairingCode("previous code expired or was used");
     return json(res, 401, { error: redeemed.reason || "invalid pairing code", revoked: !!redeemed.revoked });
   }
-  const s = sessions.create({ scope: "workspace", label: String(req.headers.origin || "local"), namespace: pairWorkspace(req, body) });
+  const s = sessions.create({ scope: "workspace", label: String(req.headers.origin || "local"), namespace });
   const secure = requestIsSecure(req);
   const origin = req.headers.origin ? originOf(req.headers.origin) : null;
   const crossSite = !!origin && origin.replace(/^https?:\/\//, "") !== req.headers.host;
