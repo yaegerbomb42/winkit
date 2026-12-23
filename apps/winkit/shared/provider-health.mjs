@@ -107,18 +107,54 @@ export const PROVIDER_COMPLETION_BODY_BYTES = 16 * 1024 * 1024;
 export const PROVIDER_SSE_LINE_CHARS = 4 * 1024 * 1024;
 
 /**
+ * Idle bound for gateway body reads, shared with the streaming paths:
+ * WINKIT_GATEWAY_STREAM_IDLE_MS, default 300s, 0 disables, 1s floor.
+ * Byte caps alone don't bound time — a provider that sends headers then
+ * stalls or trickles under the cap would wedge the turn, the ledger
+ * hold, and failover (header timer cleared, client-abort listener
+ * removed at headers). Generous default so legit thinking pauses in a
+ * non-stream completion survive; the bound resets on every chunk.
+ */
+export function gatewayBodyIdleMs() {
+  const raw = Number(process.env.WINKIT_GATEWAY_STREAM_IDLE_MS);
+  if (raw === 0) return 0;
+  return Number.isFinite(raw) && raw > 0 ? Math.max(1000, raw) : 300_000;
+}
+
+function withIdle(promise, idleMs, onTimeout) {
+  if (!idleMs) return promise;
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      // Reject before cancelling: reader.cancel() resolves the pending
+      // read as { done: true }, and that resolution would win the race
+      // and disguise a stall as a clean EOF.
+      reject(new Error('provider body idle timeout'));
+      if (onTimeout) Promise.resolve().then(onTimeout).then(() => true, () => false);
+    }, idleMs);
+    // No unref: an unref'd bound lets an otherwise-idle process drain
+    // before it fires; the timer is always cleared on settle.
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
  * Read a provider response body with a hard byte cap, keeping the prefix
  * (error classification reads the head) and cancelling the stream past
  * the cap. Returns { text, truncated }. Body-less test doubles fall back
- * to text()/json() with the same cap applied to the result.
+ * to text()/json() with the same cap applied to the result. Each chunk
+ * wait is idle-bounded (opts.idleMs, default gatewayBodyIdleMs()); a
+ * stall cancels the reader and throws so callers fail over / settle
+ * ambiguous instead of hanging — never a fake-complete body.
  */
-export async function readProviderBodyCapped(res, maxBytes) {
+export async function readProviderBodyCapped(res, maxBytes, opts = {}) {
   const cap = Math.max(0, Math.floor(Number(maxBytes) || 0));
+  const idleMs = opts.idleMs === undefined ? gatewayBodyIdleMs() : Math.max(0, Number(opts.idleMs) || 0);
   const body = res && res.body;
   if (!body || typeof body.getReader !== 'function') {
     let text = '';
-    if (res && typeof res.text === 'function') text = String(await res.text());
-    if (!text && res && typeof res.json === 'function') text = JSON.stringify(await res.json());
+    if (res && typeof res.text === 'function') text = String(await withIdle(res.text(), idleMs));
+    if (!text && res && typeof res.json === 'function') text = JSON.stringify(await withIdle(res.json(), idleMs));
     return { text: text.slice(0, cap), truncated: text.length > cap };
   }
   const reader = body.getReader();
@@ -127,7 +163,7 @@ export async function readProviderBodyCapped(res, maxBytes) {
   let truncated = false;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await withIdle(reader.read(), idleMs, () => reader.cancel().then(() => true, () => false));
       if (done) break;
       const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
       if (total + chunk.length > cap) {
@@ -142,7 +178,7 @@ export async function readProviderBodyCapped(res, maxBytes) {
       total += chunk.length;
     }
   } finally {
-    reader.releaseLock();
+    try { reader.releaseLock(); } catch (e) { void e; /* lock already released after cancel */ }
   }
   const bytes = new Uint8Array(total);
   let offset = 0;
