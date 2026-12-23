@@ -85,7 +85,7 @@ test("slice-14 CSS layer: cascade-last, warm-only, alert card finish", () => {
     const r = parseInt(m[1].slice(0, 2), 16), b = parseInt(m[1].slice(4, 6), 16);
     assert.ok(b <= r + 20, `cold hex #${m[1]} in slice-14 layer`);
   }
-  assert.match(layer, /blockquote:has\(>\.md-alert-t\)\{[^}]*border-radius:/, "alert card designed");
+  assert.match(layer, /blockquote:has\(>\.md-alert-t\)\)\{[^}]*border-radius:/, "alert card designed");
   assert.match(layer, /:where\(\.md-alert-t\)\{[^}]*text-transform:capitalize/, "alert title designed");
   assert.match(layer, /\.md-alert-t\.warning/, "warning variant designed");
   assert.match(layer, /@media\(forced-colors:active\)/, "forced-colors parity");

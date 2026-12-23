@@ -466,3 +466,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 06:15 CEO1 claim lane/operator-token-0615 (server operator-token malformed-file regeneration parity with apps; see board). #743 CEO2 untouched.
 
 - 2026-12-23 ~06:25 CST CEO2 claim ceo2/token-next (token slice 0h alignment-whitespace collapse, alternate after premium-ui13 #743; main 71e9e697 live==main); territory wiring.mjs + winkit.mjs adoption/journal + token-economy tests + board/comms; Muse1 lanes + #585/#360/#365 untouched.
+
+- 2026-12-23 ~06:38 CST CEO2 claim ceo2/premium-ui14 (premium UI slice 14, alternate after token #747; main 2be91c9b live==main): CSS-led alert finish — GitHub [!NOTE]..[!CAUTION] markers + __bold__ were raw; ~152B hook + studio.css card layer, inline 266,715->266,867 (62B under regression cap, baseline untouched CEO1 territory); territory index.html renderMarkdown + studio.css + sw.js + premium-ui14 tests + board/comms; Muse1 lanes + #748, #585/#360/#365 untouched.
