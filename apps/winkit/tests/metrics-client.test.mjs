@@ -8,7 +8,7 @@ globalThis.localStorage = {
   getItem(k) { return this.m[k] ?? null; },
   setItem(k, v) { this.m[k] = String(v); },
 };
-const { nextTaskStartMetric, ST7_WINDOW_MS, metricsConsentOn, emitMetric, emitPublicMetric } = await import("../src/lib/metricsClient.ts");
+const { nextTaskStartMetric, ST7_WINDOW_MS, metricsConsentOn, emitMetric, emitPublicMetric, recordTaskCompleted, secondTaskDone } = await import("../src/lib/metricsClient.ts");
 const t0 = 1_700_000_000_000;
 
 test("second_task at exactly +7d qualifies", () => {
