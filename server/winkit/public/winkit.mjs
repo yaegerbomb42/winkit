@@ -18412,10 +18412,19 @@ export function tokenPreflightCompact(req, { budget = DEFAULT_MAX_CONTEXT_TOKENS
   const isProofAsk = (t) => t.length > 0 && t.length <= 500
     && /\b(proof|smoke test|health ?check|ping)\b/i.test(t)
     && /\b(reply|say|respond|answer|ok)\b/i.test(t);
-  const ask = [...userTexts].reverse().find(isProofAsk) || "";
+  // startRun appends Winkit's own "  [runner] ... [isolation] ..." suffix
+  // to the task text, so the ask block arrives over the 500-char cap
+  // (measured 631 chars for a 36-char ask, 2026-12-22): proof-minimal
+  // never fired and ~22k harness tokens hit Groq free tier's 8k TPM,
+  // dying in an api_retry 429 storm. The suffix is Winkit-authored, not
+  // user content, so strip it before the ask check; a long real task
+  // stays over the cap and is untouched.
+  const stripWinkitSuffix = (t) => t.split(/\s*\[(?:runner|isolation)\]\s/)[0].trim();
+  const askBlock = [...userTexts].reverse().find((t) => isProofAsk(stripWinkitSuffix(t))) || "";
+  const ask = askBlock ? stripWinkitSuffix(askBlock) : "";
   const hasToolBlocks = messages.some((m) => (m.content || []).some((b) => b.type === "tool_use" || b.type === "tool_result" || b.type === "image"));
   const otherTexts = messages.flatMap((m) => (m.content || []).filter((b) => b.type === "text").map((b) => String(b.text || "")))
-    .filter((t) => t !== ask);
+    .filter((t) => t !== ask && t !== askBlock);
   const askOnly = otherTexts.every((t) => !t.trim() || t.includes("<system-reminder>"));
   const proofRun = messages.length <= 2 && !hasToolBlocks && ask.length > 0;
   if (proofRun && before > 1_000) {
