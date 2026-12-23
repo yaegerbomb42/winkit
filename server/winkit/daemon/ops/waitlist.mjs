@@ -65,6 +65,7 @@ export class Waitlist {
   deleteEntry({ email, token } = {}) {
     const e = normalizeEmail(email);
     const stored = this.seen.get(e);
+    if (this.seen.has(e) && !stored) return { ok: false, error: "no deletion token on file" };
     if (!stored || typeof token !== "string") return { ok: false, error: "invalid deletion token" };
     const a = Buffer.from(hashToken(token)), b = Buffer.from(stored);
     if (a.length !== b.length || !timingSafeEqual(a, b)) return { ok: false, error: "invalid deletion token" };
