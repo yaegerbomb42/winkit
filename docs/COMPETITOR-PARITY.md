@@ -265,3 +265,81 @@ Winkit evidence pointers (relative file and line locations are intentionally mor
 ## Evidence quality correction
 
 The capability cells above summarize prior public research but do not attach a URL to each individual cell. Their symbols mean qualitative public signal, not verified parity; `?`, `◐`, and `○` are uncertainty/partial/undocumented, not claims that a feature definitively does not exist. Verify high-impact cells from primary docs or a legitimate product session and record access date, plan, region, and rollout. No source text, screenshots, or proprietary assets are reproduced here.
+
+## Verification pass 2026-12-22 (external draft reconciled)
+
+Method: Winkit cells below were checked against source on main (not PR
+descriptions); competitor cells were rechecked against official docs where
+publicly reachable. `Y` = source supports it, `P` = partial/limited,
+`?` = not checked against an official source (does not mean missing),
+`missing` = checked, not present. Name assumptions from the external draft
+are retained as assumptions, not facts: "Dot" may mean OpenAI dots;
+"Skydive" names two different products (a voice-driven Mac-control product
+and a separate cloud-agent platform). Both readings stay in the matrix
+above until James confirms which he meant.
+
+### Draft rows, verified
+
+| Capability | Winkit | Source evidence |
+| --- | --- | --- |
+| Own persistent computer | P | Per-user workspace lifecycle `server/winkit/daemon/computer/lifecycle.mjs:6`, admin seeding `server/winkit/daemon/admin-auth.mjs:122`; admin account merged (#661) but not yet seeded live, so no persistent admin desktop is proven yet |
+| Browser / computer use | P | Broker + takeover `server/winkit/daemon/computer/broker.mjs:95`, adapter registry `server/winkit/daemon/computer/adapters.mjs:15`; no signed-in browser operator proven end to end |
+| Watch or take over | P | `hitlTakeOver` wiring `server/winkit/public/winkit.mjs:7484`, broker takeover `server/winkit/daemon/computer/broker.mjs:95` |
+| Scheduled runs | P | Recurring specs incl. IANA time zones `server/winkit/daemon/runs/recurring.mjs:7`, pump enqueues into durable queue `server/winkit/daemon/runs/recurring-pump.mjs:2`, wired in daemon `server/winkit/public/winkit.mjs:121`; admin routines UI still missing |
+| Event triggers | P | Webhook/channel seams exist (`server/winkit/daemon/platform/webhook-service.mjs`, `server/winkit/daemon/channels/adapter.mjs:80` allowlist deny-by-default); no email/Slack task intake proven |
+| Action approvals | Y | Secret-proxy gate passes payload `server/winkit/public/winkit.mjs:2062`, grant consumption `server/winkit/public/winkit.mjs:15492`; payload-bound, tamper/replay denied in tests |
+| User-set spend cap | Y | `maxBudgetUsd` consumed by daemon `server/winkit/public/winkit.mjs:20258`, quota envelope `server/winkit/daemon/runs/resource-controller.mjs:7`; pause-and-ask UNCERTAIN at cap, 2x absolute ceiling (#640) |
+| State survives idle/restart | P | Durable checkpoints `server/winkit/daemon/runs/checkpoints.mjs:5`, persistent engine resume `server/winkit/daemon/runs/persistent.mjs:6`, journal-gap UNCERTAIN `server/winkit/daemon/runs/continuity.mjs:327`; kill-daemon-mid-run proof not yet run |
+| Memory across tasks | P | Learning loop from verified outcomes `server/winkit/daemon/runs/learning.mjs:1`, local vault/imports; memory reliably injected into run prompts is not proven (gap #5) |
+| App connectors | P | Connector/MCP wiring `server/winkit/public/winkit.mjs:172` and `:1921`; GitHub/Google OAuth inert pending registration |
+
+Competitor cells from the draft that official docs now support: Manus
+Automations (schedule + connected-app triggers) and purchasable Cloud
+Computer (manus.im/docs/automations, manus.im/features/cloud-computer);
+Devin Automations with schedule/event triggers and usage budgets that stop
+work (docs.devin.ai/product-guides/automations,
+docs.devin.ai/admin/billing/budgets); Grok Bot shared persistent cloud
+computer, routines, approvals/auto-review, unattended approvals expiring
+after about 30 minutes (docs.grok.com/grok-bot/faq,
+docs.grok.com/grok-bot/security/approvals-and-auto-review); AutoGPT
+schedules/triggers/routines and per-Expert spend cap (agpt.co/blog/
+ai-agents-on-autopilot). Muse, dots, and both Skydive readings remain
+secondary-source only in this pass: their cells stay `?`/partial until
+official docs are checked. Pricing figures in the draft are not carried
+forward; they were third-party and change often.
+
+### Build-order status (draft items 1-7, checked 2026-12-22)
+
+1. **Deploy main + one overnight run: not proven.** Live health matched
+   main at check time, but no 8-hour unattended run ending in a receipt
+   has been run. This is still the P0 proof.
+2. **Resume after daemon restart: code present, proof pending.**
+   Checkpoints/persistent/continuity above; acceptance test (kill daemon
+   mid-run, no repeated side effect, approvals stay pending) not yet run.
+   James's own earlier checkpoint-resume design (prior repo, PR #45) is
+   worth rereading before building more here.
+3. **Hard deadline + token/dollar cap: done.** #640, evidence above.
+   Overshoot is bounded by the in-flight call; provider-side limit remains
+   the ultimate guard, stated in UI copy.
+4. **Approvals wait + notify: partial.** Grants persist and bind exact
+   payload; notification sender exists but is default-off and env-configured
+   (`server/winkit/daemon/runs/notify-sender.mjs:2`). One-notification and
+   independent-work-continues acceptance not proven.
+5. **Egress/action gate separate from worker: partial-to-strong.**
+   Allowlist egress `server/winkit/daemon/computer/egress.mjs:39`,
+   secret proxy path sanitization `server/winkit/public/winkit.mjs:2006`;
+   honest limit recorded in source: allowlist network filtering is assumed
+   pre-created (`server/winkit/daemon/computer/container-spec.mjs:51`).
+   Injected-page acceptance test not yet run.
+6. **Schedules + triggers: schedules core done, triggers partial.**
+   Missed/overlap policies exist (`server/winkit/daemon/runs/recurring.mjs:18`);
+   fire-with-no-browser and missed-during-sleep-runs-once acceptance not
+   yet proven live; event intake is the missing half.
+7. **Morning report: partial.** Delivery receipt shipped
+   (`assets/delivery-receipt.js:22` states, `:72` checkpoints/evidence);
+   one aggregate morning screen (output + evidence + spend + pending
+   approvals + UNCERTAIN) does not exist yet.
+
+Net: items 3 done; 2/5/6 mostly built, acceptance proofs owed; 4/7 partial;
+1 is the gate. Next proof, in order: seed admin, paste pool key, run the
+overnight acceptance, then kill-daemon resume acceptance.
