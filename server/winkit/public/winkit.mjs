@@ -80,6 +80,7 @@ export { Pillar3Router };
 import { LearningStore } from "../daemon/runs/learning.mjs";
 import { prepareRun, brainEnabled } from "../daemon/runs/executor.mjs";
 import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
+import { runFamousJob } from "../daemon/runs/famous-job.mjs";
 import { createComputerService } from "../daemon/computer/session-manager.mjs";
 import { ComputerExecutor } from "../daemon/computer/executor.mjs";
 import { createComputerRoutes } from "../daemon/computer/routes.mjs";
@@ -16635,6 +16636,147 @@ function serveWorkspaceFile(w, url, res) {
   return res;
 }
 
+/* ── famous job: repo dir -> running explained app -> verified change ──
+ * daemon/runs/famous-job.mjs was an orphaned library (tested, never
+ * imported, no route). This wires it: POST /famous-job (below, after the
+ * auth gate) runs runFamousJob on a workspace-jailed directory only.
+ * There is no GitHub-clone leg in either daemon yet, so repoUrl input is
+ * rejected honestly — clone into the workspace first, then pass dir.
+ * Repo code executes on the daemon host (install + preview process), so
+ * the route is host-operator/admin only; a bound tenant session gets 403.
+ * One job at a time per daemon (honest 429 busy, never a silent queue),
+ * bounded timeouts, optional idempotencyKey replay of a completed result
+ * (never re-executes repo code), and the runner result passes through
+ * verbatim: success/failureCategory/checks/browserRendered:false. */
+
+/**
+ * Validates a client-supplied workspace-relative directory for the famous
+ * job, same strictness as resolveWorkspaceFile: repeated decoding, then
+ * rejection of NUL/backslash/leftover encoded separators, absolute paths
+ * and ./.. segments (a lone "." means the workspace root itself);
+ * dotdirs and FILE_SKIP_DIRS are refused, and the realpath must stay
+ * inside the workspace realpath (defeats symlink escape). Throws HttpError.
+ */
+export function resolveFamousJobDir(root, rawRel) {
+  if (rawRel === undefined || rawRel === null) rawRel = ".";
+  if (typeof rawRel !== "string" || !rawRel || rawRel.length > 1024) throw new HttpError(400, "invalid famous-job dir");
+  let rel = rawRel;
+  for (let i = 0; i < 3; i++) {
+    let d;
+    try {
+      d = decodeURIComponent(rel);
+    } catch (e) {
+      logCatch("famous-job:decode-dir", e);
+      throw new HttpError(400, "invalid famous-job dir");
+    }
+    if (d === rel) break;
+    rel = d;
+  }
+  if (/[\0\\]/.test(rel) || /%2e|%2f|%5c|%00/i.test(rel)) throw new HttpError(400, "invalid famous-job dir");
+  if (rel.startsWith("/") || /^[a-zA-Z]:/.test(rel)) throw new HttpError(400, "invalid famous-job dir");
+  const rootAbs = path.resolve(root);
+  let realRoot;
+  try {
+    realRoot = fs.realpathSync(rootAbs);
+  } catch (e) {
+    logCatch("famous-job:workspace-realpath", e);
+    throw new HttpError(404, "workspace not found");
+  }
+  if (rel === ".") return { abs: realRoot, rel: "." };
+  const segs = rel.split("/");
+  if (segs.some((s) => !s || s === "." || s === "..")) throw new HttpError(400, "invalid famous-job dir");
+  if (segs.some((s) => FILE_SKIP_DIRS.has(s) || s.startsWith("."))) throw new HttpError(404, "famous-job dir not found");
+  const abs = path.resolve(rootAbs, ...segs);
+  if (!abs.startsWith(rootAbs + path.sep)) throw new HttpError(400, "invalid famous-job dir");
+  let realAbs, st;
+  try {
+    realAbs = fs.realpathSync(abs);
+    st = fs.statSync(realAbs);
+  } catch (e) {
+    logCatch("famous-job:dir-realpath", e);
+    throw new HttpError(404, "famous-job dir not found");
+  }
+  if (!realAbs.startsWith(realRoot + path.sep)) throw new HttpError(404, "famous-job dir not found");
+  if (!st.isDirectory()) throw new HttpError(404, "famous-job dir not found");
+  return { abs: realAbs, rel: segs.join("/") };
+}
+
+function validateFamousJobChange(change) {
+  if (change === undefined || change === null) return null;
+  if (typeof change !== "object" || Array.isArray(change)) throw new HttpError(400, "change must be an object {file, from, to}");
+  const { file, from, to } = change;
+  if (typeof file !== "string" || !file || file.length > 1024) throw new HttpError(400, "change.file must be a workspace-relative path");
+  if (/[\0\\]/.test(file) || file.startsWith("/") || /^[a-zA-Z]:/.test(file)) throw new HttpError(400, "change.file must be a workspace-relative path");
+  const segs = file.split("/");
+  if (segs.some((s) => !s || s === "." || s === ".." || s.startsWith("."))) throw new HttpError(400, "change.file must stay inside the repo dir");
+  if (isBlockedFileName(segs[segs.length - 1])) throw new HttpError(400, "change.file is a blocked file name");
+  if (typeof from !== "string" || !from || from.length > 4096) throw new HttpError(400, "change.from must be a non-empty string (<=4096 chars)");
+  if (typeof to !== "string" || !to || to.length > 4096) throw new HttpError(400, "change.to must be a non-empty string (<=4096 chars)");
+  return { file: segs.join("/"), from, to };
+}
+
+const FAMOUS_JOB_TIMEOUT_MAX_MS = 120000;
+const FAMOUS_JOB_INSTALL_TIMEOUT_MAX_MS = 240000;
+let famousJobActive = false;
+const famousJobResults = new Map(); // idempotencyKey -> completed {status, body}, bounded
+export function famousJobBusy() { return famousJobActive; }
+
+/**
+ * Route core for POST /famous-job (auth/operator gate lives in the router).
+ * Returns {status, body}; validation errors are 400/404, a concurrent job
+ * is an honest 429, and a completed run is 200 with the runner result
+ * verbatim (success:false + failureCategory is a result, not a 500).
+ */
+export async function runFamousJobRoute({ workRoot, body = {}, runner = runFamousJob } = {}) {
+  try {
+    if (!workRoot || typeof workRoot !== "string") throw new HttpError(400, "workspace is required");
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "body must be an object");
+    if (body.repoUrl !== undefined && body.repoUrl !== null && body.repoUrl !== "") {
+      throw new HttpError(400, "repoUrl is not wired yet: no GitHub-clone leg exists in the daemon; clone into the workspace and pass dir instead");
+    }
+    const dir = resolveFamousJobDir(workRoot, body.dir);
+    const change = validateFamousJobChange(body.change);
+    const marker = body.marker === undefined || body.marker === null ? null : body.marker;
+    if (marker !== null && (typeof marker !== "string" || !marker || marker.length > 4096)) {
+      throw new HttpError(400, "marker must be a non-empty string (<=4096 chars)");
+    }
+    const clampMs = (v, dflt, max) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.min(max, Math.max(1000, Math.floor(n))) : dflt;
+    };
+    const timeoutMs = clampMs(body.timeoutMs, 60000, FAMOUS_JOB_TIMEOUT_MAX_MS);
+    const installTimeoutMs = clampMs(body.installTimeoutMs, 240000, FAMOUS_JOB_INSTALL_TIMEOUT_MAX_MS);
+    const idempotencyKey = typeof body.idempotencyKey === "string" && body.idempotencyKey && body.idempotencyKey.length <= 128
+      ? workRoot + "\0" + body.idempotencyKey : null;
+    if (idempotencyKey && famousJobResults.has(idempotencyKey)) {
+      const cached = famousJobResults.get(idempotencyKey);
+      return { status: cached.status, body: { ...cached.body, deduped: true } };
+    }
+    if (famousJobActive) {
+      return { status: 429, body: { success: false, failureCategory: "busy", reason: "a famous job is already running on this daemon; retry when it finishes", nextStep: "wait for the running job, then retry", browserRendered: false } };
+    }
+    famousJobActive = true;
+    try {
+      const result = await runner({
+        dir: dir.abs, marker, change, timeoutMs, installTimeoutMs,
+        skipInstall: body.skipInstall === true,
+      });
+      const out = { status: 200, body: { ...result, dir: dir.rel } };
+      if (idempotencyKey) {
+        if (famousJobResults.size >= 32) famousJobResults.delete(famousJobResults.keys().next().value);
+        famousJobResults.set(idempotencyKey, out);
+      }
+      return out;
+    } finally {
+      famousJobActive = false;
+    }
+  } catch (e) {
+    if (e instanceof HttpError) return { status: e.status, body: { success: false, error: e.message } };
+    logCatch("famous-job:route", e);
+    return { status: 500, body: { success: false, failureCategory: "internal", reason: String((e && e.message) || e).slice(0, 300), nextStep: "report the failure verbatim; do not claim the app ran", browserRendered: false } };
+  }
+}
+
 /* ───────────────────────── 05: detached run journal, ring buffer & replay ───────────────────────── */
 
 /**
@@ -21220,6 +21362,16 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/workspace/files/download" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       return serveWorkspaceFile(target, url, res);
+    }
+    if (sub === "/famous-job" && req.method === "POST") {
+      // Famous job executes repo code on the daemon host (install +
+      // preview process), so only the host operator / admin session may
+      // run it; a bound tenant session is refused, never sandboxed-faked.
+      if (!isHostOperator(auth)) throw new HttpError(403, "famous job executes repo code on the daemon host; host operator session required");
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const r = await runFamousJobRoute({ workRoot: target.work, body });
+      return json(res, r.status, r.body);
     }
     if (sub === "/workspace/rollback" && req.method === "POST") {
       const body = await bodyFor();
