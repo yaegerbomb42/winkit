@@ -460,6 +460,8 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 @media(max-width:700px){#studio #compose{bottom:8px}#studio .stage-meter{flex-basis:calc(50% - 8px)}#studio #landing{padding-bottom:24px}}
 @media(prefers-reduced-motion:reduce){#studio .glow,#studio .pane .metric,#studio #mission-plan li{animation:none!important}}
 
+#studio #first-task-label{margin-top:16px}
+
 #studio #morph-line{margin:10px 0 6px;color:var(--wk-dim);font-size:13px}
 #studio #role-lanes{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0 0 10px;padding:0}
 #studio .role-lane{flex:1 1 110px;padding:8px 10px;border:1px solid var(--wk-hairline);border-radius:12px;background:#00000030;opacity:.55;transition:opacity .16s ease,border-color .16s ease}
