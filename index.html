@@ -328,7 +328,7 @@
 <div class="wrap">
   <header>
     <button class="linkish wordmark" id="studio-return">← Winkit</button>
-    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)"><b>Workspace</b></button> <a class="linkish" href="/apps/winkit/" title="Full workspace UI with computer screen">Full UI</a> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button> <button class="linkish" id="home-link" type="button" title="Single task bar (h)">Task bar</button></div>
+    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)"><b>Workspace</b></button> <a class="linkish" href="/apps/winkit/" title="Full workspace UI with computer screen">Full UI</a> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button> <button class="linkish" id="home-link" type="button" title="Single task bar (h)">Task bar</button> <a class="linkish" id="github-star" href="https://github.com/yaegerbomb42/winkit" target="_blank" rel="noopener noreferrer" title="Star Winkit on GitHub">★ Star<span id="github-star-count" hidden></span></a></div>
   </header>
   <main>
     <section id="view-home">
@@ -513,6 +513,7 @@
       <p class="output-checkpoint" id="output-checkpoint" hidden></p>
       <div class="next-actions" id="output-next" hidden></div>
       <p class="allowance-note" id="output-allowance" hidden></p>
+      <p class="quiet" id="output-star" hidden>That run finished. If Winkit earned it, a <a href="https://github.com/yaegerbomb42/winkit" target="_blank" rel="noopener noreferrer">star on GitHub</a> helps other people find it — no pressure, nothing unlocks.</p>
       <div class="output-actions">
         <button class="primary" id="output-resume" type="button" hidden>Resume from checkpoint</button>
         <button class="primary" id="output-new" type="button">New task</button>
@@ -2147,6 +2148,7 @@ async function saveSetup() {
     status.textContent = p.name + " answered. Using " + settings.model + ". Key saved only in this browser.";
     refreshModelLink();
     renderOnboarding();
+initGithubStar();
     probeDaemon();
     if (pendingTask) {
       const t = pendingTask; pendingTask = null;
@@ -2593,6 +2595,63 @@ function renderMarkdown(text) {
   return html || "<p>(no output)</p>";
 }
 let shownRun = null;
+
+/* GitHub star: live count from the GitHub API, cached 6h. Stale or
+   failed fetch hides the count — the plain link stays, a number is
+   never invented. No incentive: nothing unlocks for starring. */
+const GITHUB_REPO_URL = "https://github.com/yaegerbomb42/winkit";
+const STAR_CACHE_KEY = "winkit.githubStar.v1";
+const STAR_CACHE_TTL_MS = 6 * 3600 * 1000;
+function formatStarCount(n) {
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return null;
+  const v = Math.trunc(n);
+  if (v < 1000) return String(v);
+  if (v < 10000) return (v / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+  if (v < 1000000) return Math.trunc(v / 1000) + "k";
+  return (v / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
+}
+function starCountDecision(cache, now) {
+  const valid = cache && typeof cache.count === "number" && Number.isFinite(cache.count) &&
+    cache.count >= 0 && typeof cache.at === "number" && Number.isFinite(cache.at) &&
+    cache.at <= now && now - cache.at <= STAR_CACHE_TTL_MS;
+  return valid ? { show: Math.trunc(cache.count), fetch: false } : { show: null, fetch: true };
+}
+function starCtaVisible(run) {
+  return Boolean(run) && run.status === "done" && !run.shared;
+}
+function renderStarCount(count) {
+  const el = $("github-star-count");
+  const text = count === null ? null : formatStarCount(count);
+  if (!el) return;
+  el.hidden = text === null;
+  el.textContent = text === null ? "" : " " + text;
+}
+async function initGithubStar() {
+  let cache = null;
+  try { cache = JSON.parse(localStorage.getItem(STAR_CACHE_KEY) || "null"); }
+  catch (err) { void err; cache = null; /* corrupt cache = no cache */ }
+  const decision = starCountDecision(cache, Date.now());
+  renderStarCount(decision.show);
+  if (!decision.fetch) return;
+  try {
+    const r = await fetch("https://api.github.com/repos/yaegerbomb42/winkit", {
+      headers: { Accept: "application/vnd.github+json" }
+    });
+    if (!r.ok) throw new Error("github " + r.status);
+    const data = await r.json();
+    const count = data && data.stargazers_count;
+    if (typeof count !== "number" || !Number.isFinite(count) || count < 0) {
+      throw new Error("github count missing");
+    }
+    try { localStorage.setItem(STAR_CACHE_KEY, JSON.stringify({ count: Math.trunc(count), at: Date.now() })); }
+    catch (err) { void err; /* cache write is best-effort */ }
+    renderStarCount(count);
+  } catch (err) {
+    void err; /* stale-hide: plain link only, no invented number */
+    renderStarCount(null);
+  }
+}
+
 function showOutput(run) {
   shownRun = run;
   const banner = $("shared-banner");
@@ -2601,6 +2660,7 @@ function showOutput(run) {
     (run.checkpoint ? " The saved checkpoint is included for replay." : "") +
     (run.truncated ? " Long output/journal was truncated to fit the link." : "");
   $("output-import").hidden = !run.shared;
+  $("output-star").hidden = !starCtaVisible(run);
   $("output-resume").hidden = !resumableCheckpoint(run);
   $("output-body").innerHTML = renderMarkdown(run.output || "(no output was produced)");
   const vTag = $("output-verification");
