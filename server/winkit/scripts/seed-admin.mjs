@@ -38,6 +38,21 @@ function hashPassword(pw) {
   const hash = crypto.scryptSync(pw, salt, 64, { ...SCRYPT, maxmem: 128 * SCRYPT.N * SCRYPT.r * 2 });
   return ["scrypt", SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString("base64"), hash.toString("base64")].join("$");
 }
+function verifyPassword(pw, stored) {
+  const parts = String(stored || "").split("$");
+  if (parts.length !== 6 || parts[0] !== "scrypt") return false;
+  const [, n, r, p, salt, hash] = parts;
+  const expected = Buffer.from(hash, "base64");
+  try {
+    const actual = crypto.scryptSync(pw, Buffer.from(salt, "base64"), expected.length, {
+      N: Number(n), r: Number(r), p: Number(p), maxmem: 128 * Number(n) * Number(r) * 2,
+    });
+    return expected.length > 0 && crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+const epochOf = (u) => (Number.isInteger(u?.sessionEpoch) && u.sessionEpoch > 0 ? u.sessionEpoch : 0);
 
 const home = path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit"));
 
@@ -55,7 +70,15 @@ async function seedFile() {
     data.users.push(user);
     action = "created";
   }
-  Object.assign(user, { passwordHash: hashPassword(password), role: "admin", tier: "paid", computeMode: user.computeMode === "vps" ? "vps" : "local", updatedAt: now });
+  // Same password + already admin: keep hash and sessionEpoch so re-running
+  // the seed does not revoke live admin sessions. Any real credential or
+  // role change bumps the epoch, revoking them (daemon authenticate()).
+  const unchanged = action === "updated" && user.role === "admin" && verifyPassword(password, user.passwordHash);
+  Object.assign(user, {
+    passwordHash: unchanged ? user.passwordHash : hashPassword(password),
+    role: "admin", tier: "paid", computeMode: user.computeMode === "vps" ? "vps" : "local", updatedAt: now,
+    sessionEpoch: unchanged || action === "created" ? epochOf(user) : epochOf(user) + 1,
+  });
   writeFileAtomicSync(file, JSON.stringify(data, null, 2), { mode: 0o600, dirMode: 0o700 });
   return { action, store: "file" };
 }
@@ -68,12 +91,25 @@ async function seedPostgres() {
       id text primary key, email text not null unique, password_hash text not null,
       role text not null default 'user', tier text not null default 'free', compute_mode text not null default 'local',
       created_at timestamptz not null default now(), updated_at timestamptz not null default now())`);
+    await pool.query(`create table if not exists auth_sessions (
+      id text primary key,
+      user_id text not null references users(id) on delete cascade,
+      token_hash text not null unique,
+      expires_at timestamptz not null,
+      created_at timestamptz not null default now())`);
+    const existing = (await pool.query("select id, password_hash, role from users where email = $1", [email])).rows[0];
+    if (existing && existing.role === "admin" && verifyPassword(password, existing.password_hash)) {
+      return { action: "updated", store: "postgres" };
+    }
     const r = await pool.query(
       `insert into users (id, email, password_hash, role, tier) values ($1, $2, $3, 'admin', 'paid')
        on conflict (email) do update set password_hash = excluded.password_hash, role = 'admin', tier = 'paid', updated_at = now()
-       returning (xmax = 0) as inserted`,
+       returning id, (xmax = 0) as inserted`,
       ["usr_" + crypto.randomBytes(10).toString("hex"), email, hashPassword(password)],
     );
+    // Credential/role change revokes outstanding sessions (Next store;
+    // the daemon file store revokes via sessionEpoch instead).
+    await pool.query("delete from auth_sessions where user_id = $1", [r.rows[0].id]);
     return { action: r.rows[0]?.inserted ? "created" : "updated", store: "postgres" };
   } finally {
     await pool.end();

@@ -23,13 +23,15 @@ export type UserRecord = {
   role: Role;
   tier: Tier;
   computeMode: ComputeMode;
+  /** Bumped on password rotation / role change; sessions minted at an older epoch are revoked. */
+  sessionEpoch?: number;
   createdAt: string;
   updatedAt: string;
 };
 
-export type PublicUser = Omit<UserRecord, "passwordHash">;
+export type PublicUser = Omit<UserRecord, "passwordHash" | "sessionEpoch">;
 
-export type SessionRecord = { id: string; userId: string; tokenHash: string; expiresAt: string; createdAt: string };
+export type SessionRecord = { id: string; userId: string; tokenHash: string; expiresAt: string; createdAt: string; epoch?: number };
 
 export const SESSION_COOKIE = "winkit_auth";
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -64,10 +66,14 @@ export function passwordProblem(password: unknown): string | null {
 }
 
 export const toPublicUser = (u: UserRecord): PublicUser => {
-  const { passwordHash: _h, ...rest } = u;
+  const { passwordHash: _h, sessionEpoch: _e, ...rest } = u;
   void _h;
+  void _e;
   return rest;
 };
+
+const epochOf = (u: Pick<UserRecord, "sessionEpoch"> | null | undefined) =>
+  Number.isInteger(u?.sessionEpoch) && (u?.sessionEpoch as number) > 0 ? (u?.sessionEpoch as number) : 0;
 
 /* ───────────── storage backends ───────────── */
 
@@ -336,6 +342,7 @@ export async function registerUser(emailRaw: string, password: string, opts: { r
     role: opts.role ?? "user",
     tier: opts.tier ?? "free",
     computeMode: "local",
+    sessionEpoch: 0,
     createdAt: now,
     updatedAt: now,
   };
@@ -354,7 +361,8 @@ const DUMMY_HASH = hashPassword(crypto.randomBytes(12).toString("hex"));
 export async function createSession(userId: string): Promise<{ cookieValue: string; session: SessionRecord }> {
   const token = crypto.randomBytes(32).toString("base64url");
   const now = Date.now();
-  const session: SessionRecord = { id: "ses_" + crypto.randomBytes(8).toString("hex"), userId, tokenHash: tokenHash(token), expiresAt: new Date(now + SESSION_TTL_MS).toISOString(), createdAt: new Date(now).toISOString() };
+  const user = await authBackend().findUserById(userId);
+  const session: SessionRecord = { id: "ses_" + crypto.randomBytes(8).toString("hex"), userId, tokenHash: tokenHash(token), expiresAt: new Date(now + SESSION_TTL_MS).toISOString(), createdAt: new Date(now).toISOString(), epoch: epochOf(user) };
   await authBackend().insertSession(session);
   return { cookieValue: signSessionToken(token), session };
 }
@@ -365,7 +373,18 @@ export async function userFromCookieHeader(header: string | null | undefined): P
   const backend = authBackend();
   const s = await backend.findSession(tokenHash(token));
   if (!s || Date.parse(s.expiresAt) <= Date.now()) return null;
-  return backend.findUserById(s.userId);
+  const user = await backend.findUserById(s.userId);
+  if (!user) return null;
+  // Password rotation / role change bumps sessionEpoch (updateUser,
+  // seed-admin, daemon admin-auth share auth.json): a session minted at
+  // an older epoch is revoked now, not at its 30d expiry. Sessions
+  // minted before epochs existed read as 0. Postgres rows carry no
+  // epoch column, so there rotation revokes by deleting session rows.
+  if ((Number.isInteger(s.epoch) && (s.epoch as number) > 0 ? (s.epoch as number) : 0) !== epochOf(user)) {
+    await backend.deleteSession(s.tokenHash);
+    return null;
+  }
+  return user;
 }
 
 export async function destroySession(header: string | null | undefined): Promise<void> {
@@ -374,7 +393,19 @@ export async function destroySession(header: string | null | undefined): Promise
 }
 
 export async function updateUser(id: string, patch: Partial<Pick<UserRecord, "role" | "tier" | "computeMode" | "passwordHash">>): Promise<UserRecord | null> {
-  return authBackend().updateUser(id, patch);
+  const backend = authBackend();
+  const current = await backend.findUserById(id);
+  if (!current) return null;
+  const credentialChanged =
+    (patch.passwordHash !== undefined && patch.passwordHash !== current.passwordHash) ||
+    (patch.role !== undefined && patch.role !== current.role);
+  if (!credentialChanged) return backend.updateUser(id, patch);
+  // Rotation/demotion revokes every outstanding session: bump the epoch
+  // (file store + daemon admin sessions sharing auth.json) and delete
+  // this store's session rows (covers Postgres, which has no epoch).
+  const updated = await backend.updateUser(id, { ...patch, sessionEpoch: epochOf(current) + 1 });
+  if (updated) await backend.deleteUserSessions(id);
+  return updated;
 }
 
 export async function findUserByEmail(email: string): Promise<UserRecord | null> {

@@ -15,7 +15,13 @@
  * the Next login routes, and this daemon module all see the same admin.
  * Sessions are the daemon SessionStore's (scope "admin", unbound), which
  * isHostOperator already treats as host authority for provider vault
- * writes and runs. Provider keys never pass through this module's store:
+ * writes and runs. Admin sessions carry the user's sessionEpoch at mint
+ * time; rotating the password (or re-promoting a demoted account) bumps
+ * the epoch, and authenticate() re-validates epoch + role on every
+ * request, so a rotated-out or demoted admin's 30d session dies at once
+ * instead of living out its TTL. A same-credential re-seed (every boot)
+ * must NOT bump, or restarts would log the admin out. Provider keys
+ * never pass through this module's store:
  * profiles land in providers.json (no secret) and keys in the encrypted
  * vault, exactly like configureFreeProvider.
  */
@@ -90,9 +96,14 @@ function saveAuth(home, data) {
   try { fs.chmodSync(file, 0o600); } catch {}
 }
 
+const epochOf = (u) => (Number.isInteger(u?.sessionEpoch) && u.sessionEpoch > 0 ? u.sessionEpoch : 0);
+
 const publicUser = (u) => u && ({
   id: u.id, email: u.email, role: u.role, tier: u.tier,
   computeMode: u.computeMode, createdAt: u.createdAt, updatedAt: u.updatedAt,
+  // Not a secret: the session minter stamps it into the session record so
+  // authenticate() can tell a pre-rotation session from a current one.
+  sessionEpoch: epochOf(u),
 });
 
 function findAdmin(home) {
@@ -111,7 +122,14 @@ function upsertAdmin(home, email, passwordHash) {
     };
     data.users.push(user);
   }
-  Object.assign(user, { passwordHash, role: "admin", tier: "paid", computeMode: "vps", updatedAt: now });
+  // Revoke outstanding admin sessions when the credential actually
+  // changes or a demoted account is re-promoted. Identical hash + role
+  // (boot-time env re-seed) leaves the epoch alone.
+  const credentialChanged = action === "updated" && (user.passwordHash !== passwordHash || user.role !== "admin");
+  Object.assign(user, {
+    passwordHash, role: "admin", tier: "paid", computeMode: "vps", updatedAt: now,
+    sessionEpoch: credentialChanged ? epochOf(user) + 1 : epochOf(user),
+  });
   saveAuth(home, data);
   return { user: publicUser(user), action };
 }
@@ -186,6 +204,23 @@ export function authenticateAdmin({ home, email: emailRaw, password } = {}) {
 export function adminUserById({ home, id } = {}) {
   const user = loadAuth(home).users.find((u) => u.id === id && u.role === "admin") || null;
   return publicUser(user);
+}
+
+/**
+ * Is an admin session minted at `epoch` still authoritative? Re-reads the
+ * store so password rotation (epoch bump), demotion, and deletion all
+ * revoke immediately. Sessions minted before epochs existed carry no
+ * epoch and read as 0, so deploying this does not log anyone out — the
+ * first rotation after deploy revokes them. Fail-closed: an unreadable
+ * store reads as no admin, and the operator token remains the recovery
+ * path.
+ */
+export function adminSessionStillValid({ home, id, epoch } = {}) {
+  if (!id) return false;
+  const user = loadAuth(home).users.find((u) => u.id === id) || null;
+  if (!user || user.role !== "admin") return false;
+  const minted = Number.isInteger(epoch) && epoch > 0 ? epoch : 0;
+  return minted === epochOf(user);
 }
 
 /* ───────────── verified provider defaults (one key each, honest use) ───────────── */
