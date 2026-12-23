@@ -458,3 +458,25 @@ test("daemon store: cleaning on rejected traffic, summary-off prune, dedupe, pub
     { accepted: 0, rejected: 1 });
   assert.equal(stored().length, 50);
 });
+
+test("aggregate: client_error counts/users/categories surfaced, poisoned category dropped", () => {
+  const t0 = NOW - DAY;
+  const s = aggregateMetrics([
+    ev("visit", "anon-aaaaaaaa", t0),
+    ev("visit", "anon-bbbbbbbb", t0),
+    ev("client_error", "anon-aaaaaaaa", t0 + 1000, { category: "script_error" }),
+    ev("client_error", "anon-aaaaaaaa", t0 + 2000, { category: "script_error" }),
+    ev("client_error", "anon-bbbbbbbb", t0 + 3000, { category: "resource_error" }),
+    ev("client_error", "anon-cccccccc", t0 + 4000, { category: "evil_category" }),
+  ], NOW);
+  assert.equal(s.clientErrors.total, 3);
+  assert.equal(s.clientErrors.users, 2);
+  assert.deepEqual(s.clientErrors.categories, { script_error: 2, unhandled_rejection: 0, resource_error: 1 });
+  assert.equal(s.clientErrors.rateFromVisit, 1);
+  const empty = aggregateMetrics([], NOW);
+  assert.deepEqual(empty.clientErrors, {
+    total: 0, users: 0,
+    categories: { script_error: 0, unhandled_rejection: 0, resource_error: 0 },
+    rateFromVisit: null,
+  });
+});

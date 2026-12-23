@@ -42,6 +42,7 @@ export type MetricsSummary = {
   cohorts: CohortRow[];
   experiments: Record<string, Record<string, Record<string, number>>>;
   feedback: { count: number; averageRating: number | null; categories: Record<string, number> };
+  clientErrors: { total: number; users: number; categories: Record<string, number>; rateFromVisit: number | null };
   runs: {
     total: number;
     outcomes: Record<RunOutcome, number>;
