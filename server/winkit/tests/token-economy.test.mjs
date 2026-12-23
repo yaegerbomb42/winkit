@@ -199,3 +199,65 @@ test("tool_use input elision: pending, small, and id-less calls untouched", () =
   assert.equal(sliceRequestToolResults(big,
     { inputThresholdTokens: 99_999 }).inputElided, 0);
 });
+
+test("image history budget: only most recent images ride verbatim", () => {
+  // Measured 2026-12-23: 20 screenshots in history = ~32,000 tokens
+  // (1,600/image, canonicalBlockTokens) + 4,002,774 request bytes resent
+  // every turn; pillar2 sliced/deduped/inputElided/saved all 0 and
+  // compaction elides images only past 80% of budget. The model already
+  // acted on older frames; the latest frames are current state.
+  const img = (i) => ({ mediaType: "image/png",
+    data: Buffer.alloc(150_000, i).toString("base64") });
+  const req = { messages: Array.from({ length: 20 }, (_, i) => ({
+    role: "user", content: [{ type: "tool_result", toolUseId: `t${i}`,
+      text: `screenshot ${i}`, images: [img(i)] }] })) };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.imagesElided, 17, "keep most recent 3 by default");
+  assert.ok(out.savedTokens > 26_000, `saved ${out.savedTokens}`);
+  assert.ok(JSON.stringify(out.req).length < 700_000,
+    `bytes ${JSON.stringify(out.req).length} (was 4,002,774)`);
+  const first = out.req.messages[0].content[0];
+  assert.deepEqual(first.images, []);
+  assert.match(first.text, /screenshot 0\n\[pillar2 image elided/);
+  assert.match(first.text, /sha256:[0-9a-f]{12}/);
+  assert.match(first.text, /image\/png/);
+  for (const i of [17, 18, 19])
+    assert.equal(out.req.messages[i].content[0].images[0].data,
+      req.messages[i].content[0].images[0].data, `recent ${i} verbatim`);
+  assert.equal(req.messages[0].content[0].images.length, 1,
+    "input request not mutated");
+  // Byte-stable: same history next turn elides to identical bytes.
+  const again = sliceRequestToolResults(req, { query: "different" });
+  assert.equal(again.req.messages[0].content[0].text, first.text);
+});
+
+test("image history budget: top-level images, keep count, opt-out", () => {
+  const img = (i) => ({ mediaType: "image/jpeg",
+    data: Buffer.alloc(60_000, i).toString("base64") });
+  const req = { messages: [
+    { role: "user", content: [{ type: "text", text: "look" },
+      { type: "image", image: img(1) }] },
+    { role: "assistant", content: [{ type: "text", text: "seen" }] },
+    { role: "user", content: [{ type: "image", image: img(2) },
+      { type: "tool_result", toolUseId: "t1", text: "shot",
+        images: [img(3), img(4)] }] },
+  ] };
+  const out = sliceRequestToolResults(req, { imageKeepRecent: 2 });
+  assert.equal(out.imagesElided, 2, "oldest two of four elide");
+  assert.equal(out.req.messages[0].content[1].type, "text");
+  assert.match(out.req.messages[0].content[1].text,
+    /\[pillar2 image elided/);
+  assert.equal(out.req.messages[2].content[0].type, "text",
+    "second-oldest top-level image elides too");
+  assert.equal(out.req.messages[2].content[1].images.length, 2,
+    "most recent two (tool_result) verbatim");
+  assert.equal(req.messages[0].content[1].type, "image",
+    "input request not mutated");
+  // At/under the keep count nothing changes; huge keep = opt-out.
+  const few = { messages: req.messages.slice(2) };
+  assert.equal(sliceRequestToolResults(few, {}).imagesElided, 0);
+  assert.equal(sliceRequestToolResults(req,
+    { imageKeepRecent: 999 }).imagesElided, 0);
+  assert.equal(sliceRequestToolResults(req,
+    { imageKeepRecent: 999 }).req, req, "unchanged request as-is");
+});
