@@ -60,7 +60,7 @@ function assistantTelemetry(ev, base) {
   const out = [];
   for (const block of ev.message.content || []) out.push(...blockTelemetry(block, base));
   const usage = ev.message.usage || {};
-  if (usage.input_tokens || usage.output_tokens) out.push({ ...base, kind: "usage", inputTokens: usage.input_tokens || 0, outputTokens: usage.output_tokens || 0, cacheReadTokens: usage.cache_read_input_tokens || 0, cacheCreationTokens: usage.cache_creation_input_tokens || 0 });
+  if (usage.input_tokens || usage.output_tokens) out.push({ ...base, kind: "usage", model: str(ev.message.model, 128), inputTokens: usage.input_tokens || 0, outputTokens: usage.output_tokens || 0, cacheReadTokens: usage.cache_read_input_tokens || 0, cacheCreationTokens: usage.cache_creation_input_tokens || 0 });
   return out;
 }
 function userTelemetry(ev, base) {
@@ -284,13 +284,16 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
       }
       const result = [...records].reverse().find((r) => r.kind === "result");
       let outcome = "uncertain";
-      if (stopReason) outcome = stopReason === "deadline" ? "deadline" : stopReason === "stalled" ? "stalled" : "quota";
+      if (stopReason) outcome = stopReason === "deadline" ? "deadline" : stopReason === "stalled" ? "stalled"
+        : stopReason.startsWith("quota-cost") ? "uncertain" : "quota";
       else if (manualStop) outcome = "stopped";
       else if (result) outcome = result.ok ? "done" : "failed";
       finish({
         ok: !stopReason && !manualStop && code === 0 && !!result?.ok,
         outcome, exitCode: code,
-        error: stopReason ? `resource controller stopped run: ${stopReason}`
+        error: stopReason?.startsWith("quota-cost")
+          ? `USD cost cap reached (${stopReason === "quota-cost-ceiling" ? "absolute 2x ceiling" : "pause-and-ask"}): run stopped, outcome UNCERTAIN — raise the cap and resume to continue`
+          : stopReason ? `resource controller stopped run: ${stopReason}`
           : code === 0 ? null : (stderr.trim().slice(-500) || `claude exited ${code}`),
         sessionId: result?.sessionId || currentSessionId, records,
         summary: summarizeTelemetry(records), attempts: attempt,
@@ -356,7 +359,7 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
     const session = store.ensure(userId, workspaceDir);
     if (pathname === "/claude/state" && method === "GET") {
       const probe = adapter.status ? await adapter.status({ env, spawnFn }) : await claudeAvailable(env, spawnFn);
-      return { status: 200, body: { ok: true, engine: adapter.id, localPowered: true, isolation: session.isolation, relay: session.relay, claude: probe, running: live.has(userId), resource: live.get(userId)?.controller?.snapshot() || null, session: store.snapshot(userId) } };
+      return { status: 200, body: { ok: true, costCap: true, engine: adapter.id, localPowered: true, isolation: session.isolation, relay: session.relay, claude: probe, running: live.has(userId), resource: live.get(userId)?.controller?.snapshot() || null, session: store.snapshot(userId) } };
     }
     if (pathname === "/claude/run" && method === "POST") {
       if (live.has(userId)) return { status: 409, body: { error: "already_running" } };
@@ -365,6 +368,14 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       const config = normalizeRunConfig(body.config);
       const oversightMs = OVERSIGHT_MS[config.oversight];
       const quotas = normalizeQuotas(body.quotas);
+      // UI USD cap (maxBudgetUsd) wires into the same quota the controller
+      // enforces; an invalid cap is refused, never silently dropped.
+      if (body.maxBudgetUsd != null) {
+        const cap = Number(body.maxBudgetUsd);
+        if (!Number.isFinite(cap) || cap < 0.01 || cap > 10_000)
+          return { status: 400, body: { error: "maxBudgetUsd must be between 0.01 and 10000" } };
+        if (quotas.costUsd == null) quotas.costUsd = cap;
+      }
       const deadlineMs = Math.min(Math.max(Number(body.timeoutMs) || oversightMs || 0, 0), 86_400_000);
       const resourcePlan = compileTrajectory({ deadlineMs: deadlineMs || null, effort: config.effort, quotas });
       const runId = "claude-" + crypto.randomUUID();
