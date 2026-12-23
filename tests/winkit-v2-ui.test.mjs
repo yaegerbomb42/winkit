@@ -145,7 +145,7 @@ assert.equal(runVerification({ verification: "done" }), "unverified", "only an e
 
 /* Ops registry + daemon version stay consistent after the follow-ups. */
 const services = JSON.parse(read("ops/services.json"));
-assert.deepEqual(services.services.map((s) => s.id), ["proxy", "site", "winkit"], "only proxy+site+winkit services (winkit.live hosting)");
+assert.deepEqual(services.services.map((s) => s.id), ["proxy", "site", "winkit", "litellm-pool"], "only proxy+site+winkit+litellm-pool services (winkit.live hosting + sanctioned pool)");
 for (const s of services.services) assert.ok(!s.healthUrl.includes("/api/health"), s.id + " health URL is live");
 const pkg = JSON.parse(read("server/winkit/package.json"));
 assert.equal(pkg.version, "0.3.0");
