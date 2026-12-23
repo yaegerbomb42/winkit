@@ -223,6 +223,10 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
   };
   const terminate = () => {
     if (!child) return;
+    // A paused child is SIGSTOPped: SIGTERM would stay pending until
+    // SIGCONT. Unfreeze first (harmless when running); the kill timer
+    // below still escalates to SIGKILL, which kills even a stopped proc.
+    signalTask(child, "SIGCONT");
     signalTask(child, "SIGTERM");
     if (killTimer) clearTimeout(killTimer);
     killTimer = setTimeout(() => { if (!settled && child) signalTask(child, "SIGKILL"); }, killGraceMs);
