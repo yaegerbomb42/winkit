@@ -11773,7 +11773,7 @@ export function canonicalApprovalActionForRecord(tool, input) {
   try {
     const parsed = JSON.parse(text);
     if (parsed && typeof parsed.command === "string") text = parsed.command;
-  } catch { /* raw command text */ }
+  } catch (e) { logCatch("approval:raw-command-text", e); /* raw command text */ }
   const unquoted = text.replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/'[^']*'/g, "''");
   const found = canonicalApprovalActions(unquoted);
   return found.length === 1 ? found[0] : null;
@@ -11898,7 +11898,7 @@ export function semanticApprovalPayload(action, source) {
         const split = text.split(/\r?\n\r?\n/);
         args = { ...args, rawBody: split.slice(1).join("\n\n") };
         delete args.raw;
-      } catch { /* keep raw */ }
+      } catch (e) { logCatch("approval:keep-raw", e); /* keep raw */ }
     }
     if (action === "pr.merge") args = { owner: args.owner, repo: args.repo, pr: args.pr, commit_title: args.commit_title ?? args.title, commit_message: args.commit_message, merge_method: args.merge_method, sha: args.sha, __rawBodyDigest: args.__rawBodyDigest };
   }
