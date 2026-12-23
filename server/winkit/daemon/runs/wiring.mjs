@@ -150,12 +150,13 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       pathPrefixFactored: 0, linePrefixFactored: 0, dictFactored: 0,
       templateFactored: 0, wsCollapsed: 0, jsonKeysFactored: 0,
       jsonValuesFactored: 0, hexdumpFactored: 0, lineNumbersFactored: 0,
-      savedTokens: 0 };
+      ndjsonFactored: 0, savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
     pathPrefixFactored = 0, linePrefixFactored = 0, dictFactored = 0,
     templateFactored = 0, wsCollapsed = 0, jsonKeysFactored = 0,
     jsonValuesFactored = 0, hexdumpFactored = 0, lineNumbersFactored = 0,
+    ndjsonFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -403,10 +404,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   // Runs first so pretty vs compact copies of one payload then dedupe
   // in step 1 and slicing sees the smaller text. Pure-JSON tool
   // results only (JSON+prose untouched); provider-bound copy only.
-  const minifyJson = (text) => {
-    const t = text.trim();
-    if (t[0] !== "{" && t[0] !== "[") return null;
-    try { JSON.parse(t); } catch { return null; }
+  const stripJsonWs = (t) => {
     let out = "", inStr = false, esc = false;
     for (const ch of t) {
       if (inStr) {
@@ -418,6 +416,33 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       else if (ch !== " " && ch !== "\t" && ch !== "\n" && ch !== "\r")
         out += ch;
     }
+    return out;
+  };
+  // NDJSON (step 0m): >=8 non-empty lines, every one a JSON
+  // object/array root. Any prose/fence/scalar line disqualifies
+  // the whole result -- mixed logs ride verbatim.
+  const ndjsonLines = (t) => {
+    const lines = t.split("\n").filter((l) => l.trim());
+    if (lines.length < 8) return null;
+    for (const line of lines) {
+      const lt = line.trim();
+      if (lt[0] !== "{" && lt[0] !== "[") return null;
+      try { JSON.parse(lt); } catch { return null; }
+    }
+    return lines;
+  };
+  const minifyJson = (text) => {
+    const t = text.trim();
+    if (t[0] !== "{" && t[0] !== "[") return null;
+    try { JSON.parse(t); } catch {
+      // Spaced NDJSON: minify each record line, keep line breaks
+      // (record boundaries are structure, step 0m factors next).
+      if (!ndjsonLines(t)) return null;
+      const out = t.split("\n")
+        .map((l) => l.trim() ? stripJsonWs(l.trim()) : "").join("\n");
+      return out.length < t.length ? out : null;
+    }
+    const out = stripJsonWs(t);
     return out.length < t.length ? out : null;
   };
   {
@@ -467,10 +492,22 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   // ($n/$vn) are never renamed and alias allocation skips any
   // $vn already present as a key or value, so expansion is
   // unambiguous; keys/numbers/dup keys stay span-verbatim.
+  // 0m. NDJSON legend factoring, same pass: measured 2026-12-23
+  // NDJSON 30 records = ~2,160 tok saved 133 (dict) / 0 (varied)
+  // vs ~897 for the same records as one JSON array -- the
+  // whole-text parse gate excluded multi-root streams (docker
+  // logs, jq -c, API events). Per-line-validated NDJSON joins
+  // this pass: one joint legend, span replacement only, every
+  // line stays parseable, expanding the legend per line is exact.
   const factorJsonKeys = (text) => {
     const t = text.trim();
     if (t[0] !== "{" && t[0] !== "[") return null;
-    try { JSON.parse(t); } catch { return null; }
+    let ndjson = 0;
+    try { JSON.parse(t); } catch {
+      const lines = ndjsonLines(t);
+      if (!lines) return null;
+      ndjson = lines.length;
+    }
     const spans = []; // {start, end, key} object-key string tokens
     const valueSpans = []; // string-value tokens (step 0j)
     let i = 0;
@@ -509,7 +546,8 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       if (t[i] === '"') { valueSpans.push(stringToken()); return; }
       while (i < t.length && !",}] \t\n\r".includes(t[i])) i++;
     };
-    try { value(0); } catch { return null; }
+    try { ws(); while (i < t.length) { value(0); ws(); } }
+    catch { return null; }
     const tally = (list) => {
       const m = new Map();
       for (const sp of list) {
@@ -577,11 +615,14 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       + `occurrence(s) renamed via legend `
       + valueEntries.map((e) => `${e.alias}=${JSON.stringify(e.key)}`)
         .join(" "));
-    const header = `[pillar2 json ${factored ? "keys" : "values"} `
-      + `factored: ${parts.join("; ")} \u2014 JSON body below stays `
-      + `parseable; expand $n keys / $vn values via the legend for `
-      + `exact field names and values, rest verbatim]`;
-    return { out: header + "\n" + out, factored, valuesFactored };
+    const header = `[pillar2 ${ndjson ? "ndjson" : "json"} `
+      + `${factored ? "keys" : "values"} factored: ${parts.join("; ")} `
+      + `\u2014 ${ndjson ? "each line below stays parseable JSON"
+        : "JSON body below stays parseable"}; expand $n keys / `
+      + `$vn values via the legend for exact field names and `
+      + `values, rest verbatim]`;
+    return { out: header + "\n" + out, factored, valuesFactored,
+      ndjson };
   };
   {
     let factoredReq = null;
@@ -598,7 +639,8 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
           content: req.messages[i].content.slice() };
       factoredReq[i].content[j] = { ...factoredReq[i].content[j], text: r.out };
       jsonKeysFactored += r.factored;
-      jsonValuesFactored += r.valuesFactored; savedTokens += saved;
+      jsonValuesFactored += r.valuesFactored;
+      ndjsonFactored += r.ndjson || 0; savedTokens += saved;
     }));
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
@@ -883,6 +925,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   // provider-bound copy only; under the min-savings floor the result
   // rides verbatim.
   const factorLinePrefix = (text) => {
+    if (/^\[pillar2 (json|ndjson) /.test(text)) return null;
     const head = text.trimStart()[0];
     if (head === "{" || head === "[") {
       // JSON structure is never factored — but bracket-led log lines
@@ -1381,7 +1424,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
     jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
-    savedTokens };
+    ndjsonFactored, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
