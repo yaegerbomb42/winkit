@@ -55,7 +55,7 @@ import { createVmTransport, vmSocketPath } from "../daemon/computer/transport.mj
 import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
 import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
 import { buildContextReceipt, matchesContextBytes, sanitizeContextReceipt, sha256Hex } from "../shared/context-receipt.mjs";
-import { ProviderHealth, quotaOverrides, rejectedModel, retryDelay, safeFailure, readProviderBodyCapped, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES, PROVIDER_SSE_LINE_CHARS } from "../shared/provider-health.mjs";
+import { ProviderHealth, quotaOverrides, rejectedModel, retryDelay, safeFailure, readProviderBodyCapped, armGatewayStreamIdle, writeGatewayChunk, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES, PROVIDER_SSE_LINE_CHARS } from "../shared/provider-health.mjs";
 import { openDaemonLedger, closeDaemonLedger, defaultLedgerDir } from "../daemon/core/daemon-ledger.mjs";
 import { dispatchThroughLedger, extractUsage, LedgerAdmissionError } from "../daemon/core/gateway-ledger.mjs";
 import { resolveProviderQuota } from "../daemon/core/provider-quota-config.mjs";
@@ -19322,18 +19322,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   // hold never finishes, and a client disconnect/stop cannot free it.
   // Reset on every chunk; generous default so legit thinking pauses
   // survive. WINKIT_GATEWAY_STREAM_IDLE_MS=0 disables.
-  const streamIdleMs = (() => {
-    const raw = Number(process.env.WINKIT_GATEWAY_STREAM_IDLE_MS);
-    if (raw === 0) return 0;
-    return Number.isFinite(raw) && raw > 0 ? Math.max(1000, raw) : 300_000;
-  })();
-  const armStreamIdle = (cancel) => {
-    if (!streamIdleMs) return { reset() {}, clear() {} };
-    let timer = null;
-    const arm = () => { clearTimeout(timer); timer = setTimeout(cancel, streamIdleMs); timer.unref?.(); };
-    arm();
-    return { reset: arm, clear: () => clearTimeout(timer) };
-  };
+  // Shared arm: ref'd timer (unref lets an idle process drain before the
+  // bound fires) + single gatewayBodyIdleMs() env parsing for all paths.
+  const armStreamIdle = armGatewayStreamIdle;
 
   // Direct Anthropic pass-through keeps native thinking signatures intact.
   if (protocol === "anthropic") {
@@ -19348,7 +19339,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     res.on("close", onClose);
     let stalled = false;
     const idle = armStreamIdle(() => { stalled = true; reader.cancel().catch(() => {}); });
-    try { for (;;) { const { done, value } = await reader.read(); if (stalled) throw new Error("provider stream idle timeout"); if (done) break; idle.reset(); res.write(value); } terminal(ac.signal.aborted ? "aborted" : "completed"); try { await ledgerHold?.finish?.({ ambiguous: ac.signal.aborted, usage: null }); } catch {} } catch { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); }
+    try { for (;;) { const { done, value } = await reader.read(); if (stalled) throw new Error("provider stream idle timeout"); if (done) break; idle.reset(); if (!(await writeGatewayChunk(res, value))) throw new Error("client drain timeout or disconnect"); } terminal(ac.signal.aborted ? "aborted" : "completed"); try { await ledgerHold?.finish?.({ ambiguous: ac.signal.aborted, usage: null }); } catch {} } catch { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); }
     idle.clear();
     res.removeListener?.("close", onClose);
     return res.end();
@@ -19372,7 +19363,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const enc = createAnthropicSSEEncoder(model);
   const parser = adapter.parser();
-  const write = (events) => { if (ac.signal.aborted) return; for (const e of events) res.write("event: " + e.event + "\ndata: " + JSON.stringify(e.event === "error" ? { type: "error", error: { type: "api_error", message: safeFailure(502) } } : e.data) + "\n\n"); };
+  let clientGone = false;
+  let aborted = false;
+  const write = async (events) => { if (ac.signal.aborted || clientGone) return; for (const e of events) { if (!(await writeGatewayChunk(res, "event: " + e.event + "\ndata: " + JSON.stringify(e.event === "error" ? { type: "error", error: { type: "api_error", message: safeFailure(502) } } : e.data) + "\n\n"))) { clientGone = true; aborted = true; reader.cancel().catch(() => {}); return; } } };
   const reader = r.body.getReader();
   // Client disconnect (stop run / harness timeout) and mid-body provider
   // stall must both cancel the upstream read; ac.signal alone is never
@@ -19383,9 +19376,8 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   res.on("close", onClose);
   const dec = new TextDecoder();
   let buf = "";
-  let aborted = false;
   let streamUsage = null;
-  const line = (l) => {
+  const line = async (l) => {
     const s = l.trim();
     if (aborted) return;
     // Some providers send bare JSON error objects instead of `data:` frames.
@@ -19405,7 +19397,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
         });
       }
     }
-    write(enc.push(events));
+    await write(enc.push(events));
     if (enc.errored) aborted = true;
   };
   try {
@@ -19419,7 +19411,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       // One SSE frame is one line: a provider that never sends a newline
       // must not grow this buffer without bound.
       if (((i = buf.indexOf("\n")) < 0 ? buf.length : i) > PROVIDER_SSE_LINE_CHARS) throw new Error("provider SSE line too large");
-      while ((i = buf.indexOf("\n")) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      while ((i = buf.indexOf("\n")) >= 0) { await line(buf.slice(0, i)); buf = buf.slice(i + 1); if (aborted) break; }
       if (buf.length > PROVIDER_SSE_LINE_CHARS) throw new Error("provider SSE line too large");
     }
     if (aborted) {
@@ -19428,7 +19420,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       terminal("error");
       return res.end();
     }
-    if (buf.trim()) line(buf);
+    if (buf.trim()) await line(buf);
     if (aborted) { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); return res.end(); }
     if (!aborted) {
       const endEvents = parser.end();
@@ -19445,7 +19437,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
           });
         }
       }
-      write(enc.push(endEvents));
+      await write(enc.push(endEvents));
     }
   } catch {
     aborted = true;
@@ -19456,7 +19448,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     res.removeListener?.("close", onClose);
   }
   // Stream error is terminal: never append a success trailer after it.
-  if (!aborted && !enc.errored) write(enc.end());
+  if (!aborted && !enc.errored) await write(enc.end());
   const streamAmbiguous = ac.signal.aborted || aborted || enc.errored;
   try { await ledgerHold?.finish?.({ usage: streamUsage, ambiguous: streamAmbiguous }); } catch {}
   terminal(ac.signal.aborted ? "aborted" : aborted || enc.errored ? "error" : "completed");
