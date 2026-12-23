@@ -17341,6 +17341,14 @@ export function applyModelCommand(w) {
         if (cmd.baseUrl) {
           const baseUrl = safeProviderBaseUrl(cmd.baseUrl);
           if (!baseUrl) return { ok: false, error: "invalid baseUrl" };
+          // The agent may rotate a key but never repoint an existing profile
+          // at a new origin: a later user key re-entry would then send the
+          // real secret to the agent-chosen host. New origin = new profile.
+          let existingOrigin = "";
+          try { existingOrigin = new URL(p.baseUrl).origin; } catch { existingOrigin = ""; }
+          if (existingOrigin && existingOrigin !== new URL(baseUrl).origin) {
+            return { ok: false, error: "set_key cannot repoint an existing profile to a new origin; create a new profile for a new host" };
+          }
           p.baseUrl = baseUrl;
         }
         if (cmd.model) { p.model = String(cmd.model).slice(0, 200); p.models = [...new Set([...(p.models || []), p.model])].slice(0, 500); }
