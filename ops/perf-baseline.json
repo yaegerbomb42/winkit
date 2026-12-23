@@ -1,5 +1,5 @@
 {
-  "generatedFrom": "main measurement 2026-12-22 delivery-receipt lane CI; landing gzip 189693->202899 (parallel first-user lanes + receipt wiring, receipt JS lazy-loaded off landing); regenerate when a surface intentionally changes size: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
+  "generatedFrom": "main measurement 2026-12-22 via PR #649 CI perf-budget (landing baseline regenerated after intentional UI lanes; absolute vs 224KB warn/288KB fail); regenerate: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
   "surfaces": [
     {
       "surface": "app:winkit",
