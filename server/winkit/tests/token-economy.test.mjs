@@ -1879,7 +1879,7 @@ test("sql factoring: INSERT prefix/literals -> legend, expand exact (0q)", () =>
     legend[m[1]] = JSON.parse(m[2]);
   assert.ok(Object.keys(legend).length >= 3, "legend entries");
   const expanded = block.text.slice(nl + 1)
-    .replace(/\$s\d+/g, (ref) => legend[ref] ?? ref);
+    .replace(/(\$s\d+) ?/g, (m, ref) => legend[ref] ?? m);
   assert.equal(expanded, sql, "expand = exact bytes");
   assert.ok(block.text.includes("1000,"), "varied values verbatim");
   assert.ok(block.text.includes("'user_0'"), "varied values verbatim");
