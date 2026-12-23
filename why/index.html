@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Why UNCERTAIN — Winkit</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#f4f2ff;background:#07080d}a{color:#ffc43d}h1{letter-spacing:-.02em}.muted{color:#aaa4c4;font-size:14px}code{background:#10101a;padding:1px 5px;border-radius:4px}nav a{margin-right:14px}</style></head><body><nav><a href="/">← winkit.live</a><a href="/docs/">Docs</a><a href="/why/">Why UNCERTAIN</a><a href="/security/">Security</a><a href="/legal/privacy.html">Privacy</a><a href="/legal/terms.html">Terms</a></nav>
+<h1>Why Winkit says UNCERTAIN</h1>
+<p>Every agent tool can produce confident nonsense. That is tolerable while you watch. It is not tolerable when the point is that you were not watching.</p>
+<p>Winkit separates two questions: did the work finish, and is the work correct? Finished is cheap. Correct is checked — against sources, files, runnable tests, and whatever evidence the task allows. When checks pass, you get output plus the evidence trail. When they do not, or an external action's outcome is unknown, you get <strong>UNCERTAIN</strong> with the failed checks listed, instead of a polished wrong answer.</p>
+<h2>Example</h2>
+<p>Task: extract the 10 papers cited in a PDF. Verification re-opens the PDF and checks each citation exists. If eight check out and two cannot be found, Winkit returns the eight verified citations and says UNCERTAIN about the other two, rather than inventing them.</p>
+<h2>What it means for you</h2>
+<ul>
+<li>A false "done" cannot hide behind confidence.</li>
+<li>UNCERTAIN tells you exactly which parts need your five minutes.</li>
+<li>Verified means the checks passed, not that the answer is guaranteed true. Judgment calls stay yours.</li>
+</ul>
+<p class="muted">Last updated 2026-12-22. Questions: <a href="https://github.com/yaegerbomb42/winkit/issues">GitHub repo issues</a> — never post keys or secrets there.</p></body></html>
