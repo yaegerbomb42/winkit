@@ -531,3 +531,22 @@ for (const name of readdirSync(chunkDir)) {
 }
 assert.ok(bundleHasPro12, "served bundle carries Pro $12/mo test one-offer");
 console.log("growth-assets: served bundle one-offer ok");
+
+/* Launch-truth reconciliation (2026-12-22 growth lane): distribution pack
+   must match the no-VM root + corrected sequence, Pro readiness must not
+   claim a browser-only waitlist after server capture shipped, and README
+   deploy must name the Actions auto-deploy that actually ships main. */
+{
+  const dist = read("docs/distribution/README.md");
+  assert.match(dist, /No-VM root/, "distribution wedge is the no-VM one-agent root");
+  assert.ok(!/watch the VM\/agent work/.test(dist), "distribution wedge must not pitch watching a VM");
+  assert.match(dist, /r\/Ollama first testers/, "distribution order starts r/Ollama");
+  assert.match(dist, /Show HN is temporarily restricted/, "HN labeled restricted/future, not launch plan");
+  const launchDoc = read("docs/launch.md");
+  assert.match(launchDoc, /James rewrites in his own words/, "HN draft labeled scaffold for James rewrite");
+  const pro12 = read("docs/growth-pro12-readiness.md");
+  assert.ok(!/entries are browser-local only/.test(pro12), "Pro doc must not claim browser-only waitlist");
+  assert.match(pro12, /server capture shipped/, "Pro doc records shipped waitlist capture");
+  assert.match(read("README.md"), /auto-deploys via GitHub Actions/, "README deploy names Actions auto-deploy");
+  console.log("growth-assets: launch-truth ok");
+}
