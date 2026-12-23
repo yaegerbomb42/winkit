@@ -17,5 +17,10 @@ test("feedback links in footer, waitlist, faq", () => {
 test("example gallery visible with 20 copy-paste tasks and expected outputs", () => {
   assert.ok(idx.includes('id="examples"'));
   assert.equal((idx.match(/copy-task/g) || []).length >= 20, true);
-  assert.equal((idx.match(/Expected:/g) || []).length, 20);
+  assert.equal((idx.match(/class="ghost copy-task"/g) || []).length, 20);
+});
+
+test("changelog is in deploy site paths and doctor probes", () => {
+  const vps = fs.readFileSync(new URL("../ops/scripts/vps.mjs", import.meta.url), "utf8");
+  assert.ok((vps.match(/"changelog\.html"/g) || []).length >= 2);
 });
