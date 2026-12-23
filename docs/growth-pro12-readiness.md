@@ -1,6 +1,6 @@
 # Pro $12 readiness — waitlist only, NO Stripe/checkout yet
 
-Status 2026-12-20: landing sells nothing. Free = unlimited local execution
+Status 2026-12-22: landing sells nothing. Free = unlimited local execution
 on user hardware/own key. Pro = **$12/mo test price, waitlist only, not
 yet available** (continuity/convenience: encrypted cross-device history,
 bounded artifact backup, multiple devices, scheduled local tasks — never
@@ -12,9 +12,11 @@ price creation, or spend — those are James taps.
 - [ ] P0 stranger gate green (5 unassisted first+second task, live-verified)
 - [ ] ST7 mature cohort measured (`make funnel`, docs/distribution/metrics-st7.md):
       target ≥30%; <15% mature = reconsider wedge before charging anyone
-- [ ] Waitlist entries actually reachable: publish a monitored inbox or
-      signup endpoint (today entries are browser-local only — funnel
-      `waitlist` counts intent, not contacts; do not quote it as signups)
+- [x] Waitlist entries actually reachable: server capture shipped
+      2026-12-22 (POST /winkit/waitlist, consent checkbox, deletion
+      token, privacy retention = Pro launch decision + 90 days; funnel
+      `waitlist_join` stays opt-in/anonymous, never carries email).
+      Entry count is owner-only — do not quote it publicly as signups.
 - [ ] ≥10 testers asked the $12 question directly; record yes/no + why
       (willingness-to-pay interview, not a checkout)
 

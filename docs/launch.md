@@ -1,5 +1,5 @@
 # Winkit launch assets (drafts — owner approves before posting)
-Current distribution pack (HN/Reddit/PH scaffolds, tester invites, ST7 metrics, launch gates): [`docs/distribution/`](distribution/README.md). Older drafts below superseded where they conflict with the GitHub→running-app wedge.
+Current distribution pack (Reddit/X/PH/IH scaffolds, tester invites, ST7 metrics, launch gates; Show HN restricted/future, James writes his own): [`docs/distribution/`](distribution/README.md). Order after James approves UI/bugs, per-post approval: r/Ollama → r/LocalLLaMA (participation earned) → X demo → Product Hunt → Indie Hackers. Older drafts below superseded where they conflict with the no-VM one-agent wedge.
 Measured claims only. Synthetic/sim numbers labeled. No superlatives.
 
 ## One-liner
@@ -18,7 +18,7 @@ is green; UI labels guarded by tests/growth-assets.test.mjs). Sketch:
 5. Kill/leave-and-return beat if daemon paired. End on output + honest
    unverified flag. Caption: "No account. Your key, your compute."
 
-## Draft: Show HN
+## Scaffold: Show HN (future/restricted — James rewrites in his own words, never post as-is)
 Title: Show HN: Winkit – an agent harness you give a deadline, not a dial
 Body: I kept bouncing off chat agents for long tasks, so Winkit is one input
 bar + a time budget. It runs a single trajectory on free providers

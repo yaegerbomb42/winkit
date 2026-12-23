@@ -5,6 +5,7 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - [ ] Daemon pairing hardening (#152 follow-through)
 - [ ] Error honesty sweep: every failure says what + next step
 ## Growth
+- [x] Launch-truth reconciliation claimed+shipped 2026-12-22 18:31 growth lane muse/growth-launch-truth-1831: distribution wedge/sequence (no-VM, r/Ollama first, HN restricted/future), launch.md HN scaffold label, Pro $12 waitlist-reachable checked (server capture shipped), README deploy = GitHub Actions auto-deploy; guard assertions in tests/growth-assets.test.mjs. Strangers still gated on James UI approval; repo About/topics/social-preview still James tap; plans.ts $19/$49/$149 retirement still gated on entitlement-shape PR (growth-pro12 build order step 1), pilot-plan $19 offer must reconcile in that same PR.
 - [ ] Demo video script + assets (James records/posts)
 - [ ] Landing experiment: headline A/B copy in repo
 - [ ] GitHub discoverability: topics, social preview (needs James tap), README badges
