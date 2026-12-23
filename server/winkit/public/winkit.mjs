@@ -16465,8 +16465,15 @@ export function vaultMasterKey(home = HOME, create = true) {
   if (!create) return Buffer.alloc(0);
   const k = crypto.randomBytes(32);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, k, { mode: 0o600 });
-  return k;
+  try {
+    fs.writeFileSync(file, k, { mode: 0o600, flag: "wx" });
+    return k;
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+    const winner = fs.readFileSync(file);
+    if (winner.length !== 32) throw new Error("vault.key is corrupt");
+    return winner;
+  }
 }
 
 export function readVault(home = HOME) {
