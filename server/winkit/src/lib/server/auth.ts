@@ -114,6 +114,16 @@ const lockTimeoutError = () => new Error("auth store is locked by another proces
  */
 const heldAuthLocks = new Set<string>();
 
+/** Best-effort cleanup; false if it already failed, verdict unchanged. */
+function bestEffortSync(fn: () => void) {
+  try {
+    fn();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function authLockTiming(): { timeoutMs: number; staleMs: number } {
   const clamp = (v: string | undefined, dflt: number, lo: number, hi: number) => {
     const n = Number(v);
@@ -189,9 +199,9 @@ function acquireAuthLock(home: string): { lock: string; token: string } | null {
       let displaced: string | null = null;
       try { displaced = fs.readFileSync(renamed, "utf8"); } catch { displaced = null; }
       if (displaced !== raw) {
-        try { fs.linkSync(renamed, lock); } catch { /* slot already retaken */ }
+        bestEffortSync(() => fs.linkSync(renamed, lock)); // slot may already be retaken
       }
-      try { fs.unlinkSync(renamed); } catch { /* best effort */ }
+      bestEffortSync(() => fs.unlinkSync(renamed));
       if (Date.now() >= deadline) throw lockTimeoutError();
       continue;
     }
@@ -204,10 +214,11 @@ function acquireAuthLock(home: string): { lock: string; token: string } | null {
 function releaseAuthLock(handle: { lock: string; token: string } | null) {
   if (!handle) return;
   heldAuthLocks.delete(handle.lock);
-  try {
+  // Already stolen/removed is fine: nothing of ours to release.
+  bestEffortSync(() => {
     const owner = JSON.parse(fs.readFileSync(handle.lock, "utf8"));
     if (owner && owner.token === handle.token) fs.unlinkSync(handle.lock);
-  } catch { /* already stolen/removed: nothing of ours to release */ }
+  });
 }
 
 export function withAuthStoreLock<T>(home: string, fn: () => T): T {
