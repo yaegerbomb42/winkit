@@ -2017,3 +2017,103 @@ test("py-repr safeguards: few/distinct/fenced/$p/prose/JSON verbatim (0r)", () =
       "string contents untouched");
   }
 });
+
+test("cargo factoring: verb lead + registry path -> legend, expand exact (0s)", () => {
+  // Measured 2026-12-23: 40 cargo Compiling lines = 1,253 tok resent
+  // verbatim every turn; steps 0a-0r saved 0 (varied crate
+  // names/versions defeat template 0g, the registry path is an infix
+  // fragment so dict 0f maximal tokens differ per crate, indent-led
+  // lines are excluded from line-prefix 0e). The right-aligned verb
+  // lead and the parenthesized registry path prefix repeat per line
+  // even when crate names vary.
+  const words = ["auth", "billing", "session", "cache", "queue",
+    "search", "profile", "notify", "upload", "export"];
+  const cargo = Array.from({ length: 40 }, (_, i) => {
+    const name = `${words[i % 10]}-${words[(i + 8) % 10]}`;
+    const ver = `0.${i % 9}.${i % 17}`;
+    return `   Compiling ${name} v${ver} `
+      + `(/home/yaeger/.cargo/registry/src/`
+      + `index.crates.io-6f17d22bba15001f/${name}-${ver})`;
+  }).join("\n")
+    + "\n    Finished `release` profile [optimized] target(s) in 42.17s";
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: cargo }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.cargoFactored >= 80,
+    `cargo occurrences ${out.cargoFactored}`);
+  assert.ok(out.savedTokens > 600,
+    `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 cargo factored:"),
+    "header names cargo legend");
+  const nl = block.text.indexOf("\n");
+  const legend = {};
+  for (const m of block.text.slice(0, nl)
+    .matchAll(/(\$b\d+)=("(?:[^"\\]|\\.)*")/g))
+    legend[m[1]] = JSON.parse(m[2]);
+  assert.ok(Object.keys(legend).length >= 2, "legend entries");
+  const expanded = block.text.slice(nl + 1)
+    .replace(/\$b\d+/g, (ref) => legend[ref] ?? ref);
+  assert.equal(expanded, cargo, "expand = exact bytes");
+  assert.ok(block.text.includes("auth-search v0.0.0"),
+    "varied crate names verbatim");
+  assert.ok(block.text.includes("Finished `release` profile"),
+    "non-cargo lines verbatim");
+  assert.equal(req.messages[0].content[0].text, cargo,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).cargoFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+});
+
+test("cargo safeguards: few/distinct/fenced/$b/prose/JSON verbatim (0s)", () => {
+  const row = (i) => `   Compiling crate-${i} v1.0.${i} `
+    + `(/home/yaeger/.cargo/registry/src/`
+    + `index.crates.io-6f17d22bba15001f/crate-${i}-1.0.${i})`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const distinct = Array.from({ length: 30 }, (_, i) =>
+    `   Compiling crate-${i} v1.0.${i} `
+    + `(/srv/build-${i}/registry-${i}/crate-${i}-1.0.${i})`).join("\n");
+  const good = Array.from({ length: 30 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $b1 already here";
+  const prose = Array.from({ length: 30 }, (_, i) =>
+    `compiling module-${i} took ${i} seconds on the build host`)
+    .join("\n");
+  const json = JSON.stringify(Array.from({ length: 30 }, (_, i) =>
+    ({ crate: `crate-${i}`, version: `1.0.${i}`, status: "compiled" })));
+  for (const text of [few, distinct, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).cargoFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).cargoFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { cargoMinSavedTokens: 999999 }).cargoFactored || 0, 0,
+    "opt-out floor");
+  // Mixed verbs + Windows registry paths expand byte-exact.
+  const mixed = Array.from({ length: 30 }, (_, i) => {
+    const verb = ["   Compiling", "    Checking", "  Downloaded"][i % 3];
+    return `${verb} crate-${i} v2.1.${i} `
+      + `(C:\\Users\\yaeger\\.cargo\\registry\\src\\`
+      + `index.crates.io-6f17d22bba15001f\\crate-${i}-2.1.${i})`;
+  }).join("\n");
+  const mReq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: mixed }] }] };
+  const mOut = sliceRequestToolResults(mReq, {});
+  assert.ok(mOut.cargoFactored > 0, "windows/mixed fixture factors");
+  const block = mOut.req.messages[0].content[0];
+  const nl = block.text.indexOf("\n");
+  const legend = {};
+  for (const m of block.text.slice(0, nl)
+    .matchAll(/(\$b\d+)=("(?:[^"\\]|\\.)*")/g))
+    legend[m[1]] = JSON.parse(m[2]);
+  const expanded = block.text.slice(nl + 1)
+    .replace(/\$b\d+/g, (ref) => legend[ref] ?? ref);
+  assert.equal(expanded, mixed, "windows expand = exact bytes");
+});
