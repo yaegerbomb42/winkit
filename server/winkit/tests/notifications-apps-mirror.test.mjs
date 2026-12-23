@@ -67,7 +67,10 @@ test("apps hub + channelNotify + notifyRunEvent block byte-identical to server",
   const block = sliceBetween(server, "export const notifications = new NotificationHub({", "/** Pause every live run");
   assert.ok(apps.includes(block), "apps notifications block byte-identical to server");
   assert.ok(!/catch \{\}/.test(block), "notifications block carries no noop catch (apps catchgate)");
-  assert.ok(apps.includes('import { NotificationHub } from "../daemon/runs/continuity.mjs";'), "apps imports NotificationHub from continuity");
+  // Union with lane/continuity-apps-parity-1352: apps imports the full
+  // continuity surface (PresenceTracker etc.) in one line, NotificationHub
+  // included — assert that import, not the earlier single-name form.
+  assert.ok(/import \{[^}]*\bNotificationHub\b[^}]*\} from "\.\.\/daemon\/runs\/continuity\.mjs";/.test(apps), "apps imports NotificationHub from continuity");
   assert.ok(block.includes("onDeliver: (note) => channelNotify(note)"), "hub delivers via channelNotify");
   assert.ok(block.includes('await import("../daemon/channels/telegram.mjs")'), "channelNotify pushes via telegram adapter");
 });

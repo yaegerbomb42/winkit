@@ -34,6 +34,8 @@ import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_S
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
 import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, RESERVED_ANON_IDS, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
+import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, resumeFrames, pauseLiveRun, resumeLiveRun } from "../daemon/runs/continuity.mjs";
+export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { armGatewayStreamIdle, writeGatewayChunk, readProviderBodyCapped, safeFailure, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES } from "../shared/provider-health.mjs";
 import { classifyWebHost } from "../shared/web-tools.mjs";
@@ -47,8 +49,6 @@ import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } f
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
 import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
 import { terminateRunProc } from "../daemon/runs/registry.mjs";
-import { NotificationHub } from "../daemon/runs/continuity.mjs";
-export { NotificationHub };
 
 const VERSION = "0.2.0";
 
@@ -5989,6 +5989,16 @@ async function startRun(w, req, res, body, opts = {}) {
   const runId = crypto.randomUUID();
   w.run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false };
   resetRunScopedState(w);
+  // Reservation hook (server parity): resumeRunById supersedes the original
+  // journal here, after reserve but before spawn/journal, so a failed
+  // supersede aborts the continuation exactly once and releases the slot.
+  try {
+    if (typeof opts.onReserved === "function") opts.onReserved(runId);
+  } catch (e) {
+    if (w.run && w.run.runId === runId) w.run = null;
+    resetRunScopedState(w);
+    return json(res, (e && e.status) || 409, { error: String(e && e.message ? e.message : e), runId });
+  }
   let journal;
   try {
     journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid } });
@@ -6648,6 +6658,265 @@ function runWorkspaceId(runId) {
   for (const w of workspaces.values()) if (w.run && w.run.runId === runId) return w.id;
   const meta = loadRunMeta(runId);
   return meta ? meta.workspaceId || null : null;
+}
+
+/* Apps keeps a single run slot per workspace (w.run) where the server
+ * daemon has a run registry; activeRuns(w) is the one-element analogue
+ * the continuity block below is written against. */
+const activeRuns = (w) => (w.run && w.run.runId ? [w.run] : []);
+
+/* ───────────────────────── leave-and-return continuity ─────────────────────────
+ * Run state is daemon/journal-owned: closing a tab never stops a detached
+ * (or surviveDisconnect) run; any device paired to the workspace reconnects
+ * via /session/snapshot + /runs/:id/stream?after=<seq>. Machine (helper)
+ * heartbeat loss pauses live runs cleanly; its return resumes them. This
+ * daemon coordinates only — it never hosts a VM for a remote machine. */
+
+export const presence = new PresenceTracker();
+
+/* Helper bridge (integration seams 1+2): the installer writes
+ * <prefix>/helper.json (+ install.json.helper) and local-service runs this
+ * daemon with WINKIT_HOME=<prefix>, so the detected hardware profile is a
+ * file read away. daemonState() surfaces it as state.helper; the landing
+ * size picker consumes it via daemonHardware() and caches it to
+ * localStorage winkit.helperProfile.v1. No secrets in helper.json. */
+let helperCache = { mtimeMs: -1, value: null };
+export function readHelperProfile(home = HOME) {
+  const file = path.join(home, "helper.json");
+  try {
+    const st = fs.statSync(file);
+    if (st.mtimeMs === helperCache.mtimeMs) return helperCache.value;
+    const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    const hw = j && typeof j === "object" && j.hardware && typeof j.hardware === "object" ? j.hardware : null;
+    const value = hw
+      ? {
+          source: "helper",
+          installedAt: j.installedAt || null,
+          hardware: hw,
+          model: j.model || null,
+          modelLabel: j.modelLabel || null,
+          ollamaHost: j.ollamaHost || null,
+          vm: j.vm || null,
+          warnings: Array.isArray(j.warnings) ? j.warnings : [],
+          error: j.error || null,
+        }
+      : null;
+    helperCache = { mtimeMs: st.mtimeMs, value };
+    return value;
+  } catch {
+    helperCache = { mtimeMs: -1, value: null };
+    return null;
+  }
+}
+
+/** Local install = helper/install manifest in HOME (this daemon IS the
+ * machine). A remote coordination daemon has neither and must not claim
+ * machine presence — the real helper POSTs /presence/heartbeat instead.
+ * WINKIT_MACHINE_PRESENCE=1|0 forces either way. */
+export function machinePresenceEnabled(home = HOME, env = process.env) {
+  if (env.WINKIT_MACHINE_PRESENCE === "0") return false;
+  if (env.WINKIT_MACHINE_PRESENCE === "1") return true;
+  try {
+    return fs.existsSync(path.join(home, "helper.json")) || fs.existsSync(path.join(home, "install.json"));
+  } catch {
+    return false;
+  }
+}
+
+export const MACHINE_DEVICE_ID = "machine-" + String(os.hostname() || "local").replace(/[^\w.:-]/g, "").slice(0, 60);
+
+/** One machine-presence beat for every known workspace. Sweep FIRST: after
+ * machine sleep this timer fires late, the sweep sees the heartbeat gap and
+ * pauses live runs cleanly, then the beat marks the machine returned and
+ * resumes them — pause/resume frames bracket the sleep in the journal. */
+export async function machinePresenceTick() {
+  if (!machinePresenceEnabled()) return { enabled: false, beat: [] };
+  await sweepContinuity();
+  const beat = [];
+  for (const w of workspaces.values()) {
+    const rec = presence.heartbeat({ workspaceId: w.id, deviceId: MACHINE_DEVICE_ID, kind: "machine" });
+    if (rec && rec.returned) resumeWorkspaceRuns(w);
+    if (rec) beat.push(w.id);
+  }
+  return { enabled: true, beat };
+}
+export const notifications = new NotificationHub({
+  inQuiet: (workspaceId) => { try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch (e) { logCatch("notifications:inQuiet", e); return false; } },
+  onDeliver: (note) => channelNotify(note),
+});
+
+/** Channel hook: Telegram owner chat, reusing the existing channel config/vault. */
+async function channelNotify(note) {
+  const loaded = readChannelSecrets(note.workspaceId);
+  const ownerChatId = String(loaded.ownerChatId || "");
+  if (!loaded.enabled || loaded.revoked || !channelTokenOk(loaded.token) || !/^-?\d{1,20}$/.test(ownerChatId)) return;
+  const ch = await import("../daemon/channels/adapter.mjs");
+  const tg = await import("../daemon/channels/telegram.mjs");
+  if (note.kind === "approval-pending" && note.approvalId) {
+    const rec = listApprovals(ws(note.workspaceId)).find((a) => a.id === note.approvalId);
+    const notice = rec && ch.approvalNotice(rec);
+    if (notice) return tg.telegramSendMessage({ token: loaded.token, chatId: ownerChatId, text: notice.text, keyboard: notice.keyboard });
+  }
+  const text = [note.title, note.body, note.trajectory ? "Trajectory: " + note.trajectory : ""].filter(Boolean).join("\n");
+  return tg.telegramSendMessage({ token: loaded.token, chatId: ownerChatId, text: ch.redactSecrets(text, [loaded.token]) });
+}
+
+export function notifyRunEvent(note) {
+  try { return notifications.publish(note); } catch (e) { logCatch("notifications:notifyRunEvent", e); return null; }
+}
+
+/** Pause every live run in a workspace (machine heartbeat lost). */
+export async function pauseWorkspaceRuns(w, reason = "machine-heartbeat-lost") {
+  const out = [];
+  for (const run of activeRuns(w)) {
+    const journal = journals.get(run.runId);
+    if (!journal) continue;
+    const r = await pauseLiveRun({
+      run, journal, reason,
+      // Apps runs are always workspace-scope (single w.run slot, no worktree
+      // isolation lanes), so the pause checkpoint is unconditional here.
+      checkpoint: () => w.checkpoints.snapshot("pause " + run.turnId),
+    });
+    if (r.paused) {
+      out.push(run.runId);
+      notifyRunEvent({ kind: "run-paused", workspaceId: w.id, runId: run.runId, title: "Run paused — machine asleep", body: "State is checkpointed in the journal; it resumes when your machine returns." });
+    }
+  }
+  return out;
+}
+
+/** Resume paused live runs in a workspace (machine returned). */
+export function resumeWorkspaceRuns(w) {
+  const out = [];
+  for (const run of activeRuns(w)) {
+    const journal = journals.get(run.runId);
+    if (journal && resumeLiveRun({ run, journal }).resumed) {
+      out.push(run.runId);
+      notifyRunEvent({ kind: "run-resumed", workspaceId: w.id, runId: run.runId, title: "Run resumed", body: "Your machine is back; the run continued from its journal." });
+    }
+  }
+  return out;
+}
+
+/**
+ * Presence sweep: machine loss pauses, tab loss never does. Also flushes
+ * quiet-hours-deferred finish notifications. Called on a timer and
+ * opportunistically from snapshot/heartbeat routes.
+ */
+export async function sweepContinuity(nowMs = Date.now()) {
+  const lost = presence.sweep(nowMs);
+  for (const rec of lost) {
+    if (rec.kind !== "machine") continue;
+    if (presence.machineState(rec.workspaceId) !== "lost") continue; // another machine still present
+    const w = workspaces.get(rec.workspaceId);
+    if (w) await pauseWorkspaceRuns(w);
+  }
+  notifications.flushDeferred();
+  return lost;
+}
+
+/** Device-agnostic restore payload: contexts + runs/trajectory cursors + approvals + presence. */
+export function sessionSnapshot(w, { afterNotification = 0 } = {}) {
+  const runs = listRuns(20, w.id).filter((r) => r.workspaceId === w.id).map((r) => {
+    const journal = journalFor(r.runId);
+    const meta = journal ? journal.meta : r;
+    // Display derivation stays bounded, but a truncated trajectory must
+    // never look clean: past the cap, mark recordingDegraded so the
+    // snapshot carries reconciliationRequired instead of blind confidence.
+    // The resume path itself always derives from the full journal.
+    const truncated = !!journal && journal.seq > 5000;
+    const frames = journal && !truncated ? journal.readDisk(0) : [];
+    return { ...r, resume: deriveResumeState(
+      truncated ? { ...meta, recordingDegraded: true } : meta, frames) };
+  });
+  return {
+    workspaceId: w.id,
+    machine: presence.machineState(w.id),
+    presence: presence.list(w.id),
+    contexts: contextStateResponse(w),
+    runs,
+    activeRunIds: activeRuns(w).map((r) => r.runId),
+    pendingApprovals: listApprovals(w).filter((a) => a.status === "pending"),
+    notifications: notifications.since(w.id, afterNotification),
+    notificationCursor: notifications.cursor,
+  };
+}
+
+/**
+ * Resume by run id: live paused proc resumes in place; a journal-only paused
+ * run redispatches a continuation (caller supplies provider/runtimePlan in
+ * body, as at original start — credentials are never stored in the journal).
+ */
+export async function resumeRunById(w, runId, body = {}) {
+  const live = activeRuns(w).find((r) => r.runId === runId);
+  if (live && !live.paused) throw new HttpError(409, "run is already running");
+  if (live && live.paused) {
+    const journal = journals.get(runId);
+    if (journal && resumeLiveRun({ run: live, journal }).resumed) {
+      notifyRunEvent({ kind: "run-resumed", workspaceId: w.id, runId, title: "Run resumed", body: "" });
+      return { ok: true, action: "resume-live", runId, stream: "/runs/" + runId + "/stream" };
+    }
+    // Live paused proc could not resume in place: never redispatch beside
+    // it — two agents on one task double-act external steps.
+    throw new HttpError(409, "run is paused live but could not be resumed in place");
+  }
+  const journal = journalFor(runId);
+  if (!journal || journal.meta.workspaceId !== w.id) throw new HttpError(404, "run not found");
+  // Full-trajectory derivation at any length: a >5000-frame (routine 24h)
+  // journal used to derive from zero frames — no UNCERTAIN tools, no
+  // completed-tools, no result/approval check, blind redispatch. Scan
+  // gaps (compaction prefix, chain break) ride along as UNCERTAIN.
+  const disk = journal.readDiskDetailed(0);
+  const state = deriveResumeState(journal.meta, resumeFrames(disk.frames), { gaps: disk.gaps });
+  const plan = resumePlan(state, { liveProc: !!live });
+  if (plan.action === "await-approval") throw new HttpError(409, "run is waiting on approval", { approvalIds: plan.approvalIds });
+  if (plan.action !== "redispatch-continuation") throw new HttpError(409, "run cannot be resumed (" + plan.reason + ")");
+  let newRunId = null;
+  let supersedeFailed = false;
+  let rejection = null;
+  const stubRes = {
+    headersSent: false, writableEnded: false,
+    writeHead(status) { this.status = status; this.headersSent = true; },
+    write() { return true; },
+    end(data) {
+      this.writableEnded = true;
+      if (data) { try { rejection = JSON.parse(String(data)); } catch (e) { logCatch("continuity:resumeRejectionParse", e); } }
+    },
+    on() {},
+  };
+  // Caller isolation is stripped: a continuation must take the workspace
+  // slot, never reserve beside the original via a worktree lane.
+  const { isolation: _droppedIsolation, ...resumeBody } = body || {};
+  const runPromise = startRun(w, null, stubRes,
+    { ...resumeBody, prompt: plan.continuationPrompt, sessionId: state.sessionId, attachments: [] },
+    { detached: true, onReserved: (id) => {
+      newRunId = id;
+      // Supersede the original exactly once, after preflight+reserve but
+      // before the continuation spawns. A recovered journal is a
+      // writer-less probe: finish() on it no-ops (the old code ignored
+      // that and resume re-acted the task forever), so probes go through
+      // the validated takeover. Failure aborts the continuation via
+      // startRun's setup finalizer; the original stays paused/retryable.
+      if (journal.meta.status === "paused") {
+        const done = journal.writer
+          ? journal.finish("stopped", { supersededBy: id, note: "resumed as continuation run" })
+          : journal.supersedeRecovered(id);
+        if (!done) {
+          supersedeFailed = true;
+          throw new HttpError(409, "original run could not be superseded; continuation aborted");
+        }
+      }
+    } });
+  runPromise.catch((e) => logCatch("continuity:resumeContinuation", e));
+  if (supersedeFailed) throw new HttpError(409, "original run could not be superseded; continuation aborted");
+  if (!newRunId) {
+    // Preflight (422 provider/model/key) or reserve conflict: surface the
+    // real reason; the paused journal stays untouched for a corrected retry.
+    if (rejection && rejection.error) throw new HttpError(stubRes.status || 409, rejection.error, rejection.code ? { code: rejection.code } : undefined);
+    throw new HttpError(409, "continuation could not be reserved");
+  }
+  notifyRunEvent({ kind: "run-resumed", workspaceId: w.id, runId: newRunId, title: "Run resumed", body: "Continued from journal seq " + state.lastSeq + "." });
+  return { ok: true, action: "redispatch-continuation", runId: newRunId, resumedFrom: runId, afterSeq: state.lastSeq, stream: "/runs/" + newRunId + "/stream" };
 }
 
 /* ───────────────────────── autonomous supervisor (24/7 mode) ─────────────────────────
@@ -17001,7 +17270,7 @@ const server = http.createServer(async (req, res) => {
       return await startRun(target, req, res, body, { detached: true });
     }
     if (sub === "/runs" && req.method === "GET") return json(res, 200, { runs: listRuns(50, auth.namespace) });
-    const rm = sub.match(/^\/runs\/([^/]+)(?:\/(stream|stop|status))?$/);
+    const rm = sub.match(/^\/runs\/([^/]+)(?:\/(stream|stop|status|resume))?$/);
     if (rm) {
       const runId = rm[1];
       const action = rm[2] || "status";
@@ -17012,11 +17281,34 @@ const server = http.createServer(async (req, res) => {
         const st = runStatus(runId);
         return st ? json(res, 200, st) : json(res, 404, { error: "run not found" });
       }
+      if (action === "resume" && req.method === "POST") {
+        const body = await bodyFor().catch(() => ({}));
+        const target = w || workspaceFrom(req, url, body, auth);
+        return json(res, 200, await resumeRunById(target, runId, body || {}));
+      }
       if (action === "stop" && req.method === "POST") {
         for (const x of workspaces.values()) if (x.run && x.run.runId === runId) { stopRun(x); return json(res, 200, { ok: true }); }
         return json(res, 404, { error: "run is not active" });
       }
       return json(res, 405, { error: "method not allowed" });
+    }
+    // Leave-and-return: presence heartbeat (tab vs machine), device-agnostic
+    // session snapshot, and notification catch-up/stream. Same pairing
+    // identity (workspace namespace) on any device restores the same state.
+    if (sub === "/presence/heartbeat" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const rec = presence.heartbeat({ workspaceId: target.id, deviceId: body && body.deviceId, kind: body && body.kind });
+      if (!rec) return json(res, 400, { error: "kind must be tab or machine" });
+      if (rec.kind === "machine" && rec.returned) resumeWorkspaceRuns(target);
+      await sweepContinuity();
+      return json(res, 200, { ok: true, returned: rec.returned, machine: presence.machineState(target.id), presence: presence.list(target.id) });
+    }
+    if (sub === "/session/snapshot" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      await sweepContinuity();
+      const after = Math.max(0, Number.parseInt(url.searchParams.get("afterNotification") || "0", 10) || 0);
+      return json(res, 200, sessionSnapshot(target, { afterNotification: after }));
     }
     if (sub === "/notifications" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
@@ -17434,31 +17726,6 @@ const server = http.createServer(async (req, res) => {
 server.on("upgrade", (req, socket, head) => {
   handleUpgrade(req, socket, head).catch(() => socket.destroy());
 });
-
-export const notifications = new NotificationHub({
-  inQuiet: (workspaceId) => { try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch (e) { logCatch("notifications:inQuiet", e); return false; } },
-  onDeliver: (note) => channelNotify(note),
-});
-
-/** Channel hook: Telegram owner chat, reusing the existing channel config/vault. */
-async function channelNotify(note) {
-  const loaded = readChannelSecrets(note.workspaceId);
-  const ownerChatId = String(loaded.ownerChatId || "");
-  if (!loaded.enabled || loaded.revoked || !channelTokenOk(loaded.token) || !/^-?\d{1,20}$/.test(ownerChatId)) return;
-  const ch = await import("../daemon/channels/adapter.mjs");
-  const tg = await import("../daemon/channels/telegram.mjs");
-  if (note.kind === "approval-pending" && note.approvalId) {
-    const rec = listApprovals(ws(note.workspaceId)).find((a) => a.id === note.approvalId);
-    const notice = rec && ch.approvalNotice(rec);
-    if (notice) return tg.telegramSendMessage({ token: loaded.token, chatId: ownerChatId, text: notice.text, keyboard: notice.keyboard });
-  }
-  const text = [note.title, note.body, note.trajectory ? "Trajectory: " + note.trajectory : ""].filter(Boolean).join("\n");
-  return tg.telegramSendMessage({ token: loaded.token, chatId: ownerChatId, text: ch.redactSecrets(text, [loaded.token]) });
-}
-
-export function notifyRunEvent(note) {
-  try { return notifications.publish(note); } catch (e) { logCatch("notifications:notifyRunEvent", e); return null; }
-}
 
 /* ───────────────────────── channels: telegram long-poll (additive) ─────────────────────────
  * Incoming Telegram updates become deduped runner-queue tasks. Progress edits and the
@@ -17946,6 +18213,9 @@ export function startDaemon() {
   touchHostHeartbeat();
   setInterval(touchHostHeartbeat, 15_000).unref();
   setInterval(sweepIdle, 30_000).unref();
+  setInterval(() => { void sweepContinuity().catch((e) => logCatch("continuity:sweep", e)); }, 15_000).unref();
+  void machinePresenceTick().catch((e) => logCatch("continuity:machinePresence", e)); // helper machine heartbeat (seam 2); no-op on remote daemons
+  setInterval(() => { void machinePresenceTick().catch((e) => logCatch("continuity:machinePresence", e)); }, 15_000).unref();
   autonomousBoot(); // resume 24/7 supervisors that were active when the daemon last died
   schedulerBoot(); // resume durable run schedules + queued runs
   recurringBoot(); // recurring template tasks -> scheduler queue + notify
