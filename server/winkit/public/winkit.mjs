@@ -3943,6 +3943,27 @@ export function runnerConfig(env = process.env) {
   };
 }
 
+/**
+ * Engine preflight: runner mode spawns the agent binary (claudeBin). A missing
+ * binary used to surface as in-stream "spawn claude ENOENT" after the run was
+ * created and journaled. Check executability before reserve so the caller gets
+ * a structured 503 with the install next-step and no doomed run exists.
+ */
+export function enginePreflight(env = process.env) {
+  const bin = runnerConfig(env).claudeBin;
+  const candidates = bin.includes("/")
+    ? [bin]
+    : String((env && env.PATH) || "").split(path.delimiter).filter(Boolean).map((d) => path.join(d, bin));
+  for (const c of candidates) {
+    try { fs.accessSync(c, fs.constants.X_OK); return null; } catch {}
+  }
+  return {
+    status: 503,
+    code: "engine_missing",
+    error: `agent engine "${bin}" not found or not executable. Install it (npm install -g @anthropic-ai/claude-code) or set WINKIT_CLAUDE_BIN to its path, then retry.`,
+  };
+}
+
 /** Compute mode for one run: explicit body request wins, then daemon default. */
 export function computeModeFor(body = {}, env = process.env) {
   const b = body && typeof body === "object" ? body : {};
@@ -6894,6 +6915,10 @@ async function startRun(w, req, res, body, opts = {}) {
   const plan = sanitizeRuntimePlan(body.runtimePlan);
   const preflight = runProviderPreflight(body.provider, { tier: plan && plan.tier ? plan.tier.model : undefined });
   if (preflight) return json(res, preflight.status, { error: preflight.error, code: preflight.code });
+  if (computeModeFor(body) === "runner") {
+    const engine = enginePreflight();
+    if (engine) return json(res, engine.status, { error: engine.error, code: engine.code });
+  }
   // Reserve synchronously in the run registry so concurrent requests cannot
   // both pass the checks below (load-bearing invariant, generalized: a
   // workspace-scope run is exclusive; worktree-isolated runs may coexist).
