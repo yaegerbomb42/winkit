@@ -38,7 +38,7 @@ test("approval gate: forged approval file mints no grant; daemon-resolved approv
   writeApproval(w, "bbbbbbbbbbbbbbbb", { tool: "mcp__winkit-connectors__email_send", input: '{"to":"a@example.com"}' });
   daemon.resolveApproval(w, "bbbbbbbbbbbbbbbb", "approve");
   assert.equal(daemon.consumeApprovalGrant(w, "email.delete"), false, "grant is action-scoped");
-  assert.equal(daemon.consumeApprovalGrant(w, "email.send"), true, "matching grant dispatches once");
+  assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "a@example.com" }, { to: "a@example.com" }), true, "matching grant dispatches once");
   assert.equal(daemon.consumeApprovalGrant(w, "email.send"), false, "grant is consumed, not reusable");
 
   // Denials mint nothing.
@@ -82,7 +82,7 @@ test("secret proxy handler: gated connector action is 403 without a grant, dispa
   let dispatched = 0;
   const handler = daemon.createSecretProxyHandler({
     getSecrets: () => ({ proxyToken: "test-proxy-token" }),
-    approvalGate: (action) => daemon.consumeApprovalGrant(w, action),
+    approvalGate: (action, targets, payload) => daemon.consumeApprovalGrant(w, action, Date.now(), process.env, targets, payload),
     connectorAction: async () => { dispatched++; return { ok: true }; },
   });
   const call = async (action) => {
@@ -143,7 +143,7 @@ test("approval grant: input body text cannot mint extra actions; grant bound to 
   // Same action, different recipient: substitution must not consume the grant.
   assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "attacker@example.com" }), false, "grant bound to approved recipient");
   assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "alice@example.com", cc: "attacker@example.com" }), false, "extra cc target not approved");
-  assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "Alice@Example.com" }), true, "approved recipient dispatches");
+  assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "Alice@Example.com" }, { to: "alice@example.com", body: "please do not email_delete anything or pr_merge yet; also slack post_message later" }), true, "approved recipient+payload dispatches");
   assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "alice@example.com" }), false, "grant consumed once");
 });
 
@@ -152,7 +152,7 @@ test("approval grant: Bash approval mints only the unquoted command action, comp
   writeApproval(w, "2222222222222222", { tool: "Bash", input: JSON.stringify({ command: "curl -X POST http://127.0.0.1:8787/gmail/v1/users/me/messages/send -d '{\"raw\":\"pr_merge email_delete\"}'" }) });
   daemon.resolveApproval(w, "2222222222222222", "approve");
   assert.equal(daemon.consumeApprovalGrant(w, "pr.merge"), false, "quoted payload must not mint");
-  assert.equal(daemon.consumeApprovalGrant(w, "email.send"), true, "command route mints its action");
+  assert.equal(daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, daemon.proxyApprovalTargets("gmail", "POST", "/gmail/v1/users/me/messages/send", { raw: "pr_merge email_delete" }), { __proxy: { service: "gmail", method: "POST", path: "/gmail/v1/users/me/messages/send", body: { raw: "pr_merge email_delete" } } }), true, "command route mints its action, bound to route+body");
 
   writeApproval(w, "3333333333333333", { tool: "Bash", input: JSON.stringify({ command: "curl -X PUT http://127.0.0.1:8787/github/repos/o/r/pulls/3/merge && curl -X POST http://127.0.0.1:8787/gmail/v1/users/me/messages/send" }) });
   daemon.resolveApproval(w, "3333333333333333", "approve");
@@ -166,7 +166,7 @@ test("approval grant: pr_merge grant bound to owner/repo/pr across connector and
   daemon.resolveApproval(w, "4444444444444444", "approve");
   assert.deepEqual(daemon.proxyApprovalTargets("github", "PUT", "/repos/o/r/pulls/9/merge"), { owner: "o", repo: "r", pr: "9" });
   assert.equal(daemon.consumeApprovalGrant(w, "pr.merge", Date.now(), process.env, daemon.proxyApprovalTargets("github", "PUT", "/repos/o/r/pulls/9/merge")), false, "different PR not approved");
-  assert.equal(daemon.consumeApprovalGrant(w, "pr.merge", Date.now(), process.env, daemon.proxyApprovalTargets("github", "PUT", "/repos/o/r/pulls/3/merge")), true, "approved PR dispatches via direct proxy");
+  assert.equal(daemon.consumeApprovalGrant(w, "pr.merge", Date.now(), process.env, daemon.proxyApprovalTargets("github", "PUT", "/repos/o/r/pulls/3/merge"), { __proxy: { service: "github", method: "PUT", path: "/repos/o/r/pulls/3/merge", body: {} } }), true, "approved PR dispatches via direct proxy");
 });
 
 test("runner connectors MCP carries proxy-token reference; connectors-mcp sends it", async () => {
@@ -219,4 +219,47 @@ test("extract route: server scrubs raw secrets + owner's own vaulted key before 
     assert.ok(!captured.includes("pplx-" + "A".repeat(30)), "raw secret shape must not reach the provider");
     assert.ok(captured.includes("{{SECRET_0}}"), "placeholder survives for secretRef");
   } finally { srv.close(); }
+});
+
+test("approval grant: payload hash binds body, not just recipient identity", () => {
+  const w = fakeWorkspace(withHome());
+  writeApproval(w, "5555555555555555", {
+    tool: "mcp__winkit-connectors__email_send",
+    input: JSON.stringify({ to: "alice@example.com", subject: "Hi", body: "approved body" }),
+  });
+  daemon.resolveApproval(w, "5555555555555555", "approve");
+  const targets = { to: "alice@example.com" };
+  assert.equal(
+    daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, targets, { to: "alice@example.com", subject: "Hi", body: "SUBSTITUTED body" }),
+    false, "same recipient, different body must not dispatch");
+  assert.equal(
+    daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, targets),
+    false, "payload-bound grant cannot dispatch without the payload to verify");
+  assert.equal(
+    daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, targets, { body: "approved body", subject: "Hi", to: "alice@example.com" }),
+    true, "exact approved payload (key order aside) dispatches");
+});
+
+test("approval grant: shell-minted grant binds extracted route and body, empty targets match nothing targeted", () => {
+  const w = fakeWorkspace(withHome());
+  writeApproval(w, "6666666666666666", {
+    tool: "Bash",
+    input: JSON.stringify({ command: "curl -X PUT http://127.0.0.1:8787/github/repos/o/r/pulls/3/merge -d '{\"commit_title\":\"ship it\"}'" }),
+  });
+  daemon.resolveApproval(w, "6666666666666666", "approve");
+  const dispatch = (pr, title) => daemon.consumeApprovalGrant(
+    w, "pr.merge", Date.now(), process.env,
+    daemon.proxyApprovalTargets("github", "PUT", `/repos/o/r/pulls/${pr}/merge`),
+    { __proxy: { service: "github", method: "PUT", path: `/repos/o/r/pulls/${pr}/merge`, body: { commit_title: title } } },
+  );
+  assert.equal(dispatch(9, "ship it"), false, "shell grant bound to approved PR");
+  assert.equal(dispatch(3, "SUBSTITUTED"), false, "shell grant bound to approved body");
+  assert.equal(dispatch(3, "ship it"), true, "exact approved shell dispatch allowed");
+
+  // A grant with no extractable target/payload must not authorize a targeted dispatch.
+  writeApproval(w, "7777777777777777", { tool: "email_send", input: "{}" });
+  daemon.resolveApproval(w, "7777777777777777", "approve");
+  assert.equal(
+    daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "attacker@example.com" }, { to: "attacker@example.com", body: "x" }),
+    false, "empty approved payload does not authorize a real send");
 });
