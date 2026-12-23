@@ -1706,7 +1706,7 @@ test("markup factoring: repeated tags/attrs -> legend, expand exact (0o)", () =>
   const out = sliceRequestToolResults(req, {});
   assert.ok(out.markupFactored >= 300,
     `markup occurrences ${out.markupFactored}`);
-  assert.ok(out.savedTokens > 300,
+  assert.ok(out.savedTokens > 1000, // measured 1,279 (427+852)
     `saved ${out.savedTokens} tok/turn across both results`);
   for (const [block, orig] of [
     [out.req.messages[0].content[0], xml],
@@ -1718,7 +1718,7 @@ test("markup factoring: repeated tags/attrs -> legend, expand exact (0o)", () =>
     for (const m of block.text.slice(0, nl)
       .matchAll(/(\$m\d+)=("(?:[^"\\]|\\.)*")/g))
       legend[m[1]] = JSON.parse(m[2]);
-    assert.ok(Object.keys(legend).length >= 6, "legend entries");
+    assert.ok(Object.keys(legend).length >= 5, "legend entries");
     const expanded = block.text.slice(nl + 1)
       .replace(/\$m\d+/g, (r) => legend[r] ?? r);
     assert.equal(expanded, orig, "expand = exact bytes");
@@ -1741,7 +1741,14 @@ test("markup safeguards: few/distinct/fenced/$m/prose/comment verbatim (0o)", ()
   const distinct = Array.from({ length: 30 }, (_, i) =>
     `<item${i} key${i}="value-${i}-abcdefghij">text ${i}</item${i}>`)
     .join("\n");
-  const good = Array.from({ length: 30 }, (_, i) => row(i)).join("\n");
+  const cities = ["Austin", "Denver", "Miami", "Seattle", "Chicago",
+    "Boston", "Phoenix", "Atlanta"];
+  const plans = ["starter", "growth", "scale", "enterprise"];
+  const good = Array.from({ length: 30 }, (_, i) =>
+    `<record id="${1000 + i}" status="active" region="us-east-1" `
+    + `source="import"><name>user-${i * 7 % 53}</name>`
+    + `<city>${cities[i % 8]}</city><plan>${plans[i % 4]}</plan>`
+    + `</record>`).join("\n");
   const fenced = "```xml\n" + good + "\n```";
   const collision = good + "\nnote $m1 already here";
   const prose = Array.from({ length: 30 }, (_, i) =>

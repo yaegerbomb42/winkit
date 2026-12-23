@@ -143,6 +143,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   csvMinSavedTokens =
     Number(process.env.WINKIT_CSV_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_CSV_MIN_SAVED_TOKENS) : 64,
+  markupMinSavedTokens =
+    Number(process.env.WINKIT_MARKUP_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_MARKUP_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -153,13 +156,14 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       pathPrefixFactored: 0, linePrefixFactored: 0, dictFactored: 0,
       templateFactored: 0, wsCollapsed: 0, jsonKeysFactored: 0,
       jsonValuesFactored: 0, hexdumpFactored: 0, lineNumbersFactored: 0,
-      ndjsonFactored: 0, csvFactored: 0, savedTokens: 0 };
+      ndjsonFactored: 0, csvFactored: 0, markupFactored: 0,
+      savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
     pathPrefixFactored = 0, linePrefixFactored = 0, dictFactored = 0,
     templateFactored = 0, wsCollapsed = 0, jsonKeysFactored = 0,
     jsonValuesFactored = 0, hexdumpFactored = 0, lineNumbersFactored = 0,
-    ndjsonFactored = 0, csvFactored = 0,
+    ndjsonFactored = 0, csvFactored = 0, markupFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -1399,6 +1403,135 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+  // 0o. Markup (XML/HTML/SVG) tag/attribute legend factoring.
+  // Measured 2026-12-23: 40-row HTML = ~1,682 tok and 40-record
+  // XML = ~1,550 tok resent verbatim every turn; steps 0a-0n
+  // saved 0 on both (varied ids/names defeat template 0g,
+  // fragments <24 chars defeat dict 0f, not JSON/CSV). The
+  // structure repeats even when the data does not: rename
+  // repeated tag names (in tag position only) and whole quoted
+  // attribute assignments (status="active") to $m1..$mn under one
+  // legend header -- lossless: expand $mn via the legend for
+  // exact bytes; text content, varied attribute values, and all
+  // other bytes verbatim. Only inside parsed tag spans (never
+  // prose, comments, CDATA, or attribute values), >=16 tags,
+  // protected/fenced/pure-JSON lines verbatim, existing $mn refs
+  // refuse (no collisions). Runs last of the 0x steps so
+  // template/dict keep their bigger wins, before dedupe.
+  // Deterministic (gain order, value tie-break; cache-stable
+  // prefix), provider-bound copy only; under the min-savings
+  // floor the result rides verbatim. Measured after: XML
+  // saves 427 tok/result, HTML 852 tok/result.
+  const parseTagSpan = (span) => {
+    const head = /^(<\/?)([A-Za-z][\w:.-]*)/.exec(span);
+    if (!head) return null;
+    const pieces = [{ type: "tag", lead: head[1], value: head[2] }];
+    let rest = span.slice(head[0].length);
+    while (rest) {
+      const m = /^(\s+)([A-Za-z_:][\w:.-]*)(\s*=\s*("[^"]*"|'[^']*'))?/
+        .exec(rest);
+      if (!m) break;
+      if (m[3]) pieces.push({ type: "attr", lead: m[1],
+        value: m[2] + m[3] });
+      else pieces.push({ type: "raw", value: m[0] });
+      rest = rest.slice(m[0].length);
+    }
+    if (rest) pieces.push({ type: "raw", value: rest });
+    return pieces;
+  };
+  const factorMarkup = (text) => {
+    if (/\$m\d/.test(text)) return null; // $mn refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const TAG_RE = /<\/?[A-Za-z][\w:.-]*(?:\s[^<>]*?)?\/?>/g;
+    const lines = text.split("\n");
+    const eligible = new Array(lines.length).fill(false);
+    let inFence = false;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || isProtectedLine(line)
+        || line.startsWith("[pillar2 ")
+        || line.includes("<!--") || line.includes("<![CDATA["))
+        return;
+      eligible[idx] = true;
+    });
+    const counts = new Map();
+    let tags = 0;
+    lines.forEach((line, idx) => {
+      if (!eligible[idx]) return;
+      for (const span of line.match(TAG_RE) || []) {
+        tags++;
+        for (const piece of parseTagSpan(span) || []) {
+          if (piece.type === "tag" && piece.value.length < 4) continue;
+          if (piece.type === "attr" && piece.value.length < 10) continue;
+          if (piece.type === "raw") continue;
+          const key = piece.type + ":" + piece.value;
+          counts.set(key, (counts.get(key) || 0) + 1);
+        }
+      }
+    });
+    if (tags < 16) return null;
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([key, n]) => {
+        const value = key.slice(key.indexOf(":") + 1);
+        return { key, value, n,
+          gain: n * (value.length - 4)
+            - JSON.stringify(value).length - 6 };
+      })
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$m${k + 1}`; });
+    const byKey = new Map(entries.map((e) => [e.key, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      if (!eligible[idx]) return line;
+      return line.replace(TAG_RE, (span) => {
+        const pieces = parseTagSpan(span);
+        if (!pieces) return span;
+        return pieces.map((piece) => {
+          if (piece.type === "raw") return piece.value;
+          const ref = byKey.get(piece.type + ":" + piece.value);
+          if (!ref) return piece.lead + piece.value;
+          factored++;
+          return piece.lead + ref;
+        }).join("");
+      });
+    });
+    if (!factored) return null;
+    const header = `[pillar2 markup factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 expand $mn via the legend for exact markup; text `
+      + `content and other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorMarkup(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < markupMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      markupFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -1569,7 +1702,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
     jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
-    ndjsonFactored, csvFactored, savedTokens };
+    ndjsonFactored, csvFactored, markupFactored, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
