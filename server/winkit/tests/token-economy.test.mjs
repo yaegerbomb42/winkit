@@ -2131,3 +2131,127 @@ test("cargo safeguards: few/distinct/fenced/$b/prose/JSON verbatim (0s)", () => 
       .replace(/\$b?\d+/g, (ref) => legend[ref] ?? ref);
   assert.equal(expanded, mixed, "windows expand = exact bytes");
 });
+
+test("pytest factoring: nodeid head + status -> legend, expand exact (0t)", () => {
+  // Measured 2026-12-23: realistic pytest -v 60 items = 1,522 tok
+  // resent verbatim every turn; steps 0a-0s saved 0 (varied test
+  // names/percentages defeat template 0g, nodeid head is an infix
+  // fragment for dict 0f). File+class head and " PASSED [" repeat
+  // per line even when test names vary. FAILED/ERROR lines are
+  // protected and must stay verbatim.
+  const head = "============================= test session starts "
+    + "==============================\n"
+    + "platform linux -- Python 3.12.4, pytest-8.3.2, pluggy-1.5.0"
+    + " -- /home/yaeger/venv/bin/python\n"
+    + "rootdir: /home/yaeger/projects/service\ncollected 61 items\n\n";
+  const rows = Array.from({ length: 60 }, (_, i) =>
+    `tests/integration/test_service_${i % 8}.py::TestServiceHandler`
+    + `::test_handles_request_${i} PASSED `
+    + `[ ${String(Math.round((i + 1) / 61 * 100)).padStart(3)}%]`);
+  rows.splice(30, 0,
+    "tests/integration/test_service_3.py::TestServiceHandler"
+    + "::test_broken_case FAILED [ 50%]");
+  const pytest = head + rows.join("\n")
+    + "\n\n=========================== 1 failed, 60 passed "
+    + "in 4.21s ===========================";
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: pytest }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.pytestFactored >= 100,
+    `pytest occurrences ${out.pytestFactored}`);
+  assert.ok(out.savedTokens > 400,
+    `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 pytest factored:"),
+    "header names pytest legend");
+  const nl = block.text.indexOf("\n");
+  const legend = {};
+  for (const m of block.text.slice(0, nl)
+    .matchAll(/(\$t\d+)=("(?:[^"\\]|\\.)*")/g))
+    legend[m[1]] = JSON.parse(m[2]);
+  assert.ok(Object.keys(legend).length >= 2, "legend entries");
+  const expanded = block.text.slice(nl + 1)
+    .replace(/\$t\d+/g, (ref) => legend[ref] ?? ref);
+  assert.equal(expanded, pytest, "expand = exact bytes");
+  assert.ok(block.text.includes("test_handles_request_7"),
+    "varied test names verbatim");
+  assert.ok(block.text.includes("::test_broken_case FAILED [ 50%]"),
+    "protected FAILED line verbatim");
+  assert.equal(req.messages[0].content[0].text, pytest,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).pytestFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+});
+
+test("pytest safeguards: few/distinct/fenced/$t/prose/JSON verbatim (0t)", () => {
+  const row = (i) => `tests/integration/test_service_${i % 8}.py`
+    + `::TestServiceHandler::test_case_${i} PASSED [ 50%]`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const distinct = Array.from({ length: 30 }, (_, i) =>
+    `pkg${i}/mod${i}/test_${i}.py::Cls${i}::test_${i} PASSED [ 50%]`)
+    .join("\n");
+  const good = Array.from({ length: 30 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $t1 already here";
+  const prose = Array.from({ length: 30 }, (_, i) =>
+    `the service test ${i} passed with flying colors today`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 30 }, (_, i) =>
+    ({ test: `test_${i}`, status: "PASSED" })));
+  for (const text of [few, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).pytestFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  // Distinct heads: only the shared status suffix may factor, and
+  // expansion must still be byte-exact.
+  const dReq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: distinct }] }] };
+  const dOut = sliceRequestToolResults(dReq, {});
+  if (dOut.pytestFactored) {
+    const block = dOut.req.messages[0].content[0];
+    const nl = block.text.indexOf("\n");
+    const legend = {};
+    for (const m of block.text.slice(0, nl)
+      .matchAll(/(\$t\d+)=("(?:[^"\\]|\\.)*")/g))
+      legend[m[1]] = JSON.parse(m[2]);
+    assert.equal(block.text.slice(nl + 1)
+      .replace(/\$t\d+/g, (ref) => legend[ref] ?? ref),
+      distinct, "distinct expand = exact bytes");
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).pytestFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { pytestMinSavedTokens: 999999 }).pytestFactored || 0, 0,
+    "opt-out floor");
+  // Parametrized ids + SKIPPED/XFAIL statuses expand byte-exact.
+  const mixed = Array.from({ length: 30 }, (_, i) => {
+    const status = ["PASSED", "SKIPPED", "XFAIL"][i % 3];
+    return `tests/unit/test_widget_${i % 5}.py::TestWidget`
+      + `::test_render[case-${i}] ${status} [ 99%]`;
+  }).join("\n");
+  const mReq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: mixed }] }] };
+  const mOut = sliceRequestToolResults(mReq, {});
+  assert.ok(mOut.pytestFactored > 0, "mixed fixture factors");
+  const block = mOut.req.messages[0].content[0];
+  const lines = block.text.split("\n");
+  const legend = {};
+  let bodyAt = 0;
+  while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+    for (const m of lines[bodyAt]
+      .matchAll(/(\$t?\d+)=("(?:[^"\\]|\\.)*"|\S+?)(?=[ \]])/g))
+      legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+    bodyAt++;
+  }
+  assert.ok(bodyAt >= 1, "legend header(s) present");
+  let expanded = lines.slice(bodyAt).join("\n");
+  for (let pass = 0; pass < 4; pass++)
+    expanded = expanded
+      .replace(/\$t?\d+/g, (ref) => legend[ref] ?? ref);
+  assert.equal(expanded, mixed, "mixed expand = exact bytes");
+});
