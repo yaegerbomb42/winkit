@@ -531,3 +531,24 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 #studio #compose,#studio #direct-form{background:var(--wk-panel);backdrop-filter:none}
 #provider-picker::backdrop,#studio dialog::backdrop{backdrop-filter:none}
 }
+
+/* Premium custom UI slice 5: interactive state completeness.
+   Hover was designed; disabled, placeholder, autofill, native-control
+   accent, invalid and busy states were UA defaults leaking cold
+   greys/blues into the warm stage. Same hand-built treatment for
+   every state, in every shell (studio, legacy .wrap, picker).
+   Layout and enabled-state density are untouched. */
+:is(#studio,.wrap,#provider-picker) :is(button,input,select,textarea):disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+:is(#studio,.wrap,#provider-picker) [aria-disabled="true"]:not(#studio-start){opacity:.45;cursor:not-allowed}
+:is(#studio,.wrap,#provider-picker) :is(button,[aria-disabled="true"]):disabled:hover,:is(#studio,.wrap,#provider-picker) [aria-disabled="true"]:hover{transform:none;box-shadow:none}
+:is(#studio,.wrap,#provider-picker) :is(input,textarea)::placeholder{color:var(--wk-dim,#8a857c);opacity:1}
+:is(#studio,.wrap,#provider-picker) input:-webkit-autofill,:is(#studio,.wrap,#provider-picker) input:-webkit-autofill:hover,:is(#studio,.wrap,#provider-picker) input:-webkit-autofill:focus{-webkit-text-fill-color:#f5f1e8;-webkit-box-shadow:inset 0 0 0 999px #171614;caret-color:var(--wk-amber)}
+:is(#studio,.wrap,#provider-picker) input[type="checkbox"],:is(#studio,.wrap,#provider-picker) input[type="radio"],:is(#studio,.wrap,#provider-picker) input[type="range"]{accent-color:var(--wk-amber)}
+:is(#studio,.wrap,#provider-picker) :is(input,select,textarea):user-invalid{border-color:var(--wk-err);box-shadow:0 0 0 3px #e08a7a26}
+[aria-busy="true"]{cursor:progress}
+@media(forced-colors:active){
+:is(#studio,.wrap,#provider-picker) :is(button,input,select,textarea):disabled{color:GrayText;opacity:1}
+}
+@media(prefers-reduced-motion:reduce){
+.wrap *,.wrap *::before,.wrap *::after,#provider-picker *,#provider-picker *::before,#provider-picker *::after{transition:none!important;animation:none!important}
+}
