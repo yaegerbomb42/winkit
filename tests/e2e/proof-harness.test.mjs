@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import {
   VERDICT, PROOF_DEADLINE_MS, aggregateVerdicts, createDeadline,
   runChecksIsolated, formatCheckTable, evaluateReplayEvidence, evaluateTokenBudget,
+  TINY_PROOF_MAX_INPUT_TOKENS, resolveTokenBudgetGrading,
+  evaluateResumeExactlyOnce, evaluateFamousJobEvidence,
 } from "../../ops/scripts/lib/proof-core.mjs";
 
 test("ten-minute deadline is the default and every check shares it", () => {
@@ -123,4 +125,61 @@ test("token budget: real split graded, missing split UNCERTAIN when graded, SKIP
   assert.equal(evaluateTokenBudget({ tokensUsed: 962 }, { maxInputTokens: 1000 }).verdict, VERDICT.UNCERTAIN);
   assert.equal(evaluateTokenBudget(null, { requireTokens: true }).verdict, VERDICT.UNCERTAIN);
   assert.equal(evaluateTokenBudget({ inputTokens: -5 }, { requireTokens: true }).verdict, VERDICT.UNCERTAIN);
+});
+
+test("tiny-proof preset: grades at 1000 input tokens, explicit tighter budget wins, looser cannot widen", () => {
+  assert.equal(TINY_PROOF_MAX_INPUT_TOKENS, 1000);
+  assert.deepEqual(resolveTokenBudgetGrading({ tinyProof: true }),
+    { maxInputTokens: 1000, requireTokens: true, preset: "tiny-proof" });
+  assert.equal(resolveTokenBudgetGrading({ tinyProof: true, maxInputTokens: 500 }).maxInputTokens, 500);
+  assert.equal(resolveTokenBudgetGrading({ tinyProof: true, maxInputTokens: 5000 }).maxInputTokens, 1000);
+  assert.deepEqual(resolveTokenBudgetGrading({ maxInputTokens: 250 }),
+    { maxInputTokens: 250, requireTokens: false, preset: null });
+  // The preset makes a missing split UNCERTAIN, never a silent SKIP/PASS.
+  const g = resolveTokenBudgetGrading({ tinyProof: true });
+  assert.equal(evaluateTokenBudget({ tokensUsed: 900 }, g).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateTokenBudget({ inputTokens: 1001 }, g).verdict, VERDICT.FAIL);
+});
+
+test("resume exactly-once: terminal run refused + replay unchanged passes; resurrection or re-execution fails", () => {
+  const ok = { ok: true, gaps: [], corrupt: 0, truncatedTail: false, invalidAt: null };
+  const before = { integrity: ok, steps: [
+    { kind: "user", title: "Prompt", detail: "PROOF n1 111" },
+    { kind: "assistant", title: "Assistant", detail: "PROOF n1 111" },
+  ] };
+  const after = { integrity: ok, steps: [...before.steps] };
+  assert.equal(evaluateResumeExactlyOnce({ resumeStatus: 409, before, after, nonce: "n1" }).verdict, VERDICT.PASS);
+  // Route absent is UNCERTAIN, never PASS.
+  assert.equal(evaluateResumeExactlyOnce({ resumeStatus: 404, before, after, nonce: "n1" }).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateResumeExactlyOnce({ resumeStatus: 405, before, after, nonce: "n1" }).verdict, VERDICT.UNCERTAIN);
+  // A completed run that resumes is a resurrection, even if replay looks same.
+  const resur = evaluateResumeExactlyOnce({ resumeStatus: 200, resumeBody: { runId: "r2" }, before, after, nonce: "n1" });
+  assert.equal(resur.verdict, VERDICT.FAIL);
+  assert.equal(resur.evidence.newRunId, "r2");
+  // Refused, but the answer executed again in the journal: FAIL.
+  const reexec = { integrity: ok, steps: [...before.steps, { kind: "assistant", title: "Assistant", detail: "PROOF n1 111" }] };
+  assert.equal(evaluateResumeExactlyOnce({ resumeStatus: 409, before, after: reexec, nonce: "n1" }).verdict, VERDICT.FAIL);
+  // Missing replay evidence cannot pass.
+  assert.equal(evaluateResumeExactlyOnce({ resumeStatus: 409, before, after: null, nonce: "n1" }).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateResumeExactlyOnce({ resumeStatus: 409, before: null, after, nonce: "n1" }).verdict, VERDICT.UNCERTAIN);
+});
+
+test("famous-job evidence: complete fresh evidence passes; gaps uncertain, wrong values fail", () => {
+  const now = Date.parse("2026-12-22T20:00:00Z");
+  const good = {
+    repoUrl: "https://github.com/yaegerbomb42/winkit",
+    servedStatus: 200,
+    headingBefore: "Winkit",
+    headingAfter: "Winkit proof n1",
+    diffLines: 1,
+    generatedAt: "2026-12-22T19:00:00Z",
+  };
+  assert.equal(evaluateFamousJobEvidence(good, { now }).verdict, VERDICT.PASS);
+  assert.equal(evaluateFamousJobEvidence(null, { now }).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateFamousJobEvidence({ ...good, servedStatus: undefined }, { now }).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateFamousJobEvidence({ ...good, generatedAt: "2026-12-01T00:00:00Z" }, { now }).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateFamousJobEvidence({ ...good, servedStatus: 500 }, { now }).verdict, VERDICT.FAIL);
+  assert.equal(evaluateFamousJobEvidence({ ...good, headingAfter: "Winkit" }, { now }).verdict, VERDICT.FAIL);
+  assert.equal(evaluateFamousJobEvidence({ ...good, diffLines: 40 }, { now }).verdict, VERDICT.FAIL);
+  assert.equal(evaluateFamousJobEvidence({ ...good, repoUrl: "http://example.com/x" }, { now }).verdict, VERDICT.FAIL);
 });

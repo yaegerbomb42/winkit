@@ -25,7 +25,8 @@ import {
   createDeadline, runChecksIsolated, formatCheckTable,
   isTerminalRunStatus, isAmbiguousRunStatus, parseQuotaHeaders,
   reconcileQuota, reconcileRecovery, formatRecoveryReport,
-  evaluateReplayEvidence, evaluateTokenBudget,
+  evaluateReplayEvidence, evaluateTokenBudget, resolveTokenBudgetGrading,
+  evaluateResumeExactlyOnce, evaluateFamousJobEvidence,
 } from "./lib/proof-core.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -255,6 +256,7 @@ function buildRunChecks(ctx) {
       if (r.status === 404) return { verdict: VERDICT.UNCERTAIN, detail: "replay endpoint missing or run pruned; the proof cannot be re-read" };
       if (!r.ok) return { verdict: VERDICT.FAIL, detail: `GET replay failed: ${brief(r)}` };
       const payload = r.json || {};
+      ctx.replayPayload = payload;
       ctx.replaySummary = payload.summary || null;
       // Default task has a fixed answer; a custom --task only proves the
       // nonce came back in model output unless --expect pins an answer.
@@ -276,12 +278,63 @@ function buildRunChecks(ctx) {
     run: async () => {
       if (!ctx.runId) return { verdict: VERDICT.SKIP, detail: "no run id (real-task did not start)" };
       const maxInput = Number(opts["max-input-tokens"]);
-      const graded = evaluateTokenBudget(ctx.replaySummary, {
+      const grading = resolveTokenBudgetGrading({
+        tinyProof: flag(opts, "tiny-proof"),
         maxInputTokens: Number.isFinite(maxInput) && maxInput >= 0 ? maxInput : null,
         requireTokens: flag(opts, "require-tokens"),
       });
+      const graded = evaluateTokenBudget(ctx.replaySummary, grading);
+      if (grading.preset && graded.verdict === VERDICT.SKIP) {
+        return { verdict: VERDICT.UNCERTAIN, detail: `--tiny-proof: ${graded.detail}` };
+      }
       ctx.tokens = graded.evidence?.tokens ?? null;
       return graded;
+    },
+  };
+
+  // Opt-in legs stay visible as SKIP-with-reason so a default PASS never
+  // silently claims the whole proof chain (resume, famous job, tiny-proof).
+  const resumeCheck = {
+    id: "resume-exactly-once",
+    required: false,
+    run: async () => {
+      if (!flag(opts, "resume-check")) {
+        return { verdict: VERDICT.SKIP, detail: "not requested (--resume-check attempts terminal resume; default proof does not prove exactly-once)" };
+      }
+      if (!ctx.runId) return { verdict: VERDICT.UNCERTAIN, detail: "--resume-check requested but no run id (real-task did not start)" };
+      const state = String(ctx.runStatus?.status || "").toLowerCase();
+      if (!["done", "completed"].includes(state)) {
+        return { verdict: VERDICT.UNCERTAIN, detail: `--resume-check needs a completed run; this run ended ${state || "unknown"}` };
+      }
+      const before = ctx.replayPayload || null;
+      const resumed = await httpJson(baseUrl, `/runs/${encodeURIComponent(ctx.runId)}/resume`, { method: "POST", token, body: {}, timeoutMs: timeout() });
+      ctx.captured.push(resumed);
+      if ((resumed.status === 200 || resumed.status === 201) && resumed.json?.runId) {
+        // Resurrection is a FAIL; still stop the spawned run so the proof
+        // never leaves a duplicate execution running behind it.
+        try { await httpJson(baseUrl, `/runs/${encodeURIComponent(resumed.json.runId)}/stop`, { method: "POST", token, timeoutMs: 5000 }); }
+        catch { /* best effort cleanup; verdict already FAIL */ }
+      }
+      let after = null;
+      const replayAfter = await httpJson(baseUrl, `/runs/${encodeURIComponent(ctx.runId)}/replay`, { token, timeoutMs: timeout() });
+      ctx.captured.push(replayAfter);
+      if (replayAfter.ok) after = replayAfter.json || null;
+      return evaluateResumeExactlyOnce({ resumeStatus: resumed.status, resumeBody: resumed.json, before, after, nonce });
+    },
+  };
+
+  const famousJob = {
+    id: "famous-job",
+    required: false,
+    run: async () => {
+      const file = typeof opts["famous-job-evidence"] === "string" ? opts["famous-job-evidence"] : null;
+      if (!file) {
+        return { verdict: VERDICT.SKIP, detail: "not evidenced (--famous-job-evidence FILE grades a recorded GitHub-link job; default proof does not prove it)" };
+      }
+      let evidence;
+      try { evidence = readJsonFile(file, "famous-job evidence"); }
+      catch (e) { return { verdict: VERDICT.UNCERTAIN, detail: e.message }; }
+      return evaluateFamousJobEvidence(evidence, { now: Date.now() });
     },
   };
 
@@ -369,7 +422,7 @@ function buildRunChecks(ctx) {
 
   // The unused helper keeps `blocked()` honest for future checks; it is not
   // a check itself. (No-op reference avoids exporting dead code.)
-  return [health, auth, task, replay, tokenBudget, computer, quota, deadlineCheck];
+  return [health, auth, task, replay, tokenBudget, resumeCheck, famousJob, computer, quota, deadlineCheck];
 }
 
 function proofArtifact({ ctx, result, deadline }) {
@@ -454,7 +507,7 @@ async function cmdRun(opts) {
       token: { present: !!tokenState.token, source: tokenState.source },
       deadlineMs: deadline.budgetMs,
       nonce,
-      checks: ["health", "auth", "real-task", "replay", "token-budget", ...(flag(opts, "computer") ? ["computer-session"] : []), "quota-headers", "deadline"],
+      checks: ["health", "auth", "real-task", "replay", "token-budget", "resume-exactly-once", "famous-job", ...(flag(opts, "computer") ? ["computer-session"] : []), "quota-headers", "deadline"],
     };
     console.log(JSON.stringify(plan, null, 2));
     process.exitCode = EXIT.UNCERTAIN; // a plan proves nothing
