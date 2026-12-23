@@ -488,10 +488,10 @@ export class TerminalSandbox {
     return `cd ${JSON.stringify(cwd)} && ${exports} && exec ${quoted}`;
   }
 
-  assertNetwork(commandText) {
+  assertNetwork(commandText, netMode = this.network) {
     const hosts = urlsInText(commandText);
     if (!hosts.length) return;
-    if (this.network === "none") throw new Error("network denied: sandbox egress is none");
+    if (netMode === "none") throw new Error("network denied: sandbox egress is none");
     for (const h of hosts) {
       if (!hostAllowed(h, this.allowlist)) throw new Error("network denied: host not on allowlist: " + h);
     }
@@ -537,9 +537,17 @@ export class TerminalSandbox {
       : null;
     if (!args) throw new Error("command or argv required");
     const text = [command, ...(argv || [])].filter(Boolean).join(" ");
-    const netMode = network || this.network;
-    if (netMode === "none" || netMode === "allowlist") this.network = netMode === "allowlist" ? "allowlist" : this.network;
-    this.assertNetwork(text);
+    // Egress is operator-configured. A per-call override may only downgrade
+    // (allowlist -> none); upgrading none -> allowlist would put the command
+    // on the host network namespace, and the old code also made the upgrade
+    // sticky for every later job on this sandbox. install() is the one
+    // designed exception: it flips this.network itself (fixed registry
+    // hosts) and restores it in finally, so it never trips this guard.
+    const netMode = network ?? this.network;
+    if (netMode !== "none" && netMode !== "allowlist") throw new Error("network denied: unknown network mode: " + String(netMode).slice(0, 40));
+    if (netMode === "allowlist" && this.network !== "allowlist")
+      throw new Error("network denied: per-call upgrade from none to allowlist is not permitted");
+    this.assertNetwork(text, netMode);
 
     const cwdAbs = this.jail(cwd);
     const cwdRel = path.relative(this.jailRoot, cwdAbs);
@@ -830,7 +838,7 @@ export function terminalTools(root, opts = {}) {
       description: "Run a command in a CPU/memory/time-limited jail with egress allowlist, disk quota, checkpoint restore, and journal.",
       permissions: ["exec", "fs:read", "fs:write"], costCredits: 1, latencyP50Ms: 200, latencyP95Ms: 15000, reliability: 0.93,
       verification: "exit code + output caps + jail intact",
-      input: { type: "object", properties: {
+      input: { type: "object", additionalProperties: false, properties: {
         action: { type: "string", enum: ["run", "checkpoint", "restore", "install", "job_start", "job_log", "job_wait"] },
         command: { type: "string" }, argv: { type: "array", items: { type: "string" } },
         cwd: { type: "string" }, timeoutMs: { type: "integer", minimum: 50 },
@@ -841,11 +849,13 @@ export function terminalTools(root, opts = {}) {
       output: { type: "object" },
       handler: async (input) => {
         const action = input.action || "run";
-        if (action === "run") return box.run(input);
+        // Pick declared fields only: undeclared model fields (network, env)
+        // are operator-only and must never reach the sandbox.
+        if (action === "run") return box.run({ command: input.command, argv: input.argv, cwd: input.cwd, timeoutMs: input.timeoutMs });
         if (action === "checkpoint") return box.checkpoint(input.label || "checkpoint");
         if (action === "restore") return box.restore(input.checkpointId);
-        if (action === "install") return box.install(input);
-        if (action === "job_start") return box.startJob(input);
+        if (action === "install") return box.install({ ecosystem: input.ecosystem, packages: input.packages, timeoutMs: input.timeoutMs });
+        if (action === "job_start") return box.startJob({ command: input.command, argv: input.argv, cwd: input.cwd, timeoutMs: input.timeoutMs });
         if (action === "job_log") return box.readJobLog(input.jobId, { after: input.after || 0 });
         if (action === "job_wait") return box.waitJob(input.jobId);
         throw new Error("unknown terminal action");

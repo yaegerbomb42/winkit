@@ -57,10 +57,15 @@ async function slackPost({ secrets, args, fetchImpl = fetch }) {
       signal: AbortSignal.timeout(10_000),
     });
   } catch (e) {
-    // Timeout/abort after the request was sent: the post may have landed.
-    if (e?.name === "TimeoutError" || e?.name === "AbortError")
-      throw Object.assign(new Error("slack: request timed out; post may or may not have landed"), { code: "UNCERTAIN" });
-    throw e;
+    // Any transport failure once the request is in flight — timeout, abort,
+    // connection reset ("fetch failed" with cause ECONNRESET) — may mean the
+    // post landed. Classifying it as a clean failure invites a duplicate
+    // resend; UNCERTAIN is the honest terminal state.
+    const cause = e?.cause?.code || e?.code || e?.name || "network error";
+    throw Object.assign(
+      new Error("slack: request failed in flight (" + cause + "); post may or may not have landed"),
+      { code: "UNCERTAIN" },
+    );
   }
   const body = await res.json().catch(() => null);
   if (body?.ok === false) throw new Error("slack: " + (body.error || "HTTP " + res.status));
