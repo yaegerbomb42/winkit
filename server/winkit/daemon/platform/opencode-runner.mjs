@@ -48,9 +48,17 @@ export function opencodeAuthStatus(env = process.env) {
   });
 }
 
+// Retained child output is capped: stdout head (version probe) and
+// stderr tail (diagnostics) only; the JSONL line buffer drops
+// oversized newline-free lines whole and resyncs at the next newline,
+// so a runaway child cannot OOM the daemon on a long run.
+export const MAX_COLLECT_STDOUT_BYTES = 256 * 1024;
+export const MAX_COLLECT_STDERR_BYTES = 64 * 1024;
+export const MAX_COLLECT_LINE_BYTES = 8 * 1024 * 1024;
+
 function collect(child, { timeoutMs, onLine } = {}) {
   return new Promise((resolve) => {
-    let stdout = "", stderr = "", settled = false, buffer = "";
+    let stdout = "", stderr = "", settled = false, buffer = "", droppingLine = false;
     const done = (result) => {
       if (settled) return; settled = true;
       clearTimeout(timer); resolve(result);
@@ -60,16 +68,26 @@ function collect(child, { timeoutMs, onLine } = {}) {
       done({ exitCode: null, signal: "SIGTERM", stdout, stderr, timedOut: true });
     }, timeoutMs);
     child.stdout?.on("data", (chunk) => {
-      const text = String(chunk);
-      stdout += text;
+      let text = String(chunk);
+      if (stdout.length < MAX_COLLECT_STDOUT_BYTES)
+        stdout = (stdout + text).slice(0, MAX_COLLECT_STDOUT_BYTES);
       if (onLine) {
+        if (droppingLine) {
+          const nl = text.indexOf("\n");
+          if (nl < 0) return;
+          droppingLine = false; text = text.slice(nl + 1);
+          if (!text) return;
+        }
         buffer += text;
+        if (buffer.length > MAX_COLLECT_LINE_BYTES && !buffer.includes("\n")) {
+          droppingLine = true; buffer = ""; return;
+        }
         const lines = buffer.split("\n");
         buffer = lines.pop() ?? "";
-        for (const line of lines) if (line.trim()) onLine(line);
+        for (const line of lines) if (line.trim() && line.length <= MAX_COLLECT_LINE_BYTES) onLine(line);
       }
     });
-    child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
+    child.stderr?.on("data", (chunk) => { stderr = (stderr + String(chunk)).slice(-MAX_COLLECT_STDERR_BYTES); });
     child.on("error", (err) => done({
       exitCode: null, signal: null, stdout, stderr,
       spawnError: err?.code === "ENOENT" ? "ENOENT" : "SPAWN_ERROR",

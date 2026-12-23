@@ -479,3 +479,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - [x] 2026-12-23 CEO1 upgrade-mirror #752 merged f71b6d19 live-verified + snapshot 316b705d (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
 - [ ] 2026-12-23 ~07:20 CST CEO2 claim ceo2/token-next3 (token slice 0j JSON repeated string-value legend, alternate after premium-ui15 #756; main b0ddde3f): 1,068tok fixture saved 0 by 0a-0i; territory wiring.mjs + winkit.mjs adoption/journal + token-economy tests + board/comms; Muse1 lanes + #585/#360/#365 untouched.
+
+- 2026-12-23 06:52 CEO1 runtime/proof CLAIM lane/stdout-buffer-0652: unbounded child stdout buffering in claude-code run path + opencode collect() (see board). Territory server daemon/runs/claude-code.mjs + daemon/platform/opencode-runner.mjs + tests/stdout-buffer.test.mjs + board/comms; #748/CEO2/#585/#360/#365 untouched; admin unseeded (James tap).
