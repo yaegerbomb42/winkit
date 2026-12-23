@@ -1096,3 +1096,107 @@ test("whitespace safeguards: fenced/JSON/quoted/diff/pipe/small untouched", () =
     { wsCollapseMinSavedTokens: 999999 }).wsCollapsed, 0, "opt-out");
   assert.ok(sliceRequestToolResults(big, {}).wsCollapsed >= 60);
 });
+
+test("json key factoring: repeated record keys -> $n legend, values verbatim", () => {
+  // Measured 2026-12-23: compact 30-record JSON (gh api shape) =
+  // 2,081 tok resent verbatim every turn, steps 0a-0h saved 0
+  // (already compact; pure JSON excluded from 0c-0h); the same 9
+  // long keys repeat per record. Key-legend factoring saves
+  // ~659 tok/turn (32%), JSON body stays parseable.
+  const recs = Array.from({ length: 30 }, (_, i) => ({
+    id: i + 1000, repository_name: "winkit", owner_login: "yaegerbomb42",
+    created_at: "2026-12-23T06:00:00Z", updated_at: "2026-12-23T06:30:00Z",
+    stargazers_count: i, open_issues_count: i % 7, default_branch: "main",
+    visibility: "public", description: "agent platform record number " + i,
+  }));
+  const compact = JSON.stringify(recs);
+  const nested = JSON.stringify({ items: recs, total_count: 30,
+    incomplete_results: false });
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: compact },
+    { type: "tool_result", toolUseId: "t2", text: nested },
+  ] }] };
+  const rawTok = estimateTokens(compact) + estimateTokens(nested);
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.jsonKeysFactored >= 540,
+    `key occurrences ${out.jsonKeysFactored} (9 keys x 30 x 2)`);
+  assert.ok(out.savedTokens > 1200,
+    `saved ${out.savedTokens} of ${rawTok} tok/turn`);
+  const [a, b] = out.req.messages[0].content.map((x) => x.text);
+  for (const text of [a, b]) {
+    assert.ok(text.includes("[pillar2 json keys factored: "),
+      "header carries the legend");
+    assert.ok(text.includes('$1="repository_name"')
+      || text.includes('="repository_name"'), "legend names the key");
+    const body = text.slice(text.indexOf("\n") + 1);
+    assert.doesNotThrow(() => JSON.parse(body), "body stays parseable");
+  }
+  // Expand legend aliases back: exact original records.
+  const expand = (text) => {
+    const header = text.slice(0, text.indexOf("\n"));
+    const legend = {};
+    for (const m of header.matchAll(/(\$\d+)=("(?:[^"\\]|\\.)*")/g))
+      legend[m[1]] = JSON.parse(m[2]);
+    const walk = (v) => Array.isArray(v) ? v.map(walk)
+      : v && typeof v === "object"
+        ? Object.fromEntries(Object.entries(v)
+          .map(([k, x]) => [legend[k] || k, walk(x)])) : v;
+    return walk(JSON.parse(text.slice(text.indexOf("\n") + 1)));
+  };
+  assert.deepEqual(expand(a), recs);
+  assert.deepEqual(expand(b), { items: recs, total_count: 30,
+    incomplete_results: false });
+  assert.equal(req.messages[0].content[0].text, compact,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(req, { query: "other" })
+    .req.messages[0].content[0].text, a, "byte-stable");
+  assert.equal(sliceRequestToolResults(out.req, {}).jsonKeysFactored, 0,
+    "idempotent");
+});
+
+test("json key safeguards: values/short keys/$n collision/small untouched", () => {
+  // String VALUES that look like keys/aliases are never renamed;
+  // >2^53 integers and duplicate keys survive (span replacement,
+  // no re-serialization).
+  const tricky = "[" + Array.from({ length: 12 }, (_, i) =>
+    `{"repository_name":"$1","owner_login":"x","big_number_value":9007199254740993,"repository_name":"dup${i}"}`)
+    .join(",") + "]";
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: tricky }] }] };
+  const out = sliceRequestToolResults(req, {});
+  const text = out.req.messages[0].content[0].text;
+  if (out.jsonKeysFactored) {
+    const body = text.slice(text.indexOf("\n") + 1);
+    assert.ok(body.includes("9007199254740993"), "big int verbatim");
+    assert.ok(body.includes(':"$1"'), "alias-shaped value verbatim");
+    assert.equal((body.match(/"dup\d+"/g) || []).length, 12,
+      "duplicate keys kept");
+  }
+  // Existing $1 key: alias allocation must skip it, never collide.
+  const collide = JSON.stringify(Array.from({ length: 30 }, (_, i) =>
+    ({ $1: i, repository_name: "winkit", owner_login: "yaegerbomb42",
+      created_at: "2026-12-23", description: "record " + i })));
+  const creq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: collide }] }] };
+  const cout = sliceRequestToolResults(creq, {});
+  const ctext = cout.req.messages[0].content[0].text;
+  assert.ok(!ctext.includes('$1="repository_name"'),
+    "no alias collision with existing $1 key");
+  // Short keys / few records / non-JSON prose: verbatim.
+  const short = JSON.stringify(Array.from({ length: 30 }, (_, i) =>
+    ({ id: i, ok: true, n: i })));
+  const few = JSON.stringify(Array.from({ length: 3 }, (_, i) =>
+    ({ repository_name: "winkit", owner_login: "yaegerbomb42", id: i })));
+  const prose = 'the "repository_name" field and "owner_login" field '
+    .repeat(30);
+  for (const t of [short, few, prose]) {
+    const r = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text: t }] }] };
+    assert.equal(sliceRequestToolResults(r, {}).jsonKeysFactored, 0,
+      t.slice(0, 50));
+  }
+  const big = { messages: [{ role: "user", content: [
+    { type: "tool_result", text: collide }] }] };
+  assert.equal(sliceRequestToolResults(big,
+    { jsonKeyMinSavedTokens: 999999 }).jsonKeysFactored, 0, "opt-out");
+});
