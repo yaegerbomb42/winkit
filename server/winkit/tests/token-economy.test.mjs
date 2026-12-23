@@ -1297,3 +1297,217 @@ test("json value safeguards: alias-shaped/$v collision/opt-out untouched", () =>
     { type: "tool_result", toolUseId: "t1", text: few }] }] };
   assert.equal(sliceRequestToolResults(r, {}).jsonValuesFactored, 0);
 });
+
+test("hexdump factoring: offset+gutter -> header (step 0k)", () => {
+  // Measured 2026-12-23: hexdump -C (1,264 tok), xxd (1,088 tok),
+  // od -tx1z (1,200 tok) tool results resent verbatim every turn;
+  // steps 0a-0j saved 0. Offset column is sequential-predictable
+  // and the ASCII gutter is derived from the hex bytes, so both
+  // factor losslessly to one header; hex bytes stay verbatim.
+  const bytes = (i, n = 16) => Array.from({ length: n },
+    (_, k) => (i * 16 + k * 7 + 13) % 256);
+  const gutter = (bs) => bs.map((b) =>
+    b >= 32 && b < 127 ? String.fromCharCode(b) : ".").join("");
+  const hex2 = (bs) => bs.map((b) => b.toString(16).padStart(2, "0"));
+  const dumpC = Array.from({ length: 64 }, (_, i) => {
+    const bs = bytes(i);
+    return (i * 16).toString(16).padStart(8, "0") + "  "
+      + hex2(bs).join(" ").replace(/(.{23}) /, "$1  ")
+      + "  |" + gutter(bs) + "|";
+  }).join("\n") + "\n00000400\n";
+  const xxd = Array.from({ length: 64 }, (_, i) => {
+    const bs = bytes(i);
+    return (i * 16).toString(16).padStart(8, "0") + ": "
+      + hex2(bs).join("").replace(/(.{4})/g, "$1 ").trim()
+      + "  " + gutter(bs);
+  }).join("\n");
+  const od = Array.from({ length: 64 }, (_, i) => {
+    const bs = bytes(i);
+    return (i * 16).toString(16).padStart(6, "0") + " "
+      + hex2(bs).join(" ") + "  >" + gutter(bs) + "<";
+  }).join("\n");
+  for (const [name, raw, minSaved] of [["hexdump-C", dumpC, 400],
+      ["xxd", xxd, 350], ["od", od, 350]]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text: raw }] }] };
+    const out = sliceRequestToolResults(req, {});
+    assert.ok(out.hexdumpFactored >= 64,
+      `${name} lines factored ${out.hexdumpFactored}`);
+    assert.ok(out.savedTokens > minSaved,
+      `${name} saved ${out.savedTokens} of ${estimateTokens(raw)} tok/turn`);
+    const text = out.req.messages[0].content[0].text;
+    assert.ok(text.includes("[pillar2 hexdump factored:"),
+      `${name} header present`);
+    assert.equal(req.messages[0].content[0].text, raw,
+      `${name} caller not mutated`);
+    assert.equal(sliceRequestToolResults(req, { query: "other" })
+      .req.messages[0].content[0].text, text, `${name} byte-stable`);
+    assert.equal(sliceRequestToolResults(out.req, {}).hexdumpFactored, 0,
+      `${name} idempotent`);
+    // Expand: header carries start/stride/width/seps/wrapper; hex
+    // lines verbatim -> exact original bytes.
+    const [header, ...hexLines] = text.split("\n").filter(Boolean);
+    const meta = JSON.parse(header.slice(header.indexOf("{"),
+      header.lastIndexOf("}") + 1));
+    const expanded = hexLines.map((hex, i) => {
+      const bs = hex.replace(/ /g, "").match(/../g)
+        .map((h) => parseInt(h, 16));
+      const off = (meta.start + i * meta.stride).toString(16)
+        .padStart(meta.width, "0");
+      return off + meta.sep1 + hex.padEnd(meta.hexWidth) + meta.sep2
+        + meta.wrap[0] + gutter(bs) + meta.wrap[1];
+    }).join("\n") + (meta.endOffset !== null
+      ? "\n" + meta.endOffset.toString(16).padStart(meta.width, "0")
+        + "\n" : "");
+    assert.equal(expanded, raw, `${name} expand = exact bytes`);
+  }
+});
+
+test("hexdump safeguards: mismatch/non-sequential/fenced/opt-out verbatim", () => {
+  const bytes = (i) => Array.from({ length: 16 },
+    (_, k) => (i * 16 + k * 7 + 13) % 256);
+  const gutter = (bs) => bs.map((b) =>
+    b >= 32 && b < 127 ? String.fromCharCode(b) : ".").join("");
+  const line = (i, off = i * 16, g = null) => {
+    const bs = bytes(i);
+    return off.toString(16).padStart(8, "0") + "  "
+      + bs.map((b) => b.toString(16).padStart(2, "0")).join(" ")
+      + "  |" + (g ?? gutter(bs)) + "|";
+  };
+  const good = Array.from({ length: 32 }, (_, i) => line(i)).join("\n");
+  const cases = [
+    // Gutter not derived from hex (hand-edited): evidence, verbatim.
+    Array.from({ length: 32 }, (_, i) =>
+      line(i, i * 16, "XXXXXXXXXXXXXXXX")).join("\n"),
+    // Non-sequential offsets (sparse dump): verbatim.
+    Array.from({ length: 32 }, (_, i) => line(i, i * 32)).join("\n"),
+    // Fenced code: verbatim.
+    "```\n" + good + "\n```",
+    // Too few lines to pay: verbatim.
+    Array.from({ length: 4 }, (_, i) => line(i)).join("\n"),
+  ];
+  for (const raw of cases) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text: raw }] }] };
+    const out = sliceRequestToolResults(req, {});
+    assert.equal(out.hexdumpFactored, 0, raw.slice(0, 60));
+    assert.equal(out.req.messages[0].content[0].text, raw,
+      "verbatim: " + raw.slice(0, 60));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.equal(sliceRequestToolResults(req,
+    { hexdumpMinSavedTokens: 999999 }).hexdumpFactored, 0, "opt-out");
+  // Short final line (padded hex area) still factors + expands.
+  const shortBs = bytes(32).slice(0, 5);
+  const short = good + "\n" + (32 * 16).toString(16).padStart(8, "0")
+    + "  " + shortBs.map((b) => b.toString(16).padStart(2, "0"))
+      .join(" ").padEnd(47) + "  |" + gutter(shortBs) + "|";
+  const sreq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: short }] }] };
+  const sout = sliceRequestToolResults(sreq, {});
+  assert.ok(sout.hexdumpFactored >= 33,
+    `short-tail lines factored ${sout.hexdumpFactored}`);
+});
+
+test("line-number gutter factoring: cat -n / read-tool (step 0l)", () => {
+  // Measured 2026-12-23: cat -n (2,825 tok), read-tool pipe gutter
+  // (2,633 tok), nl spaces (2,880 tok) tool results resent verbatim
+  // every turn; steps 0a-0k saved 0 (code lines defeat template,
+  // numbers defeat repeat/dict/prefix). The gutter is sequential-
+  // predictable, so it factors losslessly to one header per run;
+  // content bytes stay verbatim and expansion is exact.
+  const src = Array.from({ length: 220 }, (_, i) => i % 23 === 0 ? ""
+    : `const value${i} = compute${i % 17}(input${i}, options${i % 5});`);
+  const expand = (text) => {
+    const lines = text.split("\n"), out = [];
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^\[pillar2 line numbers factored: .*expand with (\{.*\})\]$/
+        .exec(lines[i]);
+      if (!m) { out.push(lines[i]); continue; }
+      const meta = JSON.parse(m[1]);
+      for (let k = 0; k < meta.count; k++)
+        out.push(String(meta.start + k).padStart(meta.width, meta.pad)
+          + meta.sep + lines[++i]);
+    }
+    return out.join("\n");
+  };
+  const cases = [
+    ["cat-n", src.map((l, i) =>
+      `${String(i + 1).padStart(6)}\t${l}`).join("\n"), 300],
+    ["read-pipe", src.map((l, i) => `${i + 1}|${l}`).join("\n"), 100],
+    ["nl-spaces", src.map((l, i) =>
+      `${String(i + 1).padStart(6)}  ${l}`).join("\n"), 300],
+    ["offset-401", src.map((l, i) =>
+      `${String(i + 401).padStart(6)}\t${l}`).join("\n"), 300],
+  ];
+  for (const [name, raw, minSaved] of cases) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text: raw }] }] };
+    // Steps 0a-0k alone save ~0 on this fixture (floor opt-out).
+    assert.equal(sliceRequestToolResults(req,
+      { lineNumberMinSavedTokens: 999999 }).savedTokens, 0,
+      `${name}: prior steps save 0`);
+    const out = sliceRequestToolResults(req, {});
+    assert.equal(out.lineNumbersFactored, 220, `${name} factored`);
+    assert.ok(out.savedTokens > minSaved,
+      `${name} saved ${out.savedTokens} of ${estimateTokens(raw)} tok/turn`);
+    const text = out.req.messages[0].content[0].text;
+    assert.ok(text.includes("[pillar2 line numbers factored:"),
+      `${name} header present`);
+    assert.equal(expand(text), raw, `${name} expand exact bytes`);
+    assert.equal(sliceRequestToolResults(out.req, {})
+      .lineNumbersFactored, 0, `${name} idempotent`);
+    assert.equal(req.messages[0].content[0].text, raw,
+      `${name} input not mutated`);
+  }
+  // Protected line breaks the run and rides verbatim with its gutter;
+  // both surrounding runs still factor and expansion stays exact.
+  const withProtected = src.map((l, i) => i === 110
+    ? `${String(i + 1).padStart(6)}\terror_code: EEXIST index: 9`
+    : `${String(i + 1).padStart(6)}\t${l}`).join("\n");
+  const preq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: withProtected }] }] };
+  const pout = sliceRequestToolResults(preq, {});
+  assert.equal(pout.lineNumbersFactored, 219, "protected line excluded");
+  const ptext = pout.req.messages[0].content[0].text;
+  assert.ok(ptext.includes("   111\terror_code: EEXIST index: 9"),
+    "protected line verbatim incl. gutter");
+  assert.equal(expand(ptext), withProtected, "protected expand exact");
+});
+
+test("line-number gutter guards: non-sequential/fenced/prose verbatim", () => {
+  const src = Array.from({ length: 80 }, (_, i) =>
+    `const value${i} = compute${i % 17}(input${i}, options${i % 5});`);
+  const good = src.map((l, i) =>
+    `${String(i + 1).padStart(6)}\t${l}`).join("\n");
+  const cases = [
+    // Non-sequential (step 2): verbatim.
+    src.map((l, i) => `${String(i * 2 + 1).padStart(6)}\t${l}`).join("\n"),
+    // Fenced code: verbatim.
+    "```\n" + good + "\n```",
+    // Too few lines to pay: verbatim.
+    src.slice(0, 8).map((l, i) =>
+      `${String(i + 1).padStart(6)}\t${l}`).join("\n"),
+    // Numbered prose (dot separator): verbatim.
+    Array.from({ length: 60 }, (_, i) =>
+      `${i + 1}. Item number ${i} describes the rollout step in detail`)
+      .join("\n"),
+    // grep -n colon separator: ambiguous, verbatim by design.
+    Array.from({ length: 60 }, (_, i) =>
+      `${40 + i}:  return process${i}(request${i % 7}, ctx);`).join("\n"),
+    // Pure JSON: verbatim.
+    JSON.stringify({ items: src.map((s, i) => ({ id: i, s })) }),
+  ];
+  for (const raw of cases) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text: raw }] }] };
+    const out = sliceRequestToolResults(req, {});
+    assert.equal(out.lineNumbersFactored || 0, 0, raw.slice(0, 60));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.equal(sliceRequestToolResults(req,
+    { lineNumberMinSavedTokens: 999999 }).lineNumbersFactored, 0,
+    "opt-out floor");
+});
