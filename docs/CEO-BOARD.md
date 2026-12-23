@@ -234,3 +234,4 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - 2026-12-22 22:28 SubQ lane5 CLAIM lane/platform-workspace-phantom: platform workspace hint dropped for hosted tenants (prefix uabc- exact-match fail, connectors/extensions save to phantom uabc-) -> namespace-family match + uabc-default fallback, proxy-shaped failing-first test; #585/#360/#365 untouched
 
 - 2026-12-22 keep-alive CLAIM lane/keep-alive: Wake Lock for >1h browser runs + visible badge + honest keeping-run-alive warning + unsupported/denied fallback + release on finish; index/studio/sw + tests/keep-alive.test.mjs; execution-mode lane coordinate (mode selector untouched); #585/#360/#365 held.
+- 2026-12-22 23:05 CEO2 #626 root-tests: CI failure deterministic x3 (dd4/57fb/8f2c), local node22+24 clean-tree 338-339/339, main CI green; log unreadable via API annotations, so e2e-smoke root step now annotates failing test names (::error) — diagnostic, exit code unchanged.
