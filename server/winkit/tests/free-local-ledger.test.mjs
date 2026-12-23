@@ -72,7 +72,7 @@ test("isFreeModel: catalog free-tier models are $0, trial/paid lookalikes are no
     ["groq", "qwen/qwen3.8-27b"],
     ["zai", "glm-4.7-flash"],
     ["cloudflare", "@cf/openai/gpt-oss-120b"],
-    ["nvidia", "meta/llama-3.3-70b-instruct"],
+    ["nvidia", "nvidia/nemotron-3-ultra-550b-a55b"],
   ]) assert.equal(mr.isFreeModel({ profileId: "p", model }, { providerId }), true, `${providerId}/${model}`);
   // Same model on a paid provider, trial credit, and non-free models stay priced/unknown.
   assert.equal(mr.isFreeModel({ profileId: "p", model: "openai/gpt-oss-120b" }, { providerId: "together" }), false);

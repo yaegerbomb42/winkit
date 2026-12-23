@@ -12,7 +12,7 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - [x] SEO: winkit.live meta/sitemap/structured data (JSON-LD/FAQ/sitemap index/llms.txt shipped + guarded in tests/growth-assets.test.mjs; indexing unproven, sitemap submission James tap)
 ## Catalog
 - [x] Merge #159, #194 — stale, closed/merged; verified 2026-12-20 18:31 CST only #360/#365 open
-- [ ] Live-verify free provider endpoints with dated evidence
+- [x] Live-verify free provider endpoints with dated evidence — growth lane 2026-12-23 06:31 CST lane/growth-catalog-nvidia-0631: 9/9 endpoints /models 200 (pool/groq/mistral/nvidia/openrouter/zai/siliconflow/crusoe/radium); catalog defaults chat-probed ok groq/zai glm-4.5-flash/siliconflow Qwen3-8B/openrouter/free/radium; NVIDIA catalog default meta/llama-3.3-70b-instruct EOL 410 + deepseek-r1 404 -> replaced with live-verified nvidia/nemotron-3-ultra-550b-a55b, retired-list guarded. Entitlement-shape step 1 (plans.ts $19/$49/$149) still gated on signal per growth-pro12 doc — not done this cycle. Strangers gated on James UI approval.
 ## Monetization
 - [ ] Paddle account + legal entity (James)
 - [ ] Provisioning/isolation design before selling seats
