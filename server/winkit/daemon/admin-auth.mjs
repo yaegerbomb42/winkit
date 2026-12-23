@@ -233,7 +233,12 @@ export function authenticateAdmin({ home, email: emailRaw, password } = {}) {
 }
 
 export function adminUserById({ home, id } = {}) {
-  const user = loadAuth(home).users.find((u) => u.id === id && u.role === "admin") || null;
+  let user;
+  try {
+    user = loadAuth(home).users.find((u) => u.id === id && u.role === "admin") || null;
+  } catch {
+    return null; // corrupt store: no admin identity to surface
+  }
   return publicUser(user);
 }
 
@@ -248,7 +253,12 @@ export function adminUserById({ home, id } = {}) {
  */
 export function adminSessionStillValid({ home, id, epoch } = {}) {
   if (!id) return false;
-  const user = loadAuth(home).users.find((u) => u.id === id) || null;
+  let user;
+  try {
+    user = loadAuth(home).users.find((u) => u.id === id) || null;
+  } catch {
+    return false; // corrupt store denies the session, never throws into authenticate()
+  }
   if (!user || user.role !== "admin") return false;
   const minted = Number.isInteger(epoch) && epoch > 0 ? epoch : 0;
   return minted === epochOf(user);
