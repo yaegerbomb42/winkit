@@ -182,6 +182,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   lsofMinSavedTokens =
     Number(process.env.WINKIT_LSOF_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_LSOF_MIN_SAVED_TOKENS) : 64,
+  timersMinSavedTokens =
+    Number(process.env.WINKIT_TIMERS_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_TIMERS_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -196,7 +199,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       sqlFactored: 0, pyReprFactored: 0, cargoFactored: 0,
       pytestFactored: 0, dockerFactored: 0, systemdFactored: 0,
       lsFactored: 0, psFactored: 0, topFactored: 0, netstatFactored: 0,
-      lsofFactored: 0,
+      lsofFactored: 0, timersFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
@@ -207,7 +210,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     sqlFactored = 0, pyReprFactored = 0, cargoFactored = 0,
     pytestFactored = 0, dockerFactored = 0, systemdFactored = 0,
     lsFactored = 0, psFactored = 0, topFactored = 0, netstatFactored = 0,
-    lsofFactored = 0,
+    lsofFactored = 0, timersFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -2976,6 +2979,115 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+
+  // 0ab. systemctl list-timers legend factoring. Measured
+  // 2026-12-23: list-timers 40 varied rows = 1,158 tok
+  // resent verbatim every turn; steps 0a-0aa saved 0
+  // (apt-list 688/0, gh-issue-list 684/0, git-log-oneline
+  // 458/0 probed; dpkg-l saved ws-collapse only). NEXT/LAST
+  // date prefixes, the :SS TZ span and the unit stem +
+  // .timer/.service suffixes repeat as infixes. Rename them
+  // to $r1..$rn under one legend header -- lossless, each
+  // $rn expands to its exact bytes; clock times, LEFT/PASSED
+  // spans verbatim. >=8 timer rows (strict Day YYYY-MM-DD
+  // HH:MM:SS TZ ... left ... ago unit.timer unit.service
+  // shape), protected/fenced/pure-JSON lines verbatim,
+  // existing $rn refs refuse (no collisions). Runs last of
+  // the 0x steps so earlier steps keep their wins, before
+  // dedupe. Deterministic (gain order, value tie-break;
+  // cache-stable prefix), provider-bound copy only; under
+  // the min-savings floor the result rides verbatim.
+  const TIMER_ROW = new RegExp("^(\\w{3} \\d{4}-\\d{2}-\\d{2})"
+    + " \\d{2}:\\d{2}(:\\d{2} \\S+)\\s+\\S+(?: \\S+)? left\\s+"
+    + "(\\w{3} \\d{4}-\\d{2}-\\d{2})"
+    + " \\d{2}:\\d{2}(:\\d{2} \\S+)\\s+\\S+(?: \\S+)? ago\\s+"
+    + "(\\S+?)(\\.timer)\\s+(\\S+?)(\\.service)\\s*$", "d");
+  const parseTimerLine = (line) => {
+    const m = TIMER_ROW.exec(line);
+    if (!m) return null;
+    const spans = [1, 2, 3, 4, 5, 6, 7, 8]
+      .map((g) => ({ start: m.indices[g][0],
+        end: m.indices[g][1], value: m[g] }));
+    // A span immediately followed by a digit would make the
+    // ref ambiguous ($r7 + "3" reads as $r73): drop it.
+    return spans.filter((t) => !/\d/.test(line[t.end] || ""));
+  };
+  const factorTimers = (text) => {
+    if (/\$r\d/.test(text)) return null; // $rn refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const parsed = new Array(lines.length).fill(null);
+    let inFence = false, timerLines = 0;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || line.startsWith("[pillar2 ")) return;
+      if (isProtectedLine(line)) return;
+      parsed[idx] = parseTimerLine(line);
+      if (parsed[idx]) timerLines++;
+    });
+    if (timerLines < 8) return null;
+    const counts = new Map();
+    for (const spans of parsed) if (spans)
+      for (const t of spans)
+        counts.set(t.value, (counts.get(t.value) || 0) + 1);
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$r${k + 1}`; });
+    const byValue = new Map(entries.map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const spans = parsed[idx];
+      if (!spans) return line;
+      let result = line;
+      for (const t of [...spans].reverse()) {
+        const ref = byValue.get(t.value);
+        if (!ref) continue;
+        factored++;
+        result = result.slice(0, t.start) + ref
+          + result.slice(t.end);
+      }
+      return result;
+    });
+    if (!factored) return null;
+    const header = `[pillar2 timers factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 each $rn expands to its exact bytes; `
+      + `other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorTimers(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < timersMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      timersFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -3149,7 +3261,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     ndjsonFactored, csvFactored, markupFactored, formFactored, sqlFactored,
     pyReprFactored, cargoFactored, pytestFactored, dockerFactored,
     systemdFactored, lsFactored, psFactored, topFactored, netstatFactored,
-    lsofFactored,
+    lsofFactored, timersFactored,
     savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
