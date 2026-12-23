@@ -2721,11 +2721,11 @@ function renderMarkdown(text) {
       continue;
     }
     const fig = line.trim().match(/^!\[([^\]]{0,200})\]\((https:\/\/[^\s)]{1,500})(?:\s+"([^"]{0,200})")?\)$/i);
-    const h = line.match(/^(#{1,6})\s+(.*)$/);
+    const h = line.match(/^(#{1,6})[ \t]+(\S.*)$/);
     const li = line.match(/^\s*[-*]\s+(.*)$/);
     const ol = line.match(/^ {0,3}(\d{1,9})[.)] +(.*)$/);
     const item = (content) => {
-      const task = content.match(/^\[([ xX])\]\s+(.*)$/);
+      const task = content.match(/^\[([ xX])\][ \t]+(\S.*)$/);
       if (!task) return "<li>" + inline(content) + "</li>";
       const done = task[1].toLowerCase() === "x";
       return '<li class="md-task' + (done ? " md-done" : "") + '"><input type="checkbox"' +

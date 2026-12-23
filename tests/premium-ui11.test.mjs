@@ -12,21 +12,11 @@
    hand-built disabled checkboxes) + cascade-last layer in
    assets/studio.css. Tests extract esc + renderMarkdown and execute them.
    Run: node --test tests/premium-ui11.test.mjs */
-import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { css, layerAfter, renderMarkdown, sw } from "./premium-ui-helpers.mjs";
 
-const root = new URL("../", import.meta.url);
-const read = (p) => readFileSync(new URL(p, root), "utf8");
-const html = read("index.html");
-const css = read("assets/studio.css");
-const sw = read("sw.js");
-const layer = css.slice(css.indexOf("Premium custom UI slice 11"));
-
-const escSrc = html.match(/const esc = \(s\) =>[^\n]*/);
-const mdSrc = html.match(/function renderMarkdown\(text\) \{[\s\S]*?\n\}/);
-if (!escSrc || !mdSrc) throw new Error("esc + renderMarkdown extractable from index.html");
-const renderMarkdown = new Function(`${escSrc[0]}\n${mdSrc[0]}\nreturn renderMarkdown;`)();
+const layer = layerAfter("Premium custom UI slice 11");
 
 test("deep headings h4/h5/h6 render as elements, 7+ hashes stay prose", () => {
   const out = renderMarkdown("#### Deep\n\n##### Deeper\n\n###### Deepest\n\n####### not a heading");
@@ -109,13 +99,14 @@ test("slice-11 CSS layer: cascade-last, warm-only, media/task designed", () => {
     assert.ok(b <= r + 20, `cold hex #${m[1]} in slice-11 layer`);
   }
   assert.match(layer, /:where\(\.md-figure\)\{[^}]*margin:/, "figure rhythm");
-  assert.match(layer, /:where\(\.md-figure\) :where\(img\)\{[^}]*max-width:100%[^}]*height:auto[^}]*border-radius:/,
+  assert.match(layer, /:where\(\.md-figure img,\.md-img\)\{[^}]*max-width:100%[^}]*height:auto/,
     "proof images never blow the pane");
+  assert.match(layer, /:where\(\.md-figure\) :where\(img\)\{[^}]*border-radius:12px/);
   assert.match(layer, /:where\(figcaption\)\{[^}]*color:color-mix/, "muted caption");
   assert.match(layer, /:where\(\.md-figure-link\)\{[^}]*color:inherit/,
     "broken-image alt never renders UA link blue");
-  assert.match(layer, /:where\(\.md-img\)\{[^}]*max-width:100%[^}]*max-height:/,
-    "inline image capped both ways (natural-size SVG cannot blow the line)");
+  assert.match(layer, /:where\(\.md-img\)\{[^}]*max-height:/,
+    "inline image height-capped (natural-size SVG cannot blow the line)");
   assert.match(layer, /:where\(h5\)[^{]*\{[^}]*font-size:/, "h5 designed");
   assert.match(layer, /:where\(h6\)[^{]*\{[^}]*font-size:/, "h6 designed");
   assert.match(layer, /:where\(\.md-task\)\{[^}]*list-style:none/, "task marker suppressed");

@@ -751,9 +751,10 @@ body{padding:0!important}
    so designed rules keep winning. */
 :where(#studio,.wrap,#provider-picker) :where(.md-figure){margin:16px 0;max-width:100%}
 :where(#studio,.wrap,#provider-picker) :where(.md-figure-link){display:block;text-decoration:none;color:inherit}
-:where(#studio,.wrap,#provider-picker) :where(.md-figure) :where(img){display:block;max-width:100%;height:auto;font-size:.85em;color:color-mix(in srgb,currentColor 62%,transparent);border-radius:12px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);background:color-mix(in srgb,currentColor 4%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(.md-figure img,.md-img){max-width:100%;height:auto;border:1px solid color-mix(in srgb,currentColor 16%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(.md-figure) :where(img){display:block;font-size:.85em;color:color-mix(in srgb,currentColor 62%,transparent);border-radius:12px;background:color-mix(in srgb,currentColor 4%,transparent)}
 :where(#studio,.wrap,#provider-picker) :where(figcaption){margin-top:8px;font-size:.85em;line-height:1.45;text-align:center;color:color-mix(in srgb,currentColor 62%,transparent);text-wrap:pretty}
-:where(#studio,.wrap,#provider-picker) :where(.md-img){max-width:100%;max-height:min(320px,60vh);width:auto;height:auto;vertical-align:middle;border-radius:8px;border:1px solid color-mix(in srgb,currentColor 16%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(.md-img){max-height:min(320px,60vh);width:auto;vertical-align:middle;border-radius:8px}
 :where(#studio,.wrap,#provider-picker) :where(h5,h6):not([class]){font-weight:700;line-height:1.25;text-wrap:balance}
 :where(#studio,.wrap,#provider-picker) :where(h5):not([class]){font-size:13px;letter-spacing:-.01em;margin:16px 0 6px}
 :where(#studio,.wrap,#provider-picker) :where(h6):not([class]){font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:color-mix(in srgb,currentColor 72%,transparent);margin:14px 0 6px}
