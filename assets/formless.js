@@ -3,6 +3,12 @@
 (function (global) {
   "use strict";
   const WORKERS = [
+    { id:"browser-operator", persona:"Browser operator", re:/\b(browser|website|web ?site|click|screenshot|navigate|form|checkout pages?|log ?in to)\b/i,
+      contexts:["task","web","tools"], tools:["browser","screenshot","approvals"], skills:["web operation","grounding"],
+      route:"vision-capable model", verify:"screenshot + state check", budget:"balanced" },
+    { id:"validator", persona:"Independent validator", re:/\b(validate|verify|audit the output|test every claim|fact[- ]?check)\b/i,
+      contexts:["task","output"], tools:["tests","files"], skills:["verification"],
+      route:"strongest reasoning model", verify:"independent-context check", budget:"balanced" },
     { id:"coder", persona:"Senior software engineer", re:/\b(code|bug|fix|build|app|api|repo|github|refactor|test|deploy|script|function|website)\b/i,
       contexts:["task","repo","docs"], tools:["shell","files","git","tests"], skills:["coding","debugging"],
       route:"strongest coding model", verify:"tests + diff review", budget:"balanced" },
@@ -18,12 +24,6 @@
     { id:"operator", persona:"Operations agent", re:/\b(schedule|monitor|watch|daily|every|remind|check|sync|backup|organize|organise)\b/i,
       contexts:["task","memory","tools"], tools:["calendar","connectors","approvals"], skills:["operations"],
       route:"cheap reliable model", verify:"state diff", budget:"cheap" },
-    { id:"browser-operator", persona:"Browser operator", re:/\b(browser|website|web ?site|click|screenshot|navigate|form|checkout pages?|log ?in to)\b/i,
-      contexts:["task","web","tools"], tools:["browser","screenshot","approvals"], skills:["web operation","grounding"],
-      route:"vision-capable model", verify:"screenshot + state check", budget:"balanced" },
-    { id:"validator", persona:"Independent validator", re:/\b(validate|verify|audit the output|test every claim|fact[- ]?check)\b/i,
-      contexts:["task","output"], tools:["tests","files"], skills:["verification"],
-      route:"strongest reasoning model", verify:"independent-context check", budget:"balanced" },
     { id:"generalist", persona:"General agent", re:/./,
       contexts:["task","memory"], tools:["files","web search"], skills:["planning"],
       route:"auto (many models)", verify:"separate-context verify", budget:"balanced" },
