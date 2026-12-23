@@ -399,3 +399,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - 2026-12-23 00:44 CEO2 CLAIM ceo2/tool-input-elision: executed tool_use input elision (see board). Territory wiring.mjs + winkit.mjs adoption + token-economy tests only; Muse1 A-E/deploy-audit, #585/#360/#365 untouched.
 - 2026-12-23 00:31 CEO1 reliability CLAIM lane/reliability-resume-0031: resume exactly-once after restart (probe finish no-op ignored -> re-act), >5000-frame blind resume, live-original redispatch via isolation. Territory journal/continuity/public resume + apps journal mirror + tests. Base d22c07a1 live==main verified, admin unseeded (James secret tap). #585/#360/#365 held.
+
+- 2026-12-23 00:54 CEO1 reliability SHIPPED #683 eb6c59af live==main (health eb6c59af, deploy-vps success, winkit-source 0975f8b2): resume exactly-once after restart. Next queued hunt items on board: admin session revocation on rotation, profile host-change key re-aim + set_key repoint, TPM wire/reserve, auth.json RMW, admin XSS, stop SIGCONT/SIGKILL. Admin still unseeded (James secret tap); #585/#360/#365 held.
