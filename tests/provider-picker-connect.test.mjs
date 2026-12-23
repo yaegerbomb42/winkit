@@ -164,3 +164,20 @@ assert.match(picker, /function renderDetail\([^)]*\) \{\s*probeGeneration\+\+/,
   "opening another provider detail supersedes an in-flight probe");
 assert.match(picker, /function renderList\(\) \{\s*probeGeneration\+\+/,
   "returning to the list supersedes an in-flight probe");
+
+/* --- disclosure must be visible: save(offered) closed the dialog before
+   the probe appended the substitution note, and the storage-persist
+   warning was likewise hidden by the close. Close only on a clean,
+   exactly-as-picked, persisted probe connection. --- */
+const connectCloseDecision = load("connectCloseDecision");
+assert.equal(connectCloseDecision({ offered: true, substituted: false, persistFailed: false }), true,
+  "clean probe connect closes to the task bar");
+assert.equal(connectCloseDecision({ offered: true, substituted: true, persistFailed: false }), false,
+  "model substitution stays open so the note is actually seen");
+assert.equal(connectCloseDecision({ offered: true, substituted: false, persistFailed: true }), false,
+  "storage-persist failure stays open so the warning is actually seen");
+assert.equal(connectCloseDecision({ offered: false, substituted: false, persistFailed: false }), false,
+  "save-without-probe never auto-closes");
+assert.ok(picker.includes("connectCloseDecision("), "save consults connectCloseDecision");
+assert.ok(!picker.includes('statusEl.textContent += " Probe OK'),
+  "probe note is composed before save/close, not appended into a closed dialog");
