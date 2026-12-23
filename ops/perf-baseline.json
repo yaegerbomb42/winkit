@@ -1,5 +1,5 @@
 {
-  "generatedFrom": "main e25502dd measurement 2026-12-22 22:45 CST (CEO1 cycle lane/ceo-cycle-2245-perf); landing 189693->199715 gzip (+10022 intentional merged features since e62b5368: execution-mode selector #639, observability-a11y #656, legal/footer links #642, github-star #615, first-task suggestions, premium-ui slice, changelog/feedback #635, human-usability copy; absolute 199715 vs 229376 warn/294912 fail). Gate was red on main and inherited by every PR; re-baselined once with itemization, next +5% must be trimmed or justified the same way. Regenerate: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
+  "generatedFrom": "main d5973e3 + cost-hardstop measurement 2026-12-22; landing growth from merged premium-ui/human-usability/star lanes since #582 baseline, absolute still under warn; regenerate: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
   "surfaces": [
     {
       "surface": "app:winkit",
@@ -14,8 +14,8 @@
     {
       "surface": "landing",
       "measured": {
-        "gzipBytes": 199715,
-        "largestGzipBytes": 90726,
+        "gzipBytes": 199599,
+        "largestGzipBytes": 90810,
         "requests": 19,
         "inlineScriptBytes": 250713
       }

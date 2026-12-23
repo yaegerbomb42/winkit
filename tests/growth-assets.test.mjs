@@ -557,7 +557,8 @@ console.log("growth-assets: served bundle one-offer ok");
 {
   const pack = ["docs/distribution/hn.md", "docs/distribution/product-hunt.md",
                 "docs/distribution/launch-checklist.md",
-                "docs/distribution/tester-invites.md"];
+                "docs/distribution/tester-invites.md",
+                "docs/distribution/reddit.md"];
   for (const f of pack) {
     const text = read(f);
     for (const stale of [/Give AI a computer/, /watch (the )?(agent\/)?VM/i,
@@ -573,5 +574,20 @@ console.log("growth-assets: served bundle one-offer ok");
   assert.match(read("docs/distribution/launch-checklist.md"),
                /Start the work\. Walk away\./,
                "checklist headline matches live landing H1");
+  /* Reddit scaffold (2026-12-22 22:31 growth lane): it was missing from
+     the pack above, so VM-first copy + LocalLLaMA-first order survived
+     two reconciliations. r/Ollama is the first-tester channel. */
+  const reddit = read("docs/distribution/reddit.md");
+  for (const stale of [/local AI computer/i, /no-click model provisioning/i,
+                       /isolated workspace/i, /agent workspace/i])
+    assert.ok(!stale.test(reddit), `reddit.md must not carry stale VM-first copy ${stale}`);
+  assert.ok(reddit.indexOf("r/Ollama") < reddit.indexOf("r/LocalLLaMA"),
+            "reddit.md order: r/Ollama first testers before r/LocalLLaMA");
+  assert.match(reddit, /participation is earned/i,
+               "reddit.md: LocalLLaMA only once participation is earned");
+  assert.match(reddit, /AI disclosure/i, "reddit.md requires AI disclosure");
+  assert.match(reddit, /per-post approval/i, "reddit.md requires per-post approval");
+  assert.match(reddit, /James approves UI\/bugs/i,
+               "reddit.md gated on James UI/bugs approval");
   console.log("growth-assets: distribution-pack wedge ok");
 }
