@@ -1156,3 +1156,33 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 #examples .example-gallery>li{border-color:ButtonText}
 #examples .example-gallery code{border-color:ButtonText}
 }
+
+/* Premium custom UI slice 27: state-indicator finish. Three state
+   indicators rendered but did not show: the 7 dashboard tabs set
+   aria-selected with zero rules for it (only a dead aria-pressed
+   rule), so the active section was invisible; the pending-approvals
+   count (#badge) was a raw numeral whose empty span ate the tab's
+   flex gap; the .env import toggle flipped aria-expanded with no
+   chevron or open state. Amber selected pill (the #tabs language),
+   tabular count pill inverting on the amber tab, hand-built chevron
+   flipping like summary. Amber stays the wink. */
+.wrap .dash-tab{transition:border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),background-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+.wrap .dash-tab:hover{border-color:color-mix(in srgb,#ffc43d 45%,transparent);color:var(--ink,#f5f1e8)}
+.wrap .dash-tab[aria-selected="true"]{background:var(--wk-amber,#ffc43d);border-color:transparent;color:#171204;font-weight:700}
+.wrap .dash-tab:focus-visible{outline:2px solid var(--wk-amber,#ffc43d);outline-offset:2px}
+#studio #tabs #badge{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:color-mix(in srgb,#ffc43d 22%,transparent);color:var(--wk-amber,#ffc43d);font-size:11px;font-weight:750;font-variant-numeric:tabular-nums}
+#studio #tabs button[aria-pressed="true"] #badge{background:#171204;color:var(--wk-amber,#ffc43d)}
+#studio #tabs #badge:empty{display:none}
+#provider-picker #pp-env-open{gap:8px}
+#provider-picker #pp-env-open::after{content:"";width:7px;height:7px;margin-left:2px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;border-radius:1px;transform:rotate(45deg);transition:transform var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+#provider-picker #pp-env-open[aria-expanded="true"]{border-color:color-mix(in srgb,#ffc43d 45%,transparent)}
+#provider-picker #pp-env-open[aria-expanded="true"]::after{transform:rotate(225deg)}
+@media(prefers-reduced-motion:reduce){
+.wrap .dash-tab{transition:none}
+#provider-picker #pp-env-open::after{transition:none}
+}
+@media(forced-colors:active){
+.wrap .dash-tab[aria-selected="true"]{background:Highlight;color:HighlightText}
+#studio #tabs #badge{background:Highlight;color:HighlightText}
+#provider-picker #pp-env-open[aria-expanded="true"]{border-color:Highlight}
+}
