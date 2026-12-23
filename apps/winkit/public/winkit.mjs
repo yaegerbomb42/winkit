@@ -3123,7 +3123,15 @@ async function vmStartInner(w, send, body) {
   w.vm = "starting";
   w.build = "";
   touch(w);
-  const result = await reconcileVm(w, body, send);
+  let result;
+  try {
+    result = await reconcileVm(w, body, send);
+  } catch (e) {
+    // Truthful state after a failed cold create/reconcile: never leave the
+    // workspace claiming "starting" forever.
+    if (w.vm === "starting" || w.vm === "building") w.vm = "off";
+    throw e;
+  }
   const up = await waitScreen(w);
   w.vm = up ? "running" : "off";
   if (!up) {
@@ -10612,10 +10620,15 @@ export function appendJsonlCapped(file, text, { maxBytes = 1024 * 1024, keepLine
   } catch { return false; }
 }
 
-function atomicWrite(file, data) {
+export function atomicWrite(file, data) {
   const tmp = file + "." + process.pid + ".tmp";
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (e2) { logCatch("b1:atomicWrite", e2); }
+    throw e;
+  }
 }
 
 function readJsonFile(file) {

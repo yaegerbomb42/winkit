@@ -15086,7 +15086,7 @@ export function atomicWrite(file, data) {
     fs.writeFileSync(tmp, data, { mode: 0o600 });
     fs.renameSync(tmp, file);
   } catch (e) {
-    try { fs.unlinkSync(tmp); } catch {}
+    try { fs.unlinkSync(tmp); } catch (e2) { logCatch("b1:atomicWrite", e2); }
     throw e;
   }
 }
