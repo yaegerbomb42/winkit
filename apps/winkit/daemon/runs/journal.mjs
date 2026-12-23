@@ -461,17 +461,36 @@ export class RunJournal {
     if (this.writer || this.meta.status !== "paused") return false;
     if (typeof supersededBy !== "string" || !supersededBy) return false;
     const lockFile = path.join(this.dir, this.runId + ".supersede.lock");
+    // Owner token: release removes only our own lock, never a successor's
+    // (a hold that outlived the stale window may have been stolen).
+    const lockToken = crypto.randomUUID();
     let lockFd;
-    try {
+    const takeLock = () => {
       lockFd = fs.openSync(lockFile, "wx", 0o600);
+      fs.writeSync(lockFd, lockToken);
+    };
+    try {
+      takeLock();
     } catch (e) {
       if (e.code !== "EEXIST") return false;
       // Stale lock from a crashed supersede: steal only when old enough
       // that no live supersede (one scan + one append) can still hold it.
+      // Steal by atomic rename, never unlink+create: two stealers that
+      // both statted the stale lock would otherwise unlink each other's
+      // FRESH lock and both proceed. Rename has exactly one winner; if
+      // the grabbed lock turns out fresh (a competitor stole first and
+      // recreated), restore it untouched and refuse.
+      const stolenFile = lockFile + ".stolen-" + lockToken;
       try {
         if (Date.now() - fs.statSync(lockFile).mtimeMs < 30_000) return false;
-        fs.unlinkSync(lockFile);
-        lockFd = fs.openSync(lockFile, "wx", 0o600);
+        fs.renameSync(lockFile, stolenFile);
+        if (Date.now() - fs.statSync(stolenFile).mtimeMs < 30_000) {
+          try { fs.linkSync(stolenFile, lockFile); } catch { /* recreated meanwhile; competitor holds it */ }
+          try { fs.unlinkSync(stolenFile); } catch {}
+          return false;
+        }
+        try { fs.unlinkSync(stolenFile); } catch {}
+        takeLock();
       } catch { return false; }
     }
     try {
@@ -497,7 +516,9 @@ export class RunJournal {
       return true;
     } finally {
       try { fs.closeSync(lockFd); } catch {}
-      try { fs.unlinkSync(lockFile); } catch {}
+      try {
+        if (fs.readFileSync(lockFile, "utf8") === lockToken) fs.unlinkSync(lockFile);
+      } catch {}
     }
   }
   /**
