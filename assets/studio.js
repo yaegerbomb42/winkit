@@ -75,7 +75,7 @@
 <span class="spacer"></span><button id="studio-start" class="not-ready" aria-disabled="true" title="Type a task first">Start ${icon("arrow")}</button></div></form>
 <div class="row" id="first-task-label">Try a first task — fills the box, then press Start</div><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><div id="note" role="status"></div><p class="keepalive-warning" id="studio-keepalive-warning" role="note" hidden></p>
 <section id="first-run" aria-label="60 second first run"></section>
-<section id="trajectory-card" aria-label="Progress and checkpoints"><div class="card-head"><strong>Progress</strong><span id="home-telemetry">Nothing running yet. Your progress will show here.</span></div><ol id="home-plan"><li><b>Plan</b><span>Waiting for your task</span></li><li><b>Work</b><span>Every step, shown live</span></li><li><b>Checkpoint</b><span>Saved as it goes</span></li><li><b>Proof</b><span>Verified — or UNCERTAIN</span></li></ol><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">No runs yet — start one and its checkpoint journal lands here.</span></div></section>
+<section id="trajectory-card" aria-label="Progress and checkpoints"><div class="card-head"><strong>Progress</strong><span id="home-telemetry">Nothing running yet. Your progress will show here.</span></div><div id="stage-strip" aria-label="Live agent telemetry"><div class="stage-meter" id="stage-state"><span>Agent</span><b>Idle</b></div><div class="stage-meter" id="stage-elapsed"><span>Elapsed</span><b>—</b></div><div class="stage-meter" id="stage-events"><span>Steps</span><b>0</b></div><div class="stage-meter" id="stage-tokens"><span>Tokens in / out</span><b>unknown</b></div><div class="stage-meter" id="stage-cost"><span>Cost</span><b>unknown</b></div></div><p id="stage-announcer" class="sr-only" aria-live="polite"></p><ol id="home-plan"><li><b>Plan</b><span>Waiting for your task</span></li><li><b>Work</b><span>Every step, shown live</span></li><li><b>Checkpoint</b><span>Saved as it goes</span></li><li><b>Proof</b><span>Verified — or UNCERTAIN</span></li></ol><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">No runs yet — start one and its checkpoint journal lands here.</span></div></section>
 <div id="landing-choices" aria-label="Control your agent options"></div>
 <details id="advanced"><summary>More ways to start</summary><button class="pill" id="choices-summary" type="button"></button></details></section>
 <aside class="rail" id="home-mission-right" aria-label="Your tools and approvals"><p class="rail-k">YOUR TOOLS</p><h3>Connects to<br>your things.</h3><div class="mini">Tools, connections and skills — managed for you. It asks before anything risky.</div><button class="rail-btn" data-nav="l">Tools &amp; skills</button><button class="rail-btn" data-nav="c">Connectors</button><hr><h3>Approvals</h3><div id="home-approvals" class="mini">None pending.</div><h3>Output</h3><div id="home-artifacts" class="mini">No artifacts yet.</div></aside>
@@ -929,6 +929,28 @@
     const mt=$("mission-telemetry"); if(mt) mt.textContent=state+(started?" · "+fmtDuration(used):"")+" · "+events.length+" events";
     const ma=$("mission-artifacts"); if(ma) ma.innerHTML=versions.length?versions.map((v,i)=>`<button type="button" data-artifact="${i}">Artifact ${i+1}</button>`).join(""):"No artifacts yet.";
     const mv=$("mission-approvals"); if(mv) mv.textContent=pending?pending+" awaiting approval":"None pending";
+    /* UI Studio stage: lighting + meters derive from real run state only. */
+    const stageState = pending ? "approval"
+      : running ? "working"
+      : /verified/i.test(state) && !/unverified/i.test(state) ? "verified"
+      : /fail|error|unavailable|offline/i.test(state) ? "failed"
+      : started ? "uncertain" : "idle";
+    if (root.dataset.agentState !== stageState) {
+      root.dataset.agentState = stageState;
+      const ann = $("stage-announcer");
+      if (ann) ann.textContent = "Agent " + stageState + (pending ? ", approval needed" : "");
+    }
+    const sum0 = session.summary || {};
+    const setMeter = (id, v) => { const el = $(id); if (el) el.querySelector("b").textContent = v; };
+    setMeter("stage-state", pending ? "Approval needed" : running ? "Working" : state);
+    setMeter("stage-elapsed", started ? fmtDuration(used) : "—");
+    setMeter("stage-events", String(events.length));
+    setMeter("stage-tokens", (sum0.inputTokens || sum0.outputTokens) ? (sum0.inputTokens || 0) + " / " + (sum0.outputTokens || 0) : "unknown");
+    setMeter("stage-cost", sum0.costUsd == null ? "unknown" : "$" + Number(sum0.costUsd).toFixed(4));
+    const phases = document.querySelectorAll("#home-plan li");
+    const phaseIdx = !started ? -1 : stageState === "verified" || stageState === "uncertain" || stageState === "failed" ? 3
+      : events.some((e) => e.type === "checkpoint") ? 2 : events.length > 2 ? 1 : 0;
+    phases.forEach((li, i) => { li.className = i < phaseIdx ? "phase-done" : i === phaseIdx ? "phase-active" : "phase-wait"; });
   }
   function render() {
     clock();

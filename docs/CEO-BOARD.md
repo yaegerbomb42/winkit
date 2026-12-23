@@ -253,3 +253,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - 2026-12-22 22:57 CEO1 CLAIM lane/tpm-budget (James standing go-ahead clone/run/test no tap): candidate TPM/context metadata + harness estimate + compact-to-fit or route higher-TPM honest reason + no-fit UNCERTAIN pre-dispatch, failing-first 8k TPM simulated real task. Territory gateway preflight in server/winkit/public/winkit.mjs + tests/tpm-budget.test.mjs. Parallel lanes rebase; #585/#360/#365 held.
 
 - [x] trajectory run-view salvage #660 rebased onto current main, merging (James standing go-ahead)
+
+- 2026-12-22 23:19 CEO1 CLAIM lane/ui-studio-stage: UI studio lower input bar, state-reactive lighting, telemetry meters; assets/studio.{css,js}+tests; #585/#360/#365 held.

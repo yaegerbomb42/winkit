@@ -17,6 +17,7 @@ for (const tok of ["--wk-bg:#0a0a09", "--wk-amber:#ffc43d", "--wk-spring:cubic-b
   assert.ok(layer.includes(tok), `token ${tok}`);
 assert.ok(!/#a78bfa|#7c3aed|#6d3df0|#c4b5fd/i.test(layer), "no violet in premium layer");
 assert.match(layer, /#studio \.glow\{display:none\}/, "violet glow removed");
+assert.ok(!/#studio \.glow\{[^}]*#7c3aed/.test(css), "studio stage glow amber-only, never violet");
 assert.match(layer, /#studio h1 em\{[^}]*background:none[^}]*color:var\(--wk-amber\)/, "hero em solid amber, no gradient text");
 assert.match(layer, /#home-plan li::before/, "trajectory phase nodes hand-built");
 assert.match(layer, /#home-plan::before/, "trajectory connector line");
