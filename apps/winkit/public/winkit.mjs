@@ -4583,7 +4583,7 @@ function customConnectorsFor(workspaceId) {
   return workspaceConnectors(readConnectorStore(), workspaceId).custom;
 }
 
-const cleanText = (v, n) => (typeof v === "string" ? v.replace(/[^@-^_\u007f]/g, "").trim().slice(0, n) : "");
+const cleanText = (v, n) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, n) : "");
 
 function validateSecretMap(map, keyRe, label) {
   const out = {};
@@ -9617,7 +9617,7 @@ export function metricsSummary({ file = METRICS_FILE, now = Date.now(), env = pr
  * re-enable. Expired/poisoned rows are cleaned in the same write.
  * Corrupt store fails closed. */
 export function deleteMetricsForAnon(anonId, { file = METRICS_FILE, now = Date.now(), publicOnly = false } = {}) {
-  if (typeof anonId !== "string" || anonId.length < 1 || anonId.length > 128 || /[^@-^_\u007f]/.test(anonId)) {
+  if (typeof anonId !== "string" || anonId.length < 1 || anonId.length > 128 || /[\u0000-\u001f\u007f]/.test(anonId)) {
     throw new HttpError(400, "anonId must be the anonymous metrics id");
   }
   if (publicOnly && RESERVED_ANON_IDS.includes(anonId)) {
