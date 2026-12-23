@@ -9511,29 +9511,181 @@ function normalizeRunRequest(src = {}) {
   return { prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), priority, deadlineAt: normalizeDeadlineAt(input.deadlineAt) };
 }
 
+/* ── cron (5-field: minute hour day-of-month month day-of-week) ── */
+
+function parseCronField(field, min, max) {
+  const out = new Set();
+  for (const part of String(field).split(",")) {
+    const m = /^(\*|\d+(?:-\d+)?)(?:\/(\d+))?$/.exec(part.trim());
+    if (!m) return null;
+    const step = m[2] === undefined ? 1 : Number(m[2]);
+    if (!Number.isInteger(step) || step < 1 || step > max - min + 1) return null;
+    let lo = min, hi = max;
+    if (m[1] !== "*") {
+      const [a, b] = m[1].split("-").map(Number);
+      lo = a; hi = b === undefined ? (m[2] === undefined ? a : max) : b;
+    }
+    if (lo < min || hi > max || lo > hi) return null;
+    for (let v = lo; v <= hi; v += step) out.add(v);
+  }
+  return out.size ? out : null;
+}
+
+/** Parses a 5-field cron expression; null when invalid. Dow 0 and 7 = Sunday. */
+export function parseCron(expr) {
+  const fields = String(expr || "").trim().split(/\s+/);
+  if (fields.length !== 5) return null;
+  const minute = parseCronField(fields[0], 0, 59);
+  const hour = parseCronField(fields[1], 0, 23);
+  const dom = parseCronField(fields[2], 1, 31);
+  const month = parseCronField(fields[3], 1, 12);
+  const dowRaw = parseCronField(fields[4], 0, 7);
+  if (!minute || !hour || !dom || !month || !dowRaw) return null;
+  const dow = new Set([...dowRaw].map((d) => d % 7));
+  return { minute, hour, dom, month, dow, domRestricted: fields[2] !== "*", dowRestricted: fields[4] !== "*" };
+}
+
+/** Canonical IANA timezone name, or null when invalid (never silently local). */
+export function canonicalTimeZone(tz) {
+  const raw = String(tz || "").trim();
+  if (!raw) return null;
+  try { return new Intl.DateTimeFormat("en-US", { timeZone: raw }).resolvedOptions().timeZone || null; } catch { return null; }
+}
+
+function tzOffsetMs(tz, ms) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  }).formatToParts(new Date(ms));
+  const get = (t) => Number(parts.find((p) => p.type === t)?.value);
+  const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second"));
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+function utcToWall(tz, ms) {
+  const shifted = new Date(ms + tzOffsetMs(tz, ms));
+  return {
+    y: shifted.getUTCFullYear(), mo: shifted.getUTCMonth() + 1, d: shifted.getUTCDate(),
+    h: shifted.getUTCHours(), mi: shifted.getUTCMinutes(), dow: shifted.getUTCDay(),
+  };
+}
+
+function wallToUtcMs(tz, wall) {
+  const guess = Date.UTC(wall.y, wall.mo - 1, wall.d, wall.h, wall.mi);
+  let utc = guess - tzOffsetMs(tz, guess);
+  utc = guess - tzOffsetMs(tz, utc);
+  return utc;
+}
+
+/** Next minute matching a cron expression in `timeZone`, strictly after `from`. */
+function nextCronRunInZone(cron, from, tz) {
+  const wall = utcToWall(tz, from);
+  // Pseudo-UTC date whose UTC fields ARE the wall-clock fields in tz.
+  const d = new Date(Date.UTC(wall.y, wall.mo - 1, wall.d, wall.h, wall.mi));
+  d.setUTCMinutes(d.getUTCMinutes() + 1);
+  for (let guard = 0; guard < 20000; guard++) {
+    if (!cron.month.has(d.getUTCMonth() + 1)) {
+      d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCHours(0, 0, 0);
+      continue;
+    }
+    const domOk = cron.dom.has(d.getUTCDate());
+    const dowOk = cron.dow.has(d.getUTCDay());
+    const dayOk = cron.domRestricted && cron.dowRestricted ? domOk || dowOk : domOk && dowOk;
+    if (!dayOk) { d.setUTCDate(d.getUTCDate() + 1); d.setUTCHours(0, 0, 0, 0); continue; }
+    if (!cron.hour.has(d.getUTCHours())) { d.setUTCHours(d.getUTCHours() + 1, 0, 0, 0); continue; }
+    if (!cron.minute.has(d.getUTCMinutes())) { d.setUTCMinutes(d.getUTCMinutes() + 1, 0, 0); continue; }
+    const candidate = { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes() };
+    const utc = wallToUtcMs(tz, candidate);
+    // Round-trip check: a wall time that does not exist (spring-forward gap)
+    // maps onto a different wall time and is skipped, never fired shifted.
+    const back = utcToWall(tz, utc);
+    if (utc > from && back.y === candidate.y && back.mo === candidate.mo && back.d === candidate.d && back.h === candidate.h && back.mi === candidate.mi) return utc;
+    d.setUTCMinutes(d.getUTCMinutes() + 1, 0, 0);
+  }
+  return null;
+}
+
+/** Next local minute matching a cron expression, strictly after `from`. */
+export function nextCronRun(expr, from = Date.now(), opts = {}) {
+  const cron = typeof expr === "string" ? parseCron(expr) : expr;
+  if (!cron) return null;
+  const tz = canonicalTimeZone(typeof opts === "string" ? opts : opts && opts.timeZone);
+  if (tz) return nextCronRunInZone(cron, from, tz);
+  const d = new Date(from);
+  d.setSeconds(0, 0);
+  d.setMinutes(d.getMinutes() + 1);
+  // Month-step when the month cannot match, day-step when the day cannot
+  // match, minute-step within a matching day. The month jump is what makes
+  // rare crons (Feb 29) reachable within the guard.
+  for (let guard = 0; guard < 20000; guard++) {
+    if (!cron.month.has(d.getMonth() + 1)) {
+      d.setDate(1); d.setMonth(d.getMonth() + 1); d.setHours(0, 0, 0, 0);
+      continue;
+    }
+    const domOk = cron.dom.has(d.getDate());
+    const dowOk = cron.dow.has(d.getDay());
+    // Vixie cron: when both dom and dow are restricted, either may match.
+    const dayOk = cron.domRestricted && cron.dowRestricted ? domOk || dowOk : domOk && dowOk;
+    if (!dayOk) {
+      d.setDate(d.getDate() + 1);
+      d.setHours(0, 0, 0, 0);
+      continue;
+    }
+    if (!cron.hour.has(d.getHours())) { d.setHours(d.getHours() + 1, 0, 0, 0); continue; }
+    if (!cron.minute.has(d.getMinutes())) { d.setMinutes(d.getMinutes() + 1, 0, 0); continue; }
+    return d.getTime();
+  }
+  return null;
+}
+
 /** Validates a schedule payload and normalizes its timing to exactly one mode. */
 export function normalizeScheduleInput(input = {}) {
   const src = input && typeof input === "object" ? input : {};
   const request = normalizeRunRequest(src);
-  const everyRaw = src.everyMinutes;
-  const dailyRaw = src.dailyAt;
-  const everyMinutes = everyRaw === undefined || everyRaw === null || everyRaw === "" ? null : Math.round(Number(everyRaw));
-  const dailyAt = dailyRaw === undefined || dailyRaw === null || dailyRaw === "" ? null : String(dailyRaw).trim();
-  if (everyMinutes === null && dailyAt === null) throw new HttpError(400, "everyMinutes or dailyAt is required");
-  if (everyMinutes !== null && dailyAt !== null) throw new HttpError(400, "use either everyMinutes or dailyAt");
+  const present = (v) => v !== undefined && v !== null && v !== "";
+  const everyMinutes = present(src.everyMinutes) ? Math.round(Number(src.everyMinutes)) : null;
+  const dailyAt = present(src.dailyAt) ? String(src.dailyAt).trim() : null;
+  const cron = present(src.cron) ? String(src.cron).trim().replace(/\s+/g, " ") : null;
+  const runAt = present(src.runAt) ? Math.round(Number(src.runAt)) : null;
+  const timeZoneRaw = present(src.timeZone) ? String(src.timeZone).trim() : present(src.timezone) ? String(src.timezone).trim() : null;
+  const timeZone = timeZoneRaw ? canonicalTimeZone(timeZoneRaw) : null;
+  if (timeZoneRaw && !timeZone) throw new HttpError(400, "timeZone must be an IANA timezone");
+  const modes = [everyMinutes, dailyAt, cron, runAt].filter((v) => v !== null).length;
+  if (modes === 0) throw new HttpError(400, "everyMinutes, dailyAt, cron or runAt is required");
+  if (modes > 1) throw new HttpError(400, "use exactly one of everyMinutes, dailyAt, cron, runAt");
   if (everyMinutes !== null && (!Number.isFinite(everyMinutes) || everyMinutes < SCHEDULE_MIN_INTERVAL_MIN || everyMinutes > SCHEDULE_MAX_INTERVAL_MIN)) {
     throw new HttpError(400, `everyMinutes must be ${SCHEDULE_MIN_INTERVAL_MIN}..${SCHEDULE_MAX_INTERVAL_MIN}`);
   }
   if (dailyAt !== null && !SCHEDULE_DAILY_RE.test(dailyAt)) throw new HttpError(400, "dailyAt must be HH:MM");
-  return { ...request, everyMinutes, dailyAt: dailyAt === null ? null : dailyAt.padStart(5, "0"), enabled: src.enabled === undefined ? true : src.enabled === true || src.enabled === "true" };
+  if (cron !== null && !parseCron(cron)) throw new HttpError(400, "cron must be a valid 5-field expression");
+  if (runAt !== null && (!Number.isFinite(runAt) || runAt <= 0)) throw new HttpError(400, "runAt must be a future epoch-ms timestamp");
+  return {
+    ...request,
+    everyMinutes, dailyAt: dailyAt === null ? null : dailyAt.padStart(5, "0"), cron, runAt, timeZone,
+    enabled: src.enabled === undefined ? true : src.enabled === true || src.enabled === "true",
+  };
 }
 
-/** Next due time for a schedule: N minutes after `from`, or the next local occurrence of dailyAt. */
+/** Next due time: interval, daily, cron, or a one-off runAt (null once past). */
 export function nextRunAt(schedule, from = Date.now()) {
   if (!schedule) return null;
+  if (schedule.runAt) return Number(schedule.runAt) > from ? Number(schedule.runAt) : null;
+  const tz = canonicalTimeZone(schedule.timeZone || schedule.timezone);
+  if (schedule.cron) return nextCronRun(schedule.cron, from, { timeZone: tz });
   if (schedule.dailyAt) {
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(schedule.dailyAt));
     if (!m) return null;
+    if (tz) {
+      const wall = utcToWall(tz, from);
+      let candidate = { y: wall.y, mo: wall.mo, d: wall.d, h: Number(m[1]), mi: Number(m[2]) };
+      let utc = wallToUtcMs(tz, candidate);
+      if (utc <= from) {
+        const nextDay = new Date(Date.UTC(candidate.y, candidate.mo - 1, candidate.d + 1));
+        candidate = { y: nextDay.getUTCFullYear(), mo: nextDay.getUTCMonth() + 1, d: nextDay.getUTCDate(), h: Number(m[1]), mi: Number(m[2]) };
+        utc = wallToUtcMs(tz, candidate);
+      }
+      return utc;
+    }
     const d = new Date(from);
     const next = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(m[1]), Number(m[2]), 0, 0);
     if (next.getTime() <= from) next.setDate(next.getDate() + 1);
@@ -9555,11 +9707,14 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
   for (const s of Array.isArray(raw.schedules) ? raw.schedules : []) {
     if (!s || typeof s !== "object" || !isValidWorkspaceId(s.workspaceId) || !SCHEDULER_ID_RE.test(String(s.id)) || seen.has(s.id)) continue;
     if (typeof s.prompt !== "string" || !s.prompt.trim()) continue;
-    const dailyAt = s.dailyAt && SCHEDULE_DAILY_RE.test(String(s.dailyAt)) ? String(s.dailyAt).padStart(5, "0") : null;
-    const everyMinutes = dailyAt ? null : Math.round(Number(s.everyMinutes));
-    if (!dailyAt && !(Number.isFinite(everyMinutes) && everyMinutes >= SCHEDULE_MIN_INTERVAL_MIN)) continue;
+    const cron = typeof s.cron === "string" && parseCron(s.cron) ? s.cron.trim().replace(/\s+/g, " ") : null;
+    const runAt = !cron && Number(s.runAt) > 0 ? Math.round(Number(s.runAt)) : null;
+    const dailyAt = !cron && !runAt && s.dailyAt && SCHEDULE_DAILY_RE.test(String(s.dailyAt)) ? String(s.dailyAt).padStart(5, "0") : null;
+    const everyMinutes = cron || runAt || dailyAt ? null : Math.round(Number(s.everyMinutes));
+    if (!cron && !runAt && !dailyAt && !(Number.isFinite(everyMinutes) && everyMinutes >= SCHEDULE_MIN_INTERVAL_MIN)) continue;
     seen.add(s.id);
-    const timing = { dailyAt, everyMinutes };
+    const timeZone = canonicalTimeZone(s.timeZone || s.timezone);
+    const timing = { dailyAt, everyMinutes, cron, runAt, timeZone };
     store.schedules.push({
       id: String(s.id),
       workspaceId: s.workspaceId,
@@ -9571,6 +9726,9 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       deadlineAt: normalizeDeadlineAt(s.deadlineAt, now),
       everyMinutes,
       dailyAt,
+      cron,
+      runAt,
+      timeZone,
       enabled: s.enabled !== false,
       createdAt: Number(s.createdAt) || now,
       updatedAt: Number(s.updatedAt) || now,
@@ -9855,7 +10013,11 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
   // Capacity before advancing: a full queue must not consume a one-off.
   if (!queueAdmission(store, schedule.workspaceId).ok) return null;
   const active = store.queue.find((q) => q.scheduleId === schedule.id && (q.status === "queued" || q.status === "running"));
-  if (advance) schedule.nextRunAt = nextRunAt(schedule, now);
+  if (advance) {
+    schedule.nextRunAt = nextRunAt(schedule, now);
+    // One-offs fire once: disable after enqueueing (or after a dedupe skip past due).
+    if (schedule.runAt) { schedule.enabled = false; schedule.nextRunAt = null; }
+  }
   if (active) return null;
   const item = {
     id: id || schedulerId("q"),
@@ -9967,8 +10129,11 @@ export function updateRunSchedule(workspaceId, id, patch, now = Date.now()) {
     const schedule = store.schedules.find((s) => s.id === id && s.workspaceId === workspaceId);
     if (!schedule) throw new HttpError(404, "schedule not found");
     const merged = { ...schedule, ...(patch && typeof patch === "object" ? patch : {}) };
-    if (patch && Object.prototype.hasOwnProperty.call(patch, "everyMinutes")) merged.dailyAt = null;
-    if (patch && Object.prototype.hasOwnProperty.call(patch, "dailyAt")) merged.everyMinutes = null;
+    for (const mode of ["everyMinutes", "dailyAt", "cron", "runAt"]) {
+      if (patch && Object.prototype.hasOwnProperty.call(patch, mode) && patch[mode] != null && patch[mode] !== "") {
+        for (const other of ["everyMinutes", "dailyAt", "cron", "runAt"]) if (other !== mode) merged[other] = null;
+      }
+    }
     const norm = normalizeScheduleInput(merged);
     Object.assign(schedule, norm, { updatedAt: now, nextRunAt: norm.enabled ? nextRunAt(norm, now) : null });
     return schedule;
