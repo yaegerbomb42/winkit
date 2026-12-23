@@ -181,3 +181,25 @@ assert.equal(connectCloseDecision({ offered: false, substituted: false, persistF
 assert.ok(picker.includes("connectCloseDecision("), "save consults connectCloseDecision");
 assert.ok(!picker.includes('statusEl.textContent += " Probe OK'),
   "probe note is composed before save/close, not appended into a closed dialog");
+
+/* --- post-connect studio refresh + custom model + catalog race ---
+   Picker save/disconnect only refreshed the legacy shell; studio kept
+   "No model yet" after connect (and "ready" after disconnect), close
+   focused the inert legacy #task, custom endpoints could not type a
+   model id (sole __custom option, input hidden, onchange never fires),
+   and renderList crashed on null catalog during load. */
+const studio = read("assets/studio.js");
+assert.ok((picker.match(/winkit:provider-changed/g) || []).length >= 2,
+  "picker save AND disconnect emit winkit:provider-changed");
+assert.match(studio, /addEventListener\("winkit:provider-changed"/,
+  "studio listens for provider changes");
+assert.match(studio, /winkit:provider-changed[\s\S]{0,200}layout\(\)[\s\S]{0,80}renderFirstRun\(\)/,
+  "studio refreshes engine label/Start and first-run on provider change");
+assert.ok(picker.includes('getElementById("prompt")'),
+  "probe-connect close focuses studio #prompt when present");
+assert.match(picker, /pp-model-custom"\)\.hidden = \$id\("pp-model"\)\.value !== "__custom"/,
+  "custom model input unhidden at render when __custom is the selected/sole option");
+assert.match(picker, /function renderList\(\) \{[\s\S]{0,300}if \(!catalog\)/,
+  "renderList guards null catalog during load");
+assert.ok(picker.includes("detailOpen"),
+  "catalog load resolution does not wipe an open detail form");

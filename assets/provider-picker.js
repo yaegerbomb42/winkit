@@ -16,6 +16,7 @@
      a probe that finishes after the user moved on is stale and must not
      save, switch the active provider, or close over a second connect. */
   let probeGeneration = 0;
+  let detailOpen = false; /* catalog load must not wipe an open detail form */
   let pendingCatalog = null, pendingDiff = null, pendingDeclined = false, catalogNote = "";
   const CATALOG_CACHE_KEY = "winkit.catalog.v1", CATALOG_DECLINED_KEY = "winkit.catalog.declined.v1";
 
@@ -750,6 +751,12 @@
 
   function renderList() {
     probeGeneration++;
+    detailOpen = false;
+    if (!catalog) {
+      const b = document.getElementById("pp-body");
+      if (b) b.innerHTML = '<p class="pp-note">Loading catalog…</p>';
+      return;
+    }
     const body = document.getElementById("pp-body");
     const filtered = catalog.filter(matches);
     const connectedIds = catalog.filter(connected).map((p) => p.id);
@@ -771,6 +778,7 @@
 
   function renderDetail(p, custom, prefill) {
     probeGeneration++;
+    detailOpen = true;
     selected = p;
     const body = document.getElementById("pp-body");
     const saved = (settings.customProviders || {})[p.id] || {};
@@ -800,6 +808,10 @@
     const db = $id("pp-detected-back"); if (db) db.onclick = renderList;
     $id("pp-show").onclick = () => { const k = $id("pp-key"); k.type = k.type === "password" ? "text" : "password"; };
     $id("pp-model").onchange = (e) => { $id("pp-model-custom").hidden = e.target.value !== "__custom"; };
+    /* Empty-models (custom) detail: __custom is the sole option, so
+       onchange can never fire — unhide the model input now, or
+       Save-without-probe (the CORS fallback) is a dead end. */
+    $id("pp-model-custom").hidden = $id("pp-model").value !== "__custom";
     const collect = () => ({
       name: custom ? ($id("pp-name").value.trim() || p.name) : p.name,
       key: normalizePastedKey($id("pp-key").value),
@@ -832,6 +844,7 @@
       if (persistFailed)
         $id("pp-status").textContent += " Warning: this browser could not save settings (storage full or blocked), so the connection will not survive a reload.";
       if (typeof refreshModelLink === "function") refreshModelLink();
+      window.dispatchEvent(new CustomEvent("winkit:provider-changed"));
       /* Connected (probe-proven): close and put the user back on the
          task bar, Start ready — unless a disclosure (model substitution
          or persist failure) must be seen first. Save-without-probe
@@ -840,7 +853,9 @@
           substituted: !!substituted, persistFailed })) {
         const dlg = document.getElementById("provider-picker");
         if (dlg && dlg.open) dlg.close();
-        const task = document.getElementById("task");
+        const prompt = document.getElementById("prompt");
+        const studio = document.getElementById("studio");
+        const task = prompt && studio && !studio.hidden ? prompt : document.getElementById("task");
         if (task) task.focus();
       }
     };
@@ -928,6 +943,7 @@
       settings.model = next.model;
       saveSettings();
       if (typeof refreshModelLink === "function") refreshModelLink();
+      window.dispatchEvent(new CustomEvent("winkit:provider-changed"));
       renderList();
     };
     if (prefill && prefill.autoProbe) $id("pp-probe").click();
@@ -949,7 +965,7 @@
       const paste = dlg.querySelector("#pp-paste");
       if (paste) paste.focus({ preventScroll: true });
     }
-    try { await loadCatalog(); renderDiff(); renderList(); }
+    try { await loadCatalog(); renderDiff(); if (!detailOpen) renderList(); }
     catch { document.getElementById("pp-body").innerHTML = '<p class="pp-note">Catalog failed to load. Check connection and reopen.</p>'; }
   };
 })();
