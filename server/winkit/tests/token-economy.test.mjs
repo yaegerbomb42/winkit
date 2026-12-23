@@ -2293,14 +2293,20 @@ test("docker-ps factoring: registry/command/status/ports -> legend (0u)", () => 
   const block = out.req.messages[0].content[0];
   assert.ok(block.text.includes("[pillar2 docker factored:"),
     "header names docker legend");
-  const nl = block.text.indexOf("\n");
+  const lines = block.text.split("\n");
   const legend = {};
-  for (const m of block.text.slice(0, nl)
-    .matchAll(/(\$d\d+)=("(?:[^"\\]|\\.)*")/g))
-    legend[m[1]] = JSON.parse(m[2]);
+  let bodyAt = 0;
+  while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+    for (const m of lines[bodyAt]
+      .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+      legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+    bodyAt++;
+  }
   assert.ok(Object.keys(legend).length >= 3, "legend entries");
-  const expanded = block.text.slice(nl + 1)
-    .replace(/\$d\d+/g, (ref) => legend[ref] ?? ref);
+  let expanded = lines.slice(bodyAt).join("\n");
+  for (let pass = 0; pass < 4; pass++)
+    expanded = expanded
+      .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
   assert.equal(expanded, docker, "expand = exact bytes");
   assert.ok(block.text.includes(exited), "Exited row verbatim");
   assert.ok(block.text.includes(head), "header row verbatim");
@@ -2344,14 +2350,25 @@ test("docker safeguards: few/fenced/$d/prose/JSON/exited-only verbatim (0u)", ()
   assert.equal(sliceRequestToolResults(req,
     { dockerMinSavedTokens: 999999 }).dockerFactored || 0, 0,
     "opt-out floor");
-  // No-registry images + no published ports still expand exact.
-  const mixed = Array.from({ length: 30 }, (_, i) =>
-    pad(`b1c2d3e4f5${String(i).padStart(2, "0")}`, 15)
-    + pad(`ghcr.io/example/worker-${i % 5}:latest`, 40)
-    + pad('"/bin/sh -c run.sh"', 25)
-    + pad(`${i % 9 + 2} hours ago`, 15)
-    + pad(`Up ${i % 9 + 2} hours`, 15)
-    + pad(`${9000 + i}/tcp`, 20) + `worker-${i}`).join("\n");
+  // Varied registries/commands/ports/statuses expand byte-exact
+  // (uniform rows are template 0g's win; docker yields there).
+  const words = ["auth", "billing", "session", "cache", "queue",
+    "search", "profile", "notify", "upload", "export"];
+  const mixed = Array.from({ length: 30 }, (_, i) => {
+    const img = i % 3 ? `ghcr.io/example/${words[i % 10]}-worker:v2.${i}`
+      : `ghcr.io/example/${words[i % 10]}:latest`;
+    const cmd = ['"/bin/sh -c run.sh"', '"nginx -g daemon…"',
+      '"/entrypoint.sh serve"'][i % 3];
+    const created = i % 4 ? `${i % 9 + 2} hours ago`
+      : `${i % 5 + 2} days ago`;
+    const status = i % 5 ? `Up ${i % 9 + 2} hours`
+      : `Up ${i % 9 + 2} hours (healthy)`;
+    const ports = i % 4 ? `${9000 + i * 7}/tcp`
+      : `0.0.0.0:${9000 + i}->9000/tcp`;
+    return pad(`b1c2d3e4f5${String(i).padStart(2, "0")}`, 15)
+      + pad(img, 42) + pad(cmd, 26) + pad(created, 15)
+      + pad(status, 24) + pad(ports, 24) + `${words[i % 10]}-${i}`;
+  }).join("\n");
   const mReq = { messages: [{ role: "user", content: [
     { type: "tool_result", toolUseId: "t1", text: mixed }] }] };
   const mOut = sliceRequestToolResults(mReq, {});
@@ -2362,7 +2379,7 @@ test("docker safeguards: few/fenced/$d/prose/JSON/exited-only verbatim (0u)", ()
   let bodyAt = 0;
   while (lines[bodyAt]?.startsWith("[pillar2 ")) {
     for (const m of lines[bodyAt]
-      .matchAll(/(\$d?\d+)=("(?:[^"\\]|\\.)*"|\S+?)(?=[ \]])/g))
+      .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
       legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
     bodyAt++;
   }
@@ -2370,6 +2387,6 @@ test("docker safeguards: few/fenced/$d/prose/JSON/exited-only verbatim (0u)", ()
   let expanded = lines.slice(bodyAt).join("\n");
   for (let pass = 0; pass < 4; pass++)
     expanded = expanded
-      .replace(/\$d?\d+/g, (ref) => legend[ref] ?? ref);
+      .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
   assert.equal(expanded, mixed, "mixed expand = exact bytes");
 });

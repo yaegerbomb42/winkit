@@ -161,6 +161,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   pytestMinSavedTokens =
     Number(process.env.WINKIT_PYTEST_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_PYTEST_MIN_SAVED_TOKENS) : 64,
+  dockerMinSavedTokens =
+    Number(process.env.WINKIT_DOCKER_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_DOCKER_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -173,7 +176,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       jsonValuesFactored: 0, hexdumpFactored: 0, lineNumbersFactored: 0,
       ndjsonFactored: 0, csvFactored: 0, markupFactored: 0, formFactored: 0,
       sqlFactored: 0, pyReprFactored: 0, cargoFactored: 0,
-      pytestFactored: 0,
+      pytestFactored: 0, dockerFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
@@ -182,7 +185,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     jsonValuesFactored = 0, hexdumpFactored = 0, lineNumbersFactored = 0,
     ndjsonFactored = 0, csvFactored = 0, markupFactored = 0, formFactored = 0,
     sqlFactored = 0, pyReprFactored = 0, cargoFactored = 0,
-    pytestFactored = 0,
+    pytestFactored = 0, dockerFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -2148,6 +2151,134 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+
+  // 0u. Docker-ps table legend factoring. Measured 2026-12-23:
+  // docker ps 30 rows = 1,141 tok resent verbatim every turn;
+  // steps 0a-0t saved 0 (varied ids/images/ports/names defeat
+  // template 0g, the registry prefix and quoted command are
+  // infix fragments so dict 0f maximal tokens differ per row;
+  // jest 40 = 506/0 smaller, ls -la/tsc protected-verbatim).
+  // The image registry prefix ("registry.../team/"), the quoted
+  // command, and the port-map suffix fragment repeat per row
+  // even when ids/names
+  // vary: rename them to $d1..$dn under one legend header --
+  // lossless, each $dn expands to its exact bytes; id, image
+  // tail, created, uptime, host port, and name verbatim. Only
+  // Up rows parse; Exited/Created/Restarting (failure state)
+  // and the header stay verbatim. >=8 docker rows, protected/
+  // fenced/pure-JSON lines verbatim, existing $dn refs refuse
+  // (no collisions). Runs last of the 0x steps so earlier steps
+  // keep their wins, before dedupe. Deterministic (gain order,
+  // value tie-break; cache-stable prefix), provider-bound copy
+  // only; under the min-savings floor the result rides verbatim.
+  const parseDockerLine = (line) => {
+    const m = /^([0-9a-f]{12})( {2,})(\S+)( {2,})("[^"]*")( {2,})(.*)$/
+      .exec(line);
+    if (!m) return null;
+    const rest = m[7], restAt = line.length - rest.length;
+    const up = / {2,}Up /.exec(rest);
+    if (!up) return null; // non-Up state stays verbatim
+    const spans = [];
+    const imageAt = 12 + m[2].length;
+    const cut = m[3].lastIndexOf("/");
+    if (cut >= 7) spans.push({ start: imageAt,
+      end: imageAt + cut + 1, value: m[3].slice(0, cut + 1) });
+    const cmdAt = imageAt + m[3].length + m[4].length;
+    spans.push({ start: cmdAt, end: cmdAt + m[5].length,
+      value: m[5] });
+    spans.push({ start: restAt + up.index,
+      end: restAt + up.index + up[0].length, value: up[0] });
+    for (const pm of rest.matchAll(
+        /(\d{1,3}(?:\.\d{1,3}){3}:)?\d+->(\d+\/(?:tcp|udp))/g)) {
+      const at = restAt + pm.index;
+      if (pm[1]) spans.push({ start: at, end: at + pm[1].length,
+        value: pm[1] });
+      const suffix = "->" + pm[2];
+      spans.push({ start: at + pm[0].length - suffix.length,
+        end: at + pm[0].length, value: suffix });
+    }
+    // A span immediately followed by a digit would make the ref
+    // ambiguous ($d7 + "2 hours" reads as $d72): the "Up " lead
+    // and the "0.0.0.0:" host prefix are excluded on that rule,
+    // keeping every $dn unambiguously parseable.
+    return spans.filter((t) => !/\d/.test(line[t.end] || ""));
+  };
+  const factorDocker = (text) => {
+    if (/\$d\d/.test(text)) return null; // $dn refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const parsed = new Array(lines.length).fill(null);
+    let inFence = false, dockerLines = 0;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || isProtectedLine(line)
+          || line.startsWith("[pillar2 ")) return;
+      parsed[idx] = parseDockerLine(line);
+      if (parsed[idx]) dockerLines++;
+    });
+    if (dockerLines < 8) return null;
+    const counts = new Map();
+    for (const spans of parsed) if (spans)
+      for (const t of spans)
+        counts.set(t.value, (counts.get(t.value) || 0) + 1);
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$d${k + 1}`; });
+    const byValue = new Map(entries.map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const spans = parsed[idx];
+      if (!spans) return line;
+      let result = line;
+      for (const t of [...spans].reverse()) {
+        const ref = byValue.get(t.value);
+        if (!ref) continue;
+        factored++;
+        result = result.slice(0, t.start) + ref
+          + result.slice(t.end);
+      }
+      return result;
+    });
+    if (!factored) return null;
+    const header = `[pillar2 docker factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 each $dn expands to its exact bytes; `
+      + `other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorDocker(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < dockerMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      dockerFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -2319,7 +2450,8 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
     jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
     ndjsonFactored, csvFactored, markupFactored, formFactored, sqlFactored,
-    pyReprFactored, cargoFactored, pytestFactored, savedTokens };
+    pyReprFactored, cargoFactored, pytestFactored, dockerFactored,
+    savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
