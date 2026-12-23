@@ -10117,7 +10117,7 @@ export function createRunSchedule(workspaceId, input, now = Date.now(), id = nul
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const norm = normalizeScheduleInput(input);
   return updateSchedulerStore((store) => {
-    const schedule = { id: id || schedulerId("s"), workspaceId, ...norm, createdAt: now, updatedAt: now, nextRunAt: nextRunAt(norm, now), lastRunAt: null, lastRunId: null, lastStatus: null };
+    const schedule = { id: id || schedulerId("s"), workspaceId, ...norm, createdAt: now, updatedAt: now, nextRunAt: norm.enabled ? nextRunAt(norm, now) : null, lastRunAt: null, lastRunId: null, lastStatus: null };
     store.schedules.push(schedule);
     return schedule;
   });
@@ -10273,20 +10273,31 @@ export async function pumpWorkspaceQueue(w, { now = Date.now() } = {}) {
   }
 }
 
+/**
+ * Advances one schedule against the store; true when the store changed.
+ * A one-off whose runAt already passed (created late, clock moved, or
+ * normalized to null) fires once now instead of spinning forever on a null
+ * nextRunAt; enqueueScheduleRun disables it (and leaks nothing when the queue
+ * is full).
+ */
+export function advanceDueSchedule(store, schedule, now = Date.now()) {
+  if (!schedule || !schedule.enabled) return false;
+  if (!Number.isFinite(schedule.nextRunAt)) {
+    if (schedule.runAt && Number(schedule.runAt) <= now) enqueueScheduleRun(store, schedule, now);
+    else schedule.nextRunAt = nextRunAt(schedule, now);
+    return true;
+  }
+  if (schedule.nextRunAt > now) return false;
+  enqueueScheduleRun(store, schedule, now);
+  return true;
+}
+
 /** One scheduler pass: enqueue due schedules, prune old queue items, pump idle workspaces. */
 export function schedulerTick({ now = Date.now() } = {}) {
   const store = readSchedulerStore(now);
   let changed = false;
   for (const schedule of store.schedules) {
-    if (!schedule.enabled) continue;
-    if (!Number.isFinite(schedule.nextRunAt)) {
-      schedule.nextRunAt = nextRunAt(schedule, now);
-      changed = true;
-      continue;
-    }
-    if (schedule.nextRunAt > now) continue;
-    enqueueScheduleRun(store, schedule, now);
-    changed = true;
+    if (advanceDueSchedule(store, schedule, now)) changed = true;
   }
   if (pruneSchedulerQueue(store, now)) changed = true;
   if (changed) writeSchedulerStore(store, now);
