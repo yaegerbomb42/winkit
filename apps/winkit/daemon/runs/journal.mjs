@@ -783,6 +783,12 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
         journals.delete(id);
       }
     }
+    // A paused run is resumable checkpoint state, not retention garbage:
+    // deleting it on pausedAt age silently destroys a run the operator can
+    // still resume (personal 24/7 runs pause across days). It becomes
+    // retention-eligible only by finishing/stopping (terminal status, or a
+    // durable run:finished tail finalized above).
+    if (meta.status === "paused") continue;
     if (meta.status === "running") {
       const started = Date.parse(meta.startedAt || "") || 0;
       // A recorded PID decides immediately; without one, only age can prove the run is stale.
