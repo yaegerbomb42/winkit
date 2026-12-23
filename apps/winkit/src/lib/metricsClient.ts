@@ -9,7 +9,7 @@
 import { daemonBase, daemonHeaders, type Link } from "./daemon";
 import type { Settings } from "./settings";
 
-export type MetricEventType = "visit" | "connect" | "first_run" | "second_task" | "second_task_qualified" | "run_finished" | "waitlist" | "paid" | "landing_vote" | "feedback";
+export type MetricEventType = "visit" | "connect" | "first_run" | "second_task" | "second_task_qualified" | "run_finished" | "waitlist" | "paid" | "landing_vote" | "feedback" | "client_error";
 
 export type MetricsSummary = {
   enabled: boolean;
@@ -31,6 +31,7 @@ export type MetricsSummary = {
   }[];
   experiments: Record<string, Record<string, Record<string, number>>>;
   feedback: { count: number; averageRating: number | null; categories: Record<string, number> };
+  clientErrors?: { total: number; users: number; categories: Record<string, number>; rateFromVisit: number | null };
   runs: {
     total: number;
     outcomes: Record<string, number>;
@@ -108,7 +109,7 @@ export function emitMetric(
   }).catch((e) => console.warn("[winkit:metrics] emit failed (best-effort)", e instanceof Error ? e.message : e));
 }
 
-export type PublicMetricEventType = "visit" | "connect" | "first_run" | "second_task" | "second_task_qualified" | "landing_vote" | "waitlist";
+export type PublicMetricEventType = "visit" | "connect" | "first_run" | "second_task" | "second_task_qualified" | "landing_vote" | "waitlist" | "client_error";
 
 /** Anonymous funnel emit for pre-connect traffic (visit/vote). No auth
  * headers, no credentials; daemon only accepts it when the operator opted
