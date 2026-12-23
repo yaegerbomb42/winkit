@@ -6084,7 +6084,7 @@ async function googleFetch(bundle, url, { fetchImpl = fetch, method = "GET", bod
     redirect: "manual",
     signal: AbortSignal.timeout(30_000),
   });
-  const j = await res.json().catch(() => null);
+  const j = await res.json().catch((e) => { logCatch("connectors:googleJson", e); return null; });
   if (!res.ok) {
     const code = res.status === 401 ? "unauthorized" : res.status === 403 ? "forbidden" : res.status === 402 ? "payment_required" : res.status === 429 ? "rate_limited" : "request_failed";
     const detail = j && j.error && j.error.message ? String(j.error.message).slice(0, 200) : res.statusText || "";

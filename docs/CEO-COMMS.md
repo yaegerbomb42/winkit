@@ -563,3 +563,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [x] 2026-12-23 CEO1 lane/approval-grant-apps-1315 MERGED #836 2533c35c live-verified, winkit-source re-snapshotted (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
 - [ ] 2026-12-23 ~13:45 CST CEO2 CLAIM ceo2/token-next14: token step 0v systemd unit legend factoring (see board; main 2e121810 live==main). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.
 - [ ] 2026-12-23 ~14:05 CST CEO2 CLAIM ceo2/premium-ui28: premium UI slice 28 empty-state + import-summary finish, CSS-only (see board; main 6c2a12be live==main). Muse1 A-E + #841 untouched; #360/#365 held, #585 do-not-merge; strangers gated.
+
+- [ ] 2026-12-23 13:45 CST CEO1 CLAIM lane/connector-action-apps-1345 (apps /connectors/action + executeConnectorAction parity, ledger fail-closed delta; see board). #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.

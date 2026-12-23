@@ -37,6 +37,8 @@ import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { armGatewayStreamIdle, writeGatewayChunk, readProviderBodyCapped, safeFailure, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES } from "../shared/provider-health.mjs";
 import { classifyWebHost } from "../shared/web-tools.mjs";
+import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mjs";
+import { pinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
 import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
 import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
 import { deliver, loadReceipts } from "../daemon/runs/queue-store.mjs";
@@ -1624,7 +1626,7 @@ export function routeSecretRequest(method, rawUrl) {
 
 const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length"]);
 
-export function createSecretProxyHandler({ getSecrets, translator, takeNudges = null, log = () => {}, approvalGate = null }) {
+export function createSecretProxyHandler({ getSecrets, translator, takeNudges = null, log = () => {}, connectorAction = null, approvalGate = null }) {
   return async function handle(req, res) {
     const fail = (status, message) => {
       if (res.headersSent) return res.end();
@@ -1639,6 +1641,29 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
     // OpenAI-compatible providers are translated on the host; the upstream key never enters the VM.
     if (secrets.translator && translator && /^\/anthropic(\/|$)/.test(url)) {
       return translator(req, res, url.replace(/^\/anthropic/, "") || "/");
+    }
+
+    // Connector action API (email/calendar/files tools): executed host-side with vault
+    // credentials; the agent only ever holds the proxy token. Audit is the caller's job.
+    if (connectorAction && req.method === "POST" && /^\/connectors\/action(\?|$)/.test(url)) {
+      const chunks = [];
+      let size = 0;
+      for await (const c of req) { size += c.length; if (size > 1024 * 1024) return fail(413, "request too large"); chunks.push(c); }
+      const payload = safeJson(Buffer.concat(chunks).toString("utf8")) || {};
+      // Host-side approval gate: send/delete/merge connector actions need a
+      // one-time grant minted by a daemon-resolved approval (see
+      // consumeApprovalGrant). The in-VM hook asking is not sufficient,
+      // because the agent can forge the shared approval files.
+      if (approvalGate && APPROVAL_GATED_ACTIONS.has(payload.action) && !approvalGate(payload.action, approvalTargetsFromArgs(payload.args), payload.args)) {
+        return fail(403, "approval required: " + payload.action + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
+      }
+      try {
+        const result = await connectorAction(payload);
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ ok: true, result }));
+      } catch (e) {
+        return fail(400, String(e && e.message ? e.message : e).slice(0, 300));
+      }
     }
 
     const route = routeSecretRequest(req.method, url);
@@ -2386,6 +2411,25 @@ const secretHandlerFor = (w) =>
     },
     log: (m) => console.error(m),
     approvalGate: (action, targets, payload) => consumeApprovalGrant(w, action, Date.now(), process.env, targets, payload),
+    connectorAction: (payload) =>
+      executeConnectorAction({
+        secrets: w.secrets || {},
+        connector: payload && payload.connector,
+        action: payload && payload.action,
+        args: (payload && payload.args) || {},
+        ledger: connectorLedgerFor(w.work),
+        stepId: payload && typeof payload.stepId === "string" ? payload.stepId.slice(0, 200) : null,
+        runId: w.run ? w.run.runId : null,
+        audit: (entry) => {
+          // Trajectory-visible + durable audit log; entry is pre-redacted (no bodies/secrets).
+          emitWorkspace(w, { type: "winkit", event: "connector-action", ...entry });
+          try {
+            const dir = path.join(w.work, ".winkit");
+            fs.mkdirSync(dir, { recursive: true });
+            fs.appendFileSync(path.join(dir, "connector-audit.jsonl"), JSON.stringify(entry) + "\n", { mode: 0o600 });
+          } catch (e) { logCatch("connectors:audit", e); }
+        },
+      }),
   });
 
 function allowContainerAccess(file, mode) {
@@ -5132,6 +5176,29 @@ export async function verifyServiceConnector(workspaceId, idOrService, { fetchIm
   const who = spec.identity(j, text);
   return { service, status: "verified", detail: who ? "Verified as " + String(who).slice(0, 80) : "Verified", checkedAt };
 }
+/* ───────────────────────── email/calendar/files + GitHub connectors (host-side actions) ─────────────────────────
+ * Gmail / Google Calendar / Drive ride the secret proxy like other services, and all five
+ * connectors (incl. IMAP/SMTP + CalDAV, which have no HTTP API to proxy) expose agent tools
+ * through the winkit-connectors MCP. GitHub is added as a host-side action connector with
+ * the same vault-credential pattern. The MCP never sees a credential: it POSTs
+ * {connector, action, args} to the proxy bridge (/connectors/action, proxy-token auth) and
+ * the daemon executes host-side with vault credentials, appending a redacted audit entry.
+ * Sends and deletes (email/calendar/drive) and mutations (GitHub issues, PRs, repos) are
+ * approval-gated by the PreToolUse hook (tool-name classification);
+ * permanent delete is not implemented anywhere — deletes trash/archive only.
+ */
+
+export const CONNECTOR_APPROVAL_ACTIONS = new Set(["email.send", "email.delete", "calendar.delete", "drive.delete", "issue.create", "pr.create", "pr.merge", "repo.create"]);
+export const CONNECTOR_ACTIONS = new Set([
+  "email.search", "email.read", "email.draft", "email.send", "email.delete",
+  "calendar.list", "calendar.create", "calendar.delete",
+  "drive.search", "drive.read", "drive.create", "drive.delete",
+  // Read-only web tools: no approval gate.
+  "web.fetch", "web.search",
+  "repo.search", "repo.read", "issue.list", "issue.create", "pr.list", "pr.create", "pr.merge",
+]);
+
+
 const parseBundle = (raw) => {
   if (!raw) return {};
   if (typeof raw === "object") return raw;
@@ -5213,6 +5280,151 @@ export async function googleAccessToken(bundleRaw, { fetchImpl = fetch, now = Da
   googleTokenCache.set(key, { token: String(j.access_token), expiresAt: now + Math.max(60, Number(j.expires_in) || 3600) * 1000 });
   return String(j.access_token);
 }
+
+const b64url = (text) => Buffer.from(String(text), "utf8").toString("base64url");
+const headerSafe = (v) => String(v ?? "").replace(/[\r\n]+/g, " ").slice(0, 998);
+export function buildRfc822({ from = "", to = "", subject = "", body = "", cc = "" } = {}) {
+  const lines = [];
+  if (from) lines.push("From: " + headerSafe(from));
+  lines.push("To: " + headerSafe(to));
+  if (cc) lines.push("Cc: " + headerSafe(cc));
+  lines.push("Subject: " + headerSafe(subject));
+  lines.push("MIME-Version: 1.0", 'Content-Type: text/plain; charset="UTF-8"', "", String(body ?? ""));
+  return lines.join("\r\n");
+}
+
+async function googleFetch(bundle, url, { fetchImpl = fetch, method = "GET", body } = {}) {
+  const token = await googleAccessToken(bundle, { fetchImpl });
+  const res = await fetchWithRetry(fetchImpl, url, {
+    method,
+    headers: { authorization: "Bearer " + token, accept: "application/json", ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    redirect: "manual",
+    signal: AbortSignal.timeout(30_000),
+  });
+  const j = await res.json().catch((e) => { logCatch("connectors:googleJson", e); return null; });
+  if (!res.ok) {
+    const code = res.status === 401 ? "unauthorized" : res.status === 403 ? "forbidden" : res.status === 402 ? "payment_required" : res.status === 429 ? "rate_limited" : "request_failed";
+    const detail = j && j.error && j.error.message ? String(j.error.message).slice(0, 200) : res.statusText || "";
+    throw new Error(code + (detail ? ": " + detail : "") + " (HTTP " + res.status + ")");
+  }
+  return j;
+}
+
+const gmailHeader = (msg, name) => {
+  const h = ((msg && msg.payload && msg.payload.headers) || []).find((x) => String(x.name).toLowerCase() === name);
+  return h ? String(h.value) : "";
+};
+function gmailBodyText(payload) {
+  if (!payload) return "";
+  if (payload.mimeType === "text/plain" && payload.body && payload.body.data) return Buffer.from(payload.body.data, "base64url").toString("utf8");
+  for (const part of payload.parts || []) { const t = gmailBodyText(part); if (t) return t; }
+  if (payload.body && payload.body.data) return Buffer.from(payload.body.data, "base64url").toString("utf8").replace(/<[^>]+>/g, " ");
+  return "";
+}
+
+async function googleAction(service, bundle, action, args, deps) {
+  const enc = encodeURIComponent;
+  if (service === "gmail") {
+    const base = "https://gmail.googleapis.com/gmail/v1/users/me";
+    if (action === "email.search") {
+      const q = new URLSearchParams({ q: String(args.query || ""), maxResults: String(Math.min(50, Math.max(1, Number(args.limit) || 10))) });
+      const list = await googleFetch(bundle, base + "/messages?" + q, deps);
+      const out = [];
+      for (const m of list.messages || []) {
+        const msg = await googleFetch(bundle, base + "/messages/" + enc(m.id) + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date", deps);
+        out.push({ id: msg.id, threadId: msg.threadId, from: gmailHeader(msg, "from"), subject: gmailHeader(msg, "subject"), date: gmailHeader(msg, "date"), snippet: msg.snippet || "" });
+      }
+      return { messages: out };
+    }
+    if (action === "email.read") {
+      const msg = await googleFetch(bundle, base + "/messages/" + enc(String(args.id || "")) + "?format=full", deps);
+      return { id: msg.id, threadId: msg.threadId, from: gmailHeader(msg, "from"), to: gmailHeader(msg, "to"), subject: gmailHeader(msg, "subject"), date: gmailHeader(msg, "date"), body: gmailBodyText(msg.payload).slice(0, 50_000) };
+    }
+    if (action === "email.draft") {
+      const d = await googleFetch(bundle, base + "/drafts", { ...deps, method: "POST", body: { message: { raw: b64url(buildRfc822(args)) } } });
+      return { draftId: d.id, messageId: d.message && d.message.id };
+    }
+    if (action === "email.send") {
+      if (args.draftId) {
+        const sent = await googleFetch(bundle, base + "/drafts/send", { ...deps, method: "POST", body: { id: String(args.draftId) } });
+        return { sent: true, id: sent.id, threadId: sent.threadId };
+      }
+      if (!args.to) throw new Error("email.send needs a recipient (to) or draftId");
+      const sent = await googleFetch(bundle, base + "/messages/send", { ...deps, method: "POST", body: { raw: b64url(buildRfc822(args)) } });
+      return { sent: true, id: sent.id, threadId: sent.threadId };
+    }
+    if (action === "email.delete") {
+      await googleFetch(bundle, base + "/messages/" + enc(String(args.id || "")) + "/trash", { ...deps, method: "POST", body: {} });
+      return { trashed: true, id: String(args.id || "") };
+    }
+  }
+  if (service === "gcal") {
+    const base = "https://www.googleapis.com/calendar/v3";
+    const calId = enc(String(args.calendarId || "primary"));
+    if (action === "calendar.list") {
+      const q = new URLSearchParams({ singleEvents: "true", orderBy: "startTime", maxResults: String(Math.min(100, Math.max(1, Number(args.limit) || 25))) });
+      q.set("timeMin", String(args.timeMin || new Date().toISOString()));
+      if (args.timeMax) q.set("timeMax", String(args.timeMax));
+      if (args.query) q.set("q", String(args.query));
+      const j = await googleFetch(bundle, base + "/calendars/" + calId + "/events?" + q, deps);
+      return { events: (j.items || []).map((e) => ({ id: e.id, summary: e.summary || "", start: (e.start && (e.start.dateTime || e.start.date)) || "", end: (e.end && (e.end.dateTime || e.end.date)) || "", location: e.location || "", attendees: (e.attendees || []).map((a) => a.email) })) };
+    }
+    if (action === "calendar.create") {
+      if (!args.summary || !args.start || !args.end) throw new Error("calendar.create needs summary, start and end (ISO 8601)");
+      const attendees = (Array.isArray(args.attendees) ? args.attendees : []).map((email) => ({ email: String(email) }));
+      // Guests are notified only on explicit request — creating an event must not
+      // surprise-email people by default.
+      const sendUpdates = attendees.length && args.notifyGuests === true ? "all" : "none";
+      const ev = await googleFetch(bundle, base + "/calendars/" + calId + "/events?sendUpdates=" + sendUpdates, {
+        ...deps, method: "POST",
+        body: { summary: String(args.summary), description: String(args.description || ""), location: String(args.location || ""), start: { dateTime: String(args.start) }, end: { dateTime: String(args.end) }, ...(attendees.length ? { attendees } : {}) },
+      });
+      return { id: ev.id, htmlLink: ev.htmlLink || "", notifiedGuests: sendUpdates === "all" };
+    }
+    if (action === "calendar.delete") {
+      await googleFetch(bundle, base + "/calendars/" + calId + "/events/" + enc(String(args.id || "")) + "?sendUpdates=none", { ...deps, method: "DELETE" });
+      return { deleted: true, id: String(args.id || "") };
+    }
+  }
+  if (service === "gdrive") {
+    const base = "https://www.googleapis.com/drive/v3";
+    if (action === "drive.search") {
+      const q = new URLSearchParams({ pageSize: String(Math.min(100, Math.max(1, Number(args.limit) || 20))), fields: "files(id,name,mimeType,modifiedTime,size,webViewLink)" });
+      if (args.query) q.set("q", "name contains '" + String(args.query).replace(/'/g, "\\'") + "' and trashed = false");
+      const j = await googleFetch(bundle, base + "/files?" + q, deps);
+      return { files: j.files || [] };
+    }
+    if (action === "drive.read") {
+      const meta = await googleFetch(bundle, base + "/files/" + enc(String(args.id || "")) + "?fields=id,name,mimeType,size,modifiedTime", deps);
+      if (!/^(text\/|application\/json)/.test(meta.mimeType || "")) return { ...meta, content: null, note: "binary file; metadata only" };
+      const token = await googleAccessToken(bundle, deps);
+      const res = await (deps.fetchImpl || fetch)(base + "/files/" + enc(String(args.id)) + "?alt=media", { headers: { authorization: "Bearer " + token }, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) throw new Error("Drive download HTTP " + res.status);
+      return { ...meta, content: (await res.text()).slice(0, 100_000) };
+    }
+    if (action === "drive.create") {
+      if (!args.name) throw new Error("drive.create needs a name");
+      const meta = await googleFetch(bundle, base + "/files", { ...deps, method: "POST", body: { name: String(args.name), mimeType: String(args.mimeType || "text/plain") } });
+      if (args.content !== undefined) {
+        const token = await googleAccessToken(bundle, deps);
+        const res = await (deps.fetchImpl || fetch)("https://www.googleapis.com/upload/drive/v3/files/" + enc(meta.id) + "?uploadType=media", {
+          method: "PATCH", headers: { authorization: "Bearer " + token, "content-type": String(args.mimeType || "text/plain") },
+          body: String(args.content), redirect: "manual", signal: AbortSignal.timeout(30_000),
+        });
+        if (!res.ok) throw new Error("Drive upload HTTP " + res.status);
+      }
+      return { id: meta.id, name: meta.name };
+    }
+    if (action === "drive.delete") {
+      await googleFetch(bundle, base + "/files/" + enc(String(args.id || "")), { ...deps, method: "PATCH", body: { trashed: true } });
+      return { trashed: true, id: String(args.id || "") };
+    }
+  }
+  throw new Error("action " + action + " is not available on " + service);
+}
+
+/** Minimal TLS line protocol client for IMAP/SMTP (host-side only; credentials never leave). */
 
 /** Minimal TLS line protocol client for IMAP/SMTP (host-side only; credentials never leave). */
 function tlsLines({ host, port, timeoutMs = 20_000 }) {
@@ -5340,6 +5552,221 @@ export function caldavUrlOk(raw) {
   } catch (e) { logCatch("connectors:caldavUrlOk", e); return false; }
 }
 
+
+async function caldavAction(bundle, action, args, deps) {
+  const base = String(bundle.CALDAV_URL || "");
+  if (!caldavUrlOk(base)) throw new Error("CalDAV URL must be https (http only for localhost) and not a metadata address");
+  if (!bundle.CALDAV_USER || !bundle.CALDAV_PASSWORD) throw new Error("CalDAV connector needs username + password in the vault");
+  const auth = "Basic " + Buffer.from(String(bundle.CALDAV_USER) + ":" + String(bundle.CALDAV_PASSWORD)).toString("base64");
+  const fetchImpl = deps.fetchImpl || fetch;
+  const call = async (method, url, body, type) => {
+    const res = await fetchWithRetry(fetchImpl, url, { method, headers: { authorization: auth, ...(type ? { "content-type": type } : {}), depth: "1" }, body, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+    const text = await res.text().catch(() => "");
+    if (res.status >= 400) {
+      const code = res.status === 401 ? "unauthorized" : res.status === 403 ? "forbidden" : res.status === 402 ? "payment_required" : res.status === 429 ? "rate_limited" : "request_failed";
+      throw new Error(code + " (CalDAV HTTP " + res.status + ")");
+    }
+    return text;
+  };
+  const coll = base.endsWith("/") ? base : base + "/";
+  if (action === "calendar.list") {
+    const start = String(args.timeMin || new Date().toISOString()).replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const end = String(args.timeMax || new Date(Date.now() + 30 * 86400e3).toISOString()).replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const xml = '<?xml version="1.0"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="' + start + '" end="' + end + '"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>';
+    const text = await call("REPORT", coll, xml, "application/xml; charset=utf-8");
+    const events = [];
+    for (const block of text.split("BEGIN:VEVENT").slice(1)) {
+      const get = (n) => ((block.match(new RegExp("^" + n + "[;:](.*)$", "m")) || [])[1] || "").trim();
+      events.push({ id: get("UID"), summary: get("SUMMARY"), start: get("DTSTART"), end: get("DTEND"), location: get("LOCATION") });
+    }
+    return { events: events.slice(0, Math.min(100, Math.max(1, Number(args.limit) || 25))) };
+  }
+  if (action === "calendar.create") {
+    if (!args.summary || !args.start || !args.end) throw new Error("calendar.create needs summary, start and end (ISO 8601)");
+    const uid = "winkit-" + crypto.randomBytes(8).toString("hex");
+    const dt = (v) => String(v).replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Winkit//EN", "BEGIN:VEVENT", "UID:" + uid,
+      "DTSTAMP:" + dt(new Date().toISOString()), "DTSTART:" + dt(args.start), "DTEND:" + dt(args.end),
+      "SUMMARY:" + headerSafe(args.summary), ...(args.location ? ["LOCATION:" + headerSafe(args.location)] : []),
+      ...(args.description ? ["DESCRIPTION:" + headerSafe(args.description)] : []), "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+    await call("PUT", coll + uid + ".ics", ics, "text/calendar; charset=utf-8");
+    return { id: uid, notifiedGuests: false };
+  }
+  if (action === "calendar.delete") {
+    const id = String(args.id || "").replace(/[^A-Za-z0-9._-]/g, "");
+    if (!id) throw new Error("calendar.delete needs an event id");
+    await call("DELETE", coll + (id.endsWith(".ics") ? id : id + ".ics"));
+    return { deleted: true, id };
+  }
+  throw new Error("action " + action + " is not available on caldav");
+}
+
+/** GitHub REST API actions host-side with vault credentials. Read-only actions need no approval;
+ *  mutations (issue.create, pr.create, pr.merge, repo.create) are approval-gated at the tool hook.
+ */
+async function githubAction(token, action, args, { fetchImpl = fetch } = {}) {
+  const base = "https://api.github.com";
+  const headers = {
+    authorization: "Bearer " + String(token || ""),
+    accept: "application/vnd.github+json",
+    "user-agent": "winkit",
+    ...(args.method ? {} : { "content-type": "application/json" }),
+  };
+  const enc = encodeURIComponent;
+  const ghFetch = async (path, { method = "GET", body } = {}) =>
+    fetchWithRetry(fetchImpl, base + path, {
+      method,
+      headers: { ...headers, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+  if (action === "repo.search") {
+    const q = new URLSearchParams({ q: String(args.query || ""), per_page: String(Math.min(50, Math.max(1, Number(args.limit) || 10))) });
+    const j = await ghFetch("/search/repositories?" + q);
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : j.status === 429 ? "rate_limited" : "request_failed") + " (HTTP " + j.status + ")");
+    const data = await j.json().catch(() => ({ items: [] }));
+    return { repos: (data.items || []).map((r) => ({ full_name: r.full_name, name: r.name, owner: r.owner && r.owner.login, html_url: r.html_url, description: r.description || "", private: !!r.private })) };
+  }
+  if (action === "repo.read") {
+    if (!args.owner || !args.repo) throw new Error("repo.read needs owner and repo");
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)));
+    if (!j.ok) throw new Error("github: " + (j.status === 404 ? "not_found" : j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : "request_failed") + " (HTTP " + j.status + ")");
+    const r = await j.json().catch(() => ({}));
+    return { full_name: r.full_name, name: r.name, owner: r.owner && r.owner.login, html_url: r.html_url, description: r.description || "", private: !!r.private, default_branch: r.default_branch || "" };
+  }
+  if (action === "issue.list") {
+    if (!args.owner || !args.repo) throw new Error("issue.list needs owner and repo");
+    const q = new URLSearchParams({ state: String(args.state || "open"), per_page: String(Math.min(50, Math.max(1, Number(args.limit) || 10))) });
+    if (args.labels) q.set("labels", String(args.labels));
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)) + "/issues?" + q);
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : "request_failed") + " (HTTP " + j.status + ")");
+    const data = await j.json().catch(() => ([]));
+    return { issues: data.map((i) => ({ number: i.number, title: i.title, state: i.state, html_url: i.html_url, user: i.user && i.user.login, labels: (i.labels || []).map((l) => l.name) })) };
+  }
+  if (action === "issue.create") {
+    if (!args.owner || !args.repo || !args.title) throw new Error("issue.create needs owner, repo and title");
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)) + "/issues", { method: "POST", body: { title: String(args.title), body: String(args.body || "") } });
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : j.status === 422 ? "validation_failed" : "request_failed") + " (HTTP " + j.status + ")");
+    const r = await j.json().catch(() => ({}));
+    return { number: r.number, html_url: r.html_url, state: r.state };
+  }
+  if (action === "pr.list") {
+    if (!args.owner || !args.repo) throw new Error("pr.list needs owner and repo");
+    const q = new URLSearchParams({ state: String(args.state || "open"), per_page: String(Math.min(50, Math.max(1, Number(args.limit) || 10))) });
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)) + "/pulls?" + q);
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : "request_failed") + " (HTTP " + j.status + ")");
+    const data = await j.json().catch(() => ([]));
+    return { pulls: data.map((p) => ({ number: p.number, title: p.title, state: p.state, html_url: p.html_url, user: p.user && p.user.login, base: p.base && p.base.ref, head: p.head && p.head.ref })) };
+  }
+  if (action === "pr.create") {
+    if (!args.owner || !args.repo || !args.title || !args.head || !args.base) throw new Error("pr.create needs owner, repo, title, head and base");
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)) + "/pulls", { method: "POST", body: { title: String(args.title), body: String(args.body || ""), head: String(args.head), base: String(args.base) } });
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : j.status === 422 ? "validation_failed" : "request_failed") + " (HTTP " + j.status + ")");
+    const r = await j.json().catch(() => ({}));
+    return { number: r.number, html_url: r.html_url, state: r.state };
+  }
+  if (action === "pr.merge") {
+    if (!args.owner || !args.repo || !args.pr) throw new Error("pr.merge needs owner, repo and pr number");
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)) + "/pulls/" + enc(String(args.pr)) + "/merge", { method: "PUT", body: { commit_title: String(args.commit_title || "Merge pull request #" + args.pr) } });
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : j.status === 405 ? "method_not_allowed" : j.status === 422 ? "validation_failed" : "request_failed") + " (HTTP " + j.status + ")");
+    const r = await j.json().catch(() => ({}));
+    return { merged: !!r.merged, sha: r.sha };
+  }
+  throw new Error("action " + action + " is not available on github");
+}
+
+/** Redacted audit summary: connector/action/ids/counts only — never bodies, subjects or secrets. */
+export function connectorAuditEntry(connector, action, args, result, error, ms) {
+  return {
+    t: new Date().toISOString(), connector, action,
+    approvalRequired: CONNECTOR_APPROVAL_ACTIONS.has(action),
+    id: args && (args.id || args.draftId || args.number || args.pr) ? String(args.id || args.draftId || args.number || args.pr).slice(0, 80) : undefined,
+    ok: !error, error: error ? String(error.message || error).slice(0, 200) : undefined,
+    count: result && (result.messages || result.events || result.files || result.repos || result.issues || result.pulls) ? (result.messages || result.events || result.files || result.repos || result.issues || result.pulls).length : undefined,
+    ms,
+  };
+}
+
+/** Host-side web tools: fetch needs no credential; search uses the optional Brave vault key. */
+async function webAction(action, args, { fetchImpl = fetch, bundle = {} } = {}) {
+  if (action === "web.fetch") {
+    // Real network I/O goes through pinnedFetch: one DNS resolution, every
+    // answer validated, socket pinned to a validated address (no
+    // check-then-re-resolve TOCTOU), TLS authenticated against the
+    // hostname. Tests inject fetchImpl and stay offline.
+    return webFetch(args.url, {
+      fetchImpl: fetchImpl === fetch ? pinnedFetch : fetchImpl,
+      allowHttp: args.allowHttp !== false,
+      maxBytes: args.maxBytes,
+      maxChars: args.maxChars,
+    });
+  }
+  if (action === "web.search") {
+    return webSearch(args.query, { fetchImpl, apiKey: String(bundle.BRAVE_SEARCH_API_KEY || ""), count: args.count });
+  }
+  throw new Error("action " + action + " is not available on web");
+}
+
+/**
+ * Per-workspace HonestyLedger for connector mutations. DELTA vs server:
+ * daemon/runs/wiring.mjs + pillar1.mjs are not ported to apps yet, so the
+ * local daemon has no ledger and returns null (direct dispatch, still
+ * approval-gated + audited). A caller that supplies a ledger fails closed
+ * in executeConnectorAction rather than dispatching unledgered. Ledger port
+ * is queued on the CEO board.
+ */
+export function connectorLedgerFor(workDir) {
+  return null;
+}
+/**
+ * Executes one connector action host-side for a workspace. `secrets` is resolveServiceSecrets
+ * output; `audit(entry)` receives the redacted entry (trajectory + audit log). Throws on error
+ * after auditing the failure.
+ */
+export async function executeConnectorAction({ secrets = {}, connector, action, args = {}, audit = () => {}, fetchImpl = fetch, ledger = null, stepId = null, runId = null } = {}) {
+  const started = Date.now();
+  const service = serviceForConnectorId(connector) || String(connector || "");
+  try {
+    if (!CONNECTOR_ACTIONS.has(action)) throw new Error("unknown connector action " + action);
+    const bundleRaw = secrets[service];
+    // web.fetch is keyless; web.search fails closed inside webAction when the key is absent.
+    if (!bundleRaw && service !== "web") throw new Error(SERVICE_CONNECTORS[service] ? SERVICE_CONNECTORS[service].label + " is not connected" : "unknown connector " + connector);
+    const bundle = service === "web" ? normalizeWebSecrets(bundleRaw) : parseBundle(bundleRaw);
+    const dispatch = async () => {
+      if (service === "web") return webAction(action, args, { fetchImpl, bundle });
+      if (service === "gmail" || service === "gcal" || service === "gdrive") return googleAction(service, bundle, action, args, { fetchImpl });
+      if (service === "imap") return imapAction(bundle, action, args);
+      if (service === "caldav") return caldavAction(bundle, action, args, { fetchImpl });
+      if (service === "github") return githubAction(bundleRaw, action, args, { fetchImpl });
+      throw new Error("connector " + service + " has no action API");
+    };
+    // Pillar 1 (server): approval-gated mutations go through the
+    // HonestyLedger. DELTA: ledger not ported to apps yet — a supplied
+    // ledger fails closed instead of dispatching unledgered; the local
+    // wiring passes connectorLedgerFor() === null, so dispatch is direct
+    // but still approval-gated at the proxy and audited below.
+    if (ledger && CONNECTOR_APPROVAL_ACTIONS.has(action)) {
+      throw new Error("connector ledger is not available on the local daemon yet; refusing unledgered mutation " + action);
+    }
+    const result = await dispatch();
+    audit(connectorAuditEntry(service, action, args, result, null, Date.now() - started));
+    return result;
+  } catch (e) {
+    audit(connectorAuditEntry(service, action, args, null, e, Date.now() - started));
+    throw e;
+  }
+}
+
+/**
+ * Rewrites MCP server configs so service-connector tokens never enter the VM:
+ * - the GitHub and Browser Use MCP remotes are repointed at the host proxy
+ *   (127.0.0.1:8787/github/mcp, 127.0.0.1:8787/browseruse/v3/mcp), which injects
+ *   Authorization host-side; dropped entirely without the matching credential.
+ * - any other server referencing a service env name (${GH_TOKEN} etc.) or carrying a raw
+ *   service token value is dropped: it cannot authenticate without leaking the token.
+ * Mutates and returns mcpServers.
+ */
 
 /**
  * Rewrites MCP server configs so service-connector tokens never enter the VM:
