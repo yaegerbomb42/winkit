@@ -116,6 +116,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   pathPrefixMinSavedTokens =
     Number(process.env.WINKIT_PATH_PREFIX_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_PATH_PREFIX_MIN_SAVED_TOKENS) : 64,
+  linePrefixMinSavedTokens =
+    Number(process.env.WINKIT_LINE_PREFIX_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_LINE_PREFIX_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -123,10 +126,10 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   if (!req || !Array.isArray(req.messages))
     return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
       jsonMinified: 0, ansiStripped: 0, base64Elided: 0, repeatCollapsed: 0,
-      pathPrefixFactored: 0, savedTokens: 0 };
+      pathPrefixFactored: 0, linePrefixFactored: 0, savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
-    pathPrefixFactored = 0,
+    pathPrefixFactored = 0, linePrefixFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -442,6 +445,96 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     }));
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
+  // 0e. Shared line-prefix factoring. Measured 2026-12-23:
+  // relative-path grep (8,677 B / ~2,170 tok), docker-compose log
+  // (6,210 B / ~1,553 tok), pytest --collect-only (5,030 B / ~1,258
+  // tok), and bracket-timestamp log (8,370 B / ~2,093 tok) tool
+  // results resent verbatim every turn, steps 0a-4 saved 0; step 0d
+  // factors absolute paths only, so relative paths, log/service
+  // prefixes, test node-ids, and URL hosts still repeat on every
+  // line (factoring saves 588/632/893/232 tok of each fixture). Factor the best shared line prefix (>=8 eligible lines,
+  // 12-96 chars, ending at a boundary char, chosen by count x length)
+  // to an ellipsis marker under one header naming the prefix —
+  // lossless: drop the header and expand the marker to recover the
+  // exact bytes. Protected lines (errors/exit/test totals/diff),
+  // fenced code, pure JSON, and indent-led lines ride verbatim (diff
+  // signs and indentation are structure, never factored away). Runs
+  // after path-prefix, before dedupe, so factored copies of one
+  // result still dedupe. Deterministic (cache-stable prefix),
+  // provider-bound copy only; under the min-savings floor the result
+  // rides verbatim.
+  const factorLinePrefix = (text) => {
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      // JSON structure is never factored — but bracket-led log lines
+      // ("[2026-12-23 03:..] [INFO] ..") are not JSON; parse decides.
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const eligible = new Array(lines.length).fill(false);
+    let inFence = false;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || line.length < 16 || isProtectedLine(line)) return;
+      if (!/[\w[./]/.test(line[0])) return; // no indent/diff/marker-led
+      eligible[idx] = true;
+    });
+    const counts = new Map(); // boundary-ended prefix -> eligible lines
+    lines.forEach((line, idx) => {
+      if (!eligible[idx]) return;
+      const cap = Math.min(line.length - 4, 96);
+      for (let i = 11; i < cap; i++) {
+        if (!"/ :]\\|>-".includes(line[i])) continue;
+        const prefix = line.slice(0, i + 1);
+        if ((prefix.match(/[A-Za-z0-9]/g) || []).length < 4) continue;
+        // Path/log/node-id shape only: a bare code/prose prefix
+        // ("export const ", "compiling module-") is never factored.
+        if (!/[/:|]/.test(prefix)) continue;
+        counts.set(prefix, (counts.get(prefix) || 0) + 1);
+      }
+    });
+    let best = null;
+    for (const [prefix, count] of counts) {
+      if (count < 8) continue;
+      const gain = count * (prefix.length - 1) - prefix.length - 120;
+      if (!best || gain > best.gain
+        || (gain === best.gain && (prefix.length > best.prefix.length
+          || (prefix.length === best.prefix.length
+            && prefix < best.prefix))))
+        best = { prefix, count, gain };
+    }
+    if (!best || best.gain <= 0) return null;
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      if (!eligible[idx] || !line.startsWith(best.prefix)) return line;
+      factored++;
+      return "\u2026" + line.slice(best.prefix.length);
+    });
+    if (factored < 8) return null;
+    const header = `[pillar2 shared prefix factored: ${factored} line(s) `
+      + `begin \u2026 = ${JSON.stringify(best.prefix)}; `
+      + `protected/fenced lines verbatim \u2014 expand \u2026 to that `
+      + `prefix for exact text]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorLinePrefix(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < linePrefixMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j], text: r.out };
+      linePrefixFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -609,7 +702,8 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   }
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
     inputElided, imagesElided, jsonMinified, ansiStripped,
-    base64Elided, repeatCollapsed, pathPrefixFactored, savedTokens };
+    base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
+    savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {

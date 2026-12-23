@@ -19086,7 +19086,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       const query = (lastUser?.content || []).filter((b) => b.type === "text")
         .map((b) => b.text).join(" ").slice(0, 200);
       const sliced = sliceRequestToolResults(canonicalBase, { economy, query });
-      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified || sliced.ansiStripped || sliced.base64Elided || sliced.repeatCollapsed || sliced.pathPrefixFactored) {
+      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified || sliced.ansiStripped || sliced.base64Elided || sliced.repeatCollapsed || sliced.pathPrefixFactored || sliced.linePrefixFactored) {
         canonicalReq = sliced.req;
         journalCompaction(owner?.runId, { reason: "pillar2-slice",
           toolResults: sliced.sliced, deduped: sliced.deduped || 0,
@@ -19097,6 +19097,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
           base64Elided: sliced.base64Elided || 0,
           repeatCollapsed: sliced.repeatCollapsed || 0,
           pathPrefixFactored: sliced.pathPrefixFactored || 0,
+          linePrefixFactored: sliced.linePrefixFactored || 0,
           savedTokens: sliced.savedTokens });
       }
     } catch { canonicalReq = canonicalBase; }

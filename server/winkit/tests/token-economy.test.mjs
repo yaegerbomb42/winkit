@@ -431,8 +431,12 @@ test("colored vs plain copies of same output dedupe after strip", () => {
   assert.equal(out.ansiStripped, 1);
   assert.equal(out.deduped, 1, "stripped colored == plain, elided");
   assert.match(out.req.messages[0].content[0].text, /duplicate elided/);
-  assert.equal(out.req.messages[2].content[0].text, plain,
-    "latest copy verbatim");
+  // Latest copy retained in full: step 0e may factor its shared
+  // "suite/module-" prefix, but expanding the marker restores it.
+  const latest = out.req.messages[2].content[0].text;
+  assert.equal(latest.split("\n").slice(1).join("\n")
+    .replace(/^\u2026/gm, "suite/module-"), plain,
+    "latest copy retained losslessly");
 });
 
 // Deterministic pseudo-random base64 (no crypto import needed): LCG bytes.
@@ -558,7 +562,10 @@ test("repeated lines collapse: build/eslint/poll logs under slice threshold", ()
   assert.equal(b.split("legacy-peer-deps").length - 1, 1);
   assert.ok(b.includes("compiling module-59"));
   assert.ok(b.includes("exit_code: 0 tests: 412 passed 0 failed"));
-  assert.ok(e.includes("/repo/src/file-39.ts"));
+  // Step 0e factors the shared "/repo/src/file-" prefix (0d's 16-char
+  // floor missed it); the file-39 line is retained under the marker.
+  assert.ok(e.includes('"\/repo\/src\/file-"') || e.includes('"/repo/src/file-"'));
+  assert.ok(e.includes("\u202639.ts"));
   assert.equal(e.split("Unexpected console statement").length - 1, 1);
   assert.ok(p.includes("successfully rolled out"));
   assert.ok(!p.includes("\n\n\n"), "blank runs collapsed to one blank line");
@@ -676,7 +683,11 @@ test("path prefix safeguards: few/distinct/relative/fenced/JSON untouched", () =
       { type: "tool_result", toolUseId: "t1", text }] }] };
     const out = sliceRequestToolResults(req, {});
     assert.equal(out.pathPrefixFactored, 0, text.slice(0, 60));
-    assert.equal(out.req, req, "unchanged request returned as-is");
+    // Relative-path / URL prefixes are step 0e territory (line-prefix
+    // factoring); the rest ride verbatim, request returned as-is.
+    if (text === relative || text === urls)
+      assert.ok(out.linePrefixFactored >= 60, text.slice(0, 60));
+    else assert.equal(out.req, req, "unchanged request returned as-is");
   }
   // Pure JSON: path strings are structure, never factored.
   const json = JSON.stringify(Array.from({ length: 60 }, (_, i) =>
@@ -693,4 +704,100 @@ test("path prefix safeguards: few/distinct/relative/fenced/JSON untouched", () =
   assert.equal(sliceRequestToolResults(big,
     { pathPrefixMinSavedTokens: 999999 }).pathPrefixFactored, 0, "opt-out");
   assert.ok(sliceRequestToolResults(big, {}).pathPrefixFactored >= 80);
+});
+
+test("line prefix factored: relative grep/compose-log/collect results, lossless", () => {
+  // Measured 2026-12-23: relative-path grep 8,677B/~2,170tok, compose
+  // log 6,210B/~1,553tok, pytest collect 5,030B/~1,258tok, bracket log
+  // 8,370B/~2,093tok resent every turn, steps 0a-4 saved 0 (0d factors
+  // absolute paths only); factoring saves 588/632/893/232 tok each.
+  let grep = "$ grep -rn useMemo src/components\n";
+  for (let i = 0; i < 90; i++)
+    grep += `src/components/runs/trajectory/Panel${i % 12}.tsx:${20 + i}:  const value${i} = useMemo(() => compute(${i}), []);\n`;
+  grep += "src/components/runs/trajectory/Broken.tsx:9: error_code: EEXIST index: 1024\n";
+  grep += "exit_code: 0\n";
+  let compose = "";
+  for (let i = 0; i < 90; i++)
+    compose += `api-server-1  | 2026-12-23T03:00:${String(i % 60).padStart(2, "0")}Z INFO request ${i} handled in ${20 + i}ms\n`;
+  let collect = "";
+  for (let i = 0; i < 80; i++)
+    collect += `tests/integration/runs/test_trajectory_replay.py::test_case_${i}\n`;
+  let bracket = "";
+  for (let i = 0; i < 90; i++)
+    bracket += `[2026-12-23 03:${String(i % 60).padStart(2, "0")}:${String((i * 7) % 60).padStart(2, "0")}] [INFO] [api-server] request handled route=/v1/runs/${i} status=200 ms=${20 + i}\n`;
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: grep },
+    { type: "tool_result", toolUseId: "t2", text: compose },
+    { type: "tool_result", toolUseId: "t3", text: collect },
+    { type: "tool_result", toolUseId: "t4", text: bracket },
+  ] }] };
+  const rawTok = [grep, compose, collect, bracket]
+    .reduce((s, t) => s + estimateTokens(t), 0);
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.linePrefixFactored, 350, "90+90+80+90 lines");
+  assert.ok(out.savedTokens > 2200,
+    `saved ${out.savedTokens} of ${rawTok} tok/turn`);
+  const [g, c, p, br] = out.req.messages[0].content.map((x) => x.text);
+  assert.ok(g.startsWith("[pillar2 shared prefix factored: ")
+    && g.includes('"src/components/runs/trajectory/"'),
+    "header names the factored prefix");
+  assert.ok(g.includes("\u2026Panel5.tsx:109:"));
+  assert.ok(c.includes("\u202605Z INFO request 5 handled"));
+  assert.ok(p.includes("\u2026test_case_79"));
+  // Lossless: drop header, expand the ellipsis marker at line starts,
+  // and the original bytes return (protected line was never factored).
+  const expand = (t, prefix) => t.split("\n").slice(1).join("\n")
+    .replace(/^\u2026/gm, prefix);
+  assert.equal(expand(g, "src/components/runs/trajectory/"), grep);
+  assert.equal(expand(c, "api-server-1  | 2026-12-23T03:00:"), compose);
+  assert.equal(expand(p,
+    "tests/integration/runs/test_trajectory_replay.py::"), collect);
+  assert.equal(expand(br, "[2026-12-23 03:"), bracket);
+  assert.ok(g.includes(
+    "src/components/runs/trajectory/Broken.tsx:9: error_code: EEXIST index: 1024"),
+    "protected line verbatim, full prefix kept");
+  assert.equal(req.messages[0].content[0].text, grep, "caller not mutated");
+  // Byte-stable + idempotent (cache-stable prefix).
+  assert.equal(sliceRequestToolResults(req, { query: "other" })
+    .req.messages[0].content[0].text, g);
+  assert.equal(sliceRequestToolResults(out.req, {}).linePrefixFactored, 0);
+});
+
+test("line prefix safeguards: few/distinct/fenced/JSON/diff untouched", () => {
+  const prefix = "src/components/runs/trajectory/";
+  const few = Array.from({ length: 5 }, (_, i) =>
+    `${prefix}Panel${i}.tsx:${i}: const x${i} = computeThing(${i});`).join("\n");
+  const distinct = Array.from({ length: 40 }, (_, i) =>
+    `pkg${i}/src/file-${i}.mjs:${i}: const x${i} = computeThing(${i});`).join("\n");
+  const fenced = "```text\n" + Array.from({ length: 60 }, (_, i) =>
+    `${prefix}Panel${i % 9}.tsx:${i}: const x${i} = computeThing(${i});`).join("\n") + "\n```";
+  let diff = "";
+  for (let h = 0; h < 12; h++) {
+    diff += `diff --git a/src/module${h}.mjs b/src/module${h}.mjs\n@@ -10,8 +10,8 @@ handler${h}\n`;
+    for (let k = 0; k < 3; k++)
+      diff += `   const value${h}${k} = computeSomething(argument${k}, options);\n`;
+    diff += `-  return legacyPath${h}(value0, value1);\n+  return modernPath${h}(value0, value1, options);\n`;
+  }
+  for (const text of [few, distinct, fenced, diff]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] } ;
+    const out = sliceRequestToolResults(req, {});
+    assert.equal(out.linePrefixFactored, 0, text.slice(0, 60));
+  }
+  // Pure JSON: shared prefixes are structure, never factored.
+  const json = JSON.stringify(Array.from({ length: 60 }, (_, i) =>
+    ({ path: `${prefix}Panel${i}.tsx`, ok: true })), null, 2);
+  const jreq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: json }] }] };
+  const jout = sliceRequestToolResults(jreq, {});
+  assert.equal(jout.linePrefixFactored, 0);
+  assert.doesNotThrow(() => JSON.parse(
+    jout.req.messages[0].content[0].text));
+  // Opt-out via min-savings floor.
+  const big = { messages: [{ role: "user", content: [{ type: "tool_result",
+    text: Array.from({ length: 80 }, (_, i) =>
+      `${prefix}Panel${i % 9}.tsx:${i}: const x${i} = computeThing(${i});`).join("\n") }] }] };
+  assert.equal(sliceRequestToolResults(big,
+    { linePrefixMinSavedTokens: 999999 }).linePrefixFactored, 0, "opt-out");
+  assert.ok(sliceRequestToolResults(big, {}).linePrefixFactored >= 80);
 });
