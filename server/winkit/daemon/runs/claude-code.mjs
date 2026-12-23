@@ -171,6 +171,13 @@ export class UserSessionStore {
   }
 }
 
+// Child stdout is a JSONL stream; a single line is bounded so a
+// runaway child emitting a huge newline-free stream cannot grow
+// daemon memory until OOM on a 24/7 long run (stderr was already
+// capped at 4k; stdout was not). Oversized lines are dropped whole
+// and named in telemetry; parsing resyncs at the next newline.
+export const MAX_STDOUT_LINE_BYTES = 8 * 1024 * 1024;
+
 export function claudeBin(env = process.env) {
   return env.WINKIT_CLAUDE_BIN || "claude";
 }
@@ -180,7 +187,7 @@ export function claudeAvailable(env = process.env, spawnFn = spawn) {
     try {
       const p = spawnFn(claudeBin(env), ["--version"], { stdio: ["ignore", "pipe", "ignore"] });
       let out = "";
-      p.stdout?.on("data", (d) => { out += d; });
+      p.stdout?.on("data", (d) => { if (out.length < 4096) out = (out + d).slice(0, 4096); });
       p.on("error", () => resolve({ available: false, reason: "claude CLI not found on this machine" }));
       p.on("close", (code) => resolve(code === 0
         ? { available: true, version: out.trim().slice(0, 80) }
@@ -200,7 +207,7 @@ export function claudeAvailable(env = process.env, spawnFn = spawn) {
  * stop() terminates. SIGTERM escalates to SIGKILL after killGraceMs.
  * Outcome is honest: deadline/quota/stalled/stopped are never dressed as done.
  */
-export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = process.env, spawnFn = spawn, fetchFn = fetch, onTelemetry = () => {}, timeoutMs = 0, extraArgs = [], adapter = createClaudeEngineAdapter(env), resourcePlan = null, quotas = null, effort = "balanced", tickMs = null, killGraceMs = 5000, now = () => Date.now() } = {}) {
+export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = process.env, spawnFn = spawn, fetchFn = fetch, onTelemetry = () => {}, timeoutMs = 0, extraArgs = [], adapter = createClaudeEngineAdapter(env), resourcePlan = null, quotas = null, effort = "balanced", tickMs = null, killGraceMs = 5000, now = () => Date.now(), maxStdoutLineBytes = MAX_STDOUT_LINE_BYTES } = {}) {
   if (!prompt || !workspaceDir) throw new Error("prompt and workspaceDir required");
   fs.mkdirSync(workspaceDir, { recursive: true });
   const started = now();
@@ -208,6 +215,7 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
   const controller = new ResourceController(plan, { startedAt: started });
   const records = [];
   let child = null, buf = "", stderr = "", settled = false, attempt = 0;
+  let droppingLineBytes = 0; // >0 while discarding an oversized stdout line
   let currentSessionId = sessionId, pendingTransition = null, stopReason = null, manualStop = false;
   let tick = null, killTimer = null;
   const emit = (rec) => { records.push(rec); onTelemetry(rec); };
@@ -241,7 +249,7 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
     else { pendingTransition = d; terminate(); }
   };
   const spawnAttempt = (promptText, resumeId) => {
-    attempt += 1; buf = "";
+    attempt += 1; buf = ""; droppingLineBytes = 0;
     let invocation;
     try {
       invocation = adapter.buildInvocation({ prompt: promptText, sessionId: resumeId, extraArgs, env });
@@ -255,9 +263,26 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
     }
     const thisChild = child;
     thisChild.stdout?.on("data", (chunk) => {
-      buf += chunk;
+      let text = String(chunk);
+      if (droppingLineBytes > 0) {
+        const nl = text.indexOf("\n");
+        if (nl < 0) { droppingLineBytes += text.length; return; }
+        droppingLineBytes += nl;
+        emit({ at: now(), elapsedMs: now() - started, engine: adapter.id, kind: "stdout-line-dropped", bytes: droppingLineBytes, capBytes: maxStdoutLineBytes });
+        droppingLineBytes = 0;
+        text = text.slice(nl + 1);
+        if (!text) return;
+      }
+      buf += text;
+      if (buf.length > maxStdoutLineBytes && !buf.includes("\n")) {
+        droppingLineBytes = buf.length; buf = ""; return;
+      }
       let i;
       while ((i = buf.indexOf("\n")) >= 0) {
+        if (i > maxStdoutLineBytes) {
+          emit({ at: now(), elapsedMs: now() - started, engine: adapter.id, kind: "stdout-line-dropped", bytes: i, capBytes: maxStdoutLineBytes });
+          buf = buf.slice(i + 1); continue;
+        }
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (!line) continue;
         let ev; try { ev = JSON.parse(line); } catch { continue; }
