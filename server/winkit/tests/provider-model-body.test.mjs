@@ -2,6 +2,7 @@ import "./helpers.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 
 // Server-side model calls go to user-configured provider baseUrls, so their
@@ -22,7 +23,7 @@ fs.writeFileSync(
         providerId: "custom",
         protocol: "openai-chat",
         authScheme: "none",
-        baseUrl: "https://93.184.216.34/v1", // IP literal: no DNS in tests
+        baseUrl: "http://127.0.0.1:9/v1", // replaced with the fixture server port below
         model: "test-model:free",
         models: ["test-model:free"],
         tierModels: {},
@@ -38,41 +39,47 @@ fs.writeFileSync(
 const { callCampaignModel } = await import("../src/app/api/campaigns/_model.ts");
 const extract = await import("../src/app/api/providers/extract/route.ts");
 
-const CHUNK = new TextEncoder().encode("x".repeat(64 * 1024));
+const CHUNK = Buffer.alloc(64 * 1024, "x");
 const TOTAL = 64 * 1024 * 1024; // stream would serve 64 MiB if fully drained
 const BOUND = 8 * 1024 * 1024; // cap (4 MiB) + stream slack, far under TOTAL
 
-function hugeResponse(counter, status = 200, prefix = "") {
-  let sentPrefix = false;
-  const body = new ReadableStream({
-    pull(c) {
-      if (prefix && !sentPrefix) {
-        sentPrefix = true;
-        const b = new TextEncoder().encode(prefix);
-        counter.pulled += b.byteLength;
-        return c.enqueue(b);
+// Mutable per-test response plan: {status, prefix, huge} or {status, json}.
+let plan = { status: 200, json: {} };
+let counter = { pulled: 0, cancelled: false };
+const server = http.createServer((req, res) => {
+  req.resume();
+  req.on("end", () => {
+    counter = { pulled: 0, cancelled: false };
+    res.writeHead(plan.status, { "content-type": "application/json" });
+    if (!plan.huge) return res.end(JSON.stringify(plan.json));
+    if (plan.prefix) { counter.pulled += plan.prefix.length; res.write(plan.prefix); }
+    const pump = () => {
+      while (counter.pulled < TOTAL) {
+        counter.pulled += CHUNK.length;
+        if (!res.write(CHUNK)) return res.once("drain", pump);
       }
-      if (counter.pulled >= TOTAL) return c.close();
-      counter.pulled += CHUNK.byteLength;
-      c.enqueue(CHUNK);
-    },
-    cancel() {
-      counter.cancelled = true;
-    },
+      res.end();
+    };
+    res.on("close", () => { if (counter.pulled < TOTAL) counter.cancelled = true; });
+    pump();
   });
-  return new Response(body, { status, headers: { "content-type": "application/json" } });
-}
-const jsonResponse = (obj, status = 200) =>
-  new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const port = server.address().port;
+const providersFile = path.join(HOME, "providers.json");
+const providers = JSON.parse(fs.readFileSync(providersFile, "utf8"));
+providers.profiles.p1.baseUrl = `http://127.0.0.1:${port}/v1`;
+fs.writeFileSync(providersFile, JSON.stringify(providers));
+
 const chatJson = (content) => ({ choices: [{ message: { content } }], usage: { prompt_tokens: 3, completion_tokens: 5 } });
 
-async function withFetch(impl, fn) {
-  const real = globalThis.fetch;
-  globalThis.fetch = impl;
+async function withPlan(next, fn) {
+  plan = next;
   try {
     return await fn();
   } finally {
-    globalThis.fetch = real;
+    // Let the server observe the client cancelling an oversized body.
+    await new Promise((r) => setTimeout(r, 50));
   }
 }
 const extractReq = () =>
@@ -83,15 +90,13 @@ const extractReq = () =>
   });
 
 test("extract: oversized model body is refused at the cap, not buffered whole", async () => {
-  const counter = { pulled: 0, cancelled: false };
-  const r = await withFetch(async () => hugeResponse(counter), () => extract.POST(extractReq()));
+  const r = await withPlan({ status: 200, huge: true }, () => extract.POST(extractReq()));
   assert.equal(r.status, 502);
   assert.ok(counter.pulled < BOUND, `pulled ${counter.pulled} bytes`);
 });
 
 test("extract: error response body is cancelled, not left dangling", async () => {
-  const counter = { pulled: 0, cancelled: false };
-  const r = await withFetch(async () => hugeResponse(counter, 500), () => extract.POST(extractReq()));
+  const r = await withPlan({ status: 500, huge: true }, () => extract.POST(extractReq()));
   assert.equal(r.status, 502);
   assert.match((await r.json()).error, /HTTP 500/);
   assert.equal(counter.cancelled, true, "error body must be cancelled");
@@ -100,38 +105,29 @@ test("extract: error response body is cancelled, not left dangling", async () =>
 
 test("extract: normal small JSON still parses into a draft", async () => {
   const draft = JSON.stringify({ providerId: "custom", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://example.com/v1", model: "m1", secretRef: "{{SECRET_0}}", label: "Ex" });
-  const r = await withFetch(async () => jsonResponse(chatJson(draft)), () => extract.POST(extractReq()));
+  const r = await withPlan({ status: 200, json: chatJson(draft) }, () => extract.POST(extractReq()));
   assert.equal(r.status, 200);
   assert.equal((await r.json()).draft.model, "m1");
 });
 
 test("campaign model: oversized body fails the attempt at the cap, never fake success", async () => {
-  const counter = { pulled: 0, cancelled: false };
-  const r = await withFetch(
-    async () => hugeResponse(counter),
-    () => callCampaignModel("local", { system: "s", prompt: "p" }),
-  );
+  const r = await withPlan({ status: 200, huge: true }, () => callCampaignModel("local", { system: "s", prompt: "p" }));
   assert.equal(r.ok, false);
   assert.match(r.attempts.at(-1)?.error ?? "", /oversized|too large/i);
   assert.ok(counter.pulled < BOUND, `pulled ${counter.pulled} bytes`);
 });
 
 test("campaign model: oversized error body is capped before slicing detail", async () => {
-  const counter = { pulled: 0, cancelled: false };
-  const r = await withFetch(
-    async () => hugeResponse(counter, 500, "boom "),
-    () => callCampaignModel("local", { system: "s", prompt: "p" }),
-  );
+  const r = await withPlan({ status: 500, huge: true, prefix: "boom " }, () => callCampaignModel("local", { system: "s", prompt: "p" }));
   assert.equal(r.ok, false);
   assert.match(r.attempts.at(-1)?.error ?? "", /HTTP 500: boom/);
   assert.ok(counter.pulled < BOUND, `pulled ${counter.pulled} bytes`);
 });
 
 test("campaign model: normal small JSON still parses", async () => {
-  const r = await withFetch(
-    async () => jsonResponse(chatJson("hello campaign")),
-    () => callCampaignModel("local", { system: "s", prompt: "p" }),
-  );
+  const r = await withPlan({ status: 200, json: chatJson("hello campaign") }, () => callCampaignModel("local", { system: "s", prompt: "p" }));
   assert.equal(r.ok, true);
   assert.equal(r.text, "hello campaign");
 });
+
+test.after(() => server.close());

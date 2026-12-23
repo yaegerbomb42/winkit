@@ -240,7 +240,10 @@ test("HTTP: queued job survives a daemon SIGKILL restart and an interrupted runn
   const after = snap.queue.find((q) => q.id === queued.id);
   assert.ok(after, "queue item persisted across the restart");
   assert.equal(after.status, "queued", "interrupted repeat-safe job is re-queued, not failed");
-  assert.match(after.error, /resumed after daemon restart/);
+  // Boot pump claims the re-queued job; with no provider configured the
+  // start is doomed, so it releases back to queued with an honest error
+  // (attempt-capped in releaseQueueItem) instead of keeping the resume note.
+  assert.match(after.error, /resumed after daemon restart|run could not start/);
   assert.equal(after.reconciliationRequired, false);
 
   // A second restart must not leave the job stuck or duplicated.

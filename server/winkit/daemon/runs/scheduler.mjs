@@ -243,8 +243,9 @@ export function recordUsage(store, workspaceId, now, { tokens = 0, cacheTokens =
   // null -> restored as 0, silently erasing spend). Reject it instead.
   day.tokens = finiteCount(day.tokens) + finiteCount(tokens);
   day.cacheTokens = finiteCount(day.cacheTokens) + finiteCount(cacheTokens);
+  day.costUsd = finiteCost(day.costUsd);
   if (costUsd == null || !Number.isFinite(Number(costUsd))) day.unknownCostJobs = finiteCount(day.unknownCostJobs) + 1;
-  else day.costUsd = finiteCost(day.costUsd) + finiteCost(costUsd);
+  else day.costUsd += finiteCost(costUsd);
   day.jobs = finiteCount(day.jobs) + 1;
   // Bound retention: keep the newest 31 day buckets per workspace, but
   // never evict the bucket just written — future-dated buckets in a

@@ -257,9 +257,10 @@ test("mcp bridge validates tool arguments fail-closed before handlers run", asyn
   const tooLongQuery = await call("winkit_memory_search", { query: "q".repeat(501) });
   assert.equal(tooLongQuery.error.code, -32602);
 
-  // Workspace-id patterns stay handler-owned (fallback semantics preserved).
+  // Workspace-id pattern is enforced fail-closed: a bad id is an error,
+  // never a silent reroute to the default workspace.
   const execDef = bridge.BRIDGE_TOOL_DEFS.find((d) => d.name === "winkit_vm_exec");
-  assert.equal(bridge.validateToolArgs(execDef, { command: "id", workspaceId: "../etc" }), null);
+  assert.match(bridge.validateToolArgs(execDef, { command: "id", workspaceId: "../etc" }), /workspaceId does not match/);
   assert.equal(bridge.validateToolArgs(execDef, { command: "id" }), null);
 
   const ok = await call("winkit_skill_catalog", {});
