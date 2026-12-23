@@ -788,3 +788,44 @@ body{padding:0!important}
 @media(forced-colors:active){
 :where(#studio,.wrap,#provider-picker) :where(li)::marker{color:CanvasText}
 }
+
+/* Premium custom UI slice 13: agent-output citations/annotation finish.
+   Slice 12 finished nested structure, but citations still leaked raw:
+   footnote refs/definitions, definition lists, ==highlight==,
+   ^sup^/~sub~ were literal text and blockquotes flattened inner
+   headings/lists to prose. Hand-built reading finish in the same warm
+   language: quiet numbered footnote anchors (amber only on
+   hover/focus — the wink), a hairline footnotes ledger, definition
+   terms as small designed labels over indented definitions, a warm
+   amber-tint highlight that never shouts, and blockquote inner blocks
+   on a tighter rhythm with nested quotes stepping in. currentColor-
+   mixed neutrals sit on the dark stage and the light .wrap; :where()
+   zero-specificity so designed rules keep winning. */
+:where(#studio,.wrap,#provider-picker) :where(.md-fn-ref){font-size:.72em;font-weight:650;line-height:0;vertical-align:super}
+:where(#studio,.wrap,#provider-picker) :where(.md-fn-ref) :where(a){color:color-mix(in srgb,currentColor 68%,transparent);text-decoration:none;padding:0 1px}
+:where(#studio,.wrap,#provider-picker) :where(.md-fn-ref) :where(a):hover{color:#ffc43d;text-decoration:underline;text-underline-offset:2px}
+:where(#studio,.wrap,#provider-picker) :where(.md-fn-ref) :where(a):focus-visible,:where(#studio,.wrap,#provider-picker) :where(.md-fn-back):focus-visible{outline:2px solid #ffc43d;outline-offset:2px;border-radius:3px}
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes){margin-top:20px;font-size:.86em;line-height:1.55;color:color-mix(in srgb,currentColor 78%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes)>:where(hr){border:0;border-top:1px solid color-mix(in srgb,currentColor 20%,transparent);margin:0 0 12px;width:min(180px,40%)}
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes)>:where(ol){margin:0;padding-left:22px}
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes) :where(li){margin:4px 0;padding-left:2px}
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes) :where(li)::marker{color:color-mix(in srgb,currentColor 55%,transparent);font-variant-numeric:tabular-nums}
+:where(#studio,.wrap,#provider-picker) :where(.md-fn-back){color:color-mix(in srgb,currentColor 60%,transparent);text-decoration:none;margin-left:4px}
+:where(#studio,.wrap,#provider-picker) :where(.md-fn-back):hover{color:#ffc43d}
+:where(#studio,.wrap,#provider-picker) :where(dl){margin:14px 0}
+:where(#studio,.wrap,#provider-picker) :where(dt){font-weight:650;letter-spacing:-.005em;margin:12px 0 2px}
+:where(#studio,.wrap,#provider-picker) :where(dt):first-child{margin-top:0}
+:where(#studio,.wrap,#provider-picker) :where(dd){margin:0 0 8px 18px;color:color-mix(in srgb,currentColor 86%,transparent);overflow-wrap:anywhere}
+:where(#studio,.wrap,#provider-picker) :where(mark){background:color-mix(in srgb,#ffc43d 30%,transparent);color:inherit;padding:0 3px;border-radius:4px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+:where(#studio,.wrap,#provider-picker) :where(sup,sub){font-size:.72em;line-height:0}
+:where(#studio,.wrap,#provider-picker) :where(blockquote)>:first-child{margin-top:0}
+:where(#studio,.wrap,#provider-picker) :where(blockquote)>:last-child{margin-bottom:0}
+:where(#studio,.wrap,#provider-picker) :where(blockquote) :where(ul,ol,dl){margin:8px 0}
+:where(#studio,.wrap,#provider-picker) :where(blockquote)>:where(blockquote){margin:10px 0 10px 4px;border-left-color:color-mix(in srgb,currentColor 18%,transparent)}
+@media(forced-colors:active){
+:where(#studio,.wrap,#provider-picker) :where(.md-fn-ref) :where(a),:where(#studio,.wrap,#provider-picker) :where(.md-fn-back){color:LinkText}
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes),:where(#studio,.wrap,#provider-picker) :where(dd){color:CanvasText}
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes)>:where(hr){border-top-color:CanvasText}
+:where(#studio,.wrap,#provider-picker) :where(mark){background:Mark;color:MarkText}
+:where(#studio,.wrap,#provider-picker) :where(blockquote)>:where(blockquote){border-left-color:CanvasText}
+}
