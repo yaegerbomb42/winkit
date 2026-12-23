@@ -36,6 +36,7 @@ import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { armGatewayStreamIdle, writeGatewayChunk, readProviderBodyCapped, safeFailure, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES } from "../shared/provider-health.mjs";
 import { classifyWebHost } from "../shared/web-tools.mjs";
+import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
 import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
 import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
 import { terminateRunProc } from "../daemon/runs/registry.mjs";
@@ -5891,6 +5892,12 @@ export function classifyAutonomousError(text) {
 
 export const autonomousStateComplete = (text) => /^STATUS:\s*COMPLETE\b/m.test(String(text || ""));
 
+/* Snapshot/journal hygiene: key-shaped strings never persist, even when the
+ * objective, a provider error, or agent-written state contains one. Step 61:
+ * the one shared redactor (shared/redact.mjs), not a per-surface copy. */
+export const redactAutonomousSecrets = sharedRedactString;
+export const redactAutonomousDeep = sharedRedactValue;
+
 /** The only context a fresh cycle gets: the objective plus the persisted handoff state. */
 export function buildAutonomousCyclePrompt({ objective, stateMd, cycle, gradientBlock = "" }) {
   return [
@@ -8951,7 +8958,8 @@ function gradientDepsFor(w) {
     },
     appendFile: (name, text) => {
       fs.mkdirSync(dir, { recursive: true });
-      fs.appendFileSync(file(name), String(text), { mode: 0o600 });
+      if (name.endsWith(".jsonl")) appendJsonlCapped(file(name), String(text));
+      else fs.appendFileSync(file(name), String(text), { mode: 0o600 });
     },
     runScoreboardCommand: async (command, { timeoutMs = 120_000 } = {}) => {
       await ensureAwake(w).catch((e) => { logCatch("b1:runScoreboardCommand", e); });
@@ -8986,11 +8994,11 @@ function autonomousDepsFor(w, runBody) {
     },
     writeState: (md) => {
       fs.mkdirSync(dir, { recursive: true });
-      atomicWrite(stateFile, md);
+      atomicWrite(stateFile, redactAutonomousSecrets(md));
     },
     appendJournal: (entry) => {
       fs.mkdirSync(dir, { recursive: true });
-      fs.appendFileSync(journalFile, JSON.stringify(entry) + "\n", { mode: 0o600 });
+      appendJsonlCapped(journalFile, JSON.stringify(entry) + "\n");
     },
     persist: (snapshot) => persistAutonomousSnapshot(snapshot),
     ensureVm: () => ensureAutonomousVm(w, runBody),
@@ -10377,6 +10385,18 @@ export function loadWorkspacePlugins(workDir) {
 
 const hitlLockPath = (w) => path.join(w.runDir, "hitl.lock");
 const approvalsDir = (w) => path.join(w.runDir, "approvals");
+
+/** Append to a .jsonl log, rotating to the last keepLines once past maxBytes (24/7 logs must not grow forever). */
+export function appendJsonlCapped(file, text, { maxBytes = 1024 * 1024, keepLines = 500 } = {}) {
+  fs.appendFileSync(file, String(text), { mode: 0o600 });
+  try {
+    if (fs.statSync(file).size <= maxBytes) return false;
+    const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+    atomicWrite(file, lines.slice(-keepLines).join("\n") + "\n");
+    try { fs.chmodSync(file, 0o600); } catch {}
+    return true;
+  } catch { return false; }
+}
 
 function atomicWrite(file, data) {
   const tmp = file + "." + process.pid + ".tmp";
