@@ -1241,3 +1241,25 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 }
 :where(#studio,.wrap,#provider-picker) :where(input,select,textarea,label,[tabindex]){-webkit-tap-highlight-color:transparent}
 :where(#studio,.wrap,#provider-picker) :where(button,summary,label){-webkit-touch-callout:none}
+
+/* Premium custom UI slice 31: press-state finish. Press
+   feedback was designed only inside #studio (button:active
+   scale(.975), .sugg/.pp-card translateY(1px)); the visible
+   .wrap shell ships 67 static buttons and 9 summaries with
+   hover designed but :active nowhere in index.html and no
+   transition on its buttons, so hover snapped and press
+   felt dead, #provider-picker buttons eased background/
+   border with no press at all, and .wrap .dash-tab's
+   transition list omitted transform. Wrap + picker now
+   press like studio — buttons scale(.975), wide summaries
+   translateY(1px) — behind a zero-specificity easing guard
+   so designed transitions still win; disabled and
+   aria-disabled never press, reduced motion silences both. */
+:where(.wrap,#provider-picker) :where(button,summary){transition:transform var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),background-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+.wrap .dash-tab{transition:border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),background-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),transform var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+:where(.wrap,#provider-picker) :where(button:not(:disabled,[aria-disabled="true"])):active{transform:scale(.975)}
+:where(.wrap,#provider-picker) :where(summary):active{transform:translateY(1px)}
+@media(prefers-reduced-motion:reduce){
+:where(.wrap,#provider-picker) :where(button,summary){transition:none}
+:where(.wrap,#provider-picker) :where(button,summary):active{transform:none}
+}

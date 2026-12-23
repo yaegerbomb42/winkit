@@ -38,8 +38,8 @@ test("slice-31 CSS layer: cascade-last, warm-only, no assets", () => {
   // press does not, and the wrap shell is button-dense.
   assert.ok(before.includes("#studio button:active{transform:scale(.975)}"),
     "studio press was already designed");
-  assert.ok(!/(\.wrap|#provider-picker)[^{]*:active/.test(before.replace(/forced-colors:active/g, "")),
-    "no wrap/picker press rule before slice 31");
+  assert.ok(!/(\.wrap|#provider-picker)[^{}]*\b(button|summary)[^{}]*:active/.test(before.replace(/forced-colors:active/g, "")),
+    "no wrap/picker button/summary press before slice 31 (range-thumb + prose-link press existed)");
   assert.ok(!html.includes(":active"), "no press rule in index.html inline CSS");
   assert.ok((html.match(/<button/g) || []).length >= 60,
     "wrap shell ships 60+ static buttons");
