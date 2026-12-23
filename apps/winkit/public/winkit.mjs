@@ -35,6 +35,7 @@ import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, R
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { armGatewayStreamIdle, writeGatewayChunk, readProviderBodyCapped, safeFailure, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES } from "../shared/provider-health.mjs";
+import { classifyWebHost } from "../shared/web-tools.mjs";
 import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
 import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
 import { terminateRunProc } from "../daemon/runs/registry.mjs";
@@ -12230,9 +12231,8 @@ export function safeProviderBaseUrl(raw) {
   try { u = new URL(String(raw)); } catch { return null; }
   if (u.protocol !== "https:" && u.protocol !== "http:") return null;
   if (u.username || u.password) return null;
-  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (["metadata", "metadata.google.internal", "169.254.169.254", "fd00:ec2::254", "100.100.100.200"].includes(host)) return null;
-  if (/^169\.254\./.test(host) || /^fe80:/i.test(host) || host === "::" || /^0\./.test(host)) return null;
+  if (u.search || u.hash) return null;
+  if (!classifyWebHost(u.hostname).ok) return null;
   return u.toString().replace(/\/+$/, "");
 }
 
