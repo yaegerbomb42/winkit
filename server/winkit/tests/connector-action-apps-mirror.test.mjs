@@ -17,10 +17,10 @@ import path from "node:path";
 // caldav/web action bodies, audit entry) spliced around the segments apps
 // already carries byte-identical (parseBundle..googleAccessToken,
 // tlsLines..imapAction, caldavUrlOk), plus the proxy route + secretHandlerFor
-// wiring. DELTA: HonestyLedger/pillar wiring (daemon/runs/wiring.mjs +
-// pillar1.mjs) is not in apps yet, so connectorLedgerFor returns null and a
-// caller-supplied ledger fails closed instead of dispatching unledgered;
-// approval gate + audit are unchanged. Ledger port stays queued.
+// wiring. HonestyLedger/pillar1 parity landed after (lane/
+// honesty-ledger-apps-1415): connectorLedgerFor builds the real ledger
+// and approval mutations route through it — see
+// honesty-ledger-apps-mirror.test.mjs.
 process.env.WINKIT_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-connector-action-home-"));
 const daemon = await import("../../../apps/winkit/public/winkit.mjs");
 
@@ -82,15 +82,11 @@ test("apps connector actions: web.search without a saved key fails closed; build
   assert.ok(!/^Bcc:/m.test(raw), "CRLF in header value cannot inject a header");
 });
 
-test("apps connector actions: caller-supplied ledger fails closed (pillar ledger not ported yet)", async () => {
-  assert.equal(daemon.connectorLedgerFor("/tmp/whatever"), null);
-  await assert.rejects(
-    () => daemon.executeConnectorAction({
-      secrets: { github: TOKEN }, connector: "github", action: "issue.create",
-      args: { owner: "yaegerbomb42", repo: "winkit", title: "x" },
-      fetchImpl: fakeGitHub(() => ({})), ledger: { fake: true },
-    }),
-    /ledger/);
+test("apps connector actions: connectorLedgerFor builds a real ledger (pillar1 parity)", async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-connector-ledger-ws-"));
+  const ledger = daemon.connectorLedgerFor(work);
+  assert.ok(ledger instanceof daemon.HonestyLedger, "real HonestyLedger, not null");
+  assert.equal(daemon.connectorLedgerFor(""), null, "no workDir, no ledger");
 });
 
 test("apps secret proxy: /connectors/action requires proxy token, gates mutations, dispatches reads", async () => {
