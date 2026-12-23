@@ -2259,3 +2259,117 @@ test("pytest safeguards: few/distinct/fenced/$t/prose/JSON verbatim (0t)", () =>
       .replace(/\$t?\d+/g, (ref) => legend[ref] ?? ref);
   assert.equal(expanded, mixed, "mixed expand = exact bytes");
 });
+
+test("docker-ps factoring: registry/command/status/ports -> legend (0u)", () => {
+  // Measured 2026-12-23: docker ps 30 rows = 1,141 tok resent
+  // verbatim every turn; steps 0a-0t saved 0 (varied ids/images/
+  // ports/names defeat template 0g, registry prefix and quoted
+  // command are infix fragments for dict 0f). Jest 40 = 506/0,
+  // ls -la 618/0 and tsc 843/0 are protected-verbatim. Exited
+  // rows are failure state and must stay verbatim.
+  const pad = (s, n) => s.padEnd(n);
+  const head = pad("CONTAINER ID", 15) + pad("IMAGE", 45)
+    + pad("COMMAND", 25) + pad("CREATED", 15) + pad("STATUS", 15)
+    + pad("PORTS", 25) + "NAMES";
+  const row = (i) => pad(`a1b2c3d4e5${String(i).padStart(2, "0")}`, 15)
+    + pad(`registry.example.com/team/service-${i % 6}:v1.2.${i}`, 45)
+    + pad('"/docker-entrypoint.…"', 25)
+    + pad(`${i % 9 + 2} hours ago`, 15)
+    + pad(`Up ${i % 9 + 2} hours`, 15)
+    + pad(`0.0.0.0:${8000 + i}->80/tcp`, 25) + `service-${i}`;
+  const rows = Array.from({ length: 30 }, (_, i) => row(i));
+  const exited = pad("f0e1d2c3b4a5", 15)
+    + pad("registry.example.com/team/service-1:v1.2.3", 45)
+    + pad('"/docker-entrypoint.…"', 25) + pad("3 days ago", 15)
+    + pad("Exited (1) 2 days ago", 28) + "service-dead";
+  rows.splice(15, 0, exited);
+  const docker = head + "\n" + rows.join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: docker }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.dockerFactored >= 90,
+    `docker occurrences ${out.dockerFactored}`);
+  assert.ok(out.savedTokens > 200, `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 docker factored:"),
+    "header names docker legend");
+  const nl = block.text.indexOf("\n");
+  const legend = {};
+  for (const m of block.text.slice(0, nl)
+    .matchAll(/(\$d\d+)=("(?:[^"\\]|\\.)*")/g))
+    legend[m[1]] = JSON.parse(m[2]);
+  assert.ok(Object.keys(legend).length >= 3, "legend entries");
+  const expanded = block.text.slice(nl + 1)
+    .replace(/\$d\d+/g, (ref) => legend[ref] ?? ref);
+  assert.equal(expanded, docker, "expand = exact bytes");
+  assert.ok(block.text.includes(exited), "Exited row verbatim");
+  assert.ok(block.text.includes(head), "header row verbatim");
+  assert.ok(block.text.includes("service-7"), "varied names verbatim");
+  assert.equal(req.messages[0].content[0].text, docker,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).dockerFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+});
+
+test("docker safeguards: few/fenced/$d/prose/JSON/exited-only verbatim (0u)", () => {
+  const pad = (s, n) => s.padEnd(n);
+  const row = (i, status = `Up ${i % 9 + 2} hours`) =>
+    pad(`a1b2c3d4e5${String(i).padStart(2, "0")}`, 15)
+    + pad(`registry.example.com/team/service-${i % 6}:v1.2.${i}`, 45)
+    + pad('"/docker-entrypoint.…"', 25)
+    + pad(`${i % 9 + 2} hours ago`, 15) + pad(status, 15)
+    + pad(`0.0.0.0:${8000 + i}->80/tcp`, 25) + `service-${i}`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const good = Array.from({ length: 30 }, (_, i) => row(i)).join("\n");
+  const exitedOnly = Array.from({ length: 30 },
+    (_, i) => row(i, "Exited (1) 2 days")).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $d1 already here";
+  const prose = Array.from({ length: 30 }, (_, i) =>
+    `the container service ${i} is up and running fine`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 30 }, (_, i) =>
+    ({ id: `a1b2c3d4e5${i}`, status: "Up 2 hours" })));
+  for (const text of [few, exitedOnly, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).dockerFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).dockerFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { dockerMinSavedTokens: 999999 }).dockerFactored || 0, 0,
+    "opt-out floor");
+  // No-registry images + no published ports still expand exact.
+  const mixed = Array.from({ length: 30 }, (_, i) =>
+    pad(`b1c2d3e4f5${String(i).padStart(2, "0")}`, 15)
+    + pad(`ghcr.io/example/worker-${i % 5}:latest`, 40)
+    + pad('"/bin/sh -c run.sh"', 25)
+    + pad(`${i % 9 + 2} hours ago`, 15)
+    + pad(`Up ${i % 9 + 2} hours`, 15)
+    + pad(`${9000 + i}/tcp`, 20) + `worker-${i}`).join("\n");
+  const mReq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: mixed }] }] };
+  const mOut = sliceRequestToolResults(mReq, {});
+  assert.ok(mOut.dockerFactored > 0, "mixed fixture factors");
+  const block = mOut.req.messages[0].content[0];
+  const lines = block.text.split("\n");
+  const legend = {};
+  let bodyAt = 0;
+  while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+    for (const m of lines[bodyAt]
+      .matchAll(/(\$d?\d+)=("(?:[^"\\]|\\.)*"|\S+?)(?=[ \]])/g))
+      legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+    bodyAt++;
+  }
+  assert.ok(bodyAt >= 1, "legend header(s) present");
+  let expanded = lines.slice(bodyAt).join("\n");
+  for (let pass = 0; pass < 4; pass++)
+    expanded = expanded
+      .replace(/\$d?\d+/g, (ref) => legend[ref] ?? ref);
+  assert.equal(expanded, mixed, "mixed expand = exact bytes");
+});
