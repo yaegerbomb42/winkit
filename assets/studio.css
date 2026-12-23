@@ -1206,3 +1206,17 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 @media(forced-colors:active){
 #provider-picker .pp-env-summary{color:CanvasText;border-left-color:Highlight}
 }
+
+/* Premium custom UI slice 29: empty-container chrome finish.
+   Slice 28 collapsed empty status paragraphs; the JS-filled
+   containers still shipped empty with chrome: .choices drew its
+   bordered card, both .timeline journals drew the ::before rail
+   line + 26px pad before any entry existed (run-journal resets
+   to innerHTML="" at run start), 3 .traj-hud grids and the
+   providers/chips/view-toggles/dash containers held 12-26px
+   phantom margins, and 6 empty lists padded their separate
+   empty-state messages. Empty chrome now vanishes outright;
+   empty lists keep their place with zero margin. The chat
+   .thread min-height is intentional and untouched. */
+.wrap :is(.choices,.timeline,.traj-hud,.providers,.chips,.view-toggles,.dash-tabs,.dash-panel):empty{display:none}
+.wrap :is(.pane-rows,.past-list,.chat-runs,#onboard-steps):empty{margin:0}
