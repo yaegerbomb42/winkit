@@ -185,6 +185,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   timersMinSavedTokens =
     Number(process.env.WINKIT_TIMERS_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_TIMERS_MIN_SAVED_TOKENS) : 64,
+  iptablesMinSavedTokens =
+    Number(process.env.WINKIT_IPTABLES_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_IPTABLES_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -199,7 +202,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       sqlFactored: 0, pyReprFactored: 0, cargoFactored: 0,
       pytestFactored: 0, dockerFactored: 0, systemdFactored: 0,
       lsFactored: 0, psFactored: 0, topFactored: 0, netstatFactored: 0,
-      lsofFactored: 0, timersFactored: 0,
+      lsofFactored: 0, timersFactored: 0, iptablesFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
@@ -210,7 +213,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     sqlFactored = 0, pyReprFactored = 0, cargoFactored = 0,
     pytestFactored = 0, dockerFactored = 0, systemdFactored = 0,
     lsFactored = 0, psFactored = 0, topFactored = 0, netstatFactored = 0,
-    lsofFactored = 0, timersFactored = 0,
+    lsofFactored = 0, timersFactored = 0, iptablesFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -3088,6 +3091,144 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+  // 0ac. iptables -L legend factoring. Measured 2026-12-23:
+  // iptables -L -n -v 40 varied rows = 1,310 tok resent
+  // verbatim every turn; steps 0a-0ab saved 0 (tar-tvf
+  // 908/0, apt-list 870/0, npm-outdated 586/0, ip-neigh
+  // 550/0 probed). Target+pad, prot+opt, in/out,
+  // source/destination CIDR+pad and tail phrases (tcp dpt:,
+  // state/ctstate lists, multiport) repeat as infixes.
+  // Rename them to $i1..$in under one legend header --
+  // lossless, each $in expands to its exact bytes; pkts/
+  // bytes counts, ports and chain headers verbatim. >=8
+  // rule rows (strict [pkts bytes] target prot -- [in out]
+  // src-cidr dst-cidr shape, ip6tables CIDRs included),
+  // fenced/pure-JSON lines verbatim, existing $in refs
+  // refuse (no collisions). Narrow protected carve-out
+  // (netstat/lsof precedent): ESTABLISHED matches the
+  // case-sensitive errno pattern, so state rows are
+  // protected and ws-collapse skips them; a row whose ONLY
+  // protected marker is ESTABLISHED factors (lossless), any
+  // other marker (error target, exit code) keeps the whole
+  // row verbatim. Quoted tails (LOG prefixes) factor
+  // columns only. Runs last of the 0x steps so earlier
+  // steps keep their wins, before dedupe. Deterministic
+  // (gain order, value tie-break; cache-stable prefix),
+  // provider-bound copy only; under the min-savings floor
+  // the result rides verbatim.
+  const IPT_CIDR = "(?:\\d{1,3}(?:\\.\\d{1,3}){3}/\\d{1,2}"
+    + "|[0-9a-fA-F:]{2,}/\\d{1,3})";
+  const IPT_TAIL = /(?:tcp|udp) [sd]pt:\d+|multiport [sd]ports [\d,]+|(?:ct)?state [A-Z][A-Z,]*/g;
+  const parseIptablesLine = (line) => {
+    const head = new RegExp("^(?:\\s*\\d+\\s+\\d+\\s+)?"
+      + "([A-Za-z][\\w-]*\\s+)"
+      + "((?:tcp|udp|icmp|icmpv6|all|\\d+)\\s+--\\s+)", "d")
+      .exec(line);
+    if (!head) return null;
+    const rest = line.slice(head[0].length);
+    const cols = new RegExp("^(?:(\\S+\\s+)(\\S+\\s+))?"
+      + "(" + IPT_CIDR + "\\s+)(" + IPT_CIDR + "\\s*)(\\S.*)?$", "d")
+      .exec(rest);
+    if (!cols) return null;
+    const base = head[0].length;
+    const spans = [1, 2].map((g) => ({ start: head.indices[g][0],
+      end: head.indices[g][1], value: head[g] }));
+    for (const g of [1, 2, 3, 4]) {
+      if (cols[g] === undefined) continue;
+      // in/out present only when both precede the CIDRs; a
+      // lone pair that is itself CIDR-shaped means no in/out
+      // columns were printed (regex backtracks to that too).
+      spans.push({ start: base + cols.indices[g][0],
+        end: base + cols.indices[g][1], value: cols[g] });
+    }
+    const tail = cols[5];
+    if (tail && !/["'`]/.test(tail)) {
+      const tailAt = base + cols.indices[5][0];
+      for (const m of tail.matchAll(IPT_TAIL))
+        spans.push({ start: tailAt + m.index,
+          end: tailAt + m.index + m[0].length, value: m[0] });
+    }
+    // A span immediately followed by a digit would make the
+    // ref ambiguous ($i7 + "3" reads as $i73): drop it.
+    return spans.filter((t) => !/\d/.test(line[t.end] || ""));
+  };
+  const factorIptables = (text) => {
+    if (/\$i\d/.test(text)) return null; // $in refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const parsed = new Array(lines.length).fill(null);
+    let inFence = false, ruleLines = 0;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || line.startsWith("[pillar2 ")) return;
+      if (isProtectedLine(line.replace(/\bESTABLISHED\b/g, "")))
+        return; // protected for a reason beyond ESTABLISHED
+      parsed[idx] = parseIptablesLine(line);
+      if (parsed[idx]) ruleLines++;
+    });
+    if (ruleLines < 8) return null;
+    const counts = new Map();
+    for (const spans of parsed) if (spans)
+      for (const t of spans)
+        counts.set(t.value, (counts.get(t.value) || 0) + 1);
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$i${k + 1}`; });
+    const byValue = new Map(entries.map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const spans = parsed[idx];
+      if (!spans) return line;
+      let result = line;
+      for (const t of [...spans].reverse()) {
+        const ref = byValue.get(t.value);
+        if (!ref) continue;
+        factored++;
+        result = result.slice(0, t.start) + ref
+          + result.slice(t.end);
+      }
+      return result;
+    });
+    if (!factored) return null;
+    const header = `[pillar2 iptables factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 each $in expands to its exact bytes; `
+      + `other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorIptables(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < iptablesMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      iptablesFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -3261,7 +3402,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     ndjsonFactored, csvFactored, markupFactored, formFactored, sqlFactored,
     pyReprFactored, cargoFactored, pytestFactored, dockerFactored,
     systemdFactored, lsFactored, psFactored, topFactored, netstatFactored,
-    lsofFactored, timersFactored,
+    lsofFactored, timersFactored, iptablesFactored,
     savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
