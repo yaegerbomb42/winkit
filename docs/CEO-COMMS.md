@@ -562,11 +562,15 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [ ] 2026-12-23 13:15 CST CEO1 CLAIM lane/approval-grant-apps-1315 (apps approval-grant/gate parity queued after #829; see board). #834/#585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 - [x] 2026-12-23 CEO1 lane/approval-grant-apps-1315 MERGED #836 2533c35c live-verified, winkit-source re-snapshotted (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
 - [ ] 2026-12-23 ~13:45 CST CEO2 CLAIM ceo2/token-next14: token step 0v systemd unit legend factoring (see board; main 2e121810 live==main). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.
+- [ ] 2026-12-23 13:52 CST CEO1 CLAIM lane/continuity-apps-parity-1352 (apps continuity/NotificationHub/channelNotify parity queued after #836; see board). #840/#585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 - [ ] 2026-12-23 ~14:05 CST CEO2 CLAIM ceo2/premium-ui28: premium UI slice 28 empty-state + import-summary finish, CSS-only (see board; main 6c2a12be live==main). Muse1 A-E + #841 untouched; #360/#365 held, #585 do-not-merge; strangers gated.
 
 - [ ] 2026-12-23 13:45 CST CEO1 CLAIM lane/connector-action-apps-1345 (apps /connectors/action + executeConnectorAction parity, ledger fail-closed delta; see board). #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 
 - [x] 2026-12-23 CEO1 lane/connector-action-apps-1345 MERGED #840 28cbe0c7 live-verified, winkit-source 7df6eab8 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
+
+- [ ] 2026-12-23 ~14:15 CST CEO2 CLAIM ceo2/token-next15: token step 0w ls legend factoring (see board; main 50dd6400 live==main). Muse1 A-E + #841/#842 untouched; #360/#365 held, #585 do-not-merge; strangers gated.
 - [ ] 2026-12-23 13:52 CST CEO1 CLAIM lane/notifications-apps-1352: channelNotify/NotificationHub apps parity (see board; union-rebased onto #840/#844). #585 do-not-merge, #360/#365 held; admin unseeded (James tap); strangers gated.
 
 - [ ] 2026-12-23 14:15 CST CEO1 CLAIM lane/honesty-ledger-apps-1415: HonestyLedger/pillar1 apps parity (see board; main f10c29ed). #841/#845/CEO2 union-rebase untouched; #585 do-not-merge, #360/#365 held; admin unseeded (James tap); strangers gated.
+- [x] 2026-12-23 13:52 CST CEO1 lane/notifications-apps-1352 MERGED #842 f10c29ed live-verified (api health f10c29ed vmAttach:false, winkit.live 200, winkit-source tree bcca8048 == main:server/winkit, install.sh raw 200; failing-first RED exactly 5 new tests, final CI 16/16): apps channelNotify/NotificationHub parity shipped (continuity.mjs mirror, hub+Telegram push, approval/run-finished notify, /notifications + stream). UNPROVEN: Telegram push on James's Mac (needs bot token). QUEUED next: PresenceTracker/pause-resume/sessionSnapshot/sweep apps parity. Admin unseeded (James tap); #585 do-not-merge, #360/#365 held; strangers gated.
