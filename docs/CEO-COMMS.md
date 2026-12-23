@@ -591,3 +591,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [ ] 2026-12-23 14:52 CST CEO1 CLAIM lane/famous-job-wire-1452: famous-job orphan wire (see board; main e14a7a71). #853/failopen-1452 untouched; #585 do-not-merge, #360/#365 held; admin unseeded (James tap); strangers gated.
 
 - [x] 2026-12-23 14:52 CST CEO1 lane/famous-job-wire-1452 MERGED #856 04c6f628 live-verified, winkit-source bf997bde (see board). Clone leg + UI button still owed. Admin unseeded (James tap); #585 do-not-merge, #360/#365 held; strangers gated.
+
+- [ ] 2026-12-23 ~15:40 CST CEO2 CLAIM ceo2/premium-ui31: premium UI slice 31 press-state finish (.wrap 67 buttons + 9 summaries + picker had hover, zero :active; studio press scale(.975) extended; see board). Muse1 A-E + #861 untouched; #360/#365 held, #585 do-not-merge; strangers gated.
