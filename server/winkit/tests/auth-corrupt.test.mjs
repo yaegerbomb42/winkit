@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { adminStatus, authenticateAdmin, seedAdminFromEnv, setupAdmin } from "../daemon/admin-auth.mjs";
+import { adminSessionStillValid, adminStatus, adminUserById, authenticateAdmin, seedAdminFromEnv, setupAdmin } from "../daemon/admin-auth.mjs";
 
 // A corrupt/truncated auth.json must never read as "no admin exists":
 // that reopens first-run setup and lets the next upsert/seed overwrite
@@ -36,6 +36,8 @@ test("corrupt auth.json: setup stays closed, writes refuse, file untouched", () 
     /corrupt/,
   );
   assert.throws(() => authenticateAdmin({ home, email: "admin@example.com", password: "whatever password" }), /corrupt/);
+  assert.equal(adminSessionStillValid({ home, id: "usr_admin_x", epoch: 0 }), false, "session check denies, never throws");
+  assert.equal(adminUserById({ home, id: "usr_admin_x" }), null);
   assert.equal(fs.readFileSync(path.join(home, "auth.json"), "utf8"), contents, "corrupt store is never overwritten");
 });
 
