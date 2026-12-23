@@ -896,3 +896,34 @@ body{padding:0!important}
 :where(#studio,.wrap,#provider-picker) :where(a):visited{color:VisitedText}
 :where(#studio,.wrap,#provider-picker) :where(.md-footnotes) :where(li):target,:where(#studio,.wrap,#provider-picker) :where(.md-fn-ref):target{background:Highlight;color:HighlightText;box-shadow:none}
 }
+
+
+/* Premium custom UI slice 16: agent-output interaction finish.
+   Output at rest/paper was designed (10-15); touching it leaked UA
+   defaults — inert proof tables, invisible figure-link focus, no
+   link press state, UA-blue picker selection, grey tap flash.
+   Warm row washes, scroll shadows only while more table is
+   off-edge (local cover/scroll shadow, no JS), amber wink only
+   for press/focus. :where() zero-specificity. */
+:where(#studio){--wk-cover:#0a0a09}
+:where(.wrap,#provider-picker){--wk-cover:var(--bg,#faf7f0)}
+:where(#studio,.wrap,#provider-picker){-webkit-tap-highlight-color:transparent;
+& :where(.md-table){background:linear-gradient(to right,var(--wk-cover) 30%,transparent),linear-gradient(to left,var(--wk-cover) 30%,transparent),linear-gradient(to right,color-mix(in srgb,currentColor 24%,transparent),transparent),linear-gradient(to left,color-mix(in srgb,currentColor 24%,transparent),transparent);background-position:left center,right center,left center,right center;background-repeat:no-repeat;background-size:28px 100%,28px 100%,14px 100%,14px 100%;background-attachment:local,local,scroll,scroll;border-radius:8px}
+& :where(.md-table):focus-visible,& :where(.md-figure-link):focus-visible{outline:2px solid #ffc43d;outline-offset:2px}
+& :where(.md-figure-link):focus-visible{outline-offset:3px;border-radius:12px}
+& :where(.md-table tbody tr):hover{background:color-mix(in srgb,currentColor 5%,transparent)}
+& :where(.md-table tbody tr):focus-within{background:color-mix(in srgb,#ffc43d 8%,transparent)}
+& :where(a:not([class])):active{text-decoration-color:#ffc43d;text-decoration-thickness:2px}
+& :where(.md-task){border-radius:6px}
+& :where(.md-task):hover{background:color-mix(in srgb,currentColor 4%,transparent)}
+}
+:where(#provider-picker) ::selection{background:#ffc43d66;color:#171204}
+@media(prefers-reduced-motion:no-preference){
+:where(#studio,.wrap,#provider-picker) :where(.md-table tbody tr,.md-task){transition:background-color 140ms ease}
+}
+@media(forced-colors:active){
+:where(#studio,.wrap,#provider-picker){& :where(.md-table){background:none}
+& :where(.md-table tbody tr):hover,& :where(.md-task):hover{background:Highlight;color:HighlightText}
+& :where(.md-table):focus-visible,& :where(.md-figure-link):focus-visible{outline-color:Highlight}}
+:where(#provider-picker) ::selection{background:Highlight;color:HighlightText}
+}
