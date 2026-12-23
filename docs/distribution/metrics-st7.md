@@ -28,6 +28,10 @@ script_error/unhandled_rejection/resource_error) are aggregated as
 `clientErrors` {total, users, categories, rateFromVisit} in the summary,
 BusinessPanel, and `make funnel` readout — previously stored but invisible,
 so landing breakage could not be measured against visits.
+2026-12-23: anon id unified on `winkit.metrics.anon.v1` across root +
+app mirrors (legacy `winkit-metrics-anon-id` adopted when canonical
+absent, both kept in sync) — before this, one browser was two funnel
+users and visit->second_task could not join across surfaces.
 
 ## Dashboard query (SQL over exported events table)
 Assume export table `metric_events(anon_id, type, ts_ms, utm_source, outcome)`.

@@ -593,3 +593,36 @@ console.log("growth-assets: served bundle one-offer ok");
                "reddit.md gated on James UI/bugs approval");
   console.log("growth-assets: distribution-pack wedge ok");
 }
+
+/* Anon-id unification (2026-12-23 12:31 growth lane): root used
+   winkit.metrics.anon.v1 while app mirrors used winkit-metrics-anon-id,
+   so one browser was two funnel users and visit->second_task never
+   joined. Canonical key everywhere; legacy adopted when canonical is
+   absent; both keys kept in sync for cached old bundles. */
+{
+  const surfaces = {
+    "index.html": read("index.html"),
+    "apps/winkit/src/lib/metricsClient.ts": read("apps/winkit/src/lib/metricsClient.ts"),
+    "server/winkit/src/lib/metricsClient.ts": read("server/winkit/src/lib/metricsClient.ts"),
+  };
+  for (const [name, text] of Object.entries(surfaces)) {
+    assert.ok(text.includes('"winkit.metrics.anon.v1"'),
+              `${name} uses canonical anon key`);
+    assert.ok(text.includes('"winkit-metrics-anon-id"'),
+              `${name} still reads legacy anon key for adoption`);
+  }
+  for (const name of ["apps/winkit/src/lib/metricsClient.ts",
+                      "server/winkit/src/lib/metricsClient.ts"]) {
+    assert.match(surfaces[name], /const ANON_KEY = "winkit\.metrics\.anon\.v1";/,
+                 `${name} primary ANON_KEY is canonical, not legacy`);
+    assert.match(surfaces[name], /const LEGACY_ANON_KEY = "winkit-metrics-anon-id";/,
+                 `${name} names the legacy key explicitly`);
+  }
+  assert.match(surfaces["index.html"],
+               /const METRICS_ANON_KEY = "winkit\.metrics\.anon\.v1";/,
+               "index.html names the canonical anon key");
+  assert.match(surfaces["index.html"],
+               /const LEGACY_METRICS_ANON_KEY = "winkit-metrics-anon-id";/,
+               "index.html names the legacy anon key for adoption");
+  console.log("growth-assets: anon-id unification ok");
+}

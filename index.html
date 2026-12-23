@@ -1333,14 +1333,30 @@ function metricsConsentOn() {
   try { return localStorage.getItem(METRICS_CONSENT_KEY) === "1"; } catch { return false; }
 }
 const PUBLIC_METRIC_EVENTS = { visit: "visit", connect: "connect", first_run: "first_run", second_task: "second_task", second_task_qualified: "second_task_qualified", waitlist_join: "waitlist" };
+/* Canonical anon-id key, shared with apps/server metricsClient mirrors:
+   one browser = one funnel user across surfaces. The pre-unification app
+   key is adopted when the canonical key is absent, and both keys are
+   kept in sync so a cached old bundle still agrees on the id. */
+const METRICS_ANON_KEY = "winkit.metrics.anon.v1";
+const LEGACY_METRICS_ANON_KEY = "winkit-metrics-anon-id";
 let ephemeralMetricsAnonId = null;
 function metricsAnonId() {
   try {
-    let id = localStorage.getItem("winkit.metrics.anon.v1");
-    if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id) || id === "anon-ephemeral") {
-      id = "anon-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-      localStorage.setItem("winkit.metrics.anon.v1", id);
+    const valid = (v) => !!v && /^[A-Za-z0-9_-]{8,64}$/.test(v) && v !== "anon-ephemeral";
+    let id = localStorage.getItem(METRICS_ANON_KEY);
+    if (valid(id)) {
+      if (localStorage.getItem(LEGACY_METRICS_ANON_KEY) !== id)
+        localStorage.setItem(LEGACY_METRICS_ANON_KEY, id);
+      return id;
     }
+    const legacy = localStorage.getItem(LEGACY_METRICS_ANON_KEY);
+    if (valid(legacy)) {
+      localStorage.setItem(METRICS_ANON_KEY, legacy);
+      return legacy;
+    }
+    id = "anon-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    localStorage.setItem(METRICS_ANON_KEY, id);
+    localStorage.setItem(LEGACY_METRICS_ANON_KEY, id);
     return id;
   } catch {
     // Storage blocked: per-page-load random id in memory, never a shared

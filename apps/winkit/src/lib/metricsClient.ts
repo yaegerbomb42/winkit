@@ -41,7 +41,13 @@ export type MetricsSummary = {
   };
 };
 
-const ANON_KEY = "winkit-metrics-anon-id";
+/* Canonical anon-id key, shared with root index.html (same precedent as
+   the consent key below): one browser must be one funnel user across
+   surfaces or visit -> second_task never joins. The pre-unification app
+   key is adopted into the canonical key when present, and both keys are
+   kept in sync so a cached old bundle still agrees on the id. */
+const ANON_KEY = "winkit.metrics.anon.v1";
+const LEGACY_ANON_KEY = "winkit-metrics-anon-id";
 /** Funnel consent: default off. No metric event leaves the browser until
  * the user explicitly opts in (root Dashboard -> Analytics). Same key on
  * every surface, so one choice covers root + legacy app. Server-side
@@ -57,10 +63,22 @@ const UTM_KEY = "winkit-metrics-utm";
 /** Stable per-browser anonymous id; random, rotatable by clearing storage. */
 export function metricsAnonId(): string {
   try {
+    const valid = (v: string | null): v is string =>
+      !!v && /^[A-Za-z0-9_-]{8,64}$/.test(v) && v !== "anon-ephemeral";
     const existing = localStorage.getItem(ANON_KEY);
-    if (existing && /^[A-Za-z0-9_-]{8,64}$/.test(existing)) return existing;
+    if (valid(existing)) {
+      if (localStorage.getItem(LEGACY_ANON_KEY) !== existing)
+        localStorage.setItem(LEGACY_ANON_KEY, existing);
+      return existing;
+    }
+    const legacy = localStorage.getItem(LEGACY_ANON_KEY);
+    if (valid(legacy)) {
+      localStorage.setItem(ANON_KEY, legacy);
+      return legacy;
+    }
     const id = "anon-" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
     localStorage.setItem(ANON_KEY, id);
+    localStorage.setItem(LEGACY_ANON_KEY, id);
     return id;
   } catch {
     // Storage blocked: per-page-load random id held in memory only. Never
