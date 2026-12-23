@@ -370,6 +370,14 @@
     return { ok: true, reason: "" };
   }
 
+  /* Auto-close to the task bar only on a clean probe connection.
+     A model substitution or a storage-persist failure carries a
+     disclosure the user must actually see — closing first hid both
+     (the substitution note was appended after save() had closed). */
+  function connectCloseDecision(input) {
+    return !!(input && input.offered && !input.substituted && !input.persistFailed);
+  }
+
   /* Locality is a property of the entered base, not only of the catalog
      entry: +Custom endpoint starts with an empty api and a generic name,
      so judging by id/name alone refused every keyless loopback/LAN
@@ -798,7 +806,7 @@
       base: normalizeConnectBase($id("pp-base").value),
       model: $id("pp-model").value === "__custom" ? $id("pp-model-custom").value.trim() : $id("pp-model").value
     });
-    const save = (c, offered) => {
+    const save = (c, offered, probeNote, substituted) => {
       settings.customProviders = settings.customProviders || {};
       /* Persist local/notFree with the entry: rehydration after a reload
          must not turn a keyless local provider into a key-demanding
@@ -819,13 +827,17 @@
           (c.local ? "it is actually running." : "the key.");
       /* A swallowed storage failure would make "Connected" a lie after
          reload; disclose it in the same status line. */
-      if (typeof settingsPersistFailed !== "undefined" && settingsPersistFailed)
+      const persistFailed = typeof settingsPersistFailed !== "undefined" && !!settingsPersistFailed;
+      if (probeNote) $id("pp-status").textContent += probeNote;
+      if (persistFailed)
         $id("pp-status").textContent += " Warning: this browser could not save settings (storage full or blocked), so the connection will not survive a reload.";
       if (typeof refreshModelLink === "function") refreshModelLink();
       /* Connected (probe-proven): close and put the user back on the
-         task bar, Start ready. Save-without-probe stays open — it is
-         not a verified connection yet. */
-      if (offered) {
+         task bar, Start ready — unless a disclosure (model substitution
+         or persist failure) must be seen first. Save-without-probe
+         stays open: it is not a verified connection yet. */
+      if (connectCloseDecision({ offered: !!offered,
+          substituted: !!substituted, persistFailed })) {
         const dlg = document.getElementById("provider-picker");
         if (dlg && dlg.open) dlg.close();
         const task = document.getElementById("task");
@@ -891,11 +903,10 @@
           const known = p.models.filter((m) => offered.includes(m.id));
           c.model = (bestModel(known.length ? known : offered) || {}).id || offered[0];
         }
-        save(c, offered);
-        statusEl.textContent += " Probe OK — " + offered.length + " models live." +
+        save(c, offered, " Probe OK — " + offered.length + " models live." +
           (picked && picked !== c.model
             ? " Note: " + picked + " was not offered by this endpoint, so " + c.model + " was saved instead — pick another model above if that is wrong."
-            : "");
+            : ""), !!(picked && picked !== c.model));
       } catch (e) {
         if (stale()) return;
         const why = e && e.name === "AbortError"
