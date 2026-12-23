@@ -134,6 +134,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   jsonValueMinSavedTokens =
     Number(process.env.WINKIT_JSON_VALUE_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_JSON_VALUE_MIN_SAVED_TOKENS) : 64,
+  hexdumpMinSavedTokens =
+    Number(process.env.WINKIT_HEXDUMP_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_HEXDUMP_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -143,13 +146,13 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       jsonMinified: 0, ansiStripped: 0, base64Elided: 0, repeatCollapsed: 0,
       pathPrefixFactored: 0, linePrefixFactored: 0, dictFactored: 0,
       templateFactored: 0, wsCollapsed: 0, jsonKeysFactored: 0,
-      jsonValuesFactored: 0,
+      jsonValuesFactored: 0, hexdumpFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
     pathPrefixFactored = 0, linePrefixFactored = 0, dictFactored = 0,
     templateFactored = 0, wsCollapsed = 0, jsonKeysFactored = 0,
-    jsonValuesFactored = 0,
+    jsonValuesFactored = 0, hexdumpFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -265,6 +268,125 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       base64Elided += r.count; savedTokens += saved;
     }));
     if (elidedBlobs) req = { ...req, messages: elidedBlobs };
+  }
+  // 0k. Hexdump gutter factoring. Measured 2026-12-23: hexdump -C
+  // (1,264 tok), xxd (1,088 tok), and od -tx1z (1,200 tok) tool
+  // results resent verbatim every turn; steps 0a-0j saved 0 (hex
+  // tokens too short/varied for dict/template, no repeats). The
+  // offset column is sequential-predictable and the ASCII gutter
+  // is derived from the hex bytes (0x20-0x7e else '.'), so both
+  // factor to one header carrying start/stride/width/separators/
+  // wrapper; hex bytes stay verbatim and expansion reproduces the
+  // exact bytes (short final line pad + trailing end-offset line
+  // included). A gutter that is NOT derived from the hex (hand-
+  // edited evidence), non-sequential offsets (sparse dump),
+  // fenced code, protected lines, and pure JSON ride verbatim.
+  // Runs after ANSI strip + base64 elision, before JSON minify
+  // and the text factoring steps, so no earlier/later step mangles
+  // hex spacing. Deterministic (cache-stable prefix), provider-
+  // bound copy only; under the min-savings floor verbatim.
+  const parseHexLine = (line) => {
+    const m = /^([0-9a-f]{6,16})(: | {1,2})(.+)$/.exec(line);
+    if (!m) return null;
+    const [, off, sep1, rest] = m;
+    let hexArea, trail, gutter, wrap;
+    let g = /^(.*?)( +)\|(.*)\|$/.exec(rest); // gutter may hold |
+    if (g) { [, hexArea, trail, gutter] = g; wrap = ["|", "|"]; }
+    else if ((g = /^(.*?)( +)>(.*)<$/.exec(rest))) {
+      [, hexArea, trail, gutter] = g; wrap = [">", "<"];
+    } else if ((g = /^([0-9a-fA-F]+(?: [0-9a-fA-F]+)*)( {2,})(.*)$/
+        .exec(rest))) {
+      [, hexArea, trail, gutter] = g; wrap = ["", ""];
+    } else return null;
+    const tokens = hexArea.split(/ +/);
+    if (tokens.some((t) => !/^[0-9a-fA-F]+$/.test(t)
+        || t.length % 2 || t.length > 8)) return null;
+    if (tokens.slice(0, -1).some((t) => t.length !== tokens[0].length))
+      return null;
+    const hex = tokens.join("");
+    if (gutter.length !== hex.length / 2) return null;
+    const derived = hex.match(/../g).map((h) => {
+      const b = parseInt(h, 16);
+      return b >= 32 && b < 127 ? String.fromCharCode(b) : ".";
+    }).join("");
+    if (derived !== gutter) return null; // gutter is evidence, keep
+    return { offset: parseInt(off, 16), width: off.length, sep1,
+      hexArea, trail: trail.length, wrap, tokenLen: tokens[0].length,
+      bytes: hex.length / 2 };
+  };
+  const factorHexdump = (text) => {
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") return null; // JSON structure
+    if (text.includes("[pillar2 hexdump factored:")) return null;
+    const lines = text.split("\n"), out = [];
+    let factored = 0, inFence = false, i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (/^(```|~~~)/.test(line.trim())) {
+        inFence = !inFence; out.push(line); i++; continue;
+      }
+      const first = inFence || isProtectedLine(line)
+        ? null : parseHexLine(line);
+      if (!first || first.bytes < 8) { out.push(line); i++; continue; }
+      const run = [first];
+      let j = i + 1;
+      while (j < lines.length) {
+        const p = isProtectedLine(lines[j]) ? null
+          : parseHexLine(lines[j]);
+        if (!p || p.width !== first.width || p.sep1 !== first.sep1
+            || p.wrap[0] !== first.wrap[0]
+            || p.tokenLen !== first.tokenLen
+            || p.offset !== first.offset + run.length * first.bytes)
+          break;
+        if (p.bytes === first.bytes) {
+          if (p.hexArea.length !== first.hexArea.length
+              || p.trail !== first.trail) break;
+        } else if (p.bytes < first.bytes) {
+          // Short final line: pad must fill hex area to full width.
+          if (p.trail !== first.hexArea.length - p.hexArea.length
+              + first.trail) break;
+          run.push(p); j++; break;
+        } else break;
+        run.push(p); j++;
+      }
+      if (run.length < 8) { out.push(line); i++; continue; }
+      const totalBytes = run.reduce((n, p) => n + p.bytes, 0);
+      let endOffset = null;
+      if (j < lines.length
+          && new RegExp(`^[0-9a-f]{${first.width}}$`).test(lines[j])
+          && parseInt(lines[j], 16) === first.offset + totalBytes) {
+        endOffset = first.offset + totalBytes; j++;
+      }
+      const meta = { start: first.offset, stride: first.bytes,
+        width: first.width, sep1: first.sep1,
+        sep2: " ".repeat(first.trail), wrap: first.wrap,
+        hexWidth: first.hexArea.length, endOffset };
+      out.push(`[pillar2 hexdump factored: ${run.length} lines, `
+        + `offset+gutter derived from hex; expand with `
+        + `${JSON.stringify(meta)}]`);
+      for (const p of run) out.push(p.hexArea);
+      factored += run.length; i = j;
+    }
+    return factored ? { out: out.join("\n"), factored } : null;
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorHexdump(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < hexdumpMinSavedTokens) return; // must pay for itself
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      hexdumpFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
   }
   // 0. Lossless pretty-JSON minification. Measured 2026-12-23: a
   // 200-record pretty-printed JSON tool result (gh api / curl|jq shape)
@@ -1160,7 +1282,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     inputElided, imagesElided, jsonMinified, ansiStripped,
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
-    jsonValuesFactored,
+    jsonValuesFactored, hexdumpFactored,
     savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
