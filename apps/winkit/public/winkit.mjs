@@ -13952,7 +13952,7 @@ function bearer(req) {
  * Authenticates a browser request. Accepts a scoped session token (Bearer or cookie) and, for
  * backwards compatibility with manual pairing, the persistent operator token from ~/.winkit/token.
  */
-function authenticate(req) {
+export function authenticate(req) {
   const token = bearer(req);
   if (token) {
     const s = sessions.verify(token);
