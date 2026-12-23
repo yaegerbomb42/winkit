@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { daemon, tmp } from "./helpers.mjs";
 
-const { createSecurityPolicy, validateRequest, corsHeaders, splitHostHeader, RateLimiter, PairingCodes, SessionStore, TicketStore, sessionCookie, isValidWorkspaceId, containerName, safeEqual, parseCookies, routeSecretRequest, loadOrCreateVncPassword, proxyPortFrom, viewerBase, vncPasswordFile, namespaceAllows } = daemon;
+const { createSecurityPolicy, validateRequest, corsHeaders, securityHeaders, splitHostHeader, RateLimiter, PairingCodes, SessionStore, TicketStore, sessionCookie, isValidWorkspaceId, containerName, safeEqual, parseCookies, routeSecretRequest, loadOrCreateVncPassword, proxyPortFrom, viewerBase, vncPasswordFile, namespaceAllows } = daemon;
 
 const policy = createSecurityPolicy({ port: 7777, appOrigin: "http://localhost:3000", bindHost: "127.0.0.1" });
 const req = (headers) => ({ headers });
@@ -52,6 +52,32 @@ test("CORS and PNA headers only for allowed origins", () => {
   const bad = corsHeaders(policy, req({ origin: "https://evil.example", "access-control-request-private-network": "true" }));
   assert.equal(bad["access-control-allow-origin"], undefined);
   assert.equal(bad["access-control-allow-private-network"], undefined);
+});
+
+test("securityHeaders: nosniff + no-referrer always, HSTS only on https, no frame/CSP breakage", () => {
+  const https = securityHeaders(req({ host: "api.winkit.live", "x-forwarded-proto": "https" }));
+  assert.equal(https["x-content-type-options"], "nosniff");
+  assert.equal(https["referrer-policy"], "no-referrer");
+  assert.equal(https["x-permitted-cross-domain-policies"], "none");
+  assert.match(https["strict-transport-security"], /^max-age=31536000$/);
+  // Plain-http local daemon must never pin HSTS (paired/local first run).
+  const local = securityHeaders(req({ host: "127.0.0.1:7777" }));
+  assert.equal(local["strict-transport-security"], undefined);
+  assert.equal(local["x-content-type-options"], "nosniff");
+  const forwardedHttp = securityHeaders(req({ host: "winkit.live", "x-forwarded-proto": "http" }));
+  assert.equal(forwardedHttp["strict-transport-security"], undefined);
+  // Ticket viewer is iframed cross-origin and preview proxies user content:
+  // a global frame/CSP header would break both, so neither may appear here.
+  for (const h of [https, local]) {
+    assert.equal(h["x-frame-options"], undefined);
+    assert.equal(h["content-security-policy"], undefined);
+  }
+  // Wiring: the central router applies them before request validation, so
+  // health, errors and OPTIONS carry them too (not just authed routes).
+  const src = fs.readFileSync(new URL("../public/winkit.mjs", import.meta.url), "utf8");
+  const router = src.slice(src.indexOf("const server = http.createServer"));
+  assert.ok(router.indexOf("securityHeaders(req)") > -1, "router applies securityHeaders");
+  assert.ok(router.indexOf("securityHeaders(req)") < router.indexOf("validateRequest(policy, req)"), "headers set before validation/errors");
 });
 
 test("RateLimiter enforces a fixed window", () => {
