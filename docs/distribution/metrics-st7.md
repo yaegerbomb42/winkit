@@ -11,7 +11,8 @@ install→runtime-ready, first-task success, cost per successful task.
 
 ## Data source (existing code)
 Allowlisted anonymous events only (`server/winkit/shared/metrics.mjs`):
-visit/connect/first_run/second_task/run_finished/waitlist/paid + UTM
+visit/connect/first_run/second_task/second_task_qualified/
+run_finished/waitlist/paid/client_error + UTM
 source/medium/campaign. No task text, prompts, keys, emails, IPs.
 Aggregation is pure/deterministic; empty input = honest zeros (`empty:true`).
 Implemented 2026-12-20: `aggregateMetrics` returns `st7`
@@ -45,21 +46,22 @@ WITH firsts AS (
 ), seconds AS (
   SELECT DISTINCT e.anon_id
   FROM metric_events e JOIN eligible f ON f.anon_id = e.anon_id
-  WHERE e.type = 'second_task'
+  WHERE e.type = 'second_task_qualified'  -- quotable ST7; plain
+    -- 'second_task' does not prove success/distinctness (see above)
     AND e.ts_ms > f.first_ts
     AND e.ts_ms <= f.first_ts + 7*24*3600*1000
 )
 SELECT
   (SELECT COUNT(*) FROM eligible) AS eligible_first_task_users,
-  (SELECT COUNT(*) FROM seconds)  AS second_task_7d_users,
+  (SELECT COUNT(*) FROM seconds)  AS qualified_second_task_7d_users,
   CASE WHEN (SELECT COUNT(*) FROM eligible) = 0 THEN NULL
        ELSE 1.0 * (SELECT COUNT(*) FROM seconds)
-                  / (SELECT COUNT(*) FROM eligible) END AS st7;
+                  / (SELECT COUNT(*) FROM eligible) END AS st7_qualified;
 ```
 Channel cut: group eligible/seconds by first-touch `utm_source`
 (hn / reddit-localllama / reddit-ollama / producthunt / direct).
 Funnel companion: distinct anon_id per stage visit→connect→first_run→
-second_task→retained_7d, conversion from visit and from first_run.
+second_task_qualified→retained_7d, conversion from visit and from first_run.
 
 ## Founder dashboard (daily, generated — no fancy UI first)
 Visitors · install starts · runtime ready · first tasks started/completed ·

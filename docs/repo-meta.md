@@ -1,8 +1,10 @@
 # Repo meta — paste-ready (owner click, PAT cannot set these)
 
-Verified 2026-12-21: About still says "Personal landing page", homepage
-points at the dead `yaegerbomb42.github.io/winkit/`, topics are empty,
-0 stars. The agent PAT gets `403 Resource not accessible by personal
+Verified 2026-12-23 14:31 CST (growth lane): About still says "Personal
+landing page", homepage still points at `yaegerbomb42.github.io/winkit/`
+(200, but not the product), topics are empty, 0 stars, 0 forks.
+Live checks same minute: winkit.live 200, /og.png 200, /llms.txt 200,
+api health ok at main 41dc49c4, vmAttach:false. The agent PAT gets `403 Resource not accessible by personal
 access token` on topics/description — this is a 2-minute owner tap.
 
 GitHub repo → About (gear icon, top right of repo home):
