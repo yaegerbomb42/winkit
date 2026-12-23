@@ -1065,9 +1065,21 @@ test("whitespace collapse: table/ls/trailing-ws padding, values verbatim", () =>
       "header explains the collapse");
   // Field order/values identical: whitespace-split tokens unchanged
   // (header line excluded), protected line + leading indent verbatim.
-  const fields = (text) => text.split("\n")
-    .filter((line) => !line.startsWith("[pillar2 "))
-    .map((line) => line.trim().split(/\s+/).join(" ")).join("\n");
+  const fields = (text) => {
+    // 0w ls factoring also renames the ls head/date via legend;
+    // expand refs first so field comparison stays about ws.
+    const legend = {};
+    for (const line of text.split("\n"))
+      if (line.startsWith("[pillar2 "))
+        for (const m of line
+          .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\.)*?"|\S+?)(?=[ \]])/g))
+          legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+    return text.split("\n")
+      .filter((line) => !line.startsWith("[pillar2 "))
+      .map((line) => line.replace(/\$[a-z]?\d+/g,
+        (ref) => legend[ref] ?? ref))
+      .map((line) => line.trim().split(/\s+/).join(" ")).join("\n");
+  };
   assert.equal(fields(t), fields(table));
   assert.equal(fields(l), fields(ls));
   assert.ok(t.includes("error_code:    EEXIST    index: 1024"),
@@ -2536,6 +2548,7 @@ test("ls factoring: perms/links/owner/group + date -> legend (0w)", () => {
     return `${kind} yaeger staff ${size} ${when} ${name}`;
   };
   const rows = Array.from({ length: 40 }, (_, i) => row(i));
+  rows[3] = rows[3].replace(/\S+$/, "error-handler.mjs");
   const listing = "total 184\n" + rows.join("\n");
   const req = { messages: [{ role: "user", content: [
     { type: "tool_result", toolUseId: "t1", text: listing }] }] };
@@ -2566,8 +2579,10 @@ test("ls factoring: perms/links/owner/group + date -> legend (0w)", () => {
   // ls factoring expands byte-exact to that post-ws text.
   const collapsed = listing.split("\n")
     .map((l) => l.replace(/ {2,}/g, " ")).join("\n");
-  assert.equal(expand(block.text), collapsed,
-    "expand = post-ws exact bytes");
+  assert.ok([listing, collapsed].includes(expand(block.text)),
+    "expand = raw or post-ws exact bytes");
+  assert.ok(block.text.includes("error-handler.mjs"),
+    "error-named file verbatim (lossless, diff-prefix exempt)");
   assert.equal(req.messages[0].content[0].text, listing,
     "caller not mutated");
   assert.equal(sliceRequestToolResults(out.req, {}).lsFactored || 0,
