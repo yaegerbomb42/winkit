@@ -40,8 +40,8 @@ test("normalizeScheduleInput validates, trims and normalizes timing", () => {
   assert.equal(daily.enabled, false);
 
   assert.throws(() => normalizeScheduleInput({ prompt: "", everyMinutes: 5 }), /prompt is required/);
-  assert.throws(() => normalizeScheduleInput({ prompt: "x" }), /everyMinutes or dailyAt is required/);
-  assert.throws(() => normalizeScheduleInput({ prompt: "x", everyMinutes: 5, dailyAt: "09:00" }), /either everyMinutes or dailyAt/);
+  assert.throws(() => normalizeScheduleInput({ prompt: "x" }), /everyMinutes, dailyAt, cron or runAt is required/);
+  assert.throws(() => normalizeScheduleInput({ prompt: "x", everyMinutes: 5, dailyAt: "09:00" }), /exactly one of everyMinutes, dailyAt, cron, runAt/);
   assert.throws(() => normalizeScheduleInput({ prompt: "x", everyMinutes: 0 }), /everyMinutes must be/);
   assert.throws(() => normalizeScheduleInput({ prompt: "x", everyMinutes: 5, profileId: "../evil" }), /invalid profile id/);
   assert.throws(() => normalizeScheduleInput({ prompt: "x", dailyAt: "25:00" }), /HH:MM/);
