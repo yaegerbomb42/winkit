@@ -36,8 +36,8 @@ test('serialized secretBridge references no daemon-scope helpers', () => {
     const body = secretBridgeBody(src);
     assert.ok(!/\\blogCatch\\b/.test(body),
       name + ': logCatch is undefined inside serialized secret-bridge.cjs');
-    assert.match(body, /catch \\(e\\) \\{\\}/,
-      name + ': readPort keeps the silent catch so env fallback is reached');
+    assert.match(body, /catch \(e\) \{ p = 0; \}/,
+      name + ': readPort catch stays self-contained so env fallback is reached');
     assert.match(body, /WINKIT_SECRET_PROXY_PORT/,
       name + ': env port fallback present');
   }
