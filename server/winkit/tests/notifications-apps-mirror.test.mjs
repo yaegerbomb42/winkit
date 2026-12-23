@@ -47,6 +47,9 @@ test("apps notifications hub publishes, dedupes exactly-once, serves since/curso
   assert.ok(daemon.notifications instanceof daemon.NotificationHub, "notifications hub instance");
   assert.equal(typeof daemon.notifyRunEvent, "function", "notifyRunEvent exported");
   const wsId = "notif-mirror-ws";
+  // Wall-clock independence: default quiet hours (22:00-07:00 local) defer
+  // run-finished, so disable them for this workspace (equal start/end).
+  daemon.updateProactiveSettings(wsId, { quietStart: "00:00", quietEnd: "00:00" });
   const before = daemon.notifications.cursor;
   const note = daemon.notifyRunEvent({ kind: "approval-pending", workspaceId: wsId, runId: "run-1", approvalId: "ap-1", title: "Approval needed", body: "Bash" });
   assert.ok(note && note.id > before, "approval-pending delivered with id");

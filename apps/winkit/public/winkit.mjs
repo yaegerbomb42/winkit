@@ -52,8 +52,8 @@ import { validateWebUrl, isIpLiteralHost, resolvedAddressBlockReason } from "../
 import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mjs";
 import { pinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
 import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
-import { AdmissionGate, admissionBlockReason, budgetDayKey, claimQueueItemById, normalizeDeadlineAt, normalizeUsageLedger, queueAdmission, queueCandidates, queueWaitStats, recordUsage, transition, usageForDay } from "../daemon/runs/scheduler.mjs";
-import { deliver, loadReceipts } from "../daemon/runs/queue-store.mjs";
+import { AdmissionGate, admissionBlockReason, budgetDayKey, claimQueueItemById, normalizeDeadlineAt, normalizeUsageLedger, pruneQueue, queueAdmission, queueCandidates, queueStatus, queueWaitStats, reconcileInterrupted, recordUsage, transition, usageForDay, QUEUE_FINAL_STATUS } from "../daemon/runs/scheduler.mjs";
+import { bindReservation, deliver, loadReceipts, pruneReceipts, readSnapshot, saveSnapshot } from "../daemon/runs/queue-store.mjs";
 import { createRecurringTask, addTask as addRecurringTask, getTask as getRecurringTask, removeTask as removeRecurringTask, pauseTask as pauseRecurringTask, resumeTask as resumeRecurringTask } from "../daemon/runs/recurring.mjs";
 import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
@@ -10932,8 +10932,6 @@ export const SCHEDULER_TICK_MS = Math.max(1000, Number(process.env.WINKIT_SCHEDU
 
 const SCHEDULER_ID_RE = /^[sqwb]-[a-z0-9]{6,32}$/;
 const SCHEDULE_DAILY_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
-const QUEUE_FINAL_STATUS = ["done", "error", "stopped", "cancelled"];
-
 /** Router tiers a proactive job may request; grunt is the proactive default. */
 export const PROACTIVE_TIERS = ["pro", "standard", "grunt", "compactor"];
 const normTier = (v, fallback = null) => (PROACTIVE_TIERS.includes(String(v || "").toLowerCase()) ? String(v).toLowerCase() : fallback);
@@ -10943,6 +10941,11 @@ const normCap = (v, max) => {
 };
 
 const schedulerId = (prefix) => prefix + "-" + crypto.randomBytes(6).toString("hex");
+/** Identity of this daemon boot; persisted on claimed jobs so crash recovery
+ * never relies on PID alone (a reused PID must not look like the same boot). */
+export const DAEMON_BOOT_ID = "boot-" + crypto.randomBytes(8).toString("hex");
+const normIsolation = (v) => (v && v.kind === "worktree" && typeof v.cwd === "string" && (v.cwd === "/workspace" || v.cwd.startsWith("/workspace/"))
+  ? { kind: "worktree", cwd: v.cwd, label: String(v.label || "").slice(0, 80) } : null);
 
 /** Shared validation for schedules and manual queue entries; returns the secret-free run request. */
 function normalizeRunRequest(src = {}) {
@@ -10953,8 +10956,22 @@ function normalizeRunRequest(src = {}) {
   const profileId = input.profileId === undefined || input.profileId === null || input.profileId === "" ? null : String(input.profileId);
   if (profileId !== null && !/^[A-Za-z0-9._-]{1,80}$/.test(profileId)) throw new HttpError(400, "invalid profile id");
   const model = input.model === undefined || input.model === null ? "" : String(input.model).trim().slice(0, 120);
+  const kind = ["run", "one-off", "autonomous", "swarm-lane"].includes(input.kind) ? input.kind : "run";
   const priority = Math.max(-10, Math.min(10, Math.round(Number(input.priority) || 0)));
-  return { prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), priority, deadlineAt: normalizeDeadlineAt(input.deadlineAt), dedupeKey: typeof input.dedupeKey === "string" && input.dedupeKey ? input.dedupeKey.slice(0, 120) : null, name: String(input.name || "").trim().slice(0, 80), tier: normTier(input.tier), tokenCap: Math.round(normCap(input.tokenCap, 1e12)), spendCapUsd: normCap(input.spendCapUsd, 1e6) };
+  const isolation = normIsolation(input.isolation);
+  const mode = ["runner", "vm"].includes(String(input.mode || "").toLowerCase()) ? String(input.mode).toLowerCase() : null;
+  return {
+    prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), kind, priority, deadlineAt: normalizeDeadlineAt(input.deadlineAt), isolation, mode,
+    name: String(input.name || "").trim().slice(0, 80),
+    tier: normTier(input.tier),
+    tokenCap: Math.round(normCap(input.tokenCap, 1e12)),
+    spendCapUsd: normCap(input.spendCapUsd, 1e6),
+    // Auto-retry after a crash only when the caller establishes repeat safety.
+    repeatSafe: input.repeatSafe === true,
+    dedupeKey: typeof input.dedupeKey === "string" && input.dedupeKey ? input.dedupeKey.slice(0, 120) : null,
+    // Provenance tag (e.g. "channel:telegram"); allowlisted shape only.
+    source: typeof input.source === "string" && /^channel:[a-z]{1,24}$/.test(input.source) ? input.source : null,
+  };
 }
 
 /* ── cron (5-field: minute hour day-of-month month day-of-week) ── */
@@ -11107,7 +11124,8 @@ export function normalizeScheduleInput(input = {}) {
   if (runAt !== null && (!Number.isFinite(runAt) || runAt <= 0)) throw new HttpError(400, "runAt must be a future epoch-ms timestamp");
   return {
     ...request,
-    tier: normTier(src.tier, "grunt"),
+    // Proactive work defaults to the grunt tier; an explicit tier always wins.
+    tier: request.tier || "grunt",
     everyMinutes, dailyAt: dailyAt === null ? null : dailyAt.padStart(5, "0"), cron, runAt, timeZone,
     enabled: src.enabled === undefined ? true : src.enabled === true || src.enabled === "true",
   };
@@ -11147,7 +11165,7 @@ export function nextRunAt(schedule, from = Date.now()) {
  * Rebuilds the persisted store defensively: corrupt entries are dropped, and a queue item left
  * "running" by another process (a daemon restart) becomes an error instead of a phantom run.
  */
-export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid) {
+export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid, { bootId = DAEMON_BOOT_ID, journalStatus = null, interruptedRows = null } = {}) {
   const store = {
     version: SCHEDULER_VERSION, receipts: loadReceipts(raw?.receipts), schedules: [], queue: [], watchers: [], briefs: [],
     proactive: {}, activity: {}, usage: normalizeUsageLedger(raw && raw.usage),
@@ -11193,14 +11211,19 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       workspaceId: s.workspaceId,
       name: typeof s.name === "string" ? s.name.slice(0, 80) : "",
       prompt: s.prompt.slice(0, SCHEDULE_PROMPT_MAX),
+      profileId: s.profileId ? String(s.profileId) : null,
+      model: typeof s.model === "string" ? s.model.slice(0, 120) : "",
       tier: normTier(s.tier, "grunt"),
       tokenCap: Math.round(normCap(s.tokenCap, 1e12)),
       spendCapUsd: normCap(s.spendCapUsd, 1e6),
-      profileId: s.profileId ? String(s.profileId) : null,
-      model: typeof s.model === "string" ? s.model.slice(0, 120) : "",
-      runtimePlan: sanitizeRuntimePlan(s.runtimePlan),
+      kind: ["run", "one-off", "autonomous", "swarm-lane"].includes(s.kind) ? s.kind : "run",
       priority: Math.max(-10, Math.min(10, Math.round(Number(s.priority) || 0))),
       deadlineAt: normalizeDeadlineAt(s.deadlineAt, now),
+      isolation: normIsolation(s.isolation),
+      mode: ["runner", "vm"].includes(s.mode) ? s.mode : null,
+      repeatSafe: s.repeatSafe === true,
+      dedupeKey: typeof s.dedupeKey === "string" && s.dedupeKey ? s.dedupeKey.slice(0, 120) : null,
+      runtimePlan: sanitizeRuntimePlan(s.runtimePlan),
       everyMinutes,
       dailyAt,
       cron,
@@ -11213,6 +11236,19 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       lastRunAt: Number(s.lastRunAt) || null,
       lastRunId: typeof s.lastRunId === "string" ? s.lastRunId.slice(0, 80) : null,
       lastStatus: QUEUE_FINAL_STATUS.includes(s.lastStatus) ? s.lastStatus : null,
+      history: (Array.isArray(s.history) ? s.history : []).slice(-20).flatMap((h) => {
+        if (!h || typeof h !== "object") return [];
+        return [{
+          queueId: typeof h.queueId === "string" ? h.queueId.slice(0, 40) : null,
+          runId: typeof h.runId === "string" ? h.runId.slice(0, 80) : null,
+          status: QUEUE_FINAL_STATUS.includes(h.status) ? h.status : "done",
+          trigger: typeof h.trigger === "string" ? h.trigger.slice(0, 24) : "schedule",
+          tokensUsed: Math.max(0, Math.round(Number(h.tokensUsed) || 0)),
+          costUsd: Math.max(0, Number(h.costUsd) || 0),
+          finishedAt: Number(h.finishedAt) || null,
+          trajectory: typeof h.runId === "string" && h.runId ? "/runs/" + h.runId.slice(0, 80) + "/stream" : null,
+        }];
+      }),
     });
   }
   for (const q of Array.isArray(raw.queue) ? raw.queue : []) {
@@ -11221,9 +11257,25 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
     seen.add(q.id);
     let status = ["queued", "running", "paused", ...QUEUE_FINAL_STATUS].includes(q.status) ? q.status : "cancelled";
     let error = typeof q.error === "string" ? q.error.slice(0, 500) : null;
-    if (status === "running" && Number(q.pid) !== pid) {
-      status = "error";
-      error = error || "interrupted by daemon restart";
+    const attempts = Math.max(0, Math.round(Number(q.attempts) || 0));
+    let reconciliationRequired = q.reconciliationRequired === true;
+    let finishedAt = Number(q.finishedAt) || null;
+    // Interrupted = claimed by a different boot (bootId is authoritative; PID
+    // is only a legacy fallback — a reused PID must not look like this boot).
+    const interrupted = status === "running" && (q.bootId ? q.bootId !== bootId : Number(q.pid) !== pid);
+    if (interrupted) {
+      let journal = null;
+      try { journal = journalStatus && q.runId ? journalStatus(q.runId) : null; } catch (e) { logCatch("scheduler:journalStatus", e); }
+      const rec = reconcileInterrupted({ ...q, attempts, error }, journal);
+      interruptedRows?.push({ id: q.id, runId: q.runId, status: rec.status });
+      const recovered = { status };
+      transition(recovered, rec.status);
+      status = interruptedRows && QUEUE_FINAL_STATUS.includes(rec.status) ? "running" : recovered.status;
+      error = rec.error;
+      reconciliationRequired = rec.reconciliationRequired;
+      // Journal-terminal but the daemon died before recording the end: without
+      // finishedAt the item would never be pruned from the queue.
+      if (QUEUE_FINAL_STATUS.includes(status) && !finishedAt) finishedAt = now;
     }
     store.queue.push({
       id: String(q.id),
@@ -11236,30 +11288,39 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       tier: normTier(q.tier),
       tokenCap: Math.round(normCap(q.tokenCap, 1e12)),
       spendCapUsd: normCap(q.spendCapUsd, 1e6),
+      dedupeKey: typeof q.dedupeKey === "string" ? q.dedupeKey.slice(0, 120) : null,
+      source: typeof q.source === "string" && /^channel:[a-z]{1,24}$/.test(q.source) ? q.source : null,
+      kind: ["run", "one-off", "autonomous", "swarm-lane"].includes(q.kind) ? q.kind : "run",
+      priority: Math.max(-10, Math.min(10, Math.round(Number(q.priority) || 0))),
+      deadlineAt: normalizeDeadlineAt(q.deadlineAt, now),
+      isolation: normIsolation(q.isolation),
+      mode: ["runner", "vm"].includes(q.mode) ? q.mode : null,
+      keyed: q.keyed === true,
+      phase: status === "running" && ["claimed", "reserved"].includes(q.phase) ? q.phase : null,
+      repeatSafe: q.repeatSafe === undefined ? undefined : q.repeatSafe === true,
+      reconciliationRequired,
+      cacheTokens: Math.max(0, Math.round(Number(q.cacheTokens) || 0)),
+      costKnown: q.costKnown !== false,
+      // Exactly-once usage accounting across cancel/restart (see finishQueueItem).
+      accountingPending: q.accountingPending === true,
+      usageRecorded: q.usageRecorded === true,
+      tokensUsed: Math.max(0, Math.round(Number(q.tokensUsed) || 0)),
+      costUsd: Math.max(0, Number(q.costUsd) || 0),
       prompt: q.prompt.slice(0, SCHEDULE_PROMPT_MAX),
       profileId: q.profileId ? String(q.profileId) : null,
       model: typeof q.model === "string" ? q.model.slice(0, 120) : "",
       runtimePlan: sanitizeRuntimePlan(q.runtimePlan),
-      priority: Math.max(-10, Math.min(10, Math.round(Number(q.priority) || 0))),
-      deadlineAt: normalizeDeadlineAt(q.deadlineAt, now),
       status,
       runId: typeof q.runId === "string" ? q.runId.slice(0, 80) : null,
       pid: status === "running" ? Number(q.pid) : null,
-      attempts: Math.max(0, Math.round(Number(q.attempts) || 0)),
+      bootId: status === "running" && typeof q.bootId === "string" ? q.bootId.slice(0, 40) : null,
+      attemptId: typeof q.attemptId === "string" ? q.attemptId.slice(0, 40) : null,
+      attempts,
       retryAt: Number(q.retryAt) || null,
       error,
       enqueuedAt: Number(q.enqueuedAt) || now,
       startedAt: Number(q.startedAt) || null,
-      finishedAt: Number(q.finishedAt) || null,
-      dedupeKey: typeof q.dedupeKey === "string" ? q.dedupeKey.slice(0, 120) : null,
-      cacheTokens: Math.max(0, Math.round(Number(q.cacheTokens) || 0)),
-      costKnown: q.costKnown !== false,
-      tokensUsed: Math.max(0, Math.round(Number(q.tokensUsed) || 0)),
-      costUsd: Math.max(0, Number(q.costUsd) || 0),
-      keyed: q.keyed === true,
-      accountingPending: q.accountingPending === true,
-      usageRecorded: q.usageRecorded === true,
-      bootId: status === "running" && typeof q.bootId === "string" ? q.bootId.slice(0, 40) : null,
+      finishedAt,
     });
   }
   for (const wch of Array.isArray(raw.watchers) ? raw.watchers : []) {
@@ -11301,6 +11362,18 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
   }
   store.briefs = store.briefs.slice(-50);
   return store;
+}
+
+/**
+ * Journal status for crash reconciliation. A journal finalized by
+ * `pruneRunJournals` because its process died (`interrupted: true`) is NOT a
+ * terminal outcome — the scheduler must not treat it as a real error, or
+ * repeat-safe jobs would be failed instead of re-queued on restart.
+ */
+function schedulerJournalStatus(meta) {
+  if (!meta || meta.status === "running" || meta.status === "paused") return null;
+  if (meta.interrupted === true) return null;
+  return meta.status === "completed" ? "done" : meta.status;
 }
 
 /* ───────────────────────── business metrics (CEO lane) ─────────────────────────
@@ -11501,14 +11574,35 @@ export function feedbackSummary({ file = FEEDBACK_FILE } = {}) {
 }
 
 function readSchedulerStore(now = Date.now()) {
-  return normalizeSchedulerStore(readJsonFile(SCHEDULER_FILE), now);
+  const interruptedRows = [];
+  const store = normalizeSchedulerStore(readSnapshot(SCHEDULER_FILE), now, process.pid, {
+    interruptedRows, journalStatus: (id) => { const meta = loadRunMeta(id); return !meta || meta.interrupted === true || meta.status === "running" || meta.status === "paused" ? null : queueStatus(meta.status); },
+  });
+  // Never publish recovered terminal rows separately from the usage ledger.
+  for (const { id, status, runId } of interruptedRows) {
+    if (!QUEUE_FINAL_STATUS.includes(status)) continue;
+    const meta = loadRunMeta(runId);
+    finishQueueItem(store, id, { costKnown: false, ...meta?.accounting, status, runId }, Date.parse(meta?.endedAt) || now);
+  }
+  // Cancelled-while-running jobs whose daemon died before the pump reported
+  // usage: settle from the finalized journal, exactly once (persisted flags).
+  let settledPending = false;
+  for (const item of store.queue) {
+    if (!item.accountingPending || item.usageRecorded || !item.runId) continue;
+    const meta = loadRunMeta(item.runId);
+    if (!meta || meta.interrupted === true || meta.status === "running" || meta.status === "paused") continue;
+    finishQueueItem(store, item.id, { costKnown: false, ...meta.accounting, status: item.status, runId: item.runId }, Date.parse(meta.endedAt) || now);
+    settledPending = true;
+  }
+  if (interruptedRows.length || settledPending) writeSchedulerStore(store, now);
+  return store;
 }
 
 function writeSchedulerStore(store, now = Date.now()) {
   ensurePrivateDir(HOME);
   store.version = SCHEDULER_VERSION;
   store.updatedAt = now;
-  atomicWrite(SCHEDULER_FILE, JSON.stringify(store, null, 2));
+  saveSnapshot(SCHEDULER_FILE, store);
 }
 
 /** Read-modify-write against the freshest store so concurrent async work cannot clobber it. */
@@ -11538,7 +11632,8 @@ export function schedulerSnapshot(store, workspaceId, now = Date.now()) {
  */
 export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger = "schedule", id = null, advance = true } = {}) {
   if (!store || !schedule) return null;
-  // Capacity before advancing: a full queue must not consume a one-off.
+  // Capacity is checked before advancing: a full queue must not consume a
+  // one-off (it would be disabled with its run silently dropped).
   if (!queueAdmission(store, schedule.workspaceId).ok) return null;
   const active = store.queue.find((q) => q.scheduleId === schedule.id && ["queued", "running", "paused"].includes(q.status));
   if (advance) {
@@ -11558,17 +11653,27 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
     tier: schedule.tier || "grunt",
     tokenCap: schedule.tokenCap || 0,
     spendCapUsd: schedule.spendCapUsd || 0,
+    dedupeKey: null,
+    kind: schedule.kind || "run",
+    priority: schedule.priority || 0,
+    deadlineAt: schedule.deadlineAt || null,
+    isolation: schedule.isolation || null,
+    mode: schedule.mode || null,
+    repeatSafe: schedule.repeatSafe === true,
+    reconciliationRequired: false,
+    cacheTokens: 0,
+    costKnown: true,
     tokensUsed: 0,
     costUsd: 0,
     prompt: schedule.prompt,
     profileId: schedule.profileId || null,
     model: schedule.model || "",
     runtimePlan: schedule.runtimePlan || null,
-    priority: schedule.priority || 0,
-    deadlineAt: schedule.deadlineAt || null,
     status: "queued",
     runId: null,
     pid: null,
+    bootId: null,
+    attemptId: null,
     attempts: 0,
     retryAt: null,
     error: null,
@@ -11628,25 +11733,30 @@ export function jobCapsExceeded(store, item, now = Date.now()) {
 }
 
 /** Claims the next due item in aged-priority/deadline order (Step 57). */
-export function claimNextQueueItem(store, workspaceId, now = Date.now(), pid = process.pid) {
+export function claimNextQueueItem(store, workspaceId, now = Date.now(), pid = process.pid, caps = null, { ready = null, bootId = DAEMON_BOOT_ID } = {}) {
   if (store.pausedAll) return null;
-  // Proactive daily caps + runner daily caps gate claiming (server parity;
-  // apps pump passes no caps argument, so read runner config here).
-  if (queueCapsExceeded(store, workspaceId, runnerConfig(), now)) return null;
+  if (caps && queueCapsExceeded(store, workspaceId, caps, now)) return null;
   const settings = proactiveSettingsFor(store, workspaceId);
   if (queueCapsExceeded(store, workspaceId, settings, now)) return null;
-  const [candidate] = queueCandidates(store, workspaceId, now, { eligible: (q) => !jobCapsExceeded(store, q, now) });
+  const [candidate] = queueCandidates(store, workspaceId, now, {
+    eligible: (q) => !jobCapsExceeded(store, q, now),
+    ready,
+  });
   if (!candidate) return null;
-  return claimQueueItemById(store, candidate.id, now, { pid });
+  return claimQueueItemById(store, candidate.id, now, { pid, bootId, attemptId: schedulerId("a") });
 }
 
 /** Records a finished run on its queue item and the originating schedule. */
 export function finishQueueItem(store, id, { status = "done", runId = null, error = null, tokensUsed = null, costUsd = null, cacheTokens = null, costKnown = null } = {}, now = Date.now()) {
   const item = store.queue.find((q) => q.id === id);
   if (!item) return null;
-  // Terminal is absorbing: a cancelled/stopped item must not flip to "done"
-  // when the (async-killed) run later finishes — the outcome record would lie
-  // about external effects the user explicitly cancelled.
+  if (!QUEUE_FINAL_STATUS.includes(status)) throw new Error("invalid terminal queue state");
+  // Late completion never overwrites a terminal state (e.g. cancellation
+  // during initialization). But a running job cancelled mid-flight reaches
+  // its terminal state (stopped, accountingPending) before the pump learns
+  // the run's usage: record that accounting exactly once here — persisted
+  // usageRecorded flag, status/finishedAt untouched — instead of discarding
+  // it, or daily caps/ledger silently undercount every cancelled run.
   if (QUEUE_FINAL_STATUS.includes(item.status)) {
     // Terminal stays absorbing, but schedule bookkeeping still syncs:
     // cancelQueuedRun sets stopped/cancelled without touching the
@@ -11658,29 +11768,28 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
       schedule.lastRunId = item.runId;
       schedule.lastStatus = item.status;
     }
-    // Cancelled-while-running: record late accounting exactly once
-    // (server parity) so daily caps/briefs do not undercount.
     const hasAccounting = tokensUsed != null || costUsd != null || cacheTokens != null || costKnown != null;
-    if (item.accountingPending && !item.usageRecorded && hasAccounting) {
-      item.runId = runId || item.runId;
-      if (tokensUsed != null) item.tokensUsed = Math.max(0, Math.round(Number(tokensUsed) || 0));
-      if (cacheTokens != null) item.cacheTokens = Math.max(0, Math.round(Number(cacheTokens) || 0));
-      if (costKnown != null) item.costKnown = costKnown === true;
-      if (costUsd != null) item.costUsd = Math.max(0, Number(costUsd) || 0);
-      item.usageRecorded = true;
-      item.accountingPending = false;
-      recordUsage(store, item.workspaceId, now, {
-        tokens: item.tokensUsed || 0, cacheTokens: item.cacheTokens || 0,
-        costUsd: item.costKnown === false ? null : item.costUsd || 0,
-        timeZone: runnerConfig().budgetTimezone,
-      });
-      recordQueueTerminalSideEffects(store, item, now);
-    }
+    if (!item.accountingPending || item.usageRecorded || !hasAccounting) return item;
+    item.runId = runId || item.runId;
+    if (tokensUsed != null) item.tokensUsed = Math.max(0, Math.round(Number(tokensUsed) || 0));
+    if (cacheTokens != null) item.cacheTokens = Math.max(0, Math.round(Number(cacheTokens) || 0));
+    if (costKnown != null) item.costKnown = costKnown === true;
+    if (costUsd != null) item.costUsd = Math.max(0, Number(costUsd) || 0);
+    item.usageRecorded = true;
+    item.accountingPending = false;
+    recordUsage(store, item.workspaceId, now, {
+      tokens: item.tokensUsed || 0, cacheTokens: item.cacheTokens || 0,
+      costUsd: item.costKnown === false ? null : item.costUsd || 0,
+      timeZone: runnerConfig().budgetTimezone,
+    });
+    recordQueueTerminalSideEffects(store, item, now);
     return item;
   }
-  item.status = QUEUE_FINAL_STATUS.includes(status) ? status : "done";
+  transition(item, status);
   item.runId = runId || item.runId;
-  item.error = error || item.error;
+  // A clean finish clears a stale error left by an earlier attempt; an error
+  // finish keeps the newest message.
+  item.error = error || (item.status === "error" ? item.error : null);
   item.pid = null;
   item.bootId = null;
   item.finishedAt = now;
@@ -11699,15 +11808,18 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
   return item;
 }
 
-/** Schedule watermark + activity for a terminal queue item (via finishQueueItem).
- * Adaptation: no schedule.history — apps normalizeSchedulerStore does not
- * preserve it (server-only field, queued with runner pump parity). */
+/** Schedule history + activity watermark for a terminal queue item (once, via finishQueueItem). */
 function recordQueueTerminalSideEffects(store, item, now) {
   const schedule = item.scheduleId ? store.schedules.find((s) => s.id === item.scheduleId) : null;
   if (schedule) {
     schedule.lastRunAt = now;
     schedule.lastRunId = item.runId;
     schedule.lastStatus = item.status;
+    schedule.history = [...(schedule.history || []), {
+      queueId: item.id, runId: item.runId, status: item.status, trigger: item.trigger,
+      tokensUsed: item.tokensUsed || 0, costUsd: item.costUsd || 0, finishedAt: now,
+      trajectory: item.runId ? "/runs/" + item.runId + "/stream" : null,
+    }].slice(-20);
   }
   // Activity watermark for follow-through (its own runs don't retrigger it).
   if (item.trigger !== "follow-through" && item.runId) {
@@ -11725,8 +11837,23 @@ function recordQueueTerminalSideEffects(store, item, now) {
 export function releaseQueueItem(store, id, { error = null, retryAt = null } = {}, now = Date.now()) {
   const item = store.queue.find((q) => q.id === id);
   if (!item || item.status !== "running") return null;
-  item.status = "queued";
+  // A job that repeatedly cannot start (bad profile/model, broken runner)
+  // must fail honestly, not requeue every retry interval forever. Cap mirrors
+  // reconcileInterrupted's restart cap. VM-not-running never reaches here —
+  // the pump defers those before claiming, without burning an attempt.
+  if ((item.attempts || 0) >= 3) {
+    transition(item, "error");
+    item.pid = null;
+    item.bootId = null;
+    item.startedAt = null;
+    item.retryAt = null;
+    item.finishedAt = now;
+    item.error = (error || item.error || "run could not start") + ` (gave up after ${item.attempts} attempts)`;
+    return item;
+  }
+  transition(item, "queued");
   item.pid = null;
+  item.bootId = null;
   item.startedAt = null;
   item.error = error || item.error;
   item.retryAt = retryAt || now + SCHEDULER_VM_RETRY_MS;
@@ -11735,15 +11862,15 @@ export function releaseQueueItem(store, id, { error = null, retryAt = null } = {
 
 /** Drops finished queue items older than the retention window. Returns true when it removed any. */
 export function pruneSchedulerQueue(store, now = Date.now(), keepMs = SCHEDULER_QUEUE_KEEP_MS) {
-  const before = store.queue.length;
-  store.queue = store.queue.filter((q) => !(QUEUE_FINAL_STATUS.includes(q.status) && q.finishedAt && now - q.finishedAt > keepMs));
+  const changed = pruneQueue(store, now, keepMs);
+  const receiptsPruned = pruneReceipts(store, now) > 0;
   for (const s of store.schedules) {
     if (s.lastRunId && !store.queue.some((q) => q.runId === s.lastRunId) && s.lastRunAt && now - s.lastRunAt > keepMs) {
       s.lastRunId = null;
       s.lastStatus = null;
     }
   }
-  return store.queue.length !== before;
+  return changed || receiptsPruned;
 }
 
 /* ── scheduler CRUD (used by the HTTP routes) ── */
@@ -11752,7 +11879,7 @@ export function createRunSchedule(workspaceId, input, now = Date.now(), id = nul
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const norm = normalizeScheduleInput(input);
   return updateSchedulerStore((store) => {
-    const schedule = { id: id || schedulerId("s"), workspaceId, ...norm, createdAt: now, updatedAt: now, nextRunAt: norm.enabled ? nextRunAt(norm, now) : null, lastRunAt: null, lastRunId: null, lastStatus: null };
+    const schedule = { id: id || schedulerId("s"), workspaceId, ...norm, createdAt: now, updatedAt: now, nextRunAt: norm.enabled ? nextRunAt(norm, now) : null, lastRunAt: null, lastRunId: null, lastStatus: null, history: [] };
     store.schedules.push(schedule);
     return schedule;
   });
@@ -12089,7 +12216,7 @@ export function enqueueManualRun(workspaceId, input, now = Date.now()) {
         ? `queue full: workspace pending job limit reached (${admission.workspacePending}/${admission.workspaceLimit}); drain or cancel queued work first`
         : "queue full: pending job limit reached",
       { code: admission.reason });
-    const item = { id: schedulerId("q"), workspaceId, scheduleId: null, watcherId: null, trigger: "manual", reason: "", ...request, status: "queued", runId: null, pid: null, bootId: null, attempts: 0, retryAt: null, error: null, tokensUsed: 0, costUsd: 0, enqueuedAt: now, startedAt: null, finishedAt: null };
+    const item = { id: schedulerId("q"), workspaceId, scheduleId: null, watcherId: null, trigger: "manual", reason: "", ...request, status: "queued", runId: null, pid: null, bootId: null, attemptId: null, reconciliationRequired: false, cacheTokens: 0, costKnown: true, attempts: 0, retryAt: null, error: null, tokensUsed: 0, costUsd: 0, enqueuedAt: now, startedAt: null, finishedAt: null };
     store.queue.push(item);
     return item;
   }, HttpError));
@@ -12105,12 +12232,12 @@ export function cancelQueuedRun(w, id, now = Date.now()) {
       // Exact run only — never neighbouring lanes. No runId yet means the
       // pump is still initializing; it re-checks status after reservation.
       if (item.runId) stopRun(w, item.runId);
-      // A started run has usage to account after it winds down; flag it
-      // (preserved by normalizeSchedulerStore) for exactly-once recording.
+      // A started run has usage the pump will report after it winds down;
+      // flag it so finishQueueItem records it exactly once (see there).
       if (item.runId && !item.usageRecorded) item.accountingPending = true;
-      item.status = item.runId ? "stopped" : "cancelled";
+      transition(item, item.runId ? "stopped" : "cancelled");
     } else if (item.status === "queued" || item.status === "paused") {
-      item.status = "cancelled";
+      transition(item, "cancelled");
     } else {
       throw new HttpError(409, "queue item already finished");
     }
@@ -12426,28 +12553,65 @@ export function jobAdmissionGate(cap = runnerConfig().maxConcurrentJobs) {
   return schedulerRuntime.gate;
 }
 
-/** Starts one due run from the queue when the workspace is idle. Chains the next item after it. */
-export async function pumpWorkspaceQueue(w, { now = Date.now() } = {}) {
+/** Adaptation (a): flip when apps startRun gains the runner executor. */
+const APPS_RUNNER_EXECUTOR = false;
+
+/**
+ * Starts one due run from the queue when the workspace is idle. Candidates are
+ * considered in claim order (priority/FIFO/ID); readiness is checked for the
+ * exact candidate, then that ID is conditionally claimed against the freshest
+ * store — a waiting VM job defers with retryAt and never starves runner work.
+ * The daemon-wide gate is acquired synchronously before claiming and released
+ * on every terminal/init-failure/cancel path. Seams are injectable for tests.
+ */
+export async function pumpWorkspaceQueue(w, { now = Date.now(), inspect = inspectContainer, start = startRun, gate = null, config = null } = {}) {
   if (!w || w.run || schedulerRuntime.pumping.has(w.id)) return null;
-  const pending = readSchedulerStore(now).queue.find((q) => q.workspaceId === w.id && q.status === "queued" && (!q.retryAt || q.retryAt <= now));
-  if (!pending) return null;
+  const cfg = config || runnerConfig();
+  const admission = gate || jobAdmissionGate(cfg.maxConcurrentJobs);
   schedulerRuntime.pumping.add(w.id);
   let started = false;
   let item = null;
   let runId = null;
   let journal = null;
   let lastError = "";
+  let gateToken = null;
   try {
-    const ins = await inspectContainer(w.name);
-    if (w.run) return null; // a user run won the race while we inspected the VM
-    if (!(ins.exists && ins.running)) {
-      updateSchedulerStore((s) => {
-        const q = s.queue.find((x) => x.id === pending.id && x.status === "queued");
-        if (q) q.retryAt = Date.now() + SCHEDULER_VM_RETRY_MS;
+    const store0 = readSchedulerStore(now);
+    if (store0.pausedAll) return null;
+    const candidates = queueCandidates(store0, w.id, now, { eligible: (q) => !jobCapsExceeded(store0, q, now) });
+    for (const candidate of candidates) {
+      const jobMode = candidate.mode || (cfg.enabled ? "runner" : "vm");
+      // Adaptation (a): apps startRun has no runner executor yet (VM-gated),
+      // so inspect-gate every candidate — runner work defers honestly
+      // with retryAt and burns no attempt until that lane lands.
+      if (jobMode !== "runner" || !APPS_RUNNER_EXECUTOR) {
+        const ins = await inspect(w.name);
+        if (w.run) return null; // a user run won the race while we inspected the VM
+        // Paused (quota/idle) reads running=true in Docker: claiming here
+        // burned an attempt and terminally errored queued work that
+        // should simply wait for the VM to resume.
+        if (!(ins.exists && ins.running && !ins.paused)) {
+          updateSchedulerStore((s) => {
+            const q = s.queue.find((x) => x.id === candidate.id && x.status === "queued");
+            if (q) q.retryAt = Date.now() + SCHEDULER_VM_RETRY_MS;
+          });
+          continue; // next candidate may be runner work — no starvation
+        }
+      }
+      // Synchronous acquire before claim: racing pumps cannot oversubscribe.
+      if (!admission.acquire(candidate.id, w.id)) return null;
+      gateToken = candidate.id;
+      item = updateSchedulerStore((s) => {
+        if (queueCapsExceeded(s, w.id, cfg, Date.now())) return null;
+        const settings = proactiveSettingsFor(s, w.id);
+        if (queueCapsExceeded(s, w.id, settings, Date.now())) return null;
+        const fresh = s.queue.find((x) => x.id === candidate.id);
+        if (!fresh || jobCapsExceeded(s, fresh, Date.now())) return null;
+        return claimQueueItemById(s, candidate.id, Date.now(), { pid: process.pid, bootId: DAEMON_BOOT_ID, attemptId: schedulerId("a") });
       });
-      return null;
+      if (!item) { admission.release(gateToken); gateToken = null; continue; }
+      break;
     }
-    item = updateSchedulerStore((s) => claimNextQueueItem(s, w.id, Date.now()));
     if (!item) return null;
     const stubRes = {
       headersSent: false,
@@ -12460,33 +12624,35 @@ export async function pumpWorkspaceQueue(w, { now = Date.now() } = {}) {
     };
     const provider = item.profileId ? { profileId: item.profileId } : { useActiveProfile: true };
     if (item.model) provider.model = item.model;
-    const body = { prompt: item.prompt, provider, runtimePlan: item.runtimePlan || undefined, sessionId: null, attachments: [] };
-    const runPromise = startRun(w, null, stubRes, body, { detached: true });
-    runId = w.run && w.run.runId ? w.run.runId : null;
+    const body = { prompt: item.prompt, provider, runtimePlan: item.runtimePlan || undefined, sessionId: null, attachments: [], compute: { mode: item.mode || undefined }, isolation: item.isolation || undefined, tier: item.tier || undefined, trigger: item.trigger, caps: { tokenCap: item.tokenCap || 0, spendCapUsd: item.spendCapUsd || 0 } };
+    const runPromise = start(w, null, stubRes, body, { detached: true, onReserved: (id) => {
+      // Commit before runner setup, not after the first async suspension.
+      updateSchedulerStore((s) => bindReservation(s, item, id));
+      runId = id;
+    } });
     if (!runId) {
+      await runPromise;
       updateSchedulerStore((s) => releaseQueueItem(s, item.id, { error: "run could not start", retryAt: Date.now() + SCHEDULER_VM_RETRY_MS }));
       return null;
     }
     started = true;
     journal = journals.get(runId) || null;
-    updateSchedulerStore((s) => {
-      const q = s.queue.find((x) => x.id === item.id);
-      if (q) q.runId = runId;
+    journal?.listeners.add((frame) => {
+      if (frame?.type === "winkit" && ["error", "stderr"].includes(frame.event)) lastError = String(frame.text || lastError);
     });
-    if (journal) {
-      journal.listeners.add((frame) => {
-        if (frame && frame.type === "winkit" && (frame.event === "error" || frame.event === "stderr")) lastError = String(frame.text || lastError);
-      });
-    }
     await runPromise;
-    const status = journal ? journal.meta.status : "error";
-    const mapped = status === "completed" ? "done" : status === "stopped" ? "stopped" : "error";
-    updateSchedulerStore((s) => finishQueueItem(s, item.id, { status: mapped, runId, error: mapped === "error" ? lastError || "run failed" : null }));
+    const status = queueStatus(journal?.meta.status);
+    const mapped = QUEUE_FINAL_STATUS.includes(status) ? status : "error";
+    updateSchedulerStore((s) => finishQueueItem(s, item.id, {
+      status: mapped, runId, error: mapped === "error" ? lastError || "run failed" : null,
+      costKnown: false, ...journal?.meta.accounting,
+    }));
     return mapped;
   } catch (e) {
     if (item) updateSchedulerStore((s) => finishQueueItem(s, item.id, { status: "error", runId, error: String(e && e.message ? e.message : e) }));
     return null;
   } finally {
+    if (gateToken) admission.release(gateToken);
     schedulerRuntime.pumping.delete(w.id);
     if (started) setImmediate(() => { void pumpWorkspaceQueue(w).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); }); });
   }
@@ -12521,8 +12687,8 @@ export function schedulerTick({ now = Date.now() } = {}) {
   if (pruneSchedulerQueue(store, now)) changed = true;
   if (changed) writeSchedulerStore(store, now);
   try { goalsTick(now); } catch (e) { logCatch("goals:schedulerTick", e); }
-  void proactiveTick({ now }).catch((e) => { logCatch("proactive:schedulerTick", e); });
   schedulerRuntime.tickAt = now;
+  void proactiveTick({ now }).catch((e) => { logCatch("proactive:schedulerTick", e); });
   const ids = new Set([
     ...store.schedules.filter((s) => s.enabled).map((s) => s.workspaceId),
     ...store.queue.filter((q) => q.status === "queued").map((q) => q.workspaceId),
