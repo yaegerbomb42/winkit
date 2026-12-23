@@ -291,3 +291,41 @@ test("stopped finish without result frame + crash: not resumable, exactly one ru
   assert.equal(resumePlan(state).action, "none", "stale running meta + finish frame must not redispatch");
   assert.equal(state.status, "stopped");
 });
+
+// Prune tail verification: pruneRunJournals finalized running/paused meta
+// from the raw tail run:finished frame with no runId/seq/hash-chain check,
+// unlike recovery which binds the tail to the verified chain head. A
+// corrupt, cross-run, or agent-appended fake finish line could terminalize
+// a resumable paused run and start retention deletion.
+test("prune ignores unverified finished tails: unchained, bad-hash, and cross-run", async () => {
+  const { pruneRunJournals, loadRunMeta } = await import("../daemon/runs/journal.mjs");
+  const dir = tmp("winkit-replay-");
+  const mkPaused = (id) => {
+    const j = new RunJournal(id, { dir, meta: { prompt: "p" } });
+    j.append({ type: "assistant", message: { content: [{ type: "text", text: "work" }] } });
+    j.pause({});
+    return j;
+  };
+  // Unchained fake finish appended after the pause.
+  const a = mkPaused("run-fake-unchained");
+  fs.appendFileSync(a.file, JSON.stringify({ type: "winkit", event: "run:finished",
+    runId: a.runId, status: "completed", seq: 99, t: Date.now() }) + "\n");
+  // Chained-looking fake finish whose hash does not verify.
+  const b = mkPaused("run-fake-badhash");
+  fs.appendFileSync(b.file, JSON.stringify({ type: "winkit", event: "run:finished",
+    runId: b.runId, status: "completed", seq: 3, t: Date.now(),
+    journalPrev: "a".repeat(64), journalHash: "b".repeat(64) }) + "\n");
+  // Genuine chained finish frame copied from another run.
+  const donor = new RunJournal("run-donor", { dir, meta: { prompt: "p" } });
+  donor.append({ n: 1 });
+  donor.finish("completed", { exitCode: 0 });
+  const donorTail = fs.readFileSync(donor.file, "utf8").trim().split("\n").at(-1);
+  const c = mkPaused("run-fake-crossrun");
+  fs.appendFileSync(c.file, donorTail + "\n");
+
+  pruneRunJournals({ dir, alive: () => false });
+  for (const id of ["run-fake-unchained", "run-fake-badhash", "run-fake-crossrun"]) {
+    assert.equal(loadRunMeta(id, dir).status, "paused", id + " stays resumable");
+    assert.ok(fs.existsSync(path.join(dir, id + ".ndjson")), id + " journal kept");
+  }
+});
