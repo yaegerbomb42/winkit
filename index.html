@@ -1267,7 +1267,7 @@ function resumableCheckpoint(run) {
    No third-party tracker. Events live in this browser under
    winkit.events.v1 (capped at 500); on winkit.live only, and only if the
    user opted in (Dashboard -> Analytics, default off), funnel events
-   (visit/connect/first_run/second_task/waitlist) are also sent as anonymous
+   (visit/connect/first_run/second_task/second_task_qualified/waitlist) are also sent as anonymous
    counts to our own daemon (random anon id + UTM slugs, nothing else).
    Without opt-in nothing leaves the browser; the daemon dropping counts
    unless public metrics are enabled is defense in depth, not consent.
@@ -1332,7 +1332,7 @@ const METRICS_CONSENT_KEY = "winkit.metrics.consent.v1";
 function metricsConsentOn() {
   try { return localStorage.getItem(METRICS_CONSENT_KEY) === "1"; } catch { return false; }
 }
-const PUBLIC_METRIC_EVENTS = { visit: "visit", connect: "connect", first_run: "first_run", second_task: "second_task", waitlist_join: "waitlist" };
+const PUBLIC_METRIC_EVENTS = { visit: "visit", connect: "connect", first_run: "first_run", second_task: "second_task", second_task_qualified: "second_task_qualified", waitlist_join: "waitlist" };
 let ephemeralMetricsAnonId = null;
 function metricsAnonId() {
   try {
