@@ -218,6 +218,8 @@ function renderReplay(run, cursor) {
   scrub.max = String(Math.max(0, snap.length - 1));
   scrub.value = String(replayCursor);
   scrub.disabled = snap.length < 2;
+  scrub.style.setProperty("--wk-scrub-pct", (snap.length > 1 ? (replayCursor / (snap.length - 1)) * 100 : 0) + "%");
+  scrub.setAttribute("aria-valuetext", snap.length ? "Step " + (replayCursor + 1) + " of " + snap.length : "No trajectory entries to replay");
   const cur = snap.current;
   const cp = run.checkpoint && typeof run.checkpoint === "object" && run.checkpoint.v === 1 ? run.checkpoint : null;
   $("replay-pos").textContent = (snap.length
