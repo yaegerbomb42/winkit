@@ -344,3 +344,93 @@ test("pretty vs compact copies of same JSON dedupe after minify", () => {
   assert.equal(out.req.messages[2].content[0].text,
     JSON.stringify(recs), "latest copy verbatim");
 });
+
+const ESC = "\x1b";
+const coloredRun = () => {
+  const lines = [`${ESC}[1m${ESC}[36m RUN ${ESC}[0m tests ${ESC}]8;;https://example.com/ci\x07(ci log)${ESC}]8;;\x07`];
+  for (let i = 0; i < 120; i++)
+    lines.push(`${ESC}[32m ✓ ${ESC}[0m ${ESC}[2msuite/module-${i}.test.mjs${ESC}[0m ${ESC}[33m${(i % 9) + 1} tests${ESC}[0m`);
+  lines.push(`${ESC}[31m ✗ FAIL ${ESC}[0m src/handler.mjs:42 error_code: EEXIST index: 1024`);
+  let prog = "";
+  for (let p = 0; p <= 100; p += 2)
+    prog += `\r${ESC}[36mbuilding${ESC}[0m [${"#".repeat(p / 5)}${"-".repeat(20 - p / 5)}] ${p}%`;
+  lines.push(prog + "\r\n");
+  lines.push(`${ESC}[1m${ESC}[32m Tests  119 passed${ESC}[0m ${ESC}[31m1 failed${ESC}[0m exit_code: 1`);
+  lines.push(`${ESC}]0;build finished\x07done`);
+  return lines.join("\r\n");
+};
+
+test("ANSI/CR tax stripped before dedupe, visible+protected text verbatim", () => {
+  // Measured 2026-12-23: colored test-runner/build result 13,304 B /
+  // ~3,326 tok, 1,177 ESC + 176 CR resent every turn; steps 0-4 saved 0.
+  const raw = coloredRun();
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: raw }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.ansiStripped, 1);
+  assert.ok(out.savedTokens > 1000, `saved ${out.savedTokens}`);
+  const text = out.req.messages[0].content[0].text;
+  assert.ok(!text.includes(ESC) && !text.includes("\r"), "no ESC/CR left");
+  assert.ok(text.includes("✓ suite/module-7.test.mjs 8 tests"));
+  assert.ok(text.includes("✗ FAIL  src/handler.mjs:42 error_code: EEXIST index: 1024"),
+    "protected line visible text verbatim");
+  assert.ok(text.includes("Tests  119 passed 1 failed exit_code: 1"));
+  assert.ok(text.includes("(ci log)"), "OSC hyperlink text kept, URL dropped");
+  assert.ok(!text.includes("example.com"), "OSC target stripped");
+  assert.ok(text.includes("building [####################] 100%"),
+    "CR progress collapses to final visible frame");
+  assert.ok(!text.includes("building [----------"), "intermediate frames gone");
+  assert.ok(text.endsWith("done"), "OSC title stripped, text kept");
+  assert.equal(req.messages[0].content[0].text, raw, "caller not mutated");
+  // Byte-stable + idempotent.
+  assert.equal(sliceRequestToolResults(req, { query: "other" })
+    .req.messages[0].content[0].text, text);
+  assert.equal(sliceRequestToolResults(out.req, {}).ansiStripped, 0);
+});
+
+test("ANSI strip: CR overlay semantics, plain/small untouched, opt-out", () => {
+  const pad = Array.from({ length: 40 }, (_, i) =>
+    `${ESC}[32mok${ESC}[0m line ${i} ${"x".repeat(30)}`).join("\n");
+  const raw = pad + "\nabcdef\rXY\nspinner -\r\\\r|\r/\n" + `${ESC}(B${ESC}[?25l${ESC}[2Kclear-line`;
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: raw },
+    { type: "tool_result", toolUseId: "t2", text: "plain text\nno codes\n" },
+    { type: "tool_result", toolUseId: "t3", text: `${ESC}[31mred${ESC}[0m` },
+  ] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.ansiStripped, 1, "only the big colored result strips");
+  const text = out.req.messages[0].content[0].text;
+  assert.ok(text.includes("\nXYcdef\n"), "short CR overwrite keeps visible tail");
+  assert.ok(text.includes("\nspinner /\n"), "spinner collapses to final frame");
+  assert.ok(text.endsWith("clear-line"), "charset/private-mode/erase CSI stripped");
+  assert.equal(out.req.messages[0].content[1].text, "plain text\nno codes\n",
+    "plain text byte-identical");
+  assert.equal(out.req.messages[0].content[2].text, `${ESC}[31mred${ESC}[0m`,
+    "under min-savings: verbatim (raw-code debugging evidence kept)");
+  assert.equal(sliceRequestToolResults(req,
+    { ansiStripMinSavedTokens: 999999 }).ansiStripped, 0, "opt-out");
+  const plain = { messages: [{ role: "user", content: [
+    { type: "tool_result", text: "just text" }] }] };
+  assert.equal(sliceRequestToolResults(plain, {}).req, plain,
+    "unchanged request returned as-is");
+});
+
+test("colored vs plain copies of same output dedupe after strip", () => {
+  const plain = Array.from({ length: 80 }, (_, i) =>
+    `suite/module-${i}.test.mjs passed in ${100 + i}ms`).join("\n");
+  const colored = plain.split("\n")
+    .map((l) => `${ESC}[32m${l}${ESC}[0m`).join("\r\n");
+  const req = { messages: [
+    { role: "user", content: [{ type: "tool_result", toolUseId: "t1",
+      text: colored }] },
+    { role: "assistant", content: [{ type: "text", text: "again" }] },
+    { role: "user", content: [{ type: "tool_result", toolUseId: "t2",
+      text: plain }] },
+  ] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.ansiStripped, 1);
+  assert.equal(out.deduped, 1, "stripped colored == plain, elided");
+  assert.match(out.req.messages[0].content[0].text, /duplicate elided/);
+  assert.equal(out.req.messages[2].content[0].text, plain,
+    "latest copy verbatim");
+});
