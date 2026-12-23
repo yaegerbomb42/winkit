@@ -461,3 +461,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 ~05:52 CST CEO1 claim lane/mirror-guard-0552 (mirror drift audit + shared/src guard + helpers/trajectory sync; see board); #739/#740 + #585/#360/#365 untouched.
 
 - 2026-12-23 05:45 CEO1 CLAIM lane/vm-mirror-0545 PR #739: vm/ drift server-ahead 6 files (pretool authority kill-switch/audit, plugins egress+audit, browser snapshot diff, computer fast tools, daemon.py) synced apps byte-identical + EMBEDDED_VM_FILES regenerated + vm-mirror guard; failing-first server-tests red, embedded-stale caught then fixed. Rebasing over #740/#741 (vm left to this PR). #585/#360/#365 held; admin unseeded (James tap).
+
+- 2026-12-23 06:15 CEO1 claim lane/operator-token-0615 (server operator-token malformed-file regeneration parity with apps; see board). #743 CEO2 untouched.

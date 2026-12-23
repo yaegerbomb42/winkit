@@ -21864,13 +21864,22 @@ async function handleChannelRoute(sub, req, res, target, bodyFor) {
   return true;
 }
 
-function loadOperatorToken() {
-  const tokenFile = path.join(HOME, "token");
+// Exported for tests (operator-token). Parity with apps/winkit: a token
+// file that is not exactly 48 hex chars is corrupt/truncated/hand-edited
+// and must be regenerated — trusting it would silently turn a weak,
+// guessable string into the unbound operator credential. Writes are
+// atomic so a crash mid-write cannot leave a partial token behind.
+export function loadOperatorToken(home = HOME) {
+  const tokenFile = path.join(home, "token");
   let t = "";
   try { t = fs.readFileSync(tokenFile, "utf8").trim(); } catch (e) { if (e && e.code !== "ENOENT") console.error("winkit: could not read operator token, regenerating:", e.message || e); }
+  if (t && !/^[0-9a-f]{48}$/.test(t)) {
+    console.warn("  winkit: operator token file malformed (expected 48 hex chars) — regenerating");
+    t = "";
+  }
   if (!t) {
     t = crypto.randomBytes(24).toString("hex");
-    fs.writeFileSync(tokenFile, t, { mode: 0o600 });
+    atomicWrite(tokenFile, t);
   }
   try { fs.chmodSync(tokenFile, 0o600); } catch (e) { console.error("winkit: could not tighten operator token file permissions:", e.message || e); }
   return t;
