@@ -233,6 +233,136 @@ export function evaluateTokenBudget(summary, { maxInputTokens = null, requireTok
   return { verdict: VERDICT.PASS, detail: budget != null ? `${measured} within input budget ${budget}` : measured, evidence: { tokens, maxInputTokens: budget } };
 }
 
+
+/** The tiny-proof target: a real task answered within 1k provider input tokens. */
+export const TINY_PROOF_MAX_INPUT_TOKENS = 1000;
+
+/**
+ * Resolve token-budget grading from CLI intent. `--tiny-proof` is the named
+ * <1k gate: it requires the provider split and caps input at 1000. An
+ * explicit tighter `--max-input-tokens` wins; a looser one cannot widen the
+ * preset (otherwise the preset name would lie about what was graded).
+ */
+export function resolveTokenBudgetGrading({ tinyProof = false, maxInputTokens = null, requireTokens = false } = {}) {
+  const explicit = tokenCount(maxInputTokens);
+  if (tinyProof) {
+    return {
+      maxInputTokens: explicit == null ? TINY_PROOF_MAX_INPUT_TOKENS : Math.min(explicit, TINY_PROOF_MAX_INPUT_TOKENS),
+      requireTokens: true,
+      preset: "tiny-proof",
+    };
+  }
+  return { maxInputTokens: explicit, requireTokens: !!requireTokens, preset: null };
+}
+
+/* ───────────────────────── resume exactly-once + famous job ───────────────────────── */
+
+const replayCounts = (payload, nonce) => {
+  const steps = Array.isArray(payload?.steps) ? payload.steps : null;
+  if (!steps) return null;
+  const answers = steps.filter((st) =>
+    OUTPUT_STEP_KINDS.has(String(st?.kind || ""))
+    && (!nonce || `${st?.title || ""}\n${st?.detail || ""}`.includes(nonce))).length;
+  return { steps: steps.length, answers, integrityOk: payload?.integrity?.ok === true };
+};
+
+/**
+ * Grade the terminal-resume leg: a completed proof run must refuse resume
+ * (409) and its journal must not grow or re-execute the answer. This proves
+ * exactly-once at the terminal boundary only — it does not exercise paused
+ * resume, and the detail says so. Route absent (404/405) or missing replay
+ * evidence is UNCERTAIN, never PASS; a 200 is a resurrection (FAIL) even if
+ * the replay happens to look unchanged.
+ */
+export function evaluateResumeExactlyOnce({ resumeStatus, resumeBody = null, before = null, after = null, nonce = null } = {}) {
+  const status = Number(resumeStatus);
+  if (status === 404 || status === 405) {
+    return { verdict: VERDICT.UNCERTAIN, detail: `resume route absent on this daemon (HTTP ${status}); exactly-once unproven` };
+  }
+  if (status === 200 || status === 201) {
+    const newRunId = resumeBody?.runId ? String(resumeBody.runId) : null;
+    return {
+      verdict: VERDICT.FAIL,
+      detail: `completed run resumed${newRunId ? ` as ${newRunId}` : ""}; terminal runs must never resurrect`,
+      evidence: { resumeStatus: status, newRunId },
+    };
+  }
+  if (status === 401 || status === 403) {
+    return { verdict: VERDICT.UNCERTAIN, detail: `resume refused for auth scope (HTTP ${status}), not terminal state; exactly-once unproven` };
+  }
+  if (status !== 409) {
+    return { verdict: VERDICT.FAIL, detail: `resume of a completed run returned HTTP ${Number.isFinite(status) ? status : "?"}; expected 409 refusal` };
+  }
+  const b = replayCounts(before, nonce);
+  const a = replayCounts(after, nonce);
+  if (!b || !a) {
+    return { verdict: VERDICT.UNCERTAIN, detail: "resume refused (409) but replay evidence missing on one side; re-execution unproven" };
+  }
+  if (!a.integrityOk) {
+    return { verdict: VERDICT.UNCERTAIN, detail: "resume refused (409) but post-resume replay integrity is not ok; journal state unverified", evidence: { before: b, after: a } };
+  }
+  if (a.steps !== b.steps || a.answers !== b.answers) {
+    return {
+      verdict: VERDICT.FAIL,
+      detail: `journal changed across refused resume: steps ${b.steps}->${a.steps}, answer steps ${b.answers}->${a.answers}; re-execution or mutation`,
+      evidence: { before: b, after: a },
+    };
+  }
+  return {
+    verdict: VERDICT.PASS,
+    detail: `terminal resume refused (409), journal unchanged (${a.steps} steps, ${a.answers} answer step(s)); paused-resume not exercised by this leg`,
+    evidence: { before: b, after: a },
+  };
+}
+
+/** Famous-job evidence older than this is stale, not proof of current behavior. */
+export const FAMOUS_JOB_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * Grade famous-job evidence (GitHub link -> running explained app -> change
+ * it): the harness grades a recorded evidence object, it does not fabricate
+ * one. Missing/stale fields are UNCERTAIN; present-but-wrong values FAIL.
+ * The famous job's bar is a 1-line diff, a served 200, and a changed heading.
+ */
+export function evaluateFamousJobEvidence(evidence, { now = Date.now(), maxAgeMs = FAMOUS_JOB_MAX_AGE_MS } = {}) {
+  const e = evidence && typeof evidence === "object" && !Array.isArray(evidence) ? evidence : null;
+  if (!e) return { verdict: VERDICT.UNCERTAIN, detail: "no famous-job evidence object; the GitHub-link job is unproven" };
+  const missing = ["repoUrl", "servedStatus", "headingBefore", "headingAfter", "diffLines", "generatedAt"]
+    .filter((k) => e[k] == null || e[k] === "");
+  if (missing.length) {
+    return { verdict: VERDICT.UNCERTAIN, detail: `famous-job evidence missing ${missing.join(", ")}; incomplete evidence proves nothing` };
+  }
+  const generatedAt = Date.parse(e.generatedAt);
+  if (!Number.isFinite(generatedAt)) {
+    return { verdict: VERDICT.UNCERTAIN, detail: "famous-job evidence generatedAt is unparseable; freshness unproven" };
+  }
+  if (generatedAt > now + 5 * 60_000) {
+    return { verdict: VERDICT.UNCERTAIN, detail: "famous-job evidence is dated in the future; freshness unproven" };
+  }
+  if (now - generatedAt > maxAgeMs) {
+    return { verdict: VERDICT.UNCERTAIN, detail: `famous-job evidence is stale (${Math.round((now - generatedAt) / 86_400_000)}d old); re-run the job` };
+  }
+  let repo = null;
+  try { repo = new URL(String(e.repoUrl)); } catch { /* graded below */ }
+  if (!repo || repo.protocol !== "https:" || repo.hostname !== "github.com") {
+    return { verdict: VERDICT.FAIL, detail: `famous-job repoUrl is not an https GitHub link: ${String(e.repoUrl).slice(0, 120)}` };
+  }
+  if (Number(e.servedStatus) !== 200) {
+    return { verdict: VERDICT.FAIL, detail: `famous-job app served HTTP ${e.servedStatus}, not 200` };
+  }
+  if (String(e.headingBefore) === String(e.headingAfter)) {
+    return { verdict: VERDICT.FAIL, detail: "famous-job heading unchanged; the change-it leg did not land" };
+  }
+  if (!Number.isInteger(e.diffLines) || e.diffLines !== 1) {
+    return { verdict: VERDICT.FAIL, detail: `famous-job diff is ${e.diffLines} line(s); the bar is exactly 1` };
+  }
+  return {
+    verdict: VERDICT.PASS,
+    detail: `famous job evidenced: ${repo.pathname} served 200, heading changed, 1-line diff, ${Math.round((now - generatedAt) / 3_600_000)}h old`,
+    evidence: { repoUrl: String(e.repoUrl), servedStatus: 200, diffLines: 1, generatedAt: e.generatedAt },
+  };
+}
+
 /* ───────────────────────── quota / header reconciliation ───────────────────────── */
 
 const DIMENSION_SUFFIX = Object.freeze({

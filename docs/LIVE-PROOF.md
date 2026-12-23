@@ -84,12 +84,28 @@ directory) and the scorecards take `--out FILE`.
    numbers, a missing split (legacy run, provider reported no usage) is
    `UNCERTAIN`, and with no budget/`--require-tokens` it records the
    measured split as `SKIP`. Synthetic estimates never count here.
-6. **computer-session** - only with `--computer`: create a session, wait for
+   `--tiny-proof` is the named <1k gate: it requires the split and caps
+   input at 1000 (an explicit tighter budget wins; a looser one cannot
+   widen the preset), so a tiny-proof `PASS` actually proves the target.
+6. **resume-exactly-once** - only with `--resume-check`: POST resume on the
+   completed proof run must refuse (`409`) and the journal must not grow or
+   re-execute the answer. A `200` is a resurrection (`FAIL`, and the harness
+   stops the spawned run); a missing route or missing replay is
+   `UNCERTAIN`. This proves the terminal boundary only, not paused resume.
+   Without the flag it is `SKIP` with the reason named, so a default `PASS`
+   never silently claims exactly-once.
+7. **famous-job** - `--famous-job-evidence FILE` grades recorded evidence of
+   the GitHub-link job (`repoUrl`, `servedStatus`, `headingBefore`,
+   `headingAfter`, `diffLines`, `generatedAt`): served `200`, changed
+   heading, exactly a 1-line diff, evidence at most 7 days old. Missing or
+   stale fields are `UNCERTAIN`, wrong values `FAIL`. Without evidence it is
+   `SKIP` with the reason named; the harness never fabricates this leg.
+8. **computer-session** - only with `--computer`: create a session, wait for
    `running`, take a snapshot, delete it. No VM/capacity is `UNCERTAIN`; a
    mounted-but-broken computer API is `FAIL`.
-7. **quota-headers** - reconcile rate-limit headers seen during the run with
+9. **quota-headers** - reconcile rate-limit headers seen during the run with
    `--ledger`; no headers is `SKIP` (or `UNCERTAIN` with `--require-quota`).
-8. **deadline** - total elapsed vs budget; over budget is `FAIL`.
+10. **deadline** - total elapsed vs budget; over budget is `FAIL`.
 
 The default prompt is arithmetic on purpose: it has an objectively checkable
 answer, so a run that "succeeded" without doing the work fails replay
