@@ -75,7 +75,7 @@
 <span class="spacer"></span><button id="studio-start" class="not-ready" aria-disabled="true" title="Type a task first">Start ${icon("arrow")}</button></div></form>
 <div class="row" id="first-task-label">Try a first task — fills the box, then press Start</div><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><div id="note" role="status"></div><p class="keepalive-warning" id="studio-keepalive-warning" role="note" hidden></p>
 <section id="first-run" aria-label="60 second first run"></section>
-<section id="trajectory-card" aria-label="Progress and checkpoints"><div class="card-head"><strong>Progress</strong><span id="home-telemetry">Nothing running yet. Your progress will show here.</span></div><div id="stage-strip" aria-label="Live agent telemetry"><div class="stage-meter" id="stage-state"><span>Agent</span><b>Idle</b></div><div class="stage-meter" id="stage-elapsed"><span>Elapsed</span><b>—</b></div><div class="stage-meter" id="stage-events"><span>Steps</span><b>0</b></div><div class="stage-meter" id="stage-tokens"><span>Tokens in / out</span><b>unknown</b></div><div class="stage-meter" id="stage-cost"><span>Cost</span><b>unknown</b></div></div><p id="stage-announcer" class="sr-only" aria-live="polite"></p><ol id="home-plan"><li><b>Plan</b><span>Waiting for your task</span></li><li><b>Work</b><span>Every step, shown live</span></li><li><b>Checkpoint</b><span>Saved as it goes</span></li><li><b>Proof</b><span>Verified — or UNCERTAIN</span></li></ol><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">No runs yet — start one and its checkpoint journal lands here.</span></div></section>
+<section id="trajectory-card" aria-label="Progress and checkpoints"><div class="card-head"><strong>Progress</strong><span id="home-telemetry">Nothing running yet. Your progress will show here.</span></div><div id="stage-strip" aria-label="Live agent telemetry"><div class="stage-meter" id="stage-state"><span>Agent</span><b>Idle</b></div><div class="stage-meter" id="stage-elapsed"><span>Elapsed</span><b>—</b></div><div class="stage-meter" id="stage-events"><span>Steps</span><b>0</b></div><div class="stage-meter" id="stage-tokens"><span>Tokens in / out</span><b>unknown</b></div><div class="stage-meter" id="stage-cost"><span>Cost</span><b>unknown</b></div></div><p id="stage-announcer" class="sr-only" aria-live="polite"></p><p id="morph-line" role="status">Formless agent — type a task and it becomes the worker the job needs.</p><ol id="role-lanes" aria-label="Agent forms"></ol><ol id="home-plan"><li><b>Plan</b><span>Waiting for your task</span></li><li><b>Work</b><span>Every step, shown live</span></li><li><b>Checkpoint</b><span>Saved as it goes</span></li><li><b>Proof</b><span>Verified — or UNCERTAIN</span></li></ol><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">No runs yet — start one and its checkpoint journal lands here.</span></div></section>
 <div id="landing-choices" aria-label="Control your agent options"></div>
 <details id="advanced"><summary>More ways to start</summary><button class="pill" id="choices-summary" type="button"></button></details></section>
 <aside class="rail" id="home-mission-right" aria-label="Your tools and approvals"><p class="rail-k">YOUR TOOLS</p><h3>Connects to<br>your things.</h3><div class="mini">Tools, connections and skills — managed for you. It asks before anything risky.</div><button class="rail-btn" data-nav="l">Tools &amp; skills</button><button class="rail-btn" data-nav="c">Connectors</button><hr><h3>Approvals</h3><div id="home-approvals" class="mini">None pending.</div><h3>Output</h3><div id="home-artifacts" class="mini">No artifacts yet.</div></aside>
@@ -905,6 +905,18 @@
         .join("") || empty(filter ? "No matching events." : "No events yet."),
     );
   }
+  function renderRoleLanes(task, roleState) {
+    const ol = $("role-lanes"); if (!ol || !window.WinkitFormless) return;
+    const t = String(task || ($("prompt") ? $("prompt").value : "") || "").trim();
+    if (!t) { ol.innerHTML = ""; return; }
+    const m = window.WinkitFormless.morph(t);
+    const lanes = window.WinkitFormless.formLanes(t, roleState || {});
+    ol.innerHTML = lanes.map((l) =>
+      `<li class="role-lane role-lane-${l.state}"><b>${text(l.label)}</b><span>${l.state} · ${text(l.routeTier)} model${l.independent ? " · independent" : ""}</span></li>`).join("");
+    const ml = $("morph-line");
+    if (ml) ml.textContent = "Formless → " + m.persona + " · morphs through " + lanes.length +
+      " roles, checkpoint at every boundary · approvals " + m.approvals + " · reversible";
+  }
   function clock() {
     const used =
       running && !localRun && started ? Date.now() - started : elapsed;
@@ -951,6 +963,7 @@
     const phaseIdx = !started ? -1 : stageState === "verified" || stageState === "uncertain" || stageState === "failed" ? 3
       : events.some((e) => e.type === "checkpoint") ? 2 : events.length > 2 ? 1 : 0;
     phases.forEach((li, i) => { li.className = i < phaseIdx ? "phase-done" : i === phaseIdx ? "phase-active" : "phase-wait"; });
+    renderRoleLanes();
   }
   function render() {
     clock();
