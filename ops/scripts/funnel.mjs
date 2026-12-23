@@ -81,6 +81,7 @@ function table(summary, source) {
   lines.push(st7.rate == null
     ? `  ST7: n/a yet (${asCount(st7.immatureFirstTaskUsers)} first-task user(s) still inside 7d window, 0 eligible)`
     : `  ST7: ${asCount(st7.secondTask7dUsers)}/${asCount(st7.eligibleFirstTaskUsers)} = ${Math.round(asRate(st7.rate) * 100)}% (target >=30%, <15% mature = reconsider wedge)`);
+  if (st7.qualifiedRate != null) lines.push(`  ST7 qualified: ${asCount(st7.qualifiedSecondTask7dUsers)}/${asCount(st7.eligibleFirstTaskUsers)} = ${Math.round(asRate(st7.qualifiedRate) * 100)}% (2nd qualified task within 7d; quotable ST7)`);
   if (summary.empty) lines.push("  no events measured yet: the funnel is empty, not zero-converting");
   return lines.join("\n");
 }
@@ -89,7 +90,7 @@ try {
   const { events, summary, source, rejected } = await load(process.argv.slice(2));
   const computed = summary || aggregateMetrics(events);
   if (process.argv.includes("--json")) {
-    const out = { source: cleanLabel(source), rejected: asCount(rejected), funnel: STAGES.map((s) => ({ stage: s.id, users: asCount((computed.funnel || []).find((f) => f.stage === s.id)?.users) })), northStar: computed.northStar ? { users: asCount(computed.northStar.users), rateFromVisit: asRate(computed.northStar.rateFromVisit), rateFromFirstRun: asRate(computed.northStar.rateFromFirstRun) } : null, st7: computed.st7 ? { eligibleFirstTaskUsers: asCount(computed.st7.eligibleFirstTaskUsers), secondTask7dUsers: asCount(computed.st7.secondTask7dUsers), immatureFirstTaskUsers: asCount(computed.st7.immatureFirstTaskUsers), rate: computed.st7.rate == null ? null : asRate(computed.st7.rate) } : null, empty: !!computed.empty };
+    const out = { source: cleanLabel(source), rejected: asCount(rejected), funnel: STAGES.map((s) => ({ stage: s.id, users: asCount((computed.funnel || []).find((f) => f.stage === s.id)?.users) })), northStar: computed.northStar ? { users: asCount(computed.northStar.users), rateFromVisit: asRate(computed.northStar.rateFromVisit), rateFromFirstRun: asRate(computed.northStar.rateFromFirstRun) } : null, st7: computed.st7 ? { eligibleFirstTaskUsers: asCount(computed.st7.eligibleFirstTaskUsers), secondTask7dUsers: asCount(computed.st7.secondTask7dUsers), qualifiedSecondTask7dUsers: asCount(computed.st7.qualifiedSecondTask7dUsers), immatureFirstTaskUsers: asCount(computed.st7.immatureFirstTaskUsers), rate: computed.st7.rate == null ? null : asRate(computed.st7.rate), qualifiedRate: computed.st7.qualifiedRate == null ? null : asRate(computed.st7.qualifiedRate) } : null, empty: !!computed.empty };
     console.log(JSON.stringify(out, null, 2));
   } else {
     console.log(table(computed, source) + (rejected ? `\n  ${asCount(rejected)} event(s) rejected by the allowlist sanitizer` : ""));
