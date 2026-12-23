@@ -19031,12 +19031,13 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       const query = (lastUser?.content || []).filter((b) => b.type === "text")
         .map((b) => b.text).join(" ").slice(0, 200);
       const sliced = sliceRequestToolResults(canonicalBase, { economy, query });
-      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided) {
+      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified) {
         canonicalReq = sliced.req;
         journalCompaction(owner?.runId, { reason: "pillar2-slice",
           toolResults: sliced.sliced, deduped: sliced.deduped || 0,
           inputElided: sliced.inputElided || 0,
           imagesElided: sliced.imagesElided || 0,
+          jsonMinified: sliced.jsonMinified || 0,
           savedTokens: sliced.savedTokens });
       }
     } catch { canonicalReq = canonicalBase; }
