@@ -79,6 +79,7 @@ import { Router as Pillar3Router, DualPacer as Pillar3Pacer, Breaker as Pillar3B
 export { Pillar3Router };
 import { LearningStore } from "../daemon/runs/learning.mjs";
 import { prepareRun, brainEnabled } from "../daemon/runs/executor.mjs";
+import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
 import { createComputerService } from "../daemon/computer/session-manager.mjs";
 import { ComputerExecutor } from "../daemon/computer/executor.mjs";
 import { createComputerRoutes } from "../daemon/computer/routes.mjs";
@@ -6627,10 +6628,13 @@ export function filterJitMcpServers(mcpServers, planContext) {
 
 /**
  * Assembles Claude Code's appended system prompt: base policy, connector index
- * (mounted servers + proxy services only), workspace-context summary, compiled
- * brain context, then the runtime policy (which carries the JIT skill block).
+ * (mounted servers + proxy services only), workspace-context summary, standing
+ * memory files ($WINKIT_HOME/memory/*.md, bounded/redacted by
+ * daemon/runs/memory-prompts.mjs), compiled brain context, then the runtime
+ * policy (which carries the JIT skill block). Empty standingMemory appends
+ * nothing, keeping the prompt byte-identical to no-memory runs.
  */
-export function assembleSystemPromptParts({ safeMcpServers = {}, purposes = {}, services = [], contextsIndex = null, maxContextTokens = DEFAULT_MAX_CONTEXT_TOKENS, plan = null, brainContext = null, textOnlyModel = "", proxyPort = SECRET_BRIDGE_PORT } = {}) {
+export function assembleSystemPromptParts({ safeMcpServers = {}, purposes = {}, services = [], contextsIndex = null, maxContextTokens = DEFAULT_MAX_CONTEXT_TOKENS, plan = null, brainContext = null, standingMemory = "", textOnlyModel = "", proxyPort = SECRET_BRIDGE_PORT } = {}) {
   const runtimeBlocks = [{ id: "runtime:system", bucket: "runtime", source: "system instructions", text: SYSTEM }];
   let systemPrompt = SYSTEM;
   if (textOnlyModel) {
@@ -6643,6 +6647,10 @@ export function assembleSystemPromptParts({ safeMcpServers = {}, purposes = {}, 
   const contexts = contextsPromptSummary(contextsIndex || { maxContextTokens, contexts: [] });
   systemPrompt += "\n\n" + contexts;
   runtimeBlocks.push({ id: "runtime:contexts-summary", bucket: "runtime", source: "daemon context summary", text: contexts });
+  if (standingMemory) {
+    systemPrompt += "\n\n" + standingMemory;
+    runtimeBlocks.push({ id: "runtime:standing-memory", bucket: "memory", source: "standing memory files ($WINKIT_HOME/memory/*.md)", text: standingMemory });
+  }
   const brain = brainContextPromptBlock(brainContext);
   if (brain) systemPrompt += "\n\n" + brain;
   if (plan && plan.runtimePolicy) {
@@ -7358,6 +7366,12 @@ async function startRun(w, req, res, body, opts = {}) {
     if (brainContext) {
       send({ type: "winkit", event: "run:brain_context", budget: brainContext.budget, used: brainContext.used, memories: brainContext.memories, dedupedFiles: brainContext.dedupedFiles });
     }
+    // Standing memory files ($WINKIT_HOME/memory/*.md): bounded, redacted,
+    // symlink-refusing; loader never throws, absent/empty/opt-out = no block.
+    const standingMemory = loadStandingMemory({ home: HOME });
+    if (standingMemory.files.length || standingMemory.skipped.length) {
+      send({ type: "winkit", event: "run:memory_prompts", files: standingMemory.files.length, bytes: standingMemory.totalBytes, names: standingMemory.files.map((f) => f.name), skipped: standingMemory.skipped });
+    }
     // Runtime policy and brain context are appended at the tail to preserve prompt-cache prefixes.
     const assembledParts = assembleSystemPromptParts({
       proxyPort: mode === "runner" ? runnerProxyPort : SECRET_BRIDGE_PORT,
@@ -7369,10 +7383,11 @@ async function startRun(w, req, res, body, opts = {}) {
       maxContextTokens,
       plan,
       brainContext,
+      standingMemory: standingMemory.block,
     });
     // Isolated runs share a proxy. Put the correlation tag after cacheable text.
     const systemPrompt = assembledParts.systemPrompt + (isolation.kind === "worktree" ? `\n\n<winkit_run:${runId}>` : "");
-    if (brainContext) {
+    if (brainContext || standingMemory.block) {
       const assembled = assembledContextReceipt(brainContext, assembledParts.runtimeBlocks, runId);
       run.contextReceipts = { compiled: brainContext.receipt || null, assembled };
       send({ type: "winkit", event: "run:context_receipt", receipt: assembled });
