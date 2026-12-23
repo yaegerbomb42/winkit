@@ -2390,3 +2390,123 @@ test("docker safeguards: few/fenced/$d/prose/JSON/exited-only verbatim (0u)", ()
       .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
   assert.equal(expanded, mixed, "mixed expand = exact bytes");
 });
+
+test("systemd unit factoring: type/load/active/sub -> legend (0v)", () => {
+  // Measured 2026-12-23: systemctl list-units 40 rows + 1 failed
+  // = 1,115 tok; steps 0a-0u saved only 283 (ws-collapse), the
+  // ".service loaded active running " infix repeats per row.
+  // journal60 1,445/0 and git-log50 740/0 probed larger/smaller
+  // but journal spans end digit-adjacent (ref ambiguity) and
+  // git subjects vary; systemd is the clean honest win.
+  // Failed/inactive rows are failure state: verbatim.
+  const pad = (s, n) => s.padEnd(n);
+  const words = ["auth", "billing", "session", "cache", "queue",
+    "search", "profile", "notify", "upload", "export", "gateway",
+    "worker", "api", "web", "db", "redis", "metrics", "audit",
+    "cron", "proxy"];
+  const head = pad("UNIT", 42) + pad("LOAD", 9) + pad("ACTIVE", 10)
+    + pad("SUB", 10) + "DESCRIPTION";
+  const row = (i) => {
+    const type = ["service", "service", "service", "timer",
+      "socket", "mount"][i % 6];
+    const sub = type === "service" ? "running"
+      : type === "timer" ? "waiting"
+      : type === "socket" ? "listening" : "mounted";
+    return pad(`${words[i % 20]}-${i}.${type}`, 42) + pad("loaded", 9)
+      + pad("active", 10) + pad(sub, 10)
+      + `${words[i % 20]} daemon for ${words[(i + 7) % 20]} workloads ${i}`;
+  };
+  const rows = Array.from({ length: 40 }, (_, i) => row(i));
+  const failed = pad("broken-thing.service", 42) + pad("loaded", 9)
+    + pad("failed", 10) + pad("failed", 10) + "Broken thing daemon";
+  const units = head + "\n" + rows.join("\n") + "\n" + failed;
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: units }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.systemdFactored >= 35,
+    `systemd occurrences ${out.systemdFactored}`);
+  assert.ok(out.savedTokens > 400, `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 systemd factored:"),
+    "header names systemd legend");
+  const lines = block.text.split("\n");
+  const legend = {};
+  let bodyAt = 0;
+  while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+    for (const m of lines[bodyAt]
+      .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+      legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+    bodyAt++;
+  }
+  assert.ok(Object.keys(legend).length >= 3, "legend entries");
+  let expanded = lines.slice(bodyAt).join("\n");
+  for (let pass = 0; pass < 4; pass++)
+    expanded = expanded
+      .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
+  // ws-collapse (earlier step) already single-spaced alignment;
+  // systemd factoring expands byte-exact to that post-ws text.
+  const collapsed = [head, ...rows, failed]
+    .map((l) => l.replace(/ {2,}/g, " ")).join("\n");
+  assert.equal(expanded, collapsed, "expand = post-ws exact bytes");
+  assert.ok(expanded.includes(
+    "broken-thing.service loaded failed failed Broken thing daemon"),
+    "failed row verbatim");
+  assert.equal(req.messages[0].content[0].text, units,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).systemdFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+  // With ws-collapse floored off, raw padded table factors and
+  // expands byte-exact to the original, failed row included.
+  const raw = sliceRequestToolResults(req,
+    { wsCollapseMinSavedTokens: 999999 });
+  assert.ok(raw.systemdFactored >= 35, "raw padded rows factor");
+  const rLines = raw.req.messages[0].content[0].text.split("\n");
+  const rLegend = {};
+  let rBody = 0;
+  while (rLines[rBody]?.startsWith("[pillar2 ")) {
+    for (const m of rLines[rBody]
+      .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+      rLegend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+    rBody++;
+  }
+  let rExpanded = rLines.slice(rBody).join("\n");
+  for (let pass = 0; pass < 4; pass++)
+    rExpanded = rExpanded
+      .replace(/\$[a-z]?\d+/g, (ref) => rLegend[ref] ?? ref);
+  assert.equal(rExpanded, units, "raw expand = exact bytes");
+});
+
+test("systemd safeguards: few/fenced/$u/prose/JSON/failed-only verbatim (0v)", () => {
+  const pad = (s, n) => s.padEnd(n);
+  const row = (i, active = "active", sub = "running") =>
+    pad(`svc-${i}.service`, 42) + pad("loaded", 9)
+    + pad(active, 10) + pad(sub, 10) + `service daemon number ${i}`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const good = Array.from({ length: 40 }, (_, i) => row(i)).join("\n");
+  const failedOnly = Array.from({ length: 40 },
+    (_, i) => row(i, "failed", "failed")).join("\n");
+  const inactiveOnly = Array.from({ length: 40 },
+    (_, i) => row(i, "inactive", "dead")).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $u1 already here";
+  const prose = Array.from({ length: 40 }, (_, i) =>
+    `the service number ${i} is active and running fine`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 40 }, (_, i) =>
+    ({ unit: `svc-${i}.service`, active: "active", sub: "running" })));
+  for (const text of [few, failedOnly, inactiveOnly, fenced,
+      collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).systemdFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).systemdFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { systemdMinSavedTokens: 999999 }).systemdFactored || 0, 0,
+    "opt-out floor");
+});
