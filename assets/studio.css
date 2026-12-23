@@ -417,3 +417,45 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 #studio #first-run-import-wrap{margin-top:12px;color:var(--wk-muted,#aaa4c4);font-size:14px}
 #studio #first-run-import-wrap summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
 #studio #first-run-import-wrap button{margin-top:8px}
+
+/* UI Studio stage (James 2026-12-22): lighting background that reacts to
+   agent state, lower input bar, animated telemetry stage. Honest states:
+   light color derives from real run state in studio.js clock(); unknown
+   cost stays unknown. GPU opacity/transform only; reduced-motion safe. */
+#studio{--stage-light:#ffc43d22;--stage-core:#ffc43d;background:
+ radial-gradient(1100px 520px at 50% -10%,#ffc43d14,transparent 60%),
+ radial-gradient(900px 600px at 85% 110%,#ffc43d0d,transparent 65%),
+ linear-gradient(#f5f1e805 1px,transparent 1px),linear-gradient(90deg,#f5f1e805 1px,transparent 1px),
+ var(--wk-bg);background-size:auto,auto,56px 56px,56px 56px,auto}
+#studio .glow{display:block;position:fixed;inset:auto -15% -60% -15%;height:85%;pointer-events:none;z-index:0;
+ background:radial-gradient(50% 60% at 50% 100%,var(--stage-light),transparent 70%);opacity:.55;transition:opacity .6s var(--wk-ease)}
+#studio[data-agent-state="working"]{--stage-light:#ffc43d3d}
+#studio[data-agent-state="working"] .glow{animation:wk-breathe 3.2s ease-in-out infinite}
+#studio[data-agent-state="approval"]{--stage-light:#ffc43d59;--stage-core:#ffc43d}
+#studio[data-agent-state="verified"]{--stage-light:#7fb06940;--stage-core:#7fb069}
+#studio[data-agent-state="uncertain"],#studio[data-agent-state="failed"]{--stage-light:#e08a7a38;--stage-core:#e08a7a}
+#studio[data-agent-state="idle"] .glow{opacity:.32}
+@keyframes wk-breathe{0%,100%{opacity:.45;transform:scale(1)}50%{opacity:.8;transform:scale(1.04)}}
+#studio .glow.flash{animation:wk-flash .7s var(--wk-ease)}
+@keyframes wk-flash{0%{opacity:1}100%{opacity:.55}}
+#studio #landing,#studio #deck{position:relative;z-index:1}
+/* Lower input bar: composer sticks to the bottom of the stage */
+#studio #compose{position:sticky;bottom:14px;z-index:6;backdrop-filter:blur(16px) saturate(1.25);background:linear-gradient(170deg,#171614e8,#121110f2)}
+#studio #direct-form{position:sticky;bottom:14px;z-index:6;padding:10px;border:1px solid var(--wk-hairline-strong);border-radius:999px;background:#121110e8;backdrop-filter:blur(16px)}
+#studio #direct-input{min-height:44px}
+/* Telemetry stage strip */
+#studio #stage-strip{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 4px}
+#studio .stage-meter{flex:1 1 120px;padding:10px 12px;border:1px solid var(--wk-hairline);border-radius:12px;background:#00000030;font-variant-numeric:tabular-nums}
+#studio .stage-meter b{display:block;font-size:17px;letter-spacing:-.02em;color:var(--wk-ink)}
+#studio .stage-meter span{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--wk-dim)}
+#studio #stage-state b{color:var(--stage-core)}
+#studio #home-plan li{transition:opacity var(--wk-dur) var(--wk-ease)}
+#studio #home-plan li.phase-active::before{border-color:var(--stage-core);background:var(--stage-core);box-shadow:0 0 0 4px var(--wk-panel),0 0 16px var(--stage-light)}
+#studio #home-plan li.phase-done::before{border-color:var(--wk-ok);background:var(--wk-ok)}
+#studio #home-plan li.phase-wait{opacity:.55}
+#studio .pane .metric,#studio #mission-plan li{animation:wk-step-in .35s var(--wk-ease)}
+@keyframes wk-step-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+#studio #statusline{border-color:var(--wk-hairline-strong);box-shadow:inset 0 1px #f5f1e80d,0 18px 50px #0007}
+#studio #outcome{font-weight:750;color:var(--stage-core)}
+@media(max-width:700px){#studio #compose{bottom:8px}#studio .stage-meter{flex-basis:calc(50% - 8px)}#studio #landing{padding-bottom:24px}}
+@media(prefers-reduced-motion:reduce){#studio .glow,#studio .pane .metric,#studio #mission-plan li{animation:none!important}}
