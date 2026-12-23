@@ -1819,3 +1819,25 @@
   layout();
   renderFirstRun();
 })();
+
+/* Diagnostics export: lazy-load on first click (landing payload). */
+(function () {
+  var btn = document.getElementById("diagnostics-open");
+  if (!btn) {
+    var footer = document.querySelector("footer");
+    if (!footer) return;
+    btn = document.createElement("button");
+    btn.type = "button"; btn.id = "diagnostics-open";
+    btn.textContent = "Copy diagnostic report";
+    btn.style.cssText = "background:none;border:0;color:inherit;font:inherit;text-decoration:underline;cursor:pointer;padding:0";
+    footer.appendChild(document.createTextNode(" "));
+    footer.appendChild(btn);
+  }
+  btn.addEventListener("click", function () {
+    var go = function () { window.WinkitDiagnostics.openUI(); };
+    if (window.WinkitDiagnostics) return go();
+    var sc = document.createElement("script");
+    sc.src = "./assets/diagnostics.js"; sc.onload = go;
+    document.body.appendChild(sc);
+  });
+})();
