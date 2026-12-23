@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { daemon } from "./helpers.mjs";
 
-const { planTpmBudget, slimHarnessForBudget, candidateTokenLimits, estimateCanonicalTokens } = daemon;
+const { planTpmBudget, slimHarnessForBudget, candidateTokenLimits, estimateCanonicalTokens, capOutputForTpm } = daemon;
 
 // Simulated real task: full harness (system + 12 tool schemas + reminders)
 // ~22k estimated tokens, the shape that 413'd Groq free 8k TPM on 2026-12-22.
@@ -70,4 +70,33 @@ test("unknown TPM candidate is not invented into a rejection", () => {
   const plan = planTpmBudget({ estimatedInputTokens: 22_000, reservedOutputTokens: 1024,
     candidates: [{ candidate: c, ...candidateTokenLimits(c, "x") }] });
   assert.equal(plan.action, "dispatch");
+});
+
+// Wire/reserve alignment: plan, ledger reserve, and wire max_tokens must
+// agree. Before capOutputForTpm a 500-token prompt with default maxTokens
+// 16384 on groq-free 8k TPM reserved the whole window in the ledger while
+// the wire could emit 16384 output tokens the plan never budgeted.
+test("capOutputForTpm: known TPM caps wire output to headroom", () => {
+  const out = capOutputForTpm({ estimatedInputTokens: 500, requestedMaxTokens: 16384, tpm: 8000 });
+  assert.deepEqual(out, { maxTokens: 7500, capped: true, fits: true });
+  // Ledger reserve (estimated + capped wire) no longer eats the window.
+  assert.ok(500 + out.maxTokens <= 8000);
+});
+
+test("capOutputForTpm: request already inside headroom is untouched", () => {
+  assert.deepEqual(capOutputForTpm({ estimatedInputTokens: 500, requestedMaxTokens: 1024, tpm: 8000 }),
+    { maxTokens: 1024, capped: false, fits: true });
+});
+
+test("capOutputForTpm: unknown TPM never caps or rejects", () => {
+  assert.deepEqual(capOutputForTpm({ estimatedInputTokens: 22000, requestedMaxTokens: 16384, tpm: null }),
+    { maxTokens: 16384, capped: false, fits: true });
+});
+
+test("capOutputForTpm: no useful headroom does not fit (skip candidate)", () => {
+  assert.equal(capOutputForTpm({ estimatedInputTokens: 7900, requestedMaxTokens: 4096, tpm: 8000 }).fits, false);
+  assert.equal(capOutputForTpm({ estimatedInputTokens: 9000, requestedMaxTokens: 4096, tpm: 8000 }).fits, false);
+  // Exactly the 256 floor still fits.
+  assert.deepEqual(capOutputForTpm({ estimatedInputTokens: 7744, requestedMaxTokens: 4096, tpm: 8000 }),
+    { maxTokens: 256, capped: true, fits: true });
 });
