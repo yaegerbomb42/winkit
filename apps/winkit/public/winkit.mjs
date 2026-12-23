@@ -23,6 +23,7 @@
 
 import http from "node:http";
 import net from "node:net";
+import tls from "node:tls";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
@@ -1482,6 +1483,47 @@ export const SECRET_SERVICES = {
       if (!headers["notion-version"]) headers["notion-version"] = "2022-06-28";
     },
   },
+  // Browser Use Cloud: the consumer is the remote MCP endpoint (browser-cloud) plus the
+  // v3 task/browser API. Deny-by-default: only resource collections route; account,
+  // billing, and API-key management paths are blocked so a leaked proxy path cannot
+  // mint or enumerate credentials.
+  browseruse: {
+    upstreamOrigin: "https://api.browser-use.com",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    paths: [/^\/v3\/(mcp|tasks|browsers|profiles|files|workspaces|domains|cookies|sessions)(\/|$)/],
+    blocked: [/^\/v3\/(api[-_]?keys?|keys?|tokens?|account|billing|users?|teams?|organizations?)(\/|$)/i],
+    inject: (secret, headers) => {
+      headers["authorization"] = "Bearer " + secret;
+    },
+  },
+  // Google Workspace: OAuth access tokens are minted host-side from the vault refresh-token
+  // bundle (see googleAccessToken); only the short-lived Bearer token is injected. Paths are
+  // deny-by-default and permanent-delete endpoints are blocked outright — deletes go through
+  // the approval-gated connector action API and land in trash, never permanent.
+  gmail: {
+    upstreamOrigin: "https://gmail.googleapis.com",
+    methods: ["GET", "POST", "PUT", "PATCH"],
+    paths: [/^\/gmail\/v1\/users\/me(\/(profile|messages|threads|drafts|labels|history)(\/|$)|$)/],
+    blocked: [/\/messages\/(batchDelete|[^/]+\/delete)$/i, /\/drafts\/[^/]+\/delete$/i, /\/settings(\/|$)/i],
+    google: true,
+    inject: (secret, headers) => { headers["authorization"] = "Bearer " + secret; },
+  },
+  gcal: {
+    upstreamOrigin: "https://www.googleapis.com",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    paths: [/^\/calendar\/v3\/(users\/me\/calendarList|calendars\/[^/]+\/events|freeBusy)(\/|$)/],
+    blocked: [/\/acl(\/|$)/i, /\/settings(\/|$)/i],
+    google: true,
+    inject: (secret, headers) => { headers["authorization"] = "Bearer " + secret; },
+  },
+  gdrive: {
+    upstreamOrigin: "https://www.googleapis.com",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    paths: [/^\/drive\/v3\/(files|about|drives)(\/|$)/, /^\/upload\/drive\/v3\/files(\/|$)/],
+    blocked: [/\/permissions(\/|$)/i],
+    google: true,
+    inject: (secret, headers) => { headers["authorization"] = "Bearer " + secret; },
+  },
   vercel: {
     upstreamOrigin: "https://api.vercel.com",
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
@@ -1503,7 +1545,22 @@ export const SERVICE_CONNECTORS = {
   slack: { label: "Slack", connectorIds: ["conn:slack"], envNames: ["SLACK_BOT_TOKEN"] },
   linear: { label: "Linear", connectorIds: ["conn:linear"], envNames: ["LINEAR_API_KEY"] },
   notion: { label: "Notion", connectorIds: ["conn:notion"], envNames: ["NOTION_TOKEN"] },
-  vercel: { label: "Vercel", connectorIds: ["conn:vercel"], envNames: ["VERCEL_TOKEN"] },  // Channel bot token: stripped from the agent env (SERVICE_ENV_NAMES) and never proxied into the VM.
+  vercel: { label: "Vercel", connectorIds: ["conn:vercel"], envNames: ["VERCEL_TOKEN"] },
+  browseruse: { label: "Browser Use", connectorIds: ["conn:browser-use"], envNames: ["BROWSER_USE_API_KEY"] },
+  // Web tools: web.fetch needs no credential; web.search uses an optional Brave key.
+  // The key stays in the vault and is stripped from the agent env like any service secret.
+  web: { label: "Web", connectorIds: ["conn:web"], envNames: ["BRAVE_SEARCH_API_KEY"] },
+  // Google connectors share one OAuth bundle (refresh token + client id/secret, or a bare
+  // access token); resolveServiceSecrets assembles it as JSON. envNames are stripped from
+  // the agent env like every other service credential.
+  gmail: { label: "Gmail", connectorIds: ["conn:gmail", "conn:gcal", "conn:gdrive"], envNames: ["GOOGLE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_ACCESS_TOKEN"], google: true },
+  gcal: { label: "Google Calendar", connectorIds: ["conn:gcal", "conn:gmail", "conn:gdrive"], envNames: ["GOOGLE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_ACCESS_TOKEN"], google: true },
+  gdrive: { label: "Google Drive", connectorIds: ["conn:gdrive", "conn:gmail", "conn:gcal"], envNames: ["GOOGLE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_ACCESS_TOKEN"], google: true },
+  // Non-HTTP connectors: no proxy route; the daemon executes actions host-side
+  // (executeConnectorAction) with vault credentials.
+  imap: { label: "Email (IMAP/SMTP)", connectorIds: ["conn:imap"], envNames: ["IMAP_HOST", "IMAP_PORT", "IMAP_USER", "IMAP_PASSWORD", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD"] },
+  caldav: { label: "Calendar (CalDAV)", connectorIds: ["conn:caldav"], envNames: ["CALDAV_URL", "CALDAV_USER", "CALDAV_PASSWORD"] },
+  // Channel bot token: stripped from the agent env (SERVICE_ENV_NAMES) and never proxied into the VM.
   telegram: { label: "Telegram", connectorIds: ["conn:telegram"], envNames: ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_CHATS", "TELEGRAM_OWNER_CHAT_ID", "TELEGRAM_OWNER_USER_ID", "TELEGRAM_REVOKED"], channel: true },
 };
 export const SERVICE_ENV_NAMES = new Set(Object.values(SERVICE_CONNECTORS).flatMap((c) => c.envNames));
@@ -1597,7 +1654,13 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
     delete headers["x-api-key"];
     delete headers["authorization"];
     delete headers["accept-encoding"]; // keep bodies identity-encoded so lengths stay correct
-    SECRET_SERVICES[route.service].inject(secret, headers);
+    if (SECRET_SERVICES[route.service].google) {
+      // Vault holds the OAuth bundle; only a short-lived access token is injected.
+      try { SECRET_SERVICES[route.service].inject(await googleAccessToken(secret), headers); }
+      catch (e) { return fail(502, String(e && e.message ? e.message : e).slice(0, 200)); }
+    } else {
+      SECRET_SERVICES[route.service].inject(secret, headers);
+    }
 
     const chunks = [];
     let size = 0;
@@ -4895,21 +4958,30 @@ export function resolveServiceSecrets(workspaceId, bodyConnectors = {}) {
   const store = readConnectorStore();
   const { items } = workspaceConnectors(store, workspaceId);
   const owner = connectorVaultOwner(workspaceId);
-  const get = (n) => { try { return vaultGet(owner, n); } catch { return null; } };
+  const get = (n) => { try { return vaultGet(owner, n); } catch (e) { logCatch("connectors:vaultGet", e); return null; } };
   const out = {};
   for (const [service, def] of Object.entries(SERVICE_CONNECTORS)) {
     const owners = def.connectorIds.map((id) => items[id]).filter(Boolean);
     const enabledOwners = def.connectorIds.filter((id) => items[id] && items[id].enabled !== false);
     let token = "";
-    for (const id of enabledOwners) {
-      for (const n of def.envNames) {
-        const v = get("item:" + id + ":" + n);
-        if (v) { token = v; break; }
+    if (def.google || service === "imap" || service === "caldav") {
+      // Multi-field credential bundle (OAuth client + refresh token, IMAP/SMTP settings,
+      // CalDAV login): assembled host-side as JSON, never split into the agent env.
+      const bundle = {};
+      for (const id of enabledOwners) for (const n of def.envNames) { const v = get("item:" + id + ":" + n); if (v && !bundle[n]) bundle[n] = v; }
+      if (!Object.keys(bundle).length && owners.length === 0) for (const n of def.envNames) if (bodyConnectors[n]) bundle[n] = String(bodyConnectors[n]);
+      token = Object.keys(bundle).length ? JSON.stringify(bundle) : "";
+    } else {
+      for (const id of enabledOwners) {
+        for (const n of def.envNames) {
+          const v = get("item:" + id + ":" + n);
+          if (v) { token = v; break; }
+        }
+        if (token) break;
       }
-      if (token) break;
-    }
-    if (!token && owners.length === 0) {
-      for (const n of def.envNames) if (bodyConnectors[n]) { token = String(bodyConnectors[n]); break; }
+      if (!token && owners.length === 0) {
+        for (const n of def.envNames) if (bodyConnectors[n]) { token = String(bodyConnectors[n]); break; }
+      }
     }
     out[service] = token;
   }
@@ -4937,7 +5009,65 @@ const SERVICE_VERIFY = {
   },
   notion: { method: "GET", url: "https://api.notion.com/v1/users/me", identity: (j) => j && (j.name || (j.bot && j.bot.owner && j.bot.owner.type)) },
   vercel: { method: "GET", url: "https://api.vercel.com/v2/user", identity: (j) => j && j.user && (j.user.username || j.user.email) },
+  // No identity endpoint is assumed: verify with a read-only MCP initialize handshake
+  // against the exact endpoint browser-cloud consumes. Verified only on a JSON-RPC
+  // result; a JSON-RPC error or unparseable body is "unchecked", never faked.
+  browseruse: {
+    method: "POST",
+    url: "https://api.browser-use.com/v3/mcp",
+    headers: { accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "winkit-verify", version: "1" } } }),
+    identity: (j, text) => {
+      const result = j && j.result;
+      const name = result && result.serverInfo && result.serverInfo.name;
+      if (name) return String(name);
+      if (result && result.protocolVersion) return "Browser Use MCP";
+      if (typeof text === "string" && /"result"\s*:/.test(text) && /serverInfo|protocolVersion/.test(text)) return "Browser Use MCP";
+      return null;
+    },
+    unverified: (j, text) => !(j && j.result) && !(typeof text === "string" && /"result"\s*:/.test(text) && /serverInfo|protocolVersion/.test(text)),
+  },
 };
+
+/** Identity ping for email/calendar/files connectors; same Verified/Invalid/Unchecked contract. */
+async function verifyPimConnector(service, bundleRaw, { fetchImpl = fetch, timeoutMs = 8000, checkedAt }) {
+  const label = SERVICE_CONNECTORS[service].label;
+  const bundle = parseBundle(bundleRaw);
+  try {
+    if (service === "imap") {
+      await imapSession(bundle, async () => true);
+      return { service, status: "verified", detail: "Verified as " + String(bundle.IMAP_USER).slice(0, 80), checkedAt };
+    }
+    if (service === "caldav") {
+      if (!caldavUrlOk(bundle.CALDAV_URL)) return { service, status: "invalid", detail: "Invalid CalDAV URL", checkedAt };
+      const res = await fetchImpl(String(bundle.CALDAV_URL), {
+        method: "PROPFIND",
+        headers: { authorization: "Basic " + Buffer.from(String(bundle.CALDAV_USER || "") + ":" + String(bundle.CALDAV_PASSWORD || "")).toString("base64"), depth: "0", "content-type": "application/xml" },
+        body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>',
+        redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status === 401 || res.status === 403) return { service, status: "invalid", detail: "Invalid token", checkedAt };
+      if (res.status >= 200 && res.status < 300) return { service, status: "verified", detail: "Verified as " + String(bundle.CALDAV_USER).slice(0, 80), checkedAt };
+      return { service, status: "unchecked", detail: label + " returned HTTP " + res.status, checkedAt };
+    }
+    const urls = {
+      gmail: "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+      gcal: "https://www.googleapis.com/calendar/v3/users/me/calendarList/primary",
+      gdrive: "https://www.googleapis.com/drive/v3/about?fields=user",
+    };
+    const access = await googleAccessToken(bundle, { fetchImpl });
+    const res = await fetchImpl(urls[service], { headers: { authorization: "Bearer " + access, accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    const j = await res.json().catch((e) => { logCatch("connectors:json", e); return null; });
+    if (res.status === 401 || res.status === 403) return { service, status: "invalid", detail: "Invalid token", checkedAt };
+    if (!res.ok) return { service, status: "unchecked", detail: label + " returned HTTP " + res.status, checkedAt };
+    const who = (j && (j.emailAddress || j.id || (j.user && (j.user.emailAddress || j.user.displayName)))) || "";
+    return { service, status: "verified", detail: who ? "Verified as " + String(who).slice(0, 80) : "Verified", checkedAt };
+  } catch (e) {
+    const msg = String(e && e.message ? e.message : e);
+    if (/refresh failed|LOGIN|authentication/i.test(msg)) return { service, status: "invalid", detail: "Invalid token", checkedAt };
+    return { service, status: "unchecked", detail: "could not reach " + label, checkedAt };
+  }
+}
 
 /**
  * Verifies a service connector's vault credential with a lightweight read-only ping.
@@ -4954,8 +5084,13 @@ export async function verifyServiceConnector(workspaceId, idOrService, { fetchIm
     const { verifyTelegramToken } = await import("../daemon/channels/telegram.mjs");
     return verifyTelegramToken(token, { fetchImpl, timeoutMs, checkedAt, service });
   }
+  if (SERVICE_CONNECTORS[service].google || service === "imap" || service === "caldav") {
+    return verifyPimConnector(service, token, { fetchImpl, timeoutMs, checkedAt });
+  }
+  // Web tools are checked on use: no identity endpoint is assumed and web.fetch needs no key.
+  if (service === "web") return { service, status: "unchecked", detail: "not verified live; web tools report errors when used", checkedAt };
   const spec = SERVICE_VERIFY[service];
-  const headers = { accept: "application/json" };
+  const headers = { accept: "application/json", ...(spec.headers || {}) };
   SECRET_SERVICES[service].inject(token, headers);
   if (spec.body) headers["content-type"] = "application/json";
   let res;
@@ -4964,14 +5099,226 @@ export async function verifyServiceConnector(workspaceId, idOrService, { fetchIm
   } catch {
     return { service, status: "unchecked", detail: "could not reach " + SERVICE_CONNECTORS[service].label, checkedAt };
   }
-  const j = await res.json().catch((e) => { logCatch("b1:verifyServiceConnector", e); return null; });
+  const text = typeof res.text === "function" ? await res.text().catch((e) => { logCatch("connectors:text", e); return ""; }) : "";
+  const j = text ? safeJson(text) : await res.json().catch((e) => { logCatch("connectors:json", e); return null; });
   if (res.status === 401 || res.status === 403 || (spec.invalid && spec.invalid(j))) {
     return { service, status: "invalid", detail: "Invalid token", checkedAt };
   }
   if (!res.ok) return { service, status: "unchecked", detail: SERVICE_CONNECTORS[service].label + " returned HTTP " + res.status, checkedAt };
-  const who = spec.identity(j);
+  if (spec.unverified && spec.unverified(j, text)) {
+    return { service, status: "unchecked", detail: SERVICE_CONNECTORS[service].label + " did not confirm the credential", checkedAt };
+  }
+  const who = spec.identity(j, text);
   return { service, status: "verified", detail: who ? "Verified as " + String(who).slice(0, 80) : "Verified", checkedAt };
 }
+const parseBundle = (raw) => {
+  if (!raw) return {};
+  if (typeof raw === "object") return raw;
+  try { const j = JSON.parse(String(raw)); return j && typeof j === "object" ? j : { GOOGLE_ACCESS_TOKEN: String(raw) }; }
+  catch (e) { logCatch("connectors:parseBundle", e); return { GOOGLE_ACCESS_TOKEN: String(raw) }; }
+};
+
+/** In-memory Google access-token cache keyed by refresh-token digest (never logged). */
+const googleTokenCache = new Map();
+
+/** HTTP statuses treated as transient: worth a bounded retry with backoff. */
+const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const isNetworkError = (e) => {
+  const m = String(e && e.message ? e.message : e);
+  return /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNABORTED|fetch|network|timeout/i.test(m);
+};
+
+/**
+ * Fetch with bounded retries (max 3 attempts, ~1s/2s/4s backoff).
+ * Fails closed on auth/payment errors (401/403/402) without retrying; those
+ * surface as clean, user-facing errors that never carry the raw URL or secret.
+ * Transient statuses (429, 5xx) and network errors are retried.
+ */
+async function fetchWithRetry(fetchImpl, input, init = {}, { maxAttempts = 3, baseMs = 1000 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const res = await fetchImpl(input, init);
+      if (res.status === 401 || res.status === 403 || res.status === 402) {
+        const code = res.status === 402 ? "payment_required" : res.status === 401 ? "unauthorized" : "forbidden";
+        const body = await res.text().catch((e) => { logCatch("connectors:fetchWithRetry", e); return ""; });
+        throw new Error(code + ": " + (body ? String(body).slice(0, 120) : res.statusText || "request failed"));
+      }
+      if (RETRYABLE_STATUS.has(res.status) && attempt < maxAttempts - 1) {
+        await res.text().catch((e) => { logCatch("connectors:fetchWithRetry", e); });
+        await sleepMs(baseMs * (1 << attempt));
+        continue;
+      }
+      return res;
+    } catch (e) {
+      lastErr = e;
+      const msg = String(e && e.message ? e.message : e);
+      if ((msg.startsWith("unauthorized:") || msg.startsWith("forbidden:") || msg.startsWith("payment_required:")) && attempt === maxAttempts - 1) throw e;
+      if (attempt < maxAttempts - 1 && isNetworkError(e)) {
+        await sleepMs(baseMs * (1 << attempt));
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
+}
+
+/**
+ * Resolves a short-lived Google access token from a vault bundle: a stored access token is
+ * used as-is; otherwise the refresh token is exchanged at Google's fixed token endpoint
+ * (redirect manual) and cached until shortly before expiry.
+ */
+export async function googleAccessToken(bundleRaw, { fetchImpl = fetch, now = Date.now() } = {}) {
+  const b = parseBundle(bundleRaw);
+  if (b.GOOGLE_ACCESS_TOKEN && !b.GOOGLE_REFRESH_TOKEN) return String(b.GOOGLE_ACCESS_TOKEN);
+  if (!b.GOOGLE_REFRESH_TOKEN) throw new Error("Google connector needs a refresh token (or access token) in the vault");
+  if (!b.GOOGLE_CLIENT_ID || !b.GOOGLE_CLIENT_SECRET) throw new Error("Google connector needs OAuth client ID + secret alongside the refresh token");
+  const key = crypto.createHash("sha256").update(String(b.GOOGLE_REFRESH_TOKEN)).digest("hex");
+  const hit = googleTokenCache.get(key);
+  if (hit && hit.expiresAt > now + 60_000) return hit.token;
+  const res = await fetchWithRetry(fetchImpl, "https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: String(b.GOOGLE_REFRESH_TOKEN), client_id: String(b.GOOGLE_CLIENT_ID), client_secret: String(b.GOOGLE_CLIENT_SECRET) }).toString(),
+    redirect: "manual",
+    signal: AbortSignal.timeout(15_000),
+  });
+  const j = await res.json().catch((e) => { logCatch("connectors:json", e); return null; });
+  if (!res.ok || !j || !j.access_token) throw new Error("Google token refresh failed (HTTP " + res.status + "); re-authorize the connector");
+  googleTokenCache.set(key, { token: String(j.access_token), expiresAt: now + Math.max(60, Number(j.expires_in) || 3600) * 1000 });
+  return String(j.access_token);
+}
+
+/** Minimal TLS line protocol client for IMAP/SMTP (host-side only; credentials never leave). */
+function tlsLines({ host, port, timeoutMs = 20_000 }) {
+  return new Promise((resolve, reject) => {
+    const sock = tls.connect({ host, port, servername: host }, () => resolve(api));
+    let buf = "";
+    const waiters = [];
+    const api = {
+      send: (line) => sock.write(line + "\r\n"),
+      readUntil: (re) => new Promise((res, rej) => {
+        const check = () => { const m = buf.match(re); if (m) { const out = buf.slice(0, m.index + m[0].length); buf = buf.slice(out.length); res(out); return true; } return false; };
+        if (!check()) waiters.push({ check, rej });
+      }),
+      close: () => { try { sock.end(); } catch (e) { logCatch("connectors:tlsClose", e); } },
+    };
+    sock.setTimeout(timeoutMs, () => { sock.destroy(); reject(new Error("mail server timed out")); });
+    sock.on("data", (c) => { buf += c.toString("utf8"); for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].check()) waiters.splice(i, 1); });
+    sock.on("error", (e) => { reject(e); for (const w of waiters) w.rej(e); });
+  });
+}
+const imapQuote = (v) => '"' + String(v ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+
+async function imapSession(bundle, fn) {
+  const host = String(bundle.IMAP_HOST || ""); const port = Number(bundle.IMAP_PORT) || 993;
+  if (!host || !bundle.IMAP_USER || !bundle.IMAP_PASSWORD) throw new Error("IMAP connector needs host, username and password in the vault");
+  const c = await tlsLines({ host, port });
+  let tag = 0;
+  const cmd = async (line) => {
+    const t = "w" + (++tag);
+    c.send(t + " " + line);
+    const out = await c.readUntil(new RegExp("^" + t + " (OK|NO|BAD)[^\\r\\n]*\\r\\n", "m"));
+    if (!new RegExp("^" + t + " OK", "m").test(out)) throw new Error("IMAP command failed: " + line.split(" ")[0]);
+    return out;
+  };
+  try {
+    await c.readUntil(/^\* OK[^\r\n]*\r\n/m);
+    await cmd("LOGIN " + imapQuote(bundle.IMAP_USER) + " " + imapQuote(bundle.IMAP_PASSWORD));
+    const raw = async (line, literal) => {
+      const t = "w" + (++tag);
+      c.send(t + " " + line);
+      await c.readUntil(/^\+[^\r\n]*\r\n/m);
+      c.send(literal);
+      const out = await c.readUntil(new RegExp("^" + t + " (OK|NO|BAD)[^\r\n]*\r\n", "m"));
+      if (!new RegExp("^" + t + " OK", "m").test(out)) throw new Error("IMAP command failed: " + line.split(" ")[0]);
+      return out;
+    };
+    return await fn(cmd, raw);
+  } finally {
+    try { c.send("w99 LOGOUT"); } catch (e) { logCatch("connectors:imapLogout", e); }
+    c.close();
+  }
+}
+
+async function imapAction(bundle, action, args) {
+  if (action === "email.send") {
+    const host = String(bundle.SMTP_HOST || ""); const port = Number(bundle.SMTP_PORT) || 465;
+    const user = String(bundle.SMTP_USER || bundle.IMAP_USER || ""); const pass = String(bundle.SMTP_PASSWORD || bundle.IMAP_PASSWORD || "");
+    if (!host || !user || !pass) throw new Error("SMTP needs host + credentials in the vault (conn:imap)");
+    if (!args.to) throw new Error("email.send needs a recipient (to)");
+    const c = await tlsLines({ host, port });
+    const expect = async (code) => { const out = await c.readUntil(new RegExp("^" + code + "[ -][^\\r\\n]*\\r\\n", "m")); return out; };
+    try {
+      await expect(220);
+      c.send("EHLO winkit"); await expect(250);
+      c.send("AUTH LOGIN"); await expect(334);
+      c.send(Buffer.from(user).toString("base64")); await expect(334);
+      c.send(Buffer.from(pass).toString("base64")); await expect(235);
+      const from = headerSafe(args.from || user);
+      c.send("MAIL FROM:<" + from.replace(/[<>\s]/g, "") + ">"); await expect(250);
+      for (const rcpt of String(args.to).split(",").map((x) => x.trim()).filter(Boolean)) { c.send("RCPT TO:<" + rcpt.replace(/[<>\s]/g, "") + ">"); await expect(250); }
+      c.send("DATA"); await expect(354);
+      c.send(buildRfc822({ ...args, from }).replace(/^\./gm, "..") + "\r\n.");
+      await expect(250);
+      c.send("QUIT");
+      return { sent: true };
+    } finally { c.close(); }
+  }
+  return imapSession(bundle, async (cmd, raw) => {
+    const mailbox = imapQuote(args.mailbox || "INBOX");
+    if (action === "email.search") {
+      await cmd("SELECT " + mailbox);
+      const criteria = args.query ? "TEXT " + imapQuote(args.query) : "ALL";
+      const found = await cmd("SEARCH " + criteria);
+      const ids = ((found.match(/^\* SEARCH ([0-9 ]*)/m) || [])[1] || "").trim().split(/\s+/).filter(Boolean);
+      const limit = Math.min(50, Math.max(1, Number(args.limit) || 10));
+      const picked = ids.slice(-limit).reverse();
+      const messages = [];
+      for (const id of picked) {
+        const out = await cmd("FETCH " + id + " (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])");
+        const head = out.replace(/\r/g, "");
+        const get = (n) => ((head.match(new RegExp("^" + n + ": (.*)$", "mi")) || [])[1] || "").trim();
+        messages.push({ id, from: get("From"), subject: get("Subject"), date: get("Date") });
+      }
+      return { messages };
+    }
+    if (action === "email.read") {
+      await cmd("SELECT " + mailbox);
+      const out = await cmd("FETCH " + String(Number(args.id) || 0) + " (BODY.PEEK[])");
+      const start = out.indexOf("\r\n\r\n");
+      return { id: String(args.id), raw: out.slice(start >= 0 ? start + 4 : 0, (start >= 0 ? start + 4 : 0) + 50_000) };
+    }
+    if (action === "email.draft" || action === "email.delete") {
+      if (action === "email.draft") {
+        const msg = buildRfc822(args);
+        await raw("APPEND " + imapQuote(args.mailbox || "Drafts") + " (\\Draft) {" + Buffer.byteLength(msg) + "}", msg);
+        return { drafted: true, mailbox: String(args.mailbox || "Drafts") };
+      }
+      await cmd("SELECT " + mailbox);
+      await cmd("STORE " + String(Number(args.id) || 0) + " +FLAGS (\\Deleted)");
+      await cmd("EXPUNGE");
+      return { deleted: true, id: String(args.id) };
+    }
+    throw new Error("action " + action + " is not available on imap");
+  });
+}
+
+/** CalDAV URL guard: https (or loopback http), never cloud-metadata/link-local. */
+export function caldavUrlOk(raw) {
+  try {
+    const u = new URL(String(raw || ""));
+    const host = u.hostname.toLowerCase();
+    if (host === "169.254.169.254" || host.startsWith("169.254.") || host === "metadata.google.internal") return false;
+    if (u.protocol === "https:") return true;
+    return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(host);
+  } catch (e) { logCatch("connectors:caldavUrlOk", e); return false; }
+}
+
 
 /**
  * Rewrites MCP server configs so service-connector tokens never enter the VM:
