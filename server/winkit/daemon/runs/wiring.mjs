@@ -137,6 +137,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   hexdumpMinSavedTokens =
     Number(process.env.WINKIT_HEXDUMP_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_HEXDUMP_MIN_SAVED_TOKENS) : 64,
+  lineNumberMinSavedTokens =
+    Number(process.env.WINKIT_LINE_NUMBER_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_LINE_NUMBER_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -146,13 +149,13 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       jsonMinified: 0, ansiStripped: 0, base64Elided: 0, repeatCollapsed: 0,
       pathPrefixFactored: 0, linePrefixFactored: 0, dictFactored: 0,
       templateFactored: 0, wsCollapsed: 0, jsonKeysFactored: 0,
-      jsonValuesFactored: 0, hexdumpFactored: 0,
+      jsonValuesFactored: 0, hexdumpFactored: 0, lineNumbersFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
     pathPrefixFactored = 0, linePrefixFactored = 0, dictFactored = 0,
     templateFactored = 0, wsCollapsed = 0, jsonKeysFactored = 0,
-    jsonValuesFactored = 0, hexdumpFactored = 0,
+    jsonValuesFactored = 0, hexdumpFactored = 0, lineNumbersFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -1113,6 +1116,101 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (collapsedReq) req = { ...req, messages: collapsedReq };
   }
 
+  // 0l. Line-number gutter factoring. Measured 2026-12-23: cat -n
+  // (2,825 tok), read-tool pipe gutter (2,633 tok), nl spaces
+  // (2,880 tok) tool results resent verbatim every turn; steps
+  // 0a-0k saved 0 (code lines defeat template, the varying
+  // numbers defeat repeat/dict/prefix factoring). The gutter is
+  // sequential-predictable, so each contiguous run (>=16 lines,
+  // +1 sequence, identical pad/width/separator) factors to one
+  // header carrying start/count/width/pad/sep; content bytes
+  // stay verbatim and prefixing String(start+k).padStart(width,
+  // pad)+sep to each following line reproduces the exact bytes.
+  // Separators are tab, pipe, arrow, or 2+ spaces only: numbered
+  // prose ("1. item") and grep -n colon gutters are ambiguous
+  // and ride verbatim. Protected lines break runs and keep their
+  // gutter; fenced code and pure JSON ride verbatim. Runs after
+  // whitespace collapse, before dedupe, so guttered vs plain
+  // copies of one file then dedupe. Deterministic (cache-stable
+  // prefix), provider-bound copy only; under the min-savings
+  // floor the result rides verbatim.
+  const parseGutterLine = (line) => {
+    const m = /^([ ]*|0*)(\d{1,7})(\t| ?\| ?|\u2192| {2,})(.*)$/
+      .exec(line);
+    if (!m) return null;
+    const [, pad, digits, sep, content] = m;
+    // A lone leading zero run is padding only if digits follow it
+    // as part of the number; padStart(width, pad) must reproduce
+    // the exact prefix, verified per line in the run scan.
+    return { num: Number(pad + digits), width: pad.length + digits.length,
+      pad: pad && pad[0] === "0" ? "0" : " ", sep, content,
+      prefix: pad + digits + sep };
+  };
+  const factorLineNumbers = (text) => {
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    if (text.includes("[pillar2 line numbers factored:")) return null;
+    const lines = text.split("\n"), out = [];
+    let factored = 0, inFence = false, i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (/^(```|~~~)/.test(line.trim())) {
+        inFence = !inFence; out.push(line); i++; continue;
+      }
+      const first = inFence || isProtectedLine(line)
+        ? null : parseGutterLine(line);
+      if (!first || first.prefix !== String(first.num)
+          .padStart(first.width, first.pad) + first.sep) {
+        out.push(line); i++; continue;
+      }
+      const run = [first];
+      let j = i + 1;
+      while (j < lines.length) {
+        const p = isProtectedLine(lines[j]) ? null
+          : parseGutterLine(lines[j]);
+        if (!p || p.pad !== first.pad
+            || p.sep !== first.sep
+            || p.num !== first.num + run.length
+            || p.prefix !== String(p.num)
+              .padStart(first.width, first.pad) + p.sep) break;
+        run.push(p); j++;
+      }
+      if (run.length < 16
+          || run.every((r) => r.content === "")) {
+        out.push(line); i++; continue;
+      }
+      const meta = { start: first.num, count: run.length,
+        width: first.width, pad: first.pad, sep: first.sep };
+      out.push(`[pillar2 line numbers factored: ${run.length} lines, `
+        + `gutter derived from sequence; expand with `
+        + `${JSON.stringify(meta)}]`);
+      for (const r of run) out.push(r.content);
+      factored += run.length; i = j;
+    }
+    return factored ? { out: out.join("\n"), factored } : null;
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorLineNumbers(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < lineNumberMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      lineNumbersFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -1282,7 +1380,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     inputElided, imagesElided, jsonMinified, ansiStripped,
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
-    jsonValuesFactored, hexdumpFactored,
+    jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
     savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
