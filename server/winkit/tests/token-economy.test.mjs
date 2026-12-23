@@ -801,3 +801,73 @@ test("line prefix safeguards: few/distinct/fenced/JSON/diff untouched", () => {
     { linePrefixMinSavedTokens: 999999 }).linePrefixFactored, 0, "opt-out");
   assert.ok(sliceRequestToolResults(big, {}).linePrefixFactored >= 80);
 });
+
+test("dict factored: repeated UUID/sha/URL tokens, lossless legend", () => {
+  // Measured 2026-12-23: candidates dict 3,958tok / suffix 2,488 /
+  // HTML 2,920 / trailing-ws 1,455, steps 0a-4 saved 0 on all; dict
+  // factoring saves ~1,880tok/turn on this fixture (biggest honest).
+  const uuid = "3f8a2c1e-9b4d-4e7a-a1c2-5d6e7f8091a2";
+  const sha = "a3adf2549c1e7b4d8f02a6c5e91b3d47f08a2c6e5b19d3047f8a2c6e5b19d3047";
+  let log = "";
+  for (let i = 0; i < 80; i++)
+    log += `worker-${i % 7} job ${1000 + i} trace=${uuid} commit=${sha} `
+      + `route https://api.winkit.live/v1/runs/${i}/events status ok ms=${20 + i}\n`;
+  log += `error_code: EEXIST trace=${uuid} index: 1024\n`;
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: log }] }] };
+  const rawTok = estimateTokens(log);
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.dictFactored, 160, "80 uuid + 80 sha occurrences");
+  assert.ok(out.savedTokens > 1700,
+    `saved ${out.savedTokens} of ${rawTok} tok/turn`);
+  const t = out.req.messages[0].content[0].text;
+  assert.ok(t.startsWith("[pillar2 dict factored: "), "legend header");
+  assert.ok(t.includes(uuid) && t.includes(sha), "legend names tokens");
+  assert.ok(t.includes("trace=$"), "occurrences replaced by $n refs");
+  // Lossless: drop legend line, expand $n refs, original bytes return
+  // (protected line was never factored, rides verbatim).
+  const legend = {};
+  for (const m of t.split("\n")[0].matchAll(/\$(\d+)=(\S+)/g))
+    legend[m[1]] = m[2].replace(/\]$/, "");
+  const expand = t.split("\n").slice(1).join("\n")
+    .replace(/\$(\d+)\b/g, (m, n) => legend[n] ?? m);
+  assert.equal(expand, log);
+  assert.ok(t.includes(`error_code: EEXIST trace=${uuid} index: 1024`),
+    "protected line verbatim, full token kept");
+  assert.equal(req.messages[0].content[0].text, log, "caller not mutated");
+  assert.equal(sliceRequestToolResults(req, { query: "other" })
+    .req.messages[0].content[0].text, t, "byte-stable");
+  assert.equal(sliceRequestToolResults(out.req, {}).dictFactored, 0,
+    "idempotent");
+});
+
+test("dict safeguards: few/distinct/fenced/JSON/$n-collision untouched", () => {
+  const uuid = "3f8a2c1e-9b4d-4e7a-a1c2-5d6e7f8091a2";
+  const few = Array.from({ length: 3 }, (_, i) =>
+    `job ${i} trace=${uuid} status ok handled request number ${i}`).join("\n");
+  const distinct = Array.from({ length: 40 }, (_, i) =>
+    `job ${i} trace=3f8a2c1e-9b4d-4e7a-a1c2-5d6e7f80${1000 + i} status ok`).join("\n");
+  const fenced = "```text\n" + Array.from({ length: 60 }, (_, i) =>
+    `job ${i} trace=${uuid} status ok handled`).join("\n") + "\n```";
+  const collision = Array.from({ length: 60 }, (_, i) =>
+    `job ${i} cost $1 trace=${uuid} status ok handled`).join("\n");
+  for (const text of [few, distinct, fenced, collision]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).dictFactored, 0,
+      text.slice(0, 60));
+  }
+  const json = JSON.stringify(Array.from({ length: 60 }, (_, i) =>
+    ({ trace: uuid, job: i })), null, 2);
+  const jreq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: json }] }] };
+  const jout = sliceRequestToolResults(jreq, {});
+  assert.equal(jout.dictFactored, 0);
+  assert.doesNotThrow(() => JSON.parse(jout.req.messages[0].content[0].text));
+  const big = { messages: [{ role: "user", content: [{ type: "tool_result",
+    text: Array.from({ length: 80 }, (_, i) =>
+      `job ${i} trace=${uuid} status ok handled request ${i}`).join("\n") }] }] };
+  assert.equal(sliceRequestToolResults(big,
+    { dictMinSavedTokens: 999999 }).dictFactored, 0, "opt-out");
+  assert.ok(sliceRequestToolResults(big, {}).dictFactored >= 80);
+});

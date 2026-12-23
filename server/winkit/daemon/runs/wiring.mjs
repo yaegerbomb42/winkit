@@ -119,6 +119,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   linePrefixMinSavedTokens =
     Number(process.env.WINKIT_LINE_PREFIX_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_LINE_PREFIX_MIN_SAVED_TOKENS) : 64,
+  dictMinSavedTokens =
+    Number(process.env.WINKIT_DICT_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_DICT_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -126,10 +129,11 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   if (!req || !Array.isArray(req.messages))
     return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
       jsonMinified: 0, ansiStripped: 0, base64Elided: 0, repeatCollapsed: 0,
-      pathPrefixFactored: 0, linePrefixFactored: 0, savedTokens: 0 };
+      pathPrefixFactored: 0, linePrefixFactored: 0, dictFactored: 0,
+      savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
-    pathPrefixFactored = 0, linePrefixFactored = 0,
+    pathPrefixFactored = 0, linePrefixFactored = 0, dictFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -535,6 +539,98 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     }));
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
+
+  // 0f. Repeated long-token dictionary factoring. Measured
+  // 2026-12-23: candidates dict (3,958 tok, same UUID + sha256 on
+  // 80 log lines), shared line-suffix (2,488 tok), HTML tag soup
+  // (2,920 tok), trailing-whitespace/indent (1,455 tok) resent
+  // verbatim every turn, steps 0a-4 saved 0 on all; dictionary
+  // factoring is the biggest honest saving (~1,880 tok/turn on the
+  // dict fixture). Factor long tokens (>=24 chars, >=4 occurrences
+  // in eligible lines, positive gain after the legend) to $1..$n
+  // under one legend header naming each token — lossless: drop the
+  // header and expand $n to recover the exact bytes. Maximal-run
+  // tokens only (never a substring of a longer distinct token);
+  // protected lines, fenced code, pure JSON, pillar2 markers, and
+  // any result already containing $n refs ride verbatim (no ref
+  // collisions). Runs after line-prefix, before dedupe, so factored
+  // copies of one result still dedupe. Deterministic (gain order,
+  // token tie-break; cache-stable prefix), provider-bound copy
+  // only; under the min-savings floor the result rides verbatim.
+  const factorDict = (text) => {
+    if (/\$\d/.test(text)) return null; // $n refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const eligible = new Array(lines.length).fill(false);
+    let inFence = false;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || isProtectedLine(line)
+        || line.startsWith("[pillar2 ")) return;
+      eligible[idx] = true;
+    });
+    const TOKEN_RE = /[A-Za-z0-9/][A-Za-z0-9._~:\/?#@%+,;-]{23,}/g;
+    const counts = new Map();
+    lines.forEach((line, idx) => {
+      if (!eligible[idx]) return;
+      for (const m of line.matchAll(TOKEN_RE)) {
+        const t = m[0].replace(/[.,;:]+$/, "");
+        if (t.length < 24 || !/[A-Za-z]/.test(t)
+          || !/[0-9/._-]/.test(t)) continue;
+        counts.set(t, (counts.get(t) || 0) + 1);
+      }
+    });
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([token, n]) => ({ token, n,
+        gain: n * (token.length - 3) - token.length - 8 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.token < b.token ? -1 : 1))
+      .slice(0, 16);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$${k + 1}`; });
+    const byToken = new Map(entries.map((e) => [e.token, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      if (!eligible[idx]) return line;
+      return line.replace(TOKEN_RE, (m) => {
+        const trail = /[.,;:]+$/.exec(m)?.[0] || "";
+        const core = trail ? m.slice(0, -trail.length) : m;
+        const ref = byToken.get(core);
+        if (!ref) return m;
+        factored++;
+        return ref + trail;
+      });
+    });
+    if (!factored) return null;
+    const header = `[pillar2 dict factored: ${factored} occurrence(s) of `
+      + `${entries.length} repeated token(s); `
+      + entries.map((e) => `${e.ref}=${e.token}`).join(" ")
+      + ` \u2014 protected/fenced lines verbatim, expand $n for exact text]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorDict(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < dictMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j], text: r.out };
+      dictFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -703,7 +799,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
     inputElided, imagesElided, jsonMinified, ansiStripped,
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
-    savedTokens };
+    dictFactored, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
