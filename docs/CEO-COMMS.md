@@ -366,3 +366,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-22 20:15 CEO1 cycle claim muse/ceo-cycle-2015: proof-chain honesty — --tiny-proof preset + resume-exactly-once + famous-job evidence legs, SKIP-with-reason when unrequested (see board). Live==main ca26607c (#607), #585/#360/#365 untouched, strangers gated.
 
 - 2026-12-22 20:15 CEO1 cycle done muse/ceo-cycle-2015 MERGED #609 cecb08c8 live-verified: tiny-proof/resume-exactly-once/famous-job proof legs; next routing cost drift. #585/#360/#365 untouched, strangers gated.
+
+- 2026-12-22 20:31 CEO1 reliability hunt claim lane/reliability-2031: /claude/run spawn-before-reserve orphan + journal-persist daemon crash (see board); live base db570c7c (#610), #585/#360/#365 untouched, strangers gated.
