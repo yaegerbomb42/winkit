@@ -235,10 +235,22 @@ const platformRoutes = createPlatformRoutes({
 // Workspace whose vault/ledger holds one platform user's connector credentials.
 // Header-hinted scoped workspace ids ("u…-<bare>") are used when they belong to
 // the same namespace; bare ids and the operator use the default workspace.
-function platformWorkspaceFor(userId, hinted) {
+export function platformNamespaceAllows(userId, hinted) {
+  if (!userId || typeof hinted !== "string" || !hinted) return false;
+  if (namespaceAllows(userId, hinted)) return true;
+  return /^u[a-z0-9]{0,12}-$/.test(userId) && hinted.startsWith(userId) && hinted.length > userId.length;
+}
+export function platformWorkspaceFor(userId, hinted) {
   const h = typeof hinted === "string" ? hinted : "";
-  if (h && isValidWorkspaceId(h) && userId && namespaceAllows(userId, h)) return h;
-  if (userId && userId !== "operator" && isValidWorkspaceId(userId)) return userId;
+  if (h && isValidWorkspaceId(h) && platformNamespaceAllows(userId, h)) return h;
+  if (userId && userId !== "operator") {
+    const family = userId.endsWith("*") ? userId.slice(0, -1) : userId;
+    if (/^u[a-z0-9]{0,12}-$/.test(family)) {
+      const fallback = family + DEFAULT_WORKSPACE;
+      if (isValidWorkspaceId(fallback)) return fallback;
+    }
+    if (isValidWorkspaceId(userId)) return userId;
+  }
   return DEFAULT_WORKSPACE;
 }
 
@@ -19933,7 +19945,7 @@ const server = http.createServer(async (req, res) => {
       const hinted = typeof req.headers["x-winkit-workspace"] === "string" ? req.headers["x-winkit-workspace"] : null;
       const r = await platformRoutes.handle({
         method: req.method, pathname: p, body, userId, headers: req.headers,
-        workspaceId: hinted && namespaceAllows(userId, hinted) ? hinted : null,
+        workspaceId: hinted && platformNamespaceAllows(userId, hinted) ? hinted : null,
         auth: { operator: auth.kind === "operator" || auth.scope === "admin" },
         query: url.searchParams,
       });
