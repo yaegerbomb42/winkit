@@ -25,6 +25,7 @@ export function effectiveClaudeEnv(env = process.env) {
     host: env.WINKIT_OLLAMA_HOST || undefined, version: env.WINKIT_OLLAMA_VERSION }) };
 }
 import { normalizeRunConfig, runConfigPrompt, OVERSIGHT_MS } from "./run-config.mjs";
+import { assembleClaudePrompt } from "./claude-context.mjs";
 import { walkawayPlan, createWalkawayTracker, shouldNotify, deliveryReceipt } from "./walkaway.mjs";
 export { walkawayPlan, createWalkawayTracker, shouldNotify, deliveryReceipt } from "./walkaway.mjs";
 import { compileTrajectory, trajectoryPrompt, ResourceController, normalizeQuotas } from "./resource-controller.mjs";
@@ -381,10 +382,16 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
           else if (d.kind === "recovery") notify(userId, config, "recovery", { kind: "run-resumed", notificationId: `${runId}:recovery:${d.recoveries}`, title: "Winkit recovered on its own", body: d.summary });
         }
       };
+      // Context economy: resumed sessions already hold the boilerplate in
+      // CLI history — resend only when the config digest changed.
+      const assembled = assembleClaudePrompt({
+        configPrompt: runConfigPrompt(config), task: prompt,
+        resumed: !!session.claudeSessionId, priorDigest: session.boilerplateDigest || null,
+      });
       let handleRun;
       try {
         handleRun = runClaudeTask({
-          prompt: runConfigPrompt(config) + "\n\nTask: " + prompt,
+          prompt: assembled.prompt,
           workspaceDir, sessionId: session.claudeSessionId, env, spawnFn, adapter, resourcePlan,
           onTelemetry: (rec) => { seen.push(rec); persist(userId, [rec], undefined, drops); record(userId, rec); emitDerived(tracker.observe(rec)); },
         });
@@ -405,7 +412,7 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
         release();
         emitDerived(tracker.finish());
         const receipt = { at: now(), elapsedMs: r.summary?.elapsedMs || 0, engine: adapter.id, runId, ...(drops.count ? { journalDrops: drops.count } : {}), ...deliveryReceipt(r, seen, tracker.stats) };
-        persist(userId, [receipt], { claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome, lastDelivery: receipt, lastResource: r.resource || null, lastPlan: r.plan || null }, drops);
+        persist(userId, [receipt], { boilerplateDigest: assembled.digest, claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome, lastDelivery: receipt, lastResource: r.resource || null, lastPlan: r.plan || null }, drops);
         record(userId, receipt);
         notify(userId, config, receipt.delivery === "uncertain" ? "uncertain" : "finish", {
           kind: "run-finished", notificationId: `${runId}:finish`, status: r.outcome,
