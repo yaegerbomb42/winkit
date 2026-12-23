@@ -44,6 +44,11 @@ jobs:
       # only apps/winkit tests ran in CI).
       - name: Server daemon security regressions
         run: node --test ../../server/winkit/tests/security-bughunt-ceo2.test.mjs
+      # apps/winkit/daemon mirrors a subset of server/winkit/daemon; the
+      # byte-identity guard lives in server tests, which CI never ran, so
+      # mirror drift (atomic-files fail-closed store load) shipped silently.
+      - name: Daemon mirror drift guard
+        run: node --test ../../server/winkit/tests/daemon-mirror.test.mjs
   export-check:
     needs: verify
     runs-on: ubuntu-latest
