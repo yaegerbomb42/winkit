@@ -19067,7 +19067,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       const query = (lastUser?.content || []).filter((b) => b.type === "text")
         .map((b) => b.text).join(" ").slice(0, 200);
       const sliced = sliceRequestToolResults(canonicalBase, { economy, query });
-      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified || sliced.ansiStripped) {
+      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified || sliced.ansiStripped || sliced.base64Elided) {
         canonicalReq = sliced.req;
         journalCompaction(owner?.runId, { reason: "pillar2-slice",
           toolResults: sliced.sliced, deduped: sliced.deduped || 0,
@@ -19075,6 +19075,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
           imagesElided: sliced.imagesElided || 0,
           jsonMinified: sliced.jsonMinified || 0,
           ansiStripped: sliced.ansiStripped || 0,
+          base64Elided: sliced.base64Elided || 0,
           savedTokens: sliced.savedTokens });
       }
     } catch { canonicalReq = canonicalBase; }

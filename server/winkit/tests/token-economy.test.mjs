@@ -434,3 +434,89 @@ test("colored vs plain copies of same output dedupe after strip", () => {
   assert.equal(out.req.messages[2].content[0].text, plain,
     "latest copy verbatim");
 });
+
+// Deterministic pseudo-random base64 (no crypto import needed): LCG bytes.
+const blobB64 = (bytes) => {
+  let s = 0x2545f491; const buf = Buffer.alloc(bytes);
+  for (let i = 0; i < bytes; i++) { s = (s * 1103515245 + 12345) & 0x7fffffff; buf[i] = s >> 8; }
+  return buf.toString("base64");
+};
+
+test("base64 blob tax elided: gh-api JSON, data URI, wrapped cmd output", () => {
+  // Measured 2026-12-23: each shape ~8.1-8.4 KB / ~2,030-2,108 tok
+  // resent every turn; steps 0a-4 saved 0 (under slice threshold).
+  const b64 = blobB64(6000);
+  const gh = JSON.stringify({ name: "logo.png", path: "assets/logo.png",
+    sha: "a".repeat(40), size: 6000, encoding: "base64",
+    content: b64.match(/.{1,60}/g).join("\n") }, null, 2);
+  const html = `<html><body><h1>Hi</h1><img src="data:image/png;base64,${b64}">`
+    + `<p>exit_code: 0 done</p></body></html>`;
+  const cmd = "$ base64 icon.png\n" + b64.match(/.{1,76}/g).join("\n")
+    + "\nexit_code: 0 tests: 40 passed 0 failed";
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: gh },
+    { type: "tool_result", toolUseId: "t2", text: html },
+    { type: "tool_result", toolUseId: "t3", text: cmd },
+  ] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.base64Elided, 3, "one blob per result elided");
+  assert.ok(out.savedTokens > 5000, `saved ${out.savedTokens}`);
+  const [ghOut, htmlOut, cmdOut] =
+    out.req.messages[0].content.map((b) => b.text);
+  for (const t of [ghOut, htmlOut, cmdOut]) {
+    assert.match(t, /\[pillar2 base64 elided: ~\d+ tokens, \d+ chars, sha256:[0-9a-f]{12}/);
+    assert.ok(!t.includes(b64.slice(100, 300)), "blob bytes gone");
+  }
+  // Surrounding evidence verbatim; JSON stays parseable after elide+minify.
+  const parsed = JSON.parse(ghOut);
+  assert.equal(parsed.name, "logo.png");
+  assert.equal(parsed.sha, "a".repeat(40), "40-char sha untouched");
+  assert.match(parsed.content, /base64 elided/);
+  assert.ok(htmlOut.includes("data:image/png;base64,[pillar2 base64 elided"),
+    "data URI scheme/mime kept, payload elided");
+  assert.ok(htmlOut.includes("exit_code: 0 done"), "protected line verbatim");
+  assert.ok(cmdOut.startsWith("$ base64 icon.png\n"));
+  assert.ok(cmdOut.includes("exit_code: 0 tests: 40 passed 0 failed"));
+  assert.equal(req.messages[0].content[0].text, gh, "caller not mutated");
+  // Byte-stable + idempotent.
+  assert.equal(sliceRequestToolResults(req, { query: "other" })
+    .req.messages[0].content[0].text, ghOut);
+  assert.equal(sliceRequestToolResults(out.req, {}).base64Elided, 0);
+});
+
+test("base64 elide: short ids/hashes/code untouched, opt-out, min-savings", () => {
+  const small = blobB64(200); // 268 chars, under 512 floor
+  const raw = [
+    `commit ${"b".repeat(40)} tree ${"c".repeat(64)}`,
+    `uuid 550e8400-e29b-41d4-a716-446655440000 jwt ${blobB64(90).replaceAll("+", "-").replaceAll("/", "_")}.${blobB64(60).replaceAll("+", "-").replaceAll("/", "_")}.sig`,
+    `icon = "${small}"`,
+    "export const handler = route(\"/api/resource\", guard);".repeat(20),
+    "error_code: EEXIST index: 1024",
+  ].join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: raw }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.base64Elided, 0, "nothing long enough to elide");
+  assert.equal(out.req, req, "unchanged request returned as-is");
+  const big = { messages: [{ role: "user", content: [
+    { type: "tool_result", text: "x " + blobB64(6000) }] }] };
+  assert.equal(sliceRequestToolResults(big,
+    { base64ElideMinSavedTokens: 999999 }).base64Elided, 0, "opt-out");
+});
+
+test("same blob in two results elides to identical bytes", () => {
+  const b64 = blobB64(3000);
+  const text = `assets/logo.png data:image/png;base64,${b64}\nexit_code: 0`;
+  const req = { messages: [
+    { role: "user", content: [{ type: "tool_result", toolUseId: "t1", text }] },
+    { role: "assistant", content: [{ type: "text", text: "again" }] },
+    { role: "user", content: [{ type: "tool_result", toolUseId: "t2", text }] },
+  ] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.base64Elided, 2);
+  // Elided copies are byte-identical (cache-stable) and now far under
+  // the dedupe floor, so no stub is needed on top.
+  assert.equal(out.req.messages[0].content[0].text,
+    out.req.messages[2].content[0].text);
+  assert.match(out.req.messages[2].content[0].text, /base64 elided/);
+});
