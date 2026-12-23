@@ -147,11 +147,11 @@ test("key-name gaps: credential key names wholesale, benign key names survive", 
 test("key-name gaps: free-text assignments and query params redact", () => {
   const cases = [
     ["DB_PWD=fakevalue123", "fakevalue123"],
-    ["passphrase: fakevalue123", "fakevalue123"],
+    ["passphrase: correct fakevalue123 battery", "fakevalue123"],
     ["signing_key=fakevalue123", "fakevalue123"],
     ["webhook_url=https://example.com/hook/fakevalue123", "fakevalue123"],
     ["connection_string=Server=db;User Id=app;fakevalue123", "fakevalue123"],
-    ["seed_phrase=fakevalue123", "fakevalue123"],
+    ["seed_phrase=alpha fakevalue123 gamma", "fakevalue123"],
     ["otp=fakevalue123", "fakevalue123"],
     ["https://example.com/cb?code=fakevalue123&state=ok", "fakevalue123"],
     ["https://example.com/cb?pwd=fakevalue123", "fakevalue123"],
