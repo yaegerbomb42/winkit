@@ -28,6 +28,7 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { promises as dnsPromises } from "node:dns";
 import { spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
@@ -47,10 +48,11 @@ export { normalizePersistentSpec, reducePersistentEvents };
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { armGatewayStreamIdle, writeGatewayChunk, readProviderBodyCapped, safeFailure, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES } from "../shared/provider-health.mjs";
 import { classifyWebHost } from "../shared/web-tools.mjs";
+import { validateWebUrl, isIpLiteralHost, resolvedAddressBlockReason } from "../shared/web-tools.mjs";
 import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mjs";
 import { pinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
 import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
-import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
+import { AdmissionGate, admissionBlockReason, budgetDayKey, claimQueueItemById, normalizeDeadlineAt, normalizeUsageLedger, queueAdmission, queueCandidates, queueWaitStats, recordUsage, transition, usageForDay } from "../daemon/runs/scheduler.mjs";
 import { deliver, loadReceipts } from "../daemon/runs/queue-store.mjs";
 import { createRecurringTask, addTask as addRecurringTask, getTask as getRecurringTask, removeTask as removeRecurringTask, pauseTask as pauseRecurringTask, resumeTask as resumeRecurringTask } from "../daemon/runs/recurring.mjs";
 import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
@@ -10863,6 +10865,54 @@ async function maybeAutoVerify(w, { pre, post, body, exitCode, stopped, runId, r
   }
 }
 
+/* Runner config/capabilities ported from server (pure; proactive
+ * caps + runnerStatusSnapshot depend on them). Apps pump/startRun
+ * runner-mode execution is a queued lane — see proactive-apps-mirror test. */
+export function runnerConfig(env = process.env) {
+  const e = env && typeof env === "object" ? env : {};
+  const enabled = e.WINKIT_RUNNER === "1" || String(e.WINKIT_COMPUTE_MODE || "").toLowerCase() === "runner";
+  const num = (v, fallback, min, max) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  return {
+    enabled,
+    vmAttach: e.WINKIT_RUNNER_VM_ATTACH === "1",
+    claudeBin: String(e.WINKIT_CLAUDE_BIN || "claude").trim() || "claude",
+    maxConcurrentJobs: Math.round(num(e.WINKIT_RUNNER_MAX_CONCURRENT, 3, 1, 16)),
+    dailyTokenCap: Math.round(num(e.WINKIT_RUNNER_DAILY_TOKEN_CAP, 0, 0, 1e12)),
+    dailySpendCapUsd: num(e.WINKIT_RUNNER_DAILY_SPEND_CAP_USD, 0, 0, 1e6),
+    budgetTimezone: String(e.WINKIT_BUDGET_TIMEZONE || "").trim() || null,
+  };
+}
+
+/**
+ * Honest capability flags, derived from established transports / the final
+ * mounted tool set — never from mode alone (H4). A runner drops the desktop
+ * MCP servers even when a VM happens to be attached, so computerUse is true
+ * only when a computer tool is actually mounted (mountedTools) or a validated
+ * desktop transport exists (computerTransport). liveView needs an attached,
+ * running VM. Second arg accepts the legacy boolean (vmAttached) or an
+ * options object.
+ */
+export function runnerCapabilities(mode, opts = false) {
+  const runner = mode === "runner";
+  const o = typeof opts === "boolean" ? { vmAttached: opts } : (opts || {});
+  const vmAttached = !!o.vmAttached;
+  const mounted = Array.isArray(o.mountedTools) ? o.mountedTools : null;
+  const computerUse = mounted ? mounted.includes("computer") : !!o.computerTransport;
+  return {
+    mode: runner ? "runner" : "vm",
+    headless: runner,
+    shell: true,
+    files: true,
+    browserViaProxy: true,
+    computerUse,
+    liveView: vmAttached,
+    vmAttached,
+  };
+}
+
 /* ───────────────────────── run scheduler & queue ─────────────────────────
  * Durable per-workspace scheduling: interval or daily schedules enqueue run
  * requests that the daemon starts when the workspace is idle. The queue is
@@ -10880,7 +10930,7 @@ export const SCHEDULER_QUEUE_KEEP_MS = 24 * 60 * 60 * 1000;
 export const SCHEDULER_VM_RETRY_MS = 30_000;
 export const SCHEDULER_TICK_MS = Math.max(1000, Number(process.env.WINKIT_SCHEDULER_TICK_MS) || 15_000);
 
-const SCHEDULER_ID_RE = /^[sq]-[a-z0-9]{6,32}$/;
+const SCHEDULER_ID_RE = /^[sqwb]-[a-z0-9]{6,32}$/;
 const SCHEDULE_DAILY_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
 const QUEUE_FINAL_STATUS = ["done", "error", "stopped", "cancelled"];
 
@@ -10904,7 +10954,7 @@ function normalizeRunRequest(src = {}) {
   if (profileId !== null && !/^[A-Za-z0-9._-]{1,80}$/.test(profileId)) throw new HttpError(400, "invalid profile id");
   const model = input.model === undefined || input.model === null ? "" : String(input.model).trim().slice(0, 120);
   const priority = Math.max(-10, Math.min(10, Math.round(Number(input.priority) || 0)));
-  return { prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), priority, deadlineAt: normalizeDeadlineAt(input.deadlineAt), dedupeKey: typeof input.dedupeKey === "string" && input.dedupeKey ? input.dedupeKey.slice(0, 120) : null };
+  return { prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), priority, deadlineAt: normalizeDeadlineAt(input.deadlineAt), dedupeKey: typeof input.dedupeKey === "string" && input.dedupeKey ? input.dedupeKey.slice(0, 120) : null, name: String(input.name || "").trim().slice(0, 80), tier: normTier(input.tier), tokenCap: Math.round(normCap(input.tokenCap, 1e12)), spendCapUsd: normCap(input.spendCapUsd, 1e6) };
 }
 
 /* ── cron (5-field: minute hour day-of-month month day-of-week) ── */
@@ -11057,6 +11107,7 @@ export function normalizeScheduleInput(input = {}) {
   if (runAt !== null && (!Number.isFinite(runAt) || runAt <= 0)) throw new HttpError(400, "runAt must be a future epoch-ms timestamp");
   return {
     ...request,
+    tier: normTier(src.tier, "grunt"),
     everyMinutes, dailyAt: dailyAt === null ? null : dailyAt.padStart(5, "0"), cron, runAt, timeZone,
     enabled: src.enabled === undefined ? true : src.enabled === true || src.enabled === "true",
   };
@@ -11097,8 +11148,34 @@ export function nextRunAt(schedule, from = Date.now()) {
  * "running" by another process (a daemon restart) becomes an error instead of a phantom run.
  */
 export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid) {
-  const store = { version: SCHEDULER_VERSION, receipts: loadReceipts(raw?.receipts), schedules: [], queue: [], updatedAt: now };
+  const store = {
+    version: SCHEDULER_VERSION, receipts: loadReceipts(raw?.receipts), schedules: [], queue: [], watchers: [], briefs: [],
+    proactive: {}, activity: {}, usage: normalizeUsageLedger(raw && raw.usage),
+    pausedAll: !!(raw && raw.pausedAll), updatedAt: now,
+  };
   if (!raw || typeof raw !== "object") return store;
+  if (raw.proactive && typeof raw.proactive === "object") {
+    for (const [wsId, cfg] of Object.entries(raw.proactive)) {
+      if (isValidWorkspaceId(wsId)) store.proactive[wsId] = normalizeProactiveSettings(cfg);
+    }
+  }
+  if (raw.activity && typeof raw.activity === "object") {
+    for (const [wsId, a] of Object.entries(raw.activity)) {
+      if (!isValidWorkspaceId(wsId) || !a || typeof a !== "object") continue;
+      store.activity[wsId] = {
+        lastRunAt: Number(a.lastRunAt) || null,
+        lastRunId: typeof a.lastRunId === "string" ? a.lastRunId.slice(0, 80) : null,
+        lastStatus: QUEUE_FINAL_STATUS.includes(a.lastStatus) ? a.lastStatus : null,
+        lastPrompt: typeof a.lastPrompt === "string" ? a.lastPrompt.slice(0, 500) : "",
+        followThroughFor: typeof a.followThroughFor === "string" ? a.followThroughFor.slice(0, 80) : null,
+        lastBriefAt: Number(a.lastBriefAt) || null,
+        lastBriefFingerprint: typeof a.lastBriefFingerprint === "string" ? a.lastBriefFingerprint.slice(0, 64) : null,
+        briefSlots: a.briefSlots && typeof a.briefSlots === "object"
+          ? { morning: typeof a.briefSlots.morning === "string" ? a.briefSlots.morning.slice(0, 16) : null, evening: typeof a.briefSlots.evening === "string" ? a.briefSlots.evening.slice(0, 16) : null }
+          : { morning: null, evening: null },
+      };
+    }
+  }
   const seen = new Set();
   for (const s of Array.isArray(raw.schedules) ? raw.schedules : []) {
     if (!s || typeof s !== "object" || !isValidWorkspaceId(s.workspaceId) || !SCHEDULER_ID_RE.test(String(s.id)) || seen.has(s.id)) continue;
@@ -11114,7 +11191,11 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
     store.schedules.push({
       id: String(s.id),
       workspaceId: s.workspaceId,
+      name: typeof s.name === "string" ? s.name.slice(0, 80) : "",
       prompt: s.prompt.slice(0, SCHEDULE_PROMPT_MAX),
+      tier: normTier(s.tier, "grunt"),
+      tokenCap: Math.round(normCap(s.tokenCap, 1e12)),
+      spendCapUsd: normCap(s.spendCapUsd, 1e6),
       profileId: s.profileId ? String(s.profileId) : null,
       model: typeof s.model === "string" ? s.model.slice(0, 120) : "",
       runtimePlan: sanitizeRuntimePlan(s.runtimePlan),
@@ -11148,7 +11229,13 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       id: String(q.id),
       workspaceId: q.workspaceId,
       scheduleId: q.scheduleId && SCHEDULER_ID_RE.test(String(q.scheduleId)) ? String(q.scheduleId) : null,
-      trigger: ["schedule", "manual"].includes(q.trigger) ? q.trigger : "manual",
+      watcherId: q.watcherId && SCHEDULER_ID_RE.test(String(q.watcherId)) ? String(q.watcherId) : null,
+      trigger: ["schedule", "manual", "watcher", "brief", "follow-through"].includes(q.trigger) ? q.trigger : "manual",
+      name: typeof q.name === "string" ? q.name.slice(0, 80) : "",
+      reason: typeof q.reason === "string" ? q.reason.slice(0, 300) : "",
+      tier: normTier(q.tier),
+      tokenCap: Math.round(normCap(q.tokenCap, 1e12)),
+      spendCapUsd: normCap(q.spendCapUsd, 1e6),
       prompt: q.prompt.slice(0, SCHEDULE_PROMPT_MAX),
       profileId: q.profileId ? String(q.profileId) : null,
       model: typeof q.model === "string" ? q.model.slice(0, 120) : "",
@@ -11165,12 +11252,54 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       startedAt: Number(q.startedAt) || null,
       finishedAt: Number(q.finishedAt) || null,
       dedupeKey: typeof q.dedupeKey === "string" ? q.dedupeKey.slice(0, 120) : null,
+      cacheTokens: Math.max(0, Math.round(Number(q.cacheTokens) || 0)),
+      costKnown: q.costKnown !== false,
+      tokensUsed: Math.max(0, Math.round(Number(q.tokensUsed) || 0)),
+      costUsd: Math.max(0, Number(q.costUsd) || 0),
       keyed: q.keyed === true,
       accountingPending: q.accountingPending === true,
       usageRecorded: q.usageRecorded === true,
       bootId: status === "running" && typeof q.bootId === "string" ? q.bootId.slice(0, 40) : null,
     });
   }
+  for (const wch of Array.isArray(raw.watchers) ? raw.watchers : []) {
+    if (!wch || typeof wch !== "object" || !isValidWorkspaceId(wch.workspaceId) || !SCHEDULER_ID_RE.test(String(wch.id)) || seen.has(wch.id)) continue;
+    let norm;
+    try { norm = normalizeWatcherInput(wch); } catch { continue; }
+    seen.add(wch.id);
+    store.watchers.push({
+      id: String(wch.id), workspaceId: wch.workspaceId, ...norm,
+      createdAt: Number(wch.createdAt) || now, updatedAt: Number(wch.updatedAt) || now,
+      lastCheckedAt: Number(wch.lastCheckedAt) || null,
+      lastFingerprint: typeof wch.lastFingerprint === "string" ? wch.lastFingerprint.slice(0, 128) : null,
+      lastFiredAt: Number(wch.lastFiredAt) || null,
+      lastError: typeof wch.lastError === "string" ? wch.lastError.slice(0, 300) : null,
+      fireCount: Math.max(0, Math.round(Number(wch.fireCount) || 0)),
+    });
+  }
+  for (const b of Array.isArray(raw.briefs) ? raw.briefs : []) {
+    if (!b || typeof b !== "object" || !isValidWorkspaceId(b.workspaceId) || !SCHEDULER_ID_RE.test(String(b.id)) || seen.has(b.id)) continue;
+    seen.add(b.id);
+    store.briefs.push({
+      id: String(b.id), workspaceId: b.workspaceId,
+      kind: ["morning", "evening", "manual"].includes(b.kind) ? b.kind : "manual",
+      title: typeof b.title === "string" ? b.title.slice(0, 120) : "Brief",
+      body: typeof b.body === "string" ? b.body.slice(0, 8000) : "",
+      items: (Array.isArray(b.items) ? b.items : []).slice(0, 30).flatMap((it) => {
+        if (!it || typeof it !== "object" || typeof it.text !== "string") return [];
+        return [{
+          kind: typeof it.kind === "string" ? it.kind.slice(0, 24) : "info",
+          text: it.text.slice(0, 500),
+          runId: typeof it.runId === "string" ? it.runId.slice(0, 80) : null,
+          trajectory: typeof it.runId === "string" && it.runId ? "/runs/" + it.runId.slice(0, 80) + "/stream" : null,
+        }];
+      }),
+      fingerprint: typeof b.fingerprint === "string" ? b.fingerprint.slice(0, 64) : null,
+      createdAt: Number(b.createdAt) || now,
+      readAt: Number(b.readAt) || null,
+    });
+  }
+  store.briefs = store.briefs.slice(-50);
   return store;
 }
 
@@ -11396,6 +11525,7 @@ export function schedulerSnapshot(store, workspaceId, now = Date.now()) {
   return {
     now,
     tickMs: SCHEDULER_TICK_MS,
+    pausedAll: !!store.pausedAll,
     schedules: store.schedules.filter((s) => s.workspaceId === workspaceId).sort(byAge),
     queue: store.queue.filter((q) => q.workspaceId === workspaceId).sort(byAge),
     waitStats: queueWaitStats(store, workspaceId, now),
@@ -11421,7 +11551,15 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
     id: id || schedulerId("q"),
     workspaceId: schedule.workspaceId,
     scheduleId: schedule.id,
+    watcherId: null,
     trigger,
+    name: schedule.name || "",
+    reason: trigger === "schedule" ? "scheduled run" : "run now",
+    tier: schedule.tier || "grunt",
+    tokenCap: schedule.tokenCap || 0,
+    spendCapUsd: schedule.spendCapUsd || 0,
+    tokensUsed: 0,
+    costUsd: 0,
     prompt: schedule.prompt,
     profileId: schedule.profileId || null,
     model: schedule.model || "",
@@ -11442,16 +11580,68 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
   return item;
 }
 
+/** Today's finished-job usage for a workspace (runner daily caps). */
+export function queueUsageToday(store, workspaceId, now = Date.now(), { timeZone = null } = {}) {
+  const tz = timeZone || runnerConfig().budgetTimezone;
+  const ledger = usageForDay(store, workspaceId, now, { timeZone: tz });
+  if (ledger.jobs > 0) return { tokens: ledger.tokens, costUsd: ledger.costUsd, cacheTokens: ledger.cacheTokens, unknownCostJobs: ledger.unknownCostJobs };
+  // Legacy stores without a ledger: derive from today's finished queue items.
+  const today = budgetDayKey(now, tz);
+  let tokens = 0, costUsd = 0, cacheTokens = 0, unknownCostJobs = 0;
+  for (const q of store.queue) {
+    if (q.workspaceId !== workspaceId || !q.finishedAt || budgetDayKey(q.finishedAt, tz) !== today) continue;
+    tokens += Number(q.tokensUsed) || 0;
+    cacheTokens += Number(q.cacheTokens) || 0;
+    if (q.costKnown === false) unknownCostJobs += 1; else costUsd += Number(q.costUsd) || 0;
+  }
+  return { tokens, costUsd, cacheTokens, unknownCostJobs };
+}
+
+/** True when daily caps block claiming another job (0 cap = unlimited). */
+export function queueCapsExceeded(store, workspaceId, caps = {}, now = Date.now()) {
+  const usage = queueUsageToday(store, workspaceId, now);
+  if (caps.dailyTokenCap > 0 && usage.tokens >= caps.dailyTokenCap) return "daily token cap reached";
+  if (caps.dailySpendCapUsd > 0 && usage.costUsd >= caps.dailySpendCapUsd) return "daily spend cap reached";
+  return null;
+}
+
+/**
+ * Claims the highest-priority due queued item for a workspace (FIFO within a
+ * priority) and marks it running under this PID. Paused jobs and a paused-all
+ * kill switch are never claimed; daily caps block claiming with a reason.
+ */
+/** Per-job daily caps: today's finished usage for the same schedule/watcher. */
+export function jobCapsExceeded(store, item, now = Date.now()) {
+  if (!item || (!item.tokenCap && !item.spendCapUsd)) return null;
+  const today = budgetDayKey(now, runnerConfig().budgetTimezone);
+  let tokens = 0, cost = 0;
+  for (const q of store.queue) {
+    if (q.id === item.id || !q.finishedAt || budgetDayKey(q.finishedAt, runnerConfig().budgetTimezone) !== today) continue;
+    const same = item.scheduleId ? q.scheduleId === item.scheduleId : item.watcherId ? q.watcherId === item.watcherId : false;
+    if (!same) continue;
+    tokens += Number(q.tokensUsed) || 0;
+    cost += Number(q.costUsd) || 0;
+  }
+  if (item.tokenCap > 0 && tokens >= item.tokenCap) return "job daily token cap reached";
+  if (item.spendCapUsd > 0 && cost >= item.spendCapUsd) return "job daily spend cap reached";
+  return null;
+}
+
 /** Claims the next due item in aged-priority/deadline order (Step 57). */
 export function claimNextQueueItem(store, workspaceId, now = Date.now(), pid = process.pid) {
   if (store.pausedAll) return null;
-  const [candidate] = queueCandidates(store, workspaceId, now);
+  // Proactive daily caps + runner daily caps gate claiming (server parity;
+  // apps pump passes no caps argument, so read runner config here).
+  if (queueCapsExceeded(store, workspaceId, runnerConfig(), now)) return null;
+  const settings = proactiveSettingsFor(store, workspaceId);
+  if (queueCapsExceeded(store, workspaceId, settings, now)) return null;
+  const [candidate] = queueCandidates(store, workspaceId, now, { eligible: (q) => !jobCapsExceeded(store, q, now) });
   if (!candidate) return null;
   return claimQueueItemById(store, candidate.id, now, { pid });
 }
 
 /** Records a finished run on its queue item and the originating schedule. */
-export function finishQueueItem(store, id, { status = "done", runId = null, error = null } = {}, now = Date.now()) {
+export function finishQueueItem(store, id, { status = "done", runId = null, error = null, tokensUsed = null, costUsd = null, cacheTokens = null, costKnown = null } = {}, now = Date.now()) {
   const item = store.queue.find((q) => q.id === id);
   if (!item) return null;
   // Terminal is absorbing: a cancelled/stopped item must not flip to "done"
@@ -11468,18 +11658,65 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
       schedule.lastRunId = item.runId;
       schedule.lastStatus = item.status;
     }
+    // Cancelled-while-running: record late accounting exactly once
+    // (server parity) so daily caps/briefs do not undercount.
+    const hasAccounting = tokensUsed != null || costUsd != null || cacheTokens != null || costKnown != null;
+    if (item.accountingPending && !item.usageRecorded && hasAccounting) {
+      item.runId = runId || item.runId;
+      if (tokensUsed != null) item.tokensUsed = Math.max(0, Math.round(Number(tokensUsed) || 0));
+      if (cacheTokens != null) item.cacheTokens = Math.max(0, Math.round(Number(cacheTokens) || 0));
+      if (costKnown != null) item.costKnown = costKnown === true;
+      if (costUsd != null) item.costUsd = Math.max(0, Number(costUsd) || 0);
+      item.usageRecorded = true;
+      item.accountingPending = false;
+      recordUsage(store, item.workspaceId, now, {
+        tokens: item.tokensUsed || 0, cacheTokens: item.cacheTokens || 0,
+        costUsd: item.costKnown === false ? null : item.costUsd || 0,
+        timeZone: runnerConfig().budgetTimezone,
+      });
+      recordQueueTerminalSideEffects(store, item, now);
+    }
     return item;
   }
   item.status = QUEUE_FINAL_STATUS.includes(status) ? status : "done";
   item.runId = runId || item.runId;
   item.error = error || item.error;
   item.pid = null;
+  item.bootId = null;
   item.finishedAt = now;
+  if (tokensUsed != null) item.tokensUsed = Math.max(0, Math.round(Number(tokensUsed) || 0));
+  if (cacheTokens != null) item.cacheTokens = Math.max(0, Math.round(Number(cacheTokens) || 0));
+  if (costKnown != null) item.costKnown = costKnown === true;
+  if (costUsd != null) item.costUsd = Math.max(0, Number(costUsd) || 0);
+  item.usageRecorded = true;
+  item.accountingPending = false;
+  recordUsage(store, item.workspaceId, now, {
+    tokens: item.tokensUsed || 0, cacheTokens: item.cacheTokens || 0,
+    costUsd: item.costKnown === false ? null : item.costUsd || 0,
+    timeZone: runnerConfig().budgetTimezone,
+  });
+  recordQueueTerminalSideEffects(store, item, now);
+  return item;
+}
+
+/** Schedule watermark + activity for a terminal queue item (via finishQueueItem).
+ * Adaptation: no schedule.history — apps normalizeSchedulerStore does not
+ * preserve it (server-only field, queued with runner pump parity). */
+function recordQueueTerminalSideEffects(store, item, now) {
   const schedule = item.scheduleId ? store.schedules.find((s) => s.id === item.scheduleId) : null;
   if (schedule) {
     schedule.lastRunAt = now;
     schedule.lastRunId = item.runId;
     schedule.lastStatus = item.status;
+  }
+  // Activity watermark for follow-through (its own runs don't retrigger it).
+  if (item.trigger !== "follow-through" && item.runId) {
+    store.activity ||= {};
+    const activity = (store.activity[item.workspaceId] ||= {});
+    activity.lastRunAt = now;
+    activity.lastRunId = item.runId;
+    activity.lastStatus = item.status;
+    activity.lastPrompt = String(item.prompt || "").slice(0, 500);
   }
   return item;
 }
@@ -11606,6 +11843,238 @@ export function inQuietHours(settings, now = Date.now()) {
   return start < end ? cur >= start && cur < end : cur >= start || cur < end;
 }
 
+/* Proactive layer ported byte-identical from server (defaults/settings/
+ * quiet-hours above already existed in apps; position differs, bodies don't). */
+/** Enqueues a proactive agent run; dedupes active items with the same dedupeKey. */
+export function enqueueProactiveRun(store, workspaceId, { prompt, trigger, name = "", reason = "", tier = "grunt", tokenCap = 0, spendCapUsd = 0, watcherId = null, profileId = null, dedupeKey = null } = {}, now = Date.now()) {
+  if (!queueAdmission(store, workspaceId).ok) return null;
+  if (dedupeKey) {
+    const active = store.queue.find((q) => q.workspaceId === workspaceId && q.dedupeKey === dedupeKey && (q.status === "queued" || q.status === "running" || q.status === "paused"));
+    if (active) return null;
+  }
+  const item = {
+    id: schedulerId("q"), workspaceId, scheduleId: null, watcherId, trigger,
+    name: String(name).slice(0, 80), reason: String(reason).slice(0, 300),
+    kind: "one-off", priority: 0, isolation: null, mode: null,
+    // Proactive runs can have external effects (messages, files); a crash must
+    // pause for review, never auto-retry as if the job were repeat-safe.
+    repeatSafe: false,
+    tier: normTier(tier, "grunt"), tokenCap: Math.round(normCap(tokenCap, 1e12)), spendCapUsd: normCap(spendCapUsd, 1e6),
+    dedupeKey: dedupeKey ? String(dedupeKey).slice(0, 120) : null,
+    tokensUsed: 0, costUsd: 0,
+    prompt: String(prompt).slice(0, SCHEDULE_PROMPT_MAX),
+    profileId: profileId || null, model: "", runtimePlan: null,
+    status: "queued", runId: null, pid: null, attempts: 0, retryAt: null, error: null,
+    enqueuedAt: now, startedAt: null, finishedAt: null,
+  };
+  store.queue.push(item);
+  return item;
+}
+
+/* ── watchers ── */
+
+export const WATCHER_KINDS = ["file", "url", "job", "scoreboard"];
+
+export function normalizeWatcherInput(input = {}) {
+  const src = input && typeof input === "object" ? input : {};
+  const kind = WATCHER_KINDS.includes(src.kind) ? src.kind : null;
+  if (!kind) throw new HttpError(400, "watcher kind must be file, url, job or scoreboard");
+  const prompt = String(src.prompt ?? "").trim();
+  if (!prompt) throw new HttpError(400, "watcher prompt is required");
+  if (prompt.length > SCHEDULE_PROMPT_MAX) throw new HttpError(400, "watcher prompt is too long");
+  let target = String(src.target ?? "").trim();
+  if (kind === "file") {
+    // Workspace-relative only; traversal is rejected, never resolved.
+    target = target.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!target || target.startsWith("/") || target.split("/").includes("..")) throw new HttpError(400, "file watcher target must be a workspace-relative path");
+  } else if (kind === "url") {
+    // Same SSRF policy as web.fetch / monitor: public http(s) only, no
+    // credentials in the URL (they would persist in the store and echo into
+    // the fired run's prompt), no private/loopback/link-local/metadata host
+    // in any spelling. The 500-char store cap is enforced up front instead
+    // of silently truncating a longer URL into a different target.
+    const checked = validateWebUrl(target, { maxLength: 500 });
+    if (!checked.ok) throw new HttpError(400, "url watcher target is blocked: must be a public http(s) URL without credentials (" + checked.reason + ")");
+    target = checked.url;
+  } else if (kind === "job") {
+    if (!SCHEDULER_ID_RE.test(target)) throw new HttpError(400, "job watcher target must be a schedule or queue id");
+  } else {
+    target = target || ".winkit/autonomous/scoreboard-history.jsonl";
+    if (target.startsWith("/") || target.split("/").includes("..")) throw new HttpError(400, "scoreboard target must be workspace-relative");
+  }
+  const every = Math.round(Number(src.checkEveryMinutes));
+  const cooldown = Math.round(Number(src.cooldownMinutes));
+  const threshold = Number(src.thresholdPct);
+  return {
+    kind, target: target.slice(0, 500), prompt,
+    name: String(src.name || "").trim().slice(0, 80),
+    enabled: src.enabled === undefined ? true : src.enabled === true || src.enabled === "true",
+    checkEveryMinutes: Number.isFinite(every) ? Math.min(1440, Math.max(1, every)) : 15,
+    cooldownMinutes: Number.isFinite(cooldown) ? Math.min(10_080, Math.max(0, cooldown)) : 60,
+    thresholdPct: Number.isFinite(threshold) ? Math.min(100, Math.max(0, threshold)) : 1,
+    tier: normTier(src.tier, "grunt"),
+    tokenCap: Math.round(normCap(src.tokenCap, 1e12)),
+    spendCapUsd: normCap(src.spendCapUsd, 1e6),
+    profileId: src.profileId && /^[A-Za-z0-9._-]{1,80}$/.test(String(src.profileId)) ? String(src.profileId) : null,
+  };
+}
+
+/**
+ * Pure watcher decision: given a fresh observation fingerprint, fire only on
+ * change (first observation establishes the baseline, never fires), outside
+ * cooldown, and — for scoreboard — only when the observation says regression.
+ */
+export function evaluateWatcher(watcher, observation, now = Date.now()) {
+  if (!watcher.enabled) return { fire: false, reason: "disabled" };
+  if (!observation || observation.fingerprint == null) return { fire: false, reason: "no observation" };
+  if (watcher.lastFingerprint == null) return { fire: false, reason: "baseline", baseline: true };
+  if (observation.fingerprint === watcher.lastFingerprint) return { fire: false, reason: "unchanged" };
+  if (watcher.kind === "scoreboard" && !observation.regression) return { fire: false, reason: "no regression" };
+  if (watcher.lastFiredAt && now - watcher.lastFiredAt < watcher.cooldownMinutes * 60_000) return { fire: false, reason: "cooldown" };
+  return { fire: true, reason: observation.detail || "changed" };
+}
+
+/** Applies an observation to the store; enqueues the watcher run on fire. */
+export function applyWatcherObservation(store, watcher, observation, now = Date.now()) {
+  watcher.lastCheckedAt = now;
+  watcher.lastError = observation && observation.error ? String(observation.error).slice(0, 300) : null;
+  const decision = evaluateWatcher(watcher, observation, now);
+  if (observation && observation.fingerprint != null) watcher.lastFingerprint = String(observation.fingerprint).slice(0, 128);
+  if (!decision.fire) return { fired: false, reason: decision.reason, item: null };
+  const item = enqueueProactiveRun(store, watcher.workspaceId, {
+    prompt: watcher.prompt + "\n\n[Watcher: " + (watcher.name || watcher.kind) + " — " + decision.reason + "]",
+    trigger: "watcher", name: watcher.name || watcher.kind + " watcher", reason: decision.reason,
+    tier: watcher.tier, tokenCap: watcher.tokenCap, spendCapUsd: watcher.spendCapUsd,
+    watcherId: watcher.id, profileId: watcher.profileId, dedupeKey: "watcher:" + watcher.id,
+  }, now);
+  if (item) { watcher.lastFiredAt = now; watcher.fireCount = (watcher.fireCount || 0) + 1; }
+  return { fired: !!item, reason: item ? decision.reason : "already queued", item };
+}
+
+/** Scoreboard observation from history JSONL text: regression vs previous entry. */
+export function scoreboardObservation(text, thresholdPct = 1) {
+  const lines = String(text || "").trim().split("\n").filter(Boolean);
+  if (!lines.length) return { fingerprint: null, error: "no scoreboard history yet" };
+  const fingerprint = crypto.createHash("sha256").update(lines[lines.length - 1]).digest("hex").slice(0, 32);
+  const values = (line) => {
+    try {
+      const j = JSON.parse(line);
+      const v = j.values || j.metrics || j;
+      const out = {};
+      for (const [k, val] of Object.entries(v && typeof v === "object" ? v : {})) {
+        const n = Number(val && typeof val === "object" ? val.value : val);
+        if (Number.isFinite(n)) out[k] = n;
+      }
+      return out;
+    } catch (e) { logCatch("proactive:scoreboardValues", e); return {}; }
+  };
+  const cur = values(lines[lines.length - 1]);
+  const prev = lines.length > 1 ? values(lines[lines.length - 2]) : {};
+  const regressions = [];
+  for (const [k, v] of Object.entries(cur)) {
+    if (!(k in prev) || prev[k] === 0) continue;
+    const pct = ((v - prev[k]) / Math.abs(prev[k])) * 100;
+    // Direction unknown from history alone; a large move either way is
+    // reported, labelled by sign, so the agent judges with scoreboard context.
+    if (Math.abs(pct) >= thresholdPct) regressions.push(k + " " + (pct > 0 ? "+" : "") + pct.toFixed(1) + "%");
+  }
+  return { fingerprint, regression: regressions.length > 0, detail: regressions.length ? "scoreboard moved: " + regressions.join(", ") : "scoreboard updated" };
+}
+
+/* ── briefs ── */
+
+/**
+ * Builds a brief feed item from store data since the last brief. Returns null
+ * (silence) when nothing new happened and no attention items exist.
+ */
+export function buildBrief(store, workspaceId, { kind = "morning", now = Date.now(), force = false } = {}) {
+  const activity = (store.activity && store.activity[workspaceId]) || {};
+  const since = activity.lastBriefAt || now - 24 * 60 * 60_000;
+  const items = [];
+  const queue = store.queue.filter((q) => q.workspaceId === workspaceId);
+  const finished = queue.filter((q) => q.finishedAt && q.finishedAt > since && QUEUE_FINAL_STATUS.includes(q.status));
+  for (const q of finished.slice(-10)) {
+    items.push({
+      kind: q.status === "done" ? "result" : "attention",
+      text: (q.name || q.trigger) + " " + q.status + (q.error ? ": " + q.error : "") + (q.costUsd ? " ($" + q.costUsd.toFixed(2) + ")" : ""),
+      runId: q.runId || null,
+    });
+  }
+  const active = queue.filter((q) => q.status === "queued" || q.status === "running" || q.status === "paused");
+  if (active.length) items.push({ kind: "queue", text: active.length + " job(s) queued/running/paused" + (store.pausedAll ? " — PAUSED (kill switch on)" : ""), runId: null });
+  for (const s of store.schedules.filter((x) => x.workspaceId === workspaceId && x.enabled && x.nextRunAt)) {
+    if (s.nextRunAt - now < 24 * 60 * 60_000) items.push({ kind: "upcoming", text: (s.name || "schedule") + " next run " + new Date(s.nextRunAt).toLocaleString(), runId: null });
+  }
+  for (const wch of store.watchers.filter((x) => x.workspaceId === workspaceId && x.enabled && x.lastError)) {
+    items.push({ kind: "attention", text: "watcher " + (wch.name || wch.kind) + " error: " + wch.lastError, runId: null });
+  }
+  const usage = queueUsageToday(store, workspaceId, now);
+  // Usage rides along with real news; alone it never breaks the silence.
+  if (items.length && (usage.tokens || usage.costUsd)) items.push({ kind: "usage", text: "today: " + usage.tokens.toLocaleString() + " tokens, $" + usage.costUsd.toFixed(2), runId: null });
+  const attention = items.filter((i) => i.kind === "attention");
+  if (attention.length) items.push({ kind: "suggestion", text: "Suggested: review the attention item(s) above, then resume or adjust the failing job/watcher.", runId: null });
+  else if (finished.length) items.push({ kind: "suggestion", text: "Suggested: skim the latest trajectory and queue the next step while context is fresh.", runId: null });
+  if (!items.length && !force) return null;
+  const fingerprint = crypto.createHash("sha256").update(items.map((i) => i.kind + ":" + i.text).join("\n")).digest("hex").slice(0, 32);
+  if (!force && fingerprint === activity.lastBriefFingerprint) return null;
+  const title = (kind === "morning" ? "Morning brief" : kind === "evening" ? "Evening brief" : "Brief") + " · " + new Date(now).toLocaleDateString();
+  return {
+    id: schedulerId("b"), workspaceId, kind, title,
+    body: items.map((i) => "- " + i.text).join("\n") || "- Nothing new.",
+    items, fingerprint, createdAt: now, readAt: null,
+  };
+}
+
+/** Stores a brief (deduped by fingerprint) and advances the brief watermark. */
+export function recordBrief(store, brief, now = Date.now()) {
+  if (!brief) return null;
+  store.briefs.push(brief);
+  store.briefs = store.briefs.slice(-50);
+  const activity = (store.activity[brief.workspaceId] ||= {});
+  activity.lastBriefAt = now;
+  activity.lastBriefFingerprint = brief.fingerprint;
+  return brief;
+}
+
+/* ── follow-through ── */
+
+/**
+ * Opt-in look-back: when the last run finished long ago and no follow-through
+ * was queued for it yet, propose the next step. Off by default.
+ */
+export function followThroughDue(store, workspaceId, now = Date.now()) {
+  const settings = proactiveSettingsFor(store, workspaceId);
+  if (!settings.enabled || !settings.followThroughEnabled || store.pausedAll) return null;
+  if (inQuietHours(settings, now)) return null;
+  const activity = (store.activity && store.activity[workspaceId]) || {};
+  if (!activity.lastRunAt || !activity.lastRunId) return null;
+  if (activity.followThroughFor === activity.lastRunId) return null;
+  if (now - activity.lastRunAt < settings.followThroughQuietMinutes * 60_000) return null;
+  const active = store.queue.some((q) => q.workspaceId === workspaceId && (q.status === "queued" || q.status === "running"));
+  if (active) return null;
+  return {
+    prompt: "Follow-through look-back. The last run (" + activity.lastRunId + ", " + (activity.lastStatus || "finished") + ") was: \"" +
+      (activity.lastPrompt || "").slice(0, 300) + "\". Review where things stand, check for unfinished threads or obvious next steps, and either do the single most valuable next step or report that nothing needs doing. Keep it brief.",
+    reason: "quiet for " + Math.round((now - activity.lastRunAt) / 60_000) + "m after run " + activity.lastRunId,
+    forRunId: activity.lastRunId,
+  };
+}
+
+/** Workspace-scoped proactive snapshot for GET /proactive. */
+export function proactiveSnapshot(store, workspaceId, now = Date.now()) {
+  const settings = proactiveSettingsFor(store, workspaceId);
+  return {
+    now,
+    pausedAll: !!store.pausedAll,
+    settings,
+    quietNow: inQuietHours(settings, now),
+    watchers: store.watchers.filter((w) => w.workspaceId === workspaceId),
+    briefs: store.briefs.filter((b) => b.workspaceId === workspaceId).slice(-20).reverse(),
+    unreadBriefs: store.briefs.filter((b) => b.workspaceId === workspaceId && !b.readAt).length,
+    activity: (store.activity && store.activity[workspaceId]) || null,
+  };
+}
+
 export function enqueueManualRun(workspaceId, input, now = Date.now()) {
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const request = normalizeRunRequest(input);
@@ -11620,7 +12089,7 @@ export function enqueueManualRun(workspaceId, input, now = Date.now()) {
         ? `queue full: workspace pending job limit reached (${admission.workspacePending}/${admission.workspaceLimit}); drain or cancel queued work first`
         : "queue full: pending job limit reached",
       { code: admission.reason });
-    const item = { id: schedulerId("q"), workspaceId, scheduleId: null, trigger: "manual", ...request, status: "queued", runId: null, pid: null, attempts: 0, retryAt: null, error: null, enqueuedAt: now, startedAt: null, finishedAt: null };
+    const item = { id: schedulerId("q"), workspaceId, scheduleId: null, watcherId: null, trigger: "manual", reason: "", ...request, status: "queued", runId: null, pid: null, bootId: null, attempts: 0, retryAt: null, error: null, tokensUsed: 0, costUsd: 0, enqueuedAt: now, startedAt: null, finishedAt: null };
     store.queue.push(item);
     return item;
   }, HttpError));
@@ -11652,9 +12121,310 @@ export function cancelQueuedRun(w, id, now = Date.now()) {
   });
 }
 
+/** Pauses a queued job (running jobs stop via cancel; paused jobs never claim). */
+export function pauseQueuedRun(workspaceId, id, now = Date.now()) {
+  if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid queue id");
+  return updateSchedulerStore((store) => {
+    const item = store.queue.find((q) => q.id === id && q.workspaceId === workspaceId);
+    if (!item) throw new HttpError(404, "queue item not found");
+    if (item.status !== "queued") throw new HttpError(409, "only queued jobs can pause");
+    transition(item, "paused");
+    return item;
+  });
+}
+
+export function resumeQueuedRun(workspaceId, id, now = Date.now()) {
+  if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid queue id");
+  return updateSchedulerStore((store) => {
+    const item = store.queue.find((q) => q.id === id && q.workspaceId === workspaceId);
+    if (!item) throw new HttpError(404, "queue item not found");
+    if (item.status !== "paused") throw new HttpError(409, "only paused jobs can resume");
+    transition(item, "queued");
+    item.retryAt = null;
+    item.reconciliationRequired = false;
+    return item;
+  });
+}
+
+/** Kill switch: pause/resume all job claiming daemon-wide (persisted). */
+export function setQueuePausedAll(paused) {
+  return updateSchedulerStore((store) => {
+    store.pausedAll = !!paused;
+    return { pausedAll: store.pausedAll };
+  });
+}
+
+/* ── proactive CRUD (used by the HTTP routes) ── */
+
+export function createWatcher(workspaceId, input, now = Date.now(), id = null) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  const norm = normalizeWatcherInput(input);
+  return updateSchedulerStore((store) => {
+    const watcher = {
+      id: id || schedulerId("w"), workspaceId, ...norm, createdAt: now, updatedAt: now,
+      lastCheckedAt: null, lastFingerprint: null, lastFiredAt: null, lastError: null, fireCount: 0,
+    };
+    store.watchers.push(watcher);
+    return watcher;
+  });
+}
+
+export function updateWatcher(workspaceId, id, patch, now = Date.now()) {
+  if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid watcher id");
+  return updateSchedulerStore((store) => {
+    const watcher = store.watchers.find((w) => w.id === id && w.workspaceId === workspaceId);
+    if (!watcher) throw new HttpError(404, "watcher not found");
+    const norm = normalizeWatcherInput({ ...watcher, ...(patch && typeof patch === "object" ? patch : {}) });
+    // Retargeting resets the baseline so the new target doesn't fire spuriously.
+    if (norm.kind !== watcher.kind || norm.target !== watcher.target) watcher.lastFingerprint = null;
+    Object.assign(watcher, norm, { updatedAt: now });
+    return watcher;
+  });
+}
+
+export function deleteWatcher(workspaceId, id) {
+  if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid watcher id");
+  return updateSchedulerStore((store) => {
+    const watcher = store.watchers.find((w) => w.id === id && w.workspaceId === workspaceId);
+    if (!watcher) throw new HttpError(404, "watcher not found");
+    store.watchers = store.watchers.filter((w) => w.id !== id);
+    return watcher;
+  });
+}
+
+export function updateProactiveSettings(workspaceId, patch) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  return updateSchedulerStore((store) => {
+    const merged = { ...proactiveSettingsFor(store, workspaceId), ...(patch && typeof patch === "object" ? patch : {}) };
+    store.proactive[workspaceId] = normalizeProactiveSettings(merged);
+    return store.proactive[workspaceId];
+  });
+}
+
+/** Manual brief: always produces a feed item (force), even when quiet. */
+export function generateBriefNow(workspaceId, now = Date.now()) {
+  return updateSchedulerStore((store) => recordBrief(store, buildBrief(store, workspaceId, { kind: "manual", now, force: true }), now));
+}
+
+export function ackBrief(workspaceId, id, now = Date.now()) {
+  if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid brief id");
+  return updateSchedulerStore((store) => {
+    const brief = store.briefs.find((b) => b.id === id && b.workspaceId === workspaceId);
+    if (!brief) throw new HttpError(404, "brief not found");
+    brief.readAt = brief.readAt || now;
+    return brief;
+  });
+}
+
+const WATCHER_URL_BODY_CAP = 65_536;
+
+/** Reads at most `cap` bytes of a response body, cancelling the rest. */
+async function readWatcherBodyCapped(res, cap) {
+  const body = res && res.body;
+  if (body && typeof body[Symbol.asyncIterator] === "function") {
+    const chunks = [];
+    let total = 0;
+    for await (const raw of body) {
+      const chunk = typeof raw === "string" ? new TextEncoder().encode(raw) : raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      if (total + chunk.length > cap) {
+        if (cap > total) chunks.push(chunk.subarray(0, cap - total));
+        // Breaking out of the iteration cancels the underlying stream.
+        break;
+      }
+      chunks.push(chunk);
+      total += chunk.length;
+      if (total >= cap) break;
+    }
+    const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let offset = 0;
+    for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+    return new TextDecoder().decode(out);
+  }
+  return String(res && typeof res.text === "function" ? await res.text() : "").slice(0, cap);
+}
+
+/** Observes one watcher target. Never throws; errors become observations. */
+export async function observeWatcher(watcher, store, { fetchImpl = fetch, resolveHost = null } = {}) {
+  try {
+    if (watcher.kind === "job") {
+      const item = store.queue.find((q) => q.id === watcher.target);
+      const schedule = store.schedules.find((s) => s.id === watcher.target);
+      const status = item ? item.status : schedule ? schedule.lastStatus : null;
+      if (!status) return { fingerprint: null, error: "watched job has no status yet" };
+      const runId = item ? item.runId : schedule.lastRunId;
+      return {
+        fingerprint: status + ":" + (runId || ""),
+        detail: "job " + watcher.target + " is " + status + (runId ? " (run " + runId + ")" : ""),
+      };
+    }
+    const work = resolveWorkspace(watcher.workspaceId).work;
+    if (watcher.kind === "file" || watcher.kind === "scoreboard") {
+      const file = path.join(work, watcher.target);
+      if (!file.startsWith(work + path.sep)) return { fingerprint: null, error: "target escapes workspace" };
+      const text = fs.readFileSync(file, "utf8");
+      if (watcher.kind === "scoreboard") return scoreboardObservation(text, watcher.thresholdPct);
+      return {
+        fingerprint: crypto.createHash("sha256").update(text).digest("hex").slice(0, 32),
+        detail: watcher.target + " changed (" + text.length + " bytes)",
+      };
+    }
+    // url — re-validate at observe time: a persisted watcher may predate
+    // the normalize-time policy or have been tampered with in the store.
+    // Redirects stay manual (never followed into a private target). Real
+    // fetches use pinnedFetch (resolve once, validate all answers, pin
+    // the socket, TLS vs hostname), mirroring web.fetch; an injected
+    // resolveHost/fetchImpl (tests) keeps the check-then-fetch path.
+    const checked = validateWebUrl(String(watcher.target || ""), { maxLength: 500 });
+    if (!checked.ok) return { fingerprint: null, error: "url watcher target is blocked (" + checked.reason + ")" };
+    const resolve = typeof resolveHost === "function"
+      ? resolveHost
+      : fetchImpl === fetch
+        ? async (host) => (await dnsPromises.lookup(host, { all: true })).map((row) => row.address)
+        : null;
+    if (resolve && !isIpLiteralHost(checked.hostname)) {
+      const addresses = await resolve(checked.hostname);
+      const list = Array.isArray(addresses) ? addresses : addresses == null ? [] : [addresses];
+      if (!list.length) return { fingerprint: null, error: "url watcher host could not be resolved" };
+      const reason = resolvedAddressBlockReason(list);
+      if (reason) return { fingerprint: null, error: "url watcher target is blocked (resolved " + reason + ")" };
+    }
+    const effectiveFetch = fetchImpl === fetch && typeof resolveHost !== "function" ? pinnedFetch : fetchImpl;
+    const res = await effectiveFetch(checked.url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    const etag = res.headers.get("etag");
+    let fingerprint;
+    if (etag) {
+      fingerprint = res.status + ":" + etag;
+      if (res.body && typeof res.body.cancel === "function") {
+        try { await res.body.cancel(); } catch (e) { void e; /* body already closed */ }
+      }
+    } else {
+      const body = await readWatcherBodyCapped(res, WATCHER_URL_BODY_CAP);
+      fingerprint = res.status + ":" + crypto.createHash("sha256").update(body).digest("hex").slice(0, 32);
+    }
+    return { fingerprint, detail: checked.url + " responded " + res.status };
+  } catch (e) {
+    return { fingerprint: null, error: String(e && e.message ? e.message : e).slice(0, 200) };
+  }
+}
+
+const proactiveRuntime = { checking: new Set() };
+
+/**
+ * One proactive pass inside the scheduler tick: due watchers, scheduled
+ * briefs (quiet-hours aware, silent when nothing new), follow-through.
+ * Global kill switch (pausedAll) or disabled settings stop all of it.
+ */
+export async function proactiveTick({ now = Date.now(), fetchImpl = fetch } = {}) {
+  const store = readSchedulerStore(now);
+  if (store.pausedAll) return store;
+  let changed = false;
+  const workspaceIds = new Set([
+    ...store.watchers.map((w) => w.workspaceId),
+    ...Object.keys(store.proactive || {}),
+    ...store.schedules.map((s) => s.workspaceId),
+  ]);
+  for (const workspaceId of workspaceIds) {
+    const settings = proactiveSettingsFor(store, workspaceId);
+    if (!settings.enabled) continue;
+    // Briefs at their local slot, once per day per slot, deferred by quiet hours.
+    if (settings.briefsEnabled && !inQuietHours(settings, now)) {
+      const activity = (store.activity[workspaceId] ||= {});
+      activity.briefSlots ||= { morning: null, evening: null };
+      const day = new Date(now).toDateString();
+      for (const [slot, at] of [["morning", settings.morningBriefAt], ["evening", settings.eveningBriefAt]]) {
+        if (!at || activity.briefSlots[slot] === day) continue;
+        const [h, m] = at.split(":").map(Number);
+        const due = new Date(now); due.setHours(h, m, 0, 0);
+        if (now < due.getTime()) continue;
+        activity.briefSlots[slot] = day;
+        changed = true;
+        recordBrief(store, buildBrief(store, workspaceId, { kind: slot, now }), now);
+      }
+    }
+    // Follow-through look-back (opt-in).
+    const due = followThroughDue(store, workspaceId, now);
+    if (due) {
+      const item = enqueueProactiveRun(store, workspaceId, {
+        prompt: due.prompt, trigger: "follow-through", name: "Follow-through",
+        reason: due.reason, tier: settings.defaultTier, dedupeKey: "follow-through:" + due.forRunId,
+      }, now);
+      if (item) {
+        (store.activity[workspaceId] ||= {}).followThroughFor = due.forRunId;
+        changed = true;
+      }
+    }
+  }
+  if (changed) writeSchedulerStore(store, now);
+  // Watchers observe async (url/file IO); each applies against a fresh store.
+  for (const watcher of store.watchers) {
+    if (!watcher.enabled || proactiveRuntime.checking.has(watcher.id)) continue;
+    if (!proactiveSettingsFor(store, watcher.workspaceId).enabled) continue;
+    if (watcher.lastCheckedAt && now - watcher.lastCheckedAt < watcher.checkEveryMinutes * 60_000) continue;
+    proactiveRuntime.checking.add(watcher.id);
+    void (async () => {
+      try {
+        const fresh = readSchedulerStore();
+        const observation = await observeWatcher(watcher, fresh, { fetchImpl });
+        updateSchedulerStore((s) => {
+          const w = s.watchers.find((x) => x.id === watcher.id);
+          if (w) applyWatcherObservation(s, w, observation);
+        });
+        void pumpWorkspaceQueue(ws(watcher.workspaceId)).catch((e) => { logCatch("proactive:pumpWorkspaceQueue", e); });
+      } catch (e) { logCatch("proactive:watcherObserve", e); } finally {
+        proactiveRuntime.checking.delete(watcher.id);
+      }
+    })();
+  }
+  return store;
+}
+
+/** Runner status snapshot: queue depth, active jobs, caps + today's usage. */
+export function runnerStatusSnapshot(store, workspaceId, { env = process.env, now = Date.now(), vmAttached = false } = {}) {
+  const cfg = runnerConfig(env);
+  const jobs = store.queue.filter((q) => q.workspaceId === workspaceId);
+  const byStatus = {};
+  for (const q of jobs) byStatus[q.status] = (byStatus[q.status] || 0) + 1;
+  return {
+    mode: cfg.enabled ? "runner" : "vm",
+    runnerEnabled: cfg.enabled,
+    vmAttach: cfg.vmAttach,
+    capabilities: runnerCapabilities(cfg.enabled ? "runner" : "vm", vmAttached),
+    pausedAll: !!store.pausedAll,
+    queueDepth: byStatus.queued || 0,
+    byStatus,
+    activeJobs: jobs.filter((q) => q.status === "running").map((q) => ({
+      id: q.id, kind: q.kind || "run", priority: q.priority || 0, runId: q.runId,
+      startedAt: q.startedAt, trajectory: q.runId ? "/runs/" + q.runId + "/stream" : null,
+    })),
+    caps: { maxConcurrentJobs: cfg.maxConcurrentJobs, dailyTokenCap: cfg.dailyTokenCap, dailySpendCapUsd: cfg.dailySpendCapUsd, budgetTimezone: cfg.budgetTimezone },
+    admission: {
+      activeJobs: jobAdmissionGate(cfg.maxConcurrentJobs).size,
+      maxConcurrentJobs: cfg.maxConcurrentJobs,
+      blockReason: admissionBlockReason(store, workspaceId, now, {
+        capsReason: queueCapsExceeded(store, workspaceId, cfg, now),
+        gate: jobAdmissionGate(cfg.maxConcurrentJobs),
+        eligible: (q) => !jobCapsExceeded(store, q, now),
+      }),
+    },
+    usageToday: queueUsageToday(store, workspaceId, now),
+    capsExceeded: queueCapsExceeded(store, workspaceId, cfg, now),
+  };
+}
+
 /* ── scheduler runtime: tick + pump ── */
 
-const schedulerRuntime = { timer: null, tickAt: 0, pumping: new Set() };
+const schedulerRuntime = { timer: null, tickAt: 0, pumping: new Set(), gate: null, gateCap: 0 };
+
+/** Daemon-wide admission gate, sized from runner config (rebuilt if cap changes). */
+export function jobAdmissionGate(cap = runnerConfig().maxConcurrentJobs) {
+  if (!schedulerRuntime.gate || schedulerRuntime.gateCap !== cap) {
+    const gate = new AdmissionGate(cap);
+    if (schedulerRuntime.gate) for (const [token, wsId] of schedulerRuntime.gate.active) gate.active.set(token, wsId);
+    schedulerRuntime.gate = gate;
+    schedulerRuntime.gateCap = cap;
+  }
+  return schedulerRuntime.gate;
+}
 
 /** Starts one due run from the queue when the workspace is idle. Chains the next item after it. */
 export async function pumpWorkspaceQueue(w, { now = Date.now() } = {}) {
@@ -11751,6 +12521,7 @@ export function schedulerTick({ now = Date.now() } = {}) {
   if (pruneSchedulerQueue(store, now)) changed = true;
   if (changed) writeSchedulerStore(store, now);
   try { goalsTick(now); } catch (e) { logCatch("goals:schedulerTick", e); }
+  void proactiveTick({ now }).catch((e) => { logCatch("proactive:schedulerTick", e); });
   schedulerRuntime.tickAt = now;
   const ids = new Set([
     ...store.schedules.filter((s) => s.enabled).map((s) => s.workspaceId),
@@ -17943,7 +18714,82 @@ const server = http.createServer(async (req, res) => {
       if (req.method === "DELETE") return json(res, 200, cancelQueuedRun(target, qm[1]));
       return json(res, 405, { error: "method not allowed" });
     }
-    if (sub === "/goals" && req.method === "GET") {
+    if (sub === "/runner" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, runnerStatusSnapshot(readSchedulerStore(), target.id, { vmAttached: target.vm === "running" }));
+    }
+    if (sub === "/runner/pause-all" && req.method === "POST") {
+      if (!isHostOperator(auth)) return json(res, 403, { error: "pausing every queue is host-operator only" });
+      return json(res, 200, setQueuePausedAll(true));
+    }
+    if (sub === "/runner/resume-all" && req.method === "POST") {
+      if (!isHostOperator(auth)) return json(res, 403, { error: "resuming every queue is host-operator only" });
+      const out = setQueuePausedAll(false);
+      schedulerTick();
+      return json(res, 200, out);
+    }
+    if (sub === "/jobs" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const snap = schedulerSnapshot(readSchedulerStore(), target.id);
+      return json(res, 200, { jobs: snap.queue, pausedAll: snap.pausedAll, runner: runnerStatusSnapshot(readSchedulerStore(), target.id, { vmAttached: target.vm === "running" }) });
+    }
+    if (sub === "/jobs" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const item = enqueueManualRun(target.id, { ...body, idempotencyKey: req.headers["idempotency-key"] ?? body.idempotencyKey });
+      void pumpWorkspaceQueue(target).catch((e) => { logCatch("jobs:pumpWorkspaceQueue", e); });
+      return json(res, 201, item);
+    }
+    const jm = sub.match(/^\/jobs\/([A-Za-z0-9-]{1,64})\/(cancel|pause|resume)$/);
+    if (jm) {
+      if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+      const target = w || workspaceFrom(req, url, null, auth);
+      if (jm[2] === "cancel") return json(res, 200, cancelQueuedRun(target, jm[1]));
+      if (jm[2] === "pause") return json(res, 200, pauseQueuedRun(target.id, jm[1]));
+      const out = resumeQueuedRun(target.id, jm[1]);
+      void pumpWorkspaceQueue(target).catch((e) => { logCatch("jobs:pumpWorkspaceQueue", e); });
+      return json(res, 200, out);
+    }
+    if (sub === "/proactive" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, proactiveSnapshot(readSchedulerStore(), target.id));
+    }
+    if (sub === "/proactive/settings" && req.method === "PATCH") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 200, { settings: updateProactiveSettings(target.id, body) });
+    }
+    if (sub === "/proactive/brief" && req.method === "POST") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 201, generateBriefNow(target.id));
+    }
+    const bm = sub.match(/^\/proactive\/briefs\/([A-Za-z0-9-]{1,64})\/ack$/);
+    if (bm) {
+      if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, ackBrief(target.id, bm[1]));
+    }
+    if (sub === "/watchers" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, { watchers: proactiveSnapshot(readSchedulerStore(), target.id).watchers });
+    }
+    if (sub === "/watchers" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const watcher = createWatcher(target.id, body);
+      void proactiveTick().catch((e) => { logCatch("watchers:proactiveTick", e); });
+      return json(res, 201, watcher);
+    }
+    const wtm = sub.match(/^\/watchers\/([A-Za-z0-9-]{1,64})$/);
+    if (wtm) {
+      const target = w || workspaceFrom(req, url, null, auth);
+      if (req.method === "PATCH") {
+        const body = await bodyFor();
+        return json(res, 200, updateWatcher(target.id, wtm[1], body));
+      }
+      if (req.method === "DELETE") return json(res, 200, deleteWatcher(target.id, wtm[1]));
+    }
+        if (sub === "/goals" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       try { goalsTick(); } catch (e) { logCatch("goals:routeTick", e); }
       return json(res, 200, goalsSnapshot(readGoalsStore(), target.id));

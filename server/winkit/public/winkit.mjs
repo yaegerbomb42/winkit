@@ -13388,7 +13388,7 @@ export function scoreboardObservation(text, thresholdPct = 1) {
         if (Number.isFinite(n)) out[k] = n;
       }
       return out;
-    } catch { return {}; }
+    } catch (e) { logCatch("proactive:scoreboardValues", e); return {}; }
   };
   const cur = values(lines[lines.length - 1]);
   const prev = lines.length > 1 ? values(lines[lines.length - 2]) : {};
@@ -13841,8 +13841,8 @@ export async function proactiveTick({ now = Date.now(), fetchImpl = fetch } = {}
           const w = s.watchers.find((x) => x.id === watcher.id);
           if (w) applyWatcherObservation(s, w, observation);
         });
-        void pumpWorkspaceQueue(ws(watcher.workspaceId)).catch(() => {});
-      } catch {} finally {
+        void pumpWorkspaceQueue(ws(watcher.workspaceId)).catch((e) => { logCatch("proactive:pumpWorkspaceQueue", e); });
+      } catch (e) { logCatch("proactive:watcherObserve", e); } finally {
         proactiveRuntime.checking.delete(watcher.id);
       }
     })();
@@ -14027,7 +14027,7 @@ export function schedulerTick({ now = Date.now() } = {}) {
   if (changed) writeSchedulerStore(store, now);
   try { goalsTick(now); } catch (e) { logCatch("goals:schedulerTick", e); }
   schedulerRuntime.tickAt = now;
-  void proactiveTick({ now }).catch(() => {});
+  void proactiveTick({ now }).catch((e) => { logCatch("proactive:schedulerTick", e); });
   const ids = new Set([
     ...store.schedules.filter((s) => s.enabled).map((s) => s.workspaceId),
     ...store.queue.filter((q) => q.status === "queued").map((q) => q.workspaceId),
@@ -21225,7 +21225,7 @@ const server = http.createServer(async (req, res) => {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
       const item = enqueueManualRun(target.id, { ...body, idempotencyKey: req.headers["idempotency-key"] ?? body.idempotencyKey });
-      void pumpWorkspaceQueue(target).catch(() => {});
+      void pumpWorkspaceQueue(target).catch((e) => { logCatch("jobs:pumpWorkspaceQueue", e); });
       return json(res, 201, item);
     }
     const jm = sub.match(/^\/jobs\/([A-Za-z0-9-]{1,64})\/(cancel|pause|resume)$/);
@@ -21235,7 +21235,7 @@ const server = http.createServer(async (req, res) => {
       if (jm[2] === "cancel") return json(res, 200, cancelQueuedRun(target, jm[1]));
       if (jm[2] === "pause") return json(res, 200, pauseQueuedRun(target.id, jm[1]));
       const out = resumeQueuedRun(target.id, jm[1]);
-      void pumpWorkspaceQueue(target).catch(() => {});
+      void pumpWorkspaceQueue(target).catch((e) => { logCatch("jobs:pumpWorkspaceQueue", e); });
       return json(res, 200, out);
     }
     if (sub === "/proactive" && req.method === "GET") {
@@ -21265,7 +21265,7 @@ const server = http.createServer(async (req, res) => {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
       const watcher = createWatcher(target.id, body);
-      void proactiveTick().catch(() => {});
+      void proactiveTick().catch((e) => { logCatch("watchers:proactiveTick", e); });
       return json(res, 201, watcher);
     }
     const wtm = sub.match(/^\/watchers\/([A-Za-z0-9-]{1,64})$/);
