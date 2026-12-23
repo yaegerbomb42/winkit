@@ -20407,6 +20407,37 @@ const server = http.createServer(async (req, res) => {
       // tenant session gets none of their metadata or key fingerprints.
       return json(res, 200, { profiles: isHostOperator(auth) ? listDaemonProfiles() : [] });
     }
+    if (sub === "/diagnostics" && req.method === "GET") {
+      // Redacted support bundle (spec #629 §6): allowlisted fields only,
+      // provider/model identifiers without keys/fingerprints, journal
+      // integrity per run, whole payload re-redacted before it leaves.
+      const cfg = runnerConfig();
+      const runs = listRuns(20, auth.namespace).map((m) => {
+        let journal = { lastSeq: m.lastSeq ?? null, gaps: [], corrupt: null, truncatedTail: null };
+        try {
+          const j = journalFor(m.runId);
+          if (j) { const d = j.readDiskDetailed(0);
+            journal = { lastSeq: d.lastSeq ?? m.lastSeq ?? null, gaps: (d.gaps || []).slice(0, 20),
+              corrupt: d.corrupt ?? null, truncatedTail: !!d.truncatedTail }; }
+        } catch { /* integrity unknown stays null, never invented */ }
+        return { id: m.runId, status: m.status, startedAt: m.startedAt || null,
+          endedAt: m.endedAt || null, model: m.model || null, journal };
+      });
+      const report = sharedRedactValue({
+        kind: "winkit-diagnostics", schema: 1, generatedAt: new Date().toISOString(),
+        winkit: { version: VERSION, commit: buildSha(), mode: cfg.enabled ? "runner" : "vm",
+          runner: cfg.enabled, vmAttach: cfg.vmAttach },
+        providers: isHostOperator(auth)
+          ? listDaemonProfiles().map((p) => ({ id: p.providerId || p.id, model: p.model || null })) : [],
+        runs,
+        note: "Secrets, task text, file contents and outputs excluded; strings shape-redacted.",
+      });
+      if (url.searchParams.get("format") === "text") {
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+        return res.end("Winkit diagnostic report (redacted)\n" + JSON.stringify(report, null, 2) + "\n");
+      }
+      return json(res, 200, report, { "cache-control": "no-store" });
+    }
     if (sub === "/providers/free" && req.method === "GET") {
       return json(res, 200, freeProviderCatalog());
     }
