@@ -550,3 +550,28 @@ console.log("growth-assets: served bundle one-offer ok");
   assert.match(read("README.md"), /auto-deploys via GitHub Actions/, "README deploy names Actions auto-deploy");
   console.log("growth-assets: launch-truth ok");
 }
+
+/* Distribution-pack wedge drift (2026-12-22 20:31 growth lane): channel
+   scaffolds must not pitch the retired VM-first product or old prices.
+   The README wedge was fixed earlier; hn/PH/checklist/tester docs lagged. */
+{
+  const pack = ["docs/distribution/hn.md", "docs/distribution/product-hunt.md",
+                "docs/distribution/launch-checklist.md",
+                "docs/distribution/tester-invites.md"];
+  for (const f of pack) {
+    const text = read(f);
+    for (const stale of [/Give AI a computer/, /watch (the )?(agent\/)?VM/i,
+                         /VM screen/, /VM-visible/, /six[- ]choices/i,
+                         /\$(19|49|149)\b/])
+      assert.ok(!stale.test(text), `${f} must not carry stale wedge/price ${stale}`);
+    assert.match(text, /deadline/i, `${f} carries the deadline wedge`);
+  }
+  assert.match(read("docs/distribution/hn.md"), /temporarily restricted/,
+               "HN scaffold labeled restricted/future");
+  assert.match(read("docs/distribution/product-hunt.md"), /\$12\/mo continuity\s+is waitlist-only/,
+               "PH draft carries the one Pro offer, waitlist-only");
+  assert.match(read("docs/distribution/launch-checklist.md"),
+               /Start the work\. Walk away\./,
+               "checklist headline matches live landing H1");
+  console.log("growth-assets: distribution-pack wedge ok");
+}

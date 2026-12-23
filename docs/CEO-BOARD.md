@@ -6,10 +6,10 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - [ ] Error honesty sweep: every failure says what + next step
 ## Growth
 - [x] Launch-truth reconciliation claimed+shipped 2026-12-22 18:31 growth lane muse/growth-launch-truth-1831: distribution wedge/sequence (no-VM, r/Ollama first, HN restricted/future), launch.md HN scaffold label, Pro $12 waitlist-reachable checked (server capture shipped), README deploy = GitHub Actions auto-deploy; guard assertions in tests/growth-assets.test.mjs. Strangers still gated on James UI approval; repo About/topics/social-preview still James tap; plans.ts $19/$49/$149 retirement still gated on entitlement-shape PR (growth-pro12 build order step 1), pilot-plan $19 offer must reconcile in that same PR.
-- [ ] Demo video script + assets (James records/posts)
+- [x] Demo video script + assets (docs/demo-script.md, guarded; James records/posts after gate) — distribution-pack wedge reconciliation claimed+shipped 2026-12-22 20:31 growth lane muse/growth-pro12-plans-2031: hn/PH/launch-checklist/tester-invites retired VM-first copy + old prices, now deadline/no-VM wedge, HN restricted/future, PH Pro $12 waitlist-only, checklist H1 matches live; guard in tests/growth-assets.test.mjs. Pilot $19/plans.ts $19/$49/$149 retirement still gated on entitlement-shape PR (pilot guard couples them). No posting/spend/Stripe; strangers gated on James UI approval.
 - [ ] Landing experiment: headline A/B copy in repo
 - [ ] GitHub discoverability: topics, social preview (needs James tap), README badges
-- [ ] SEO: winkit.live meta/sitemap/structured data
+- [x] SEO: winkit.live meta/sitemap/structured data (JSON-LD/FAQ/sitemap index/llms.txt shipped + guarded in tests/growth-assets.test.mjs; indexing unproven, sitemap submission James tap)
 ## Catalog
 - [x] Merge #159, #194 — stale, closed/merged; verified 2026-12-20 18:31 CST only #360/#365 open
 - [ ] Live-verify free provider endpoints with dated evidence
