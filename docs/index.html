@@ -1,0 +1,34 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Docs — Winkit</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#f4f2ff;background:#07080d}a{color:#ffc43d}h1{letter-spacing:-.02em}.muted{color:#aaa4c4;font-size:14px}code{background:#10101a;padding:1px 5px;border-radius:4px}nav a{margin-right:14px}</style></head><body><nav><a href="/">← winkit.live</a><a href="/docs/">Docs</a><a href="/why/">Why UNCERTAIN</a><a href="/security/">Security</a><a href="/legal/privacy.html">Privacy</a><a href="/legal/terms.html">Terms</a></nav>
+<h1>Winkit docs</h1>
+<h2>Quickstart</h2>
+<ol>
+<li>Type a task, or pick a first-task example.</li>
+<li>Connect a model: paste a provider key (detected automatically), sign in where supported, or use a local Ollama model with no key. Free tiers are labeled honestly — some have no API access.</li>
+<li>Check the run options; defaults are fine for a first run. Start with a shorter oversight window until you have seen a full run.</li>
+<li>Press Start. Watch the trajectory, or walk away within the limits of your execution mode below.</li>
+<li>Read the result: verified output with evidence, or UNCERTAIN with the failed checks named.</li>
+</ol>
+<h2>Keeping a run alive</h2>
+<ul>
+<li><strong>This browser:</strong> the run lives in the tab. Keep the tab open and the machine awake; closing either stops it. Checkpoints/journal let you replay or resume.</li>
+<li><strong>Paired daemon:</strong> work continues on that machine while the tab is closed, if the machine stays awake and online.</li>
+<li><strong>Local computer:</strong> your machine, your models and keys; nothing leaves it except calls to providers you chose.</li>
+</ul>
+<h2>Concepts</h2>
+<ul>
+<li><strong>Trajectory:</strong> the live record — Plan, Work, Checkpoint, Proof.</li>
+<li><strong>Checkpoint:</strong> saved progress; replay reconstructs a run from its journal without re-acting completed steps.</li>
+<li><strong>Contexts:</strong> one thread, or several self-managed contexts reconciled at the end.</li>
+<li><strong>Approvals:</strong> consequential actions stop and ask; approval is bound to the exact payload.</li>
+<li><strong>Verification / UNCERTAIN:</strong> finished is not the same as correct. See <a href="/why/">Why UNCERTAIN</a>.</li>
+<li><strong>Fallback:</strong> if a model fails mid-run, another connected model can pick up the step.</li>
+</ul>
+<h2>Troubleshooting</h2>
+<ul>
+<li><strong>Run stopped:</strong> check whether the tab closed or the machine slept; open the run's replay/checkpoints to resume.</li>
+<li><strong>Key invalid or quota:</strong> check the provider dashboard and Winkit's free-tier label for that provider; some free tiers include no API usage.</li>
+<li><strong>UNCERTAIN:</strong> read which checks failed, narrow the task, raise effort, connect a stronger model, or review the uncertain parts yourself.</li>
+<li><strong>Cost caps:</strong> caps are estimates where providers report usage coarsely; set provider-side spend limits as the hard stop.</li>
+<li><strong>Support:</strong> <a href="https://github.com/yaegerbomb42/winkit/issues">GitHub issues</a>; never post keys, tokens, or your waitlist email publicly.</li>
+</ul>
+<p class="muted">Last updated 2026-12-22. Questions: <a href="https://github.com/yaegerbomb42/winkit/issues">GitHub repo issues</a> — never post keys or secrets there.</p></body></html>
