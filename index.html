@@ -59,6 +59,8 @@
   #daemon-state{overflow-wrap:anywhere}
   button,a,summary{-webkit-tap-highlight-color:transparent}
   :focus-visible{outline:2.5px solid var(--green);outline-offset:2px;border-radius:6px}
+  .skip-link{position:absolute;left:12px;top:-60px;z-index:200;background:var(--panel,#14141f);color:inherit;padding:10px 16px;border-radius:8px;transition:top .15s}
+  .skip-link:focus{top:12px}
   [tabindex="-1"]:focus{outline:none}
   .wordmark{font-size:17px;font-weight:700;letter-spacing:-.02em}
   .wordmark .dot{color:var(--green)}
@@ -346,7 +348,8 @@
     <button class="linkish wordmark" id="studio-return">← Winkit</button>
     <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)"><b>Workspace</b></button> <a class="linkish" href="/apps/winkit/" title="Full workspace UI with computer screen">Full UI</a> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button> <button class="linkish" id="home-link" type="button" title="Single task bar (h)">Task bar</button></div>
   </header>
-  <main>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <main id="main" tabindex="-1">
     <section id="view-home">
       <h1>Start the work. Walk away.</h1>
       <p class="sub">No human has to watch while work gets done. Set how long it works, the effort, and what you are shipping; Winkit checks in, asks only for consequential actions, recovers, and delivers verified — or says UNCERTAIN. Watch the trajectory, models, contexts, files, or output only if you want to.</p>
@@ -1326,6 +1329,22 @@ function emitPublicMetric(entry) {
     fetch("/winkit/metrics/public/events", { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true }).catch(() => {});
   } catch { /* analytics never break a run */ }
 }
+/* Client error counts, consent-gated like funnel metrics: category only,
+   never message/stack/URL/task text. Deduped per category, capped per
+   page load, DNT respected, winkit.live only, own daemon only. */
+const clientErrorSeen = new Set();
+function reportClientError(category) {
+  try {
+    if (!metricsConsentOn() || navigator.doNotTrack === "1") return;
+    if (location.hostname !== "winkit.live" && location.hostname !== "www.winkit.live") return;
+    if (clientErrorSeen.has(category) || clientErrorSeen.size >= 3) return;
+    clientErrorSeen.add(category);
+    const body = JSON.stringify({ events: [{ type: "client_error", category, anonId: metricsAnonId(), ts: Date.now() }] });
+    fetch("/winkit/metrics/public/events", { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true }).catch(() => {});
+  } catch { /* reporting never breaks the page */ }
+}
+window.addEventListener("error", (e) => reportClientError(e && e.target && e.target !== window ? "resource_error" : "script_error"), true);
+window.addEventListener("unhandledrejection", () => reportClientError("unhandled_rejection"));
 function trackVisit() {
   const log = loadEventLog();
   const utm = utmFromSearch(location.search);
@@ -3335,7 +3354,7 @@ function renderDashboard(keepTabFocus) {
         (c.first_run || 0) + " first runs · " + (c.second_task || 0) + " second tasks</div></li>").join("");
     panel.innerHTML =
       '<p class="hint">No third-party tracker. This log stays in this browser. On winkit.live, anonymous funnel counts (random id + UTM) go to our own daemon only if you opt in below — off by default, and nothing is sent until you turn it on. No task text, keys, or PII. ' +
-      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:10px 0"><input id="metrics-consent" type="checkbox" style="margin-top:2px"> Share anonymous funnel counts (visit, connect, first run, second task, waitlist join; random id + campaign tags only) so we can measure whether people come back for a second task. Off by default; turn it off any time and sending stops.</label>' +
+      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:10px 0"><input id="metrics-consent" type="checkbox" style="margin-top:2px"> Share anonymous counts (visit, connect, first run, second task, waitlist join, and client-error category only — never the error message; random id + campaign tags only) so we can measure whether people come back for a second task. Off by default; turn it off any time and sending stops.</label>' +
       "Events record only the step, time, first-touch utm_* tags, and provider/engine/budget where relevant — never task text, keys, or other personal data. " +
       "Counts are events on this browser, not people; clearing below resets them. Capped at the newest " + EVENTS_CAP + " events.</p>" +
       dashCards([
