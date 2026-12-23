@@ -9,6 +9,10 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+// The embedded fallback copy of this hook may ship without authority.cjs; in that
+// case the hook keeps working with the legacy HITL rules below.
+let authority = null;
+try { authority = require("./authority.cjs"); } catch (e) { authority = null; }
 
 const RUN = process.env.WINKIT_RUN_DIR || "/run/winkit";
 const APPROVALS = path.join(RUN, "approvals");
@@ -26,12 +30,13 @@ function isDestructiveCommand(command) {
   const cmd = String(command || "");
   return DESTRUCTIVE.test(cmd) || RM_RECURSIVE.test(cmd) || FIND_DELETE.test(cmd) || GIT_CLEAN_FORCE.test(cmd);
 }
-
-// Email/calendar/files sends + deletes always ask (unless HITL mode is "never"): the
-// winkit-connectors tools by name, and direct proxy/action-API calls that would bypass them.
-const CONNECTOR_APPROVAL = /(email_send|email_delete|calendar_delete|drive_delete|send_email|send_message|publish_post|post_message|issue_create|pr_create|pr_merge|repo_create)\b|connectors\/action[^\n]*(email\.send|email\.delete|calendar\.delete|drive\.delete|issue\.create|pr\.create|pr\.merge|repo\.create)|\/(gmail|gcal|gdrive)\/[^\s"']*(messages\/send|drafts\/send|\/trash\b|batchDelete)|\/repos\/[^\s"']*(issues|pulls|\/merge|\/forks)/i;
 const HIGH_STAKES = /\b(pay|payment|purchase|buy now|checkout|place order|delete account|transfer|send email|send message|publish|wire funds)\b/i;
 const INPUT_TOOLS = /^(mcp__computer__|mcp__browser-local__|computer)/i;
+// Email/calendar/files sends + deletes always ask (unless HITL mode is "never"): the
+// winkit-connectors tools by name, and direct proxy/action-API calls that would bypass them.
+
+
+const CONNECTOR_APPROVAL = /(email_send|email_delete|calendar_delete|drive_delete|send_email|send_message|publish_post|post_message|issue_create|pr_create|pr_merge|repo_create)\b|connectors\/action[^\n]*(email\.send|email\.delete|calendar\.delete|drive\.delete|issue\.create|pr\.create|pr\.merge|repo\.create)|\/(gmail|gcal|gdrive)\/[^\s"']*(messages\/send|drafts\/send|\/trash\b|batchDelete)|\/repos\/[^\s"']*(issues|pulls|\/merge|\/forks)/i;
 
 
 // Whole-word external-action classification, mirroring shared/tool-risk.mjs.
@@ -87,7 +92,56 @@ function mode() {
   try { return fs.readFileSync(MODE_FILE, "utf8").trim() || "high_stakes"; } catch (e) { return "high_stakes"; }
 }
 
+/** True when a VM Authority Profile is configured; otherwise legacy HITL rules apply. */
+function authorityEnabled() {
+  return Boolean(authority && String(process.env.WINKIT_AUTHORITY_PROFILE || "").trim());
+}
+
+/** Runtime context shared by the profile evaluator, kill switch and audit logger. */
+function authorityContext(extra) {
+  return Object.assign({
+    runDir: process.env.WINKIT_RUN_DIR || RUN,
+    workspaceRoot: process.env.WINKIT_WORKSPACE || "/workspace",
+    env: process.env,
+  }, extra || {});
+}
+
+/** Appends one redacted audit record. Auditing never breaks the hook. */
+function auditAuthority(result, input, ctx, tool) {
+  if (!authority) return;
+  try {
+    const context = ctx || authorityContext();
+    // Do not create the runtime directory just to audit; only write where it exists
+    // or where an explicit audit path was configured.
+    if (!process.env.WINKIT_AUTHORITY_AUDIT && !fs.existsSync(context.runDir || RUN)) return;
+    authority.createAuditLogger({ ctx: context }).log({
+      profile: result.profile,
+      tool,
+      decision: result.decision,
+      ruleId: result.ruleId,
+      reason: result.reason,
+      args: input,
+    });
+  } catch (e) {}
+}
+
+/** Evaluates a tool call through the configured authority profile and audits it. */
+function evaluateAuthority(tool, input, ctx) {
+  if (!authority) return { decision: "ask", reason: "authority module unavailable", profile: null, ruleId: "authority.unavailable" };
+  const context = ctx || authorityContext();
+  const profile = authority.selectProfile(process.env);
+  const result = authority.evaluateToolCall(profile, tool, input, context);
+  auditAuthority(result, input, context, tool);
+  return result;
+}
+
 function classify(tool, input) {
+  // The kill switch overrides every mode, including the legacy HITL rules.
+  if (authority && authority.killSwitchActive(authorityContext())) return { decision: "deny", reason: "authority kill switch is engaged", ruleId: "kill-switch.engaged", profile: null };
+  if (authorityEnabled()) {
+    const r = evaluateAuthority(tool, input);
+    return { decision: r.decision, reason: r.reason, ruleId: r.ruleId, profile: r.profile };
+  }
   const text = JSON.stringify(input || {});
   // Any tool carrying a shell command (Bash, MCP exec tools) gets the destructive check.
   if (input && typeof input.command === "string" && isDestructiveCommand(input.command)) return { decision: "deny", reason: "destructive shell command blocked by Winkit policy" };
@@ -95,6 +149,7 @@ function classify(tool, input) {
   if (m === "never") return { decision: "allow" };
   if (CONNECTOR_APPROVAL.test(tool) || CONNECTOR_APPROVAL.test(text)) return { decision: "ask", reason: "connector send/delete needs approval" };
   // A calendar create that emails guests is an outbound send, unlike a plain event write.
+  // The serialized input escapes quotes (Bash curl payloads), so match on unescaped text too.
   const plainText = text.replace(/\\"/g, '"');
   const notifiesGuests = Boolean(input && input.notifyGuests === true) || /"notifyGuests"\s*:\s*true/i.test(plainText);
   if (notifiesGuests && /(calendar_create|calendar\.create|connectors\/action)/i.test(tool + " " + plainText)) return { decision: "ask", reason: "connector calendar invite emails guests and needs approval" };
@@ -208,7 +263,7 @@ function reply(decision, reason) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason || "" } }));
 }
 
-const READ_ONLY_TOOLS = /^(Read|Grep|Glob|LS|WebFetch|WebSearch|TodoRead|NotebookRead|Task|ToolSearch)$/i;
+const READ_ONLY_TOOLS = /^(Read|Grep|Glob|LS|WebFetch|WebSearch|TodoRead|NotebookRead|ToolSearch)$/i;
 const MUTATING_TOOLS = /^(Write|Edit|MultiEdit|NotebookEdit|Bash|KillShell)$/i;
 
 /**
@@ -230,6 +285,7 @@ async function main() {
   const tool = String(ev.tool_name || "");
   const input = ev.tool_input || {};
   try {
+    if (authority && authority.killSwitchActive(authorityContext())) return reply("deny", "authority kill switch is engaged");
     if (INPUT_TOOLS.test(tool) && !(await waitForHuman())) return reply("deny", "human takeover still active");
     const c = classify(tool, input);
     if (c.decision === "deny") return reply("deny", c.reason);
@@ -252,4 +308,4 @@ async function main() {
 if (require.main === module) {
   main().catch(() => reply("deny", "Winkit hook error; failing closed"));
 }
-module.exports = { approvalRecordInput, classify, hitlLocked, redact, failClosedDecision, isDestructiveCommand, toolNeedsApproval, MUTATING_TOOLS };
+module.exports = { approvalRecordInput, classify, toolNeedsApproval, hitlLocked, redact, failClosedDecision, isDestructiveCommand, MUTATING_TOOLS, evaluateAuthority, authorityContext, authorityEnabled, authority };
