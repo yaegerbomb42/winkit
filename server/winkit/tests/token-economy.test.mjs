@@ -638,7 +638,8 @@ test("path prefix factored: grep/find/stack results, lossless header", () => {
   ] }] };
   const rawTok = [grep, find, stack]
     .reduce((s, t) => s + estimateTokens(t), 0);
-  const out = sliceRequestToolResults(req, {});
+  const out = sliceRequestToolResults(req,
+    { templateMinSavedTokens: 999999 }); // isolate step 0d from 0g
   assert.equal(out.pathPrefixFactored, 280, "100 grep + 120 find + 60 stack lines");
   assert.ok(out.savedTokens > 2500,
     `saved ${out.savedTokens} of ${rawTok} tok/turn`);
@@ -683,10 +684,13 @@ test("path prefix safeguards: few/distinct/relative/fenced/JSON untouched", () =
       { type: "tool_result", toolUseId: "t1", text }] }] };
     const out = sliceRequestToolResults(req, {});
     assert.equal(out.pathPrefixFactored, 0, text.slice(0, 60));
-    // Relative-path / URL prefixes are step 0e territory (line-prefix
-    // factoring); the rest ride verbatim, request returned as-is.
-    if (text === relative || text === urls)
+    // Relative-path / URL lines are step 0g territory (template
+    // factoring subsumes 0e prefix factoring for numeric-varying
+    // lines); the rest ride verbatim, request returned as-is.
+    if (text === relative) // code lines (;) stay 0e territory
       assert.ok(out.linePrefixFactored >= 60, text.slice(0, 60));
+    else if (text === urls)
+      assert.ok(out.templateFactored >= 60, text.slice(0, 60));
     else assert.equal(out.req, req, "unchanged request returned as-is");
   }
   // Pure JSON: path strings are structure, never factored.
@@ -703,7 +707,8 @@ test("path prefix safeguards: few/distinct/relative/fenced/JSON untouched", () =
       `${prefix}module-${i % 9}.mjs:${i}: const x${i} = computeThing(${i});`).join("\n") }] }] };
   assert.equal(sliceRequestToolResults(big,
     { pathPrefixMinSavedTokens: 999999 }).pathPrefixFactored, 0, "opt-out");
-  assert.ok(sliceRequestToolResults(big, {}).pathPrefixFactored >= 80);
+  assert.ok(sliceRequestToolResults(big,
+    { templateMinSavedTokens: 999999 }).pathPrefixFactored >= 80);
 });
 
 test("line prefix factored: relative grep/compose-log/collect results, lossless", () => {
@@ -733,7 +738,8 @@ test("line prefix factored: relative grep/compose-log/collect results, lossless"
   ] }] };
   const rawTok = [grep, compose, collect, bracket]
     .reduce((s, t) => s + estimateTokens(t), 0);
-  const out = sliceRequestToolResults(req, {});
+  const out = sliceRequestToolResults(req,
+    { templateMinSavedTokens: 999999 }); // isolate step 0e from 0g
   assert.equal(out.linePrefixFactored, 350, "90+90+80+90 lines");
   assert.ok(out.savedTokens > 2200,
     `saved ${out.savedTokens} of ${rawTok} tok/turn`);
@@ -799,7 +805,8 @@ test("line prefix safeguards: few/distinct/fenced/JSON/diff untouched", () => {
       `${prefix}Panel${i % 9}.tsx:${i}: const x${i} = computeThing(${i});`).join("\n") }] }] };
   assert.equal(sliceRequestToolResults(big,
     { linePrefixMinSavedTokens: 999999 }).linePrefixFactored, 0, "opt-out");
-  assert.ok(sliceRequestToolResults(big, {}).linePrefixFactored >= 80);
+  assert.ok(sliceRequestToolResults(big,
+    { templateMinSavedTokens: 999999 }).linePrefixFactored >= 80);
 });
 
 test("dict factored: repeated UUID/sha/URL tokens, lossless legend", () => {
@@ -816,7 +823,8 @@ test("dict factored: repeated UUID/sha/URL tokens, lossless legend", () => {
   const req = { messages: [{ role: "user", content: [
     { type: "tool_result", toolUseId: "t1", text: log }] }] };
   const rawTok = estimateTokens(log);
-  const out = sliceRequestToolResults(req, {});
+  const out = sliceRequestToolResults(req,
+    { templateMinSavedTokens: 999999 }); // isolate step 0f from 0g
   assert.equal(out.dictFactored, 160, "80 uuid + 80 sha occurrences");
   assert.ok(out.savedTokens > 1700,
     `saved ${out.savedTokens} of ${rawTok} tok/turn`);
@@ -869,7 +877,8 @@ test("dict safeguards: few/distinct/fenced/JSON/$n-collision untouched", () => {
       `job ${i} trace=${uuid} status ok handled request ${i}`).join("\n") }] }] };
   assert.equal(sliceRequestToolResults(big,
     { dictMinSavedTokens: 999999 }).dictFactored, 0, "opt-out");
-  assert.ok(sliceRequestToolResults(big, {}).dictFactored >= 80);
+  assert.ok(sliceRequestToolResults(big,
+    { templateMinSavedTokens: 999999 }).dictFactored >= 80);
 });
 
 test("template factored: near-duplicate log/html/progress lines, lossless", () => {
@@ -885,7 +894,7 @@ test("template factored: near-duplicate log/html/progress lines, lossless", () =
   reqlog += "error_code: EEXIST route=/api/runs/9 index: 1024\n";
   let html = "";
   for (let i = 0; i < 60; i++)
-    html += `<div class="row item-card" data-index="${i}">`
+    html += `<div class="row item-card" data-pos="${i}">`
       + `<span class="label">Item ${i}</span>`
       + `<span class="value">$${i}.99</span></div>\n`;
   let progress = "";
@@ -912,7 +921,7 @@ test("template factored: near-duplicate log/html/progress lines, lossless", () =
   assert.ok(r.includes("completed in {2}ms"), "template in header");
   assert.ok(r.includes("upstream=daemon-01"),
     "constant numbers stay inline in template");
-  assert.ok(h.includes("data-index="), "html template in header");
+  assert.ok(h.includes("data-pos="), "html template in header");
   // Lossless: expand each values-only row through its header template
   // (after undoing any step-0e prefix factoring) = original bytes.
   const expandTemplate = (t) => {
