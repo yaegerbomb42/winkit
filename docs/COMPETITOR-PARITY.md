@@ -228,3 +228,40 @@ another provider catalog, VM-first surfaces.
 
 Secondary coverage was used where primary docs are behind accounts; claims
 marked ? or ◐ reflect that uncertainty. Re-verify before external publication.
+
+## Overnight power-user build plan (effort + acceptance)
+
+Priority assumes one personal admin, runs on James's compute, value measured by a real overnight task completing safely. Estimates are engineering days for an initial vertical slice, not promises; validation/James-only operations may add calendar time.
+
+| Order | Gap / deliverable | Effort | Acceptance tests |
+|---:|---|---:|---|
+| 1 | Persistent admin home base: auth, encrypted provider entry, durable workspace and detached runs | 5–10 days | tab/browser close does not stop run; daemon restart recovers state; workspace and identity isolation; no key appears in logs, API payload echoes, or model context; unknown outcome is visibly `UNCERTAIN`; stranger cannot access admin routes |
+| 2 | Browser operator with visible watch/takeover | 5–8 days | signed-in profile isolated to admin; browser actions logged; takeover pauses automation; consequential submit/send/purchase requires payload-bound approval; malicious page cannot grant itself permission; cancel stops action tree; resume revalidates current page |
+| 3 | Memory files in run context | 3–5 days | user can inspect/edit/export/delete each item; provenance and last-used shown; prompt injection in imported memory remains data; deletion prevents reinjection; only selected admin workspace is loaded |
+| 4 | Schedules and event intake | 5–8 days | timezone/DST and duplicate-trigger tests; per-routine budget/deadline; pause/disable works immediately; webhook auth/replay protection; retry is idempotent; each execution has receipt and alert |
+| 5 | Verified deliverable slice (research brief, then repo analysis) | 4–7 days | output file downloadable and reopenable; source links validated; generated artifact separated from external side effects; receipt distinguishes verified from uncertain; failure produces no fabricated deliverable |
+| 6 | Email-to-task intake | 4–7 days | sender allowlist and signed/verified intake; attachment scanning/size limits; explicit budget/deadline; no send/reply without approval; dedupe and audit; opt-out/pause |
+| 7 | Save successful runs as skills | 3–5 days | user reviews/edits skill before save; secrets and personal data scrubbed; rerun takes typed inputs; version/diff and rollback; skill cannot widen tool permissions |
+| 8 | PR-native coding loop | 5–9 days | user-selected repo/branch; no implicit push/merge; tests and diff attached; worktree isolation; credentials scoped; failed run leaves branch recoverable; receipt links exact commit/PR |
+| 9 | Parallel visible workers | 6–10 days | shared deadline/budget ceiling enforced; isolated contexts; cancellation propagates; aggregate receipt accounts for all workers; no worker can self-authorize; deterministic partial-failure report |
+| 10 | Connector depth (GitHub then Google services) | 5–10 days each | OAuth scopes minimized; revoke takes effect; token never enters prompts/logs; user sees exact action before approval; rate limits/retries safe; connector outage cannot claim completion |
+
+**Build order adjustment:** finish already-in-flight admin/persistence and reliability work before adding new surfaces. Browser operation unlocks the broadest non-API task set, but must not outrank identity/session isolation and approval safety. Memory and routines compound daily value after the persistent base is proven. Build one deliverable type at a time. A gate for each slice: James completes a distinct real task within a week; otherwise pause scope expansion.
+
+## Public-source register and claim confidence
+
+The original matrix above is a qualitative synthesis, not a feature-by-feature citation ledger. Treat any unlinked or account-gated competitor detail as provisional; do not reuse as external marketing fact until checked. Public entry points for follow-up verification:
+
+- Manus: [product](https://manus.im/), [help center](https://help.manus.im/).
+- Devin: [product](https://devin.ai/), [documentation](https://docs.devin.ai/).
+- AutoGPT: [product](https://agpt.co/), [upstream repository and license](https://github.com/Significant-Gravitas/AutoGPT).
+- Skydive: [product](https://www.skydive.com/). Historical wind-down statement and date require preserving the original dated public notice; independently reverify before citing externally.
+- Dot (New Computer): [New Computer](https://new.computer/). Distinguish this from OpenAI's separately named Dots; do not combine their claims as if one product.
+- Muse: Meta public product entry [Meta AI](https://www.meta.ai/); detailed Muse functionality is rollout/account dependent and should be marked unverified absent a dated first-party page.
+- Grok: [xAI](https://x.ai/), [xAI docs](https://docs.x.ai/). Bot feature availability may differ by plan/region/account.
+
+Winkit evidence pointers (relative file and line locations are intentionally more stable than copied claims): `docs/CEO-BOARD.md` personal-admin claim and gate; `docs/computer-control.md` adapter/capability boundary; `docs/architecture/current-state.md`; `docs/adapter-conformance.md`; `docs/templates-scheduling.md`; `docs/personal-admin.md`; `docs/OSS-ADOPTION.md`; and `assets/studio.css` for visual implementation. To satisfy a strict audit trail, record exact file:line plus test name/commit for each Winkit matrix cell during implementation. Do not call the matrix “merged and live” for in-flight or not-live-verified work.
+
+## Evidence quality correction
+
+The capability cells above summarize prior public research but do not attach a URL to each individual cell. Their symbols mean qualitative public signal, not verified parity; `?`, `◐`, and `○` are uncertainty/partial/undocumented, not claims that a feature definitively does not exist. Verify high-impact cells from primary docs or a legitimate product session and record access date, plan, region, and rollout. No source text, screenshots, or proprietary assets are reproduced here.
