@@ -143,6 +143,44 @@ export function evaluatePolicy(packages, exceptions = REVIEWED_EXCEPTIONS) {
   return { ok: violations.length === 0, counts, violations, reviewed };
 }
 
+/** Source code copied/ported into this repo (not npm packages). Every entry needs
+ *  license evidence + a pinned commit + the in-repo files that carry it. */
+export const ADOPTED_SOURCES = Object.freeze([
+  Object.freeze({
+    name: "openai/codex — apply-patch seek_sequence",
+    license: "Apache-2.0",
+    copyright: "Copyright 2025 OpenAI",
+    upstream: "https://github.com/openai/codex/blob/254fb6369c0ee81c68cdcf0c996116e7156410a4/codex-rs/apply-patch/src/seek_sequence.rs",
+    pinned: "254fb6369c0ee81c68cdcf0c996116e7156410a4",
+    change: "Ported Rust -> JavaScript; added match-level reporting",
+    files: Object.freeze(["server/winkit/daemon/tools/seek-sequence.mjs", "server/winkit/tests/seek-sequence.test.mjs"]),
+    licenseText: "legal/third-party/openai-codex-LICENSE-Apache-2.0.txt",
+  }),
+]);
+
+export function renderAdopted(sources = ADOPTED_SOURCES) {
+  if (!sources.length) return [];
+  return [
+    "",
+    "## Adopted source (copied or ported code)",
+    "",
+    "Code below was adapted from permissively licensed projects. Each file carries",
+    "an attribution header; the upstream license text is kept in the listed file.",
+    "",
+    ...sources.flatMap((a) => [
+      `### ${a.name}`,
+      "",
+      `- License: ${a.license} (${a.copyright})`,
+      `- Upstream: ${a.upstream}`,
+      `- Pinned commit: ${a.pinned}`,
+      `- Changes: ${a.change}`,
+      `- Files: ${a.files.map((f) => "`" + f + "`").join(", ")}`,
+      `- License text: \`${a.licenseText}\``,
+      "",
+    ]),
+  ];
+}
+
 export function renderNotices(packages) {
   const sorted = [...packages].sort(byNameVersion);
   const canonical = sorted.map((p) =>
@@ -169,6 +207,7 @@ export function renderNotices(packages) {
     "|---|---|---|---|---|",
     ...sorted.map((p) =>
       `| ${p.name} | ${p.version} | ${p.license || "UNKNOWN"} | ${p.dev ? "dev" : "prod"} | ${p.trees.join(", ")} |`),
+    ...renderAdopted(),
     "",
   ];
   return lines.join("\n");
