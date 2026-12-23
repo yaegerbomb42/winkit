@@ -37,6 +37,56 @@ export function runTitle(prompt) {
   return "Untitled run";
 }
 
+
+/* Task contract (spec #629 §2): bounded, journal-persisted agreement.
+   Mirrors assets/task-contract.js shape; daemon is authority on bounds. */
+export const CONTRACT_FIELDS = ["goal", "deliverable", "doneWhen", "boundaries", "approvals", "deadline", "budget"];
+const CONTRACT_CAPS = { goal: 1000, deliverable: 600, doneWhen: 1000, boundaries: 1000, approvals: 600, deadline: 120, budget: 120 };
+const cleanContract = (v, cap) => String(v == null ? "" : v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, cap);
+export function normalizeTaskContract(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const out = { version: 1, amendments: [] };
+  let any = false;
+  for (const f of CONTRACT_FIELDS) { out[f] = cleanContract(raw[f], CONTRACT_CAPS[f]); if (out[f]) any = true; }
+  if (!any) return null;
+  if (Array.isArray(raw.amendments)) out.amendments = raw.amendments.slice(-20).map((a) => ({
+    at: Number(a && a.at) || null, note: cleanContract(a && a.note, 500),
+    changed: Array.isArray(a && a.changed) ? a.changed.filter((x) => CONTRACT_FIELDS.includes(x)).slice(0, 7) : [],
+  })).filter((a) => a.note);
+  return out;
+}
+export function amendTaskContract(current, patch, note, at = Date.now()) {
+  const base = normalizeTaskContract(current);
+  if (!base) return { ok: false, error: "no contract to amend" };
+  const cleanNote = cleanContract(note, 500);
+  if (!cleanNote) return { ok: false, error: "a checkpoint note is required to edit the contract after start" };
+  const next = { ...base }; const changed = [];
+  for (const f of CONTRACT_FIELDS) {
+    if (patch && typeof patch[f] === "string" && cleanContract(patch[f], CONTRACT_CAPS[f]) !== base[f]) {
+      next[f] = cleanContract(patch[f], CONTRACT_CAPS[f]); changed.push(f);
+    }
+  }
+  if (!changed.length) return { ok: false, error: "amendment changes nothing" };
+  next.amendments = [...base.amendments, { at, note: cleanNote, changed }].slice(-20);
+  return { ok: true, contract: next, changed };
+}
+export function contractReceiptChecks(contract, run = {}) {
+  const c = normalizeTaskContract(contract);
+  if (!c) return [];
+  const status = String(run.status || "").toLowerCase();
+  const done = ["done", "complete", "completed", "time-up", "step-limit"].includes(status);
+  const uncertain = status === "uncertain" || status === "running";
+  const hasOutput = !!(run.output && String(run.output).trim());
+  return [
+    { label: "Goal addressed: " + c.goal.slice(0, 120), state: done && hasOutput ? "pass" : uncertain ? "uncertain" : "fail" },
+    { label: "Deliverable produced: " + c.deliverable.slice(0, 120), state: hasOutput ? "pass" : uncertain ? "uncertain" : "fail" },
+    { label: "Done when: " + c.doneWhen.slice(0, 160), state: run.verification === "verified" ? "pass" : "uncertain",
+      note: run.verification === "verified" ? "verify pass checked output against this contract" : "no verify pass confirmed this; treat as unchecked" },
+    { label: "Boundaries kept: " + c.boundaries.slice(0, 120), state: "uncertain", note: "approval gates enforce this; receipt cannot prove a negative" },
+    { label: "Deadline/budget: " + c.deadline + " · " + c.budget, state: done ? "pass" : uncertain ? "uncertain" : "fail" },
+  ];
+}
+
 /**
  * Library summary for one run meta. Allowlisted fields only — pid, cwd and
  * provider fingerprint stay in the meta file and never reach list/share views.
@@ -73,6 +123,8 @@ export function summarizeRunMeta(meta, now = Date.now()) {
     cacheTokens: num(accounting.cacheTokens),
     tokensUsed: num(accounting.tokensUsed),
     costUsd: accounting.costKnown ? num(accounting.costUsd) : null,
+    contract: normalizeTaskContract(meta.contract),
+    contractChecks: contractReceiptChecks(meta.contract, { status, verification: meta.verification, output: meta.output }),
   };
 }
 

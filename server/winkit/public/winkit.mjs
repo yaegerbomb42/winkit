@@ -43,7 +43,7 @@ import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, 
 import { RING_CAPACITY, RING_MAX_BYTES, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, journalFor, RUN_STALE_MS, pruneRunJournals } from "../daemon/runs/journal.mjs";
 import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun } from "../daemon/runs/continuity.mjs";
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
-import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore } from "../daemon/runs/library.mjs";
+import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore, normalizeTaskContract, amendTaskContract } from "../daemon/runs/library.mjs";
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
 import { createOpsRoutes } from "../daemon/ops/routes.mjs";
 import { createFileWaitlist } from "../daemon/ops/waitlist.mjs";
@@ -6874,7 +6874,7 @@ export function normalizeRunBody(body) {
     provider.providerId = kind;
     provider.kind = "openai";
   }
-  return { ...b, prompt, provider };
+  return { ...b, prompt, provider, contract: normalizeTaskContract(b.contract) };
 }
 
 /** Hosts that always require an API key (canonical provider origins). */
@@ -7033,7 +7033,8 @@ async function startRun(w, req, res, body, opts = {}) {
     if (typeof opts.onReserved === "function") opts.onReserved(runId);
     scoped = resetRunScopedState(w, run);
     scoped.focusSupervisor.setForbidden(body.focusGraveyard);
-    journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, model: body.provider && typeof body.provider.model === "string" ? body.provider.model.slice(0, 120) : null, providerKind: body.provider && typeof body.provider.kind === "string" ? body.provider.kind.slice(0, 40) : null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid, isolation: isolation.kind, cwd: isolation.cwd, label: isolation.label, mode } });
+    journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, model: body.provider && typeof body.provider.model === "string" ? body.provider.model.slice(0, 120) : null, providerKind: body.provider && typeof body.provider.kind === "string" ? body.provider.kind.slice(0, 40) : null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid, isolation: isolation.kind, cwd: isolation.cwd, label: isolation.label, mode, contract: body.contract } });
+    if (body.contract) journal.append({ type: "winkit", event: "run:contract", runId, contract: body.contract });
     journals.set(runId, journal);
     // App-adapter resolution for this run: prompt + explicit hints against
     // workspace adapters/policy/measured outcomes. Stamped onto every
@@ -20316,7 +20317,7 @@ const server = http.createServer(async (req, res) => {
         ? json(res, 200, { ok: true, revoked: shareRevoke[2] })
         : json(res, 404, { error: "share not found" });
     }
-    const rm = sub.match(/^\/runs\/([^/]+)(?:\/(stream|stop|status|resume|replay|share|shares))?$/);
+    const rm = sub.match(/^\/runs\/([^/]+)(?:\/(stream|stop|status|resume|replay|share|shares|contract))?$/);
     if (rm) {
       const runId = rm[1];
       const action = rm[2] || "status";
@@ -20326,6 +20327,18 @@ const server = http.createServer(async (req, res) => {
       if (action === "status" && req.method === "GET") {
         const st = runStatus(runId);
         return st ? json(res, 200, st) : json(res, 404, { error: "run not found" });
+      }
+      if (action === "contract" && req.method === "POST") {
+        // Post-start contract edits are amendments: checkpoint note required,
+        // journaled, never a silent rewrite of the agreed contract.
+        const body = await bodyFor().catch(() => ({}));
+        const journal = journalFor(runId);
+        if (!journal) return json(res, 404, { error: "run not found" });
+        const amended = amendTaskContract(journal.meta && journal.meta.contract, body.contract || body.patch, body.note);
+        if (!amended.ok) return json(res, 400, { error: amended.error });
+        if (journal.meta) { journal.meta.contract = amended.contract; if (typeof journal.writeMeta === "function") journal.writeMeta(); }
+        journal.append({ type: "winkit", event: "contract:amended", runId, note: String(body.note).slice(0, 500), changed: amended.changed, contract: amended.contract });
+        return json(res, 200, { ok: true, contract: amended.contract, changed: amended.changed });
       }
       if (action === "resume" && req.method === "POST") {
         const body = await bodyFor().catch(() => ({}));
