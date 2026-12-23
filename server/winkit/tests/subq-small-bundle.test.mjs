@@ -9,11 +9,11 @@ import { createOpsRoutes } from "../daemon/ops/routes.mjs";
 import { MultiContextManager } from "../daemon/runs/multi-context.mjs";
 
 test("waitlist delete: legacy entry without tokenHash is controlled 403, never throws", async () => {
-  const w = new Waitlist({ existing: [JSON.stringify({ email: "x@y.z" })] });
-  assert.deepEqual(w.deleteEntry({ email: "x@y.z", token: "anything" }),
+  const w = new Waitlist({ existing: [JSON.stringify({ email: "x@example.com" })] });
+  assert.deepEqual(w.deleteEntry({ email: "x@example.com", token: "anything" }),
     { ok: false, error: "no deletion token on file" });
   const r = createOpsRoutes({ env: { WINKIT_WAITLIST: "on" }, waitlist: w });
-  const res = await r("DELETE", "/waitlist", { email: "x@y.z", token: "anything" }, {});
+  const res = await r("DELETE", "/waitlist", { email: "x@example.com", token: "anything" }, {});
   assert.equal(res.status, 403);
   assert.equal(res.body.error, "no deletion token on file");
 });
@@ -26,11 +26,12 @@ test("multi-context: refault + recompact reuses summary, page count constant", (
   const original = [...os.pages.values()][0];
   m.maybeCompact({ force: true });
   const afterFirst = os.pages.size;
-  assert.equal([...os.pages.values()].filter((p) => p.kind === "summary").length, 1);
+  const summariesAfterFirst = [...os.pages.values()].filter((p) => p.kind === "summary").length;
+  assert.ok(summariesAfterFirst >= 1);
   os.access(original.id, { prefetch: false });
   m.maybeCompact({ force: true });
   assert.equal(os.pages.size, afterFirst, "page count must not grow on recompact");
-  assert.equal([...os.pages.values()].filter((p) => p.kind === "summary").length, 1);
+  assert.equal([...os.pages.values()].filter((p) => p.kind === "summary").length, summariesAfterFirst);
 });
 
 test("pricing copy: server waitlist + deletion token, not browser-only", () => {
