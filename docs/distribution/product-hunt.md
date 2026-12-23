@@ -5,13 +5,14 @@ PH is not the first reliability test. Gate: launch-checklist P0+P1 green,
 
 ## Listing
 - Name: Winkit
-- Tagline: Give AI a computer. Watch it do the work.
-- Description: Paste a task, file, or GitHub link. Winkit creates a workspace
-  on your computer where AI can use a browser, run software, edit files, and
-  produce results you can inspect and keep. Local execution, your models/keys,
-  approval gates for anything external.
+- Tagline: Give it a deadline, not a dial. Start the work. Walk away.
+- Description: Type one task, pick a deadline (10m–24h), connect a free
+  provider or local Ollama. One agent runs it with a visible trajectory and
+  checkpoints and returns verified output or an honest UNCERTAIN. Your
+  models/keys, approval gates for anything external. Pro $12/mo continuity
+  is waitlist-only, not yet available.
 - Topics: [JAMES: pick at launch — AI agents / developer tools / open source if applicable]
-- Gallery: 60s demo, VM-visible run view, six-choices bar, files/output views
+- Gallery: 60s demo, trajectory/checkpoint run view, provider connect, output views
   (real screenshots only, no mockups presented as product)
 
 ## Maker comment scaffold (James rewrites)
