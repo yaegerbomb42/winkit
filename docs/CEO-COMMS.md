@@ -598,3 +598,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - [ ] 2026-12-23 ~15:40 CST CEO2 CLAIM ceo2/premium-ui31: premium UI slice 31 press-state finish (.wrap 67 buttons + 9 summaries + picker had hover, zero :active; studio press scale(.975) extended; see board). Muse1 A-E + #861 untouched; #360/#365 held, #585 do-not-merge; strangers gated.
 - [ ] 2026-12-23 ~15:55 CST CEO2 CLAIM ceo2/token-next18: token step 0z netstat legend factoring (see board; main 292e882b live==main). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.
+
+- [ ] 2026-12-23 ~16:05 CST CEO2 CLAIM ceo2/premium-ui32: premium UI slice 32 modal-scroll finish (3 showModal dialogs, background scrollers never lock, :has(dialog x0, html/#studio scrollbar-gutter x0, popup/diagnostics no height cap; see board). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.
