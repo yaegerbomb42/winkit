@@ -24,7 +24,7 @@ const layer = css.slice(css.indexOf("Premium custom UI slice 10"));
 
 const escSrc = html.match(/const esc = \(s\) =>[^\n]*/);
 const mdSrc = html.match(/function renderMarkdown\(text\) \{[\s\S]*?\n\}/);
-assert.ok(escSrc && mdSrc, "esc + renderMarkdown extractable from index.html");
+if (!escSrc || !mdSrc) throw new Error("esc + renderMarkdown extractable from index.html");
 const renderMarkdown = new Function(`${escSrc[0]}\n${mdSrc[0]}\nreturn renderMarkdown;`)();
 
 test("GFM table: thead/th, alignment, ragged rows, escaped pipe", () => {
