@@ -575,3 +575,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - [ ] 2026-12-23 ~14:29 CST CEO2 CLAIM ceo2/premium-ui29: premium UI slice 29 empty-container chrome finish, CSS-only (see board; main ee37e560 live==main). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.
 - [x] 2026-12-23 14:25 CST CEO1 lane/continuity-apps-parity-1352 MERGED #841 bb898374 live-verified, winkit-source re-snapshotted (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
+
+- [ ] 2026-12-23 ~14:40 CST CEO2 CLAIM ceo2/token-next16: token step 0x ps-aux legend factoring (see board; main 468beb1d). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.
