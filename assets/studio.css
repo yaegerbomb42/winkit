@@ -996,3 +996,23 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 :where(dialog){transition:none}
 :where(dialog)::backdrop{transition:none}
 }
+
+/* Premium custom UI slice 20: native chrome finish.
+   Designed scrollbars stopped at #studio: .wrap scrollers and
+   the picker grid kept thick UA bars, and filtering the grid
+   shifted every card when its bar appeared. The 6 API-key
+   password fields kept raw Edge/Safari credential chrome and
+   search fields a UA decoration beside the designed cancel
+   button. Same warm language, tinted never hidden — the reveal
+   eye stays usable on key fields. :where() zero-specificity. */
+:where(.wrap,#provider-picker) ::-webkit-scrollbar{width:10px;height:10px}
+:where(.wrap,#provider-picker) ::-webkit-scrollbar-thumb{background:color-mix(in srgb,currentColor 26%,transparent);border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+:where(.wrap,#provider-picker) ::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,currentColor 42%,transparent);background-clip:padding-box}
+:where(.wrap,#provider-picker) ::-webkit-scrollbar-track{background:transparent}
+:where(.wrap,#provider-picker) :where(.timeline,.thread,.chat-runs,.pp-grid){scrollbar-width:thin;scrollbar-gutter:stable}
+:where(#studio,.wrap,#provider-picker) :where(input[type="password"])::-ms-reveal,:where(#studio,.wrap,#provider-picker) :where(input[type="password"])::-ms-clear{color:color-mix(in srgb,currentColor 62%,transparent);opacity:.75}
+:where(#studio,.wrap,#provider-picker) :where(input[type="password"])::-webkit-credentials-auto-fill-button,:where(#studio,.wrap,#provider-picker) :where(input[type="password"])::-webkit-strong-password-auto-fill-button{background-color:color-mix(in srgb,currentColor 62%,transparent);opacity:.75}
+:where(#studio,.wrap,#provider-picker) :where(input[type="search"])::-webkit-search-decoration,:where(#studio,.wrap,#provider-picker) :where(input[type="search"])::-webkit-search-results-button{-webkit-appearance:none}
+@media(forced-colors:active){
+:where(.wrap,#provider-picker) ::-webkit-scrollbar-thumb{background:ButtonText}
+}

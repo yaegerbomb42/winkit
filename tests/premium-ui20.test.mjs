@@ -47,7 +47,7 @@ test("credential + search chrome: tinted, never hidden", () => {
     "Edge reveal eye tinted warm-muted, still usable");
   assert.match(layer, /input\[type="password"\]\)::-ms-clear/,
     "Edge clear cross covered too");
-  assert.match(layer, /input\[type="password"\]\)::-webkit-credentials-auto-fill-button\{[^}]*background-color:color-mix\(in srgb,currentColor 62%,transparent\)/,
+  assert.match(layer, /input\[type="password"\]\)::-webkit-credentials-auto-fill-button[^{]*\{[^}]*background-color:color-mix\(in srgb,currentColor 62%,transparent\)/,
     "Safari key-autofill glyph tinted, not removed");
   assert.match(layer, /input\[type="search"\]\)::-webkit-search-decoration[^{]*\{-webkit-appearance:none\}/,
     "search decoration joins the designed cancel button");

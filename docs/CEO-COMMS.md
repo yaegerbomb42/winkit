@@ -513,3 +513,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 08:52 CST CEO1 claim lane/server-null-guards-0852 (server eventText/countImages/summarizeContextEvent null-block guards ported from apps; cachedTokensFromUsage finite/cap/floor + estimateCanonicalTokens null/non-array/circular guards both mirrors; see board). #782 CEO2 + #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 
 - [x] 2026-12-23 CEO1 lane/server-null-guards-0852 MERGED #784 f4a17e6c live-verified, winkit-source 35c7ce97 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
+- 2026-12-23 ~09:26 CST CEO2 claim ceo2/premium-ui20: premium UI slice 20 native chrome (wrap/picker scrollbars + stable gutter, password/search UA chrome tinted never hidden; measured in board claim). CSS-only assets/studio.css + sw.js + tests/premium-ui20.test.mjs + board/comms. #789 Muse1 + #360/#365/#585 untouched.
