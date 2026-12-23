@@ -68,7 +68,7 @@ Not another chat clone. A 24/7 agent harness with three jobs:
 | Paired local computer | Mac daemon reports `vmAttach:true`; screen + pause/resume verified (`make paired-proof`, [docs](docs/PAIRED-VM-PROOF.md)) | ✅ proven on the dev Mac |
 | Famous job | Paste a real GitHub repo → it runs → verified → you ask for a change. 5/5 real repos, 10/10 fixture kinds | ✅ proven |
 | Replay / checkpoint | Every run journaled; crash resume without re-executing; replay reconstructs the run | ✅ proven |
-| Cheap proof run | One real end-to-end proof run: **3,158 input tokens** after preflight (was 19k-class before) | ✅ measured once; rerun pending |
+| Cheap proof run | Real-key end-to-end proof (#630, Groq free tier, local daemon): completed in 3.3s, **92 input / 54 output tokens**, replay ok; earlier Mac proof 3,158 input tokens (was 19k-class before) | ✅ measured; tiny proof task, not a benchmark |
 | Hosted computer screen | `api.winkit.live/health` reports `vmAttach:false` — hosted VM is off today | ❌ not yet |
 | Strangers | 5-stranger unassisted test not run yet. You could be the first — issues welcome | ❌ not yet |
 
