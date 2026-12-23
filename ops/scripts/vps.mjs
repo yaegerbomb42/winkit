@@ -173,6 +173,7 @@ const SITE_PATHS = [
   "apple-touch-icon.png", "favicon.ico", "favicon.svg", "humans.txt",
   "icon-192.png", "icon-512.png", "icon.svg", "manifest.webmanifest",
   "llms.txt", "og.png", "robots.txt", "sitemap.xml", "sw.js",
+  "trajectory-run-view.js", "trajectory-run-view.css",
 ];
 // Public growth surfaces the doctor must strict-200 probe: root+apps alone
 // stayed green while live llms.txt 404'd and sitemap.xml was stale.
@@ -180,6 +181,7 @@ const SITE_PUBLIC_PATHS = [
   "llms.txt", "robots.txt", "sitemap.xml", "status.html", "changelog.html",
   "legal/privacy.html", "legal/terms.html", "legal/aup.html",
   "privacy/index.html", "terms/index.html", "security/index.html", "docs/index.html", "why/index.html",
+  "trajectory-run-view.js", "trajectory-run-view.css",
   "assets/og-card.png", "og.png", "manifest.webmanifest", ".well-known/security.txt", "admin/index.html", "assets/admin.js",
 ];
 const SITE_STAGE = "~/winkit-site";

@@ -24,3 +24,11 @@ test("changelog is in deploy site paths and doctor probes", () => {
   const vps = fs.readFileSync(new URL("../ops/scripts/vps.mjs", import.meta.url), "utf8");
   assert.ok((vps.match(/"changelog\.html"/g) || []).length >= 2);
 });
+
+// #660 trajectory run-view assets must be in the static deploy allowlist,
+// else index.html references them and live 404s (same trap as changelog).
+{
+  const vps = fs.readFileSync(new URL("../ops/scripts/vps.mjs", import.meta.url), "utf8");
+  assert.match(vps, /"trajectory-run-view\.js"/, "trajectory js in SITE_PATHS");
+  assert.match(vps, /"trajectory-run-view\.css"/, "trajectory css in SITE_PATHS");
+}
