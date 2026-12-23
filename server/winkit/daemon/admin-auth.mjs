@@ -137,6 +137,16 @@ const lockTimeoutError = () => new AdminAuthError(503, "auth store is locked by 
  */
 const heldAuthLocks = new Set();
 
+/** Best-effort cleanup; false if it already failed, verdict unchanged. */
+function bestEffortSync(fn) {
+  try {
+    fn();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function authLockTiming() {
   const clamp = (v, dflt, lo, hi) => {
     const n = Number(v);
@@ -212,9 +222,9 @@ function acquireAuthLock(home) {
       let displaced = null;
       try { displaced = fs.readFileSync(renamed, "utf8"); } catch { displaced = null; }
       if (displaced !== raw) {
-        try { fs.linkSync(renamed, lock); } catch { /* slot already retaken */ }
+        bestEffortSync(() => fs.linkSync(renamed, lock)); // slot may already be retaken
       }
-      try { fs.unlinkSync(renamed); } catch { /* best effort */ }
+      bestEffortSync(() => fs.unlinkSync(renamed));
       if (Date.now() >= deadline) throw lockTimeoutError();
       continue;
     }
@@ -227,10 +237,11 @@ function acquireAuthLock(home) {
 function releaseAuthLock(handle) {
   if (!handle) return;
   heldAuthLocks.delete(handle.lock);
-  try {
+  // Already stolen/removed is fine: nothing of ours to release.
+  bestEffortSync(() => {
     const owner = JSON.parse(fs.readFileSync(handle.lock, "utf8"));
     if (owner && owner.token === handle.token) fs.unlinkSync(handle.lock);
-  } catch { /* already stolen/removed: nothing of ours to release */ }
+  });
 }
 
 export function withAuthStoreLock(home, fn) {
