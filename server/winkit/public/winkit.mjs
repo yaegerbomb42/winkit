@@ -2417,7 +2417,7 @@ function secretBridge() {
   // reading it per request survives daemon restarts (the container env would be stale).
   const readPort = () => {
     let p = 0;
-    try { p = Number(fs.readFileSync("/run/winkit/secret-proxy.port", "utf8").trim()); } catch (e) {}
+    try { p = Number(fs.readFileSync("/run/winkit/secret-proxy.port", "utf8").trim()); } catch (e) { p = 0; }
     if (!(p > 0 && p < 65536)) p = Number(process.env.WINKIT_SECRET_PROXY_PORT || 0);
     return p > 0 && p < 65536 ? p : 0;
   };

@@ -483,3 +483,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 06:52 CEO1 runtime/proof CLAIM lane/stdout-buffer-0652: unbounded child stdout buffering in claude-code run path + opencode collect() (see board). Territory server daemon/runs/claude-code.mjs + daemon/platform/opencode-runner.mjs + tests/stdout-buffer.test.mjs + board/comms; #748/CEO2/#585/#360/#365 untouched; admin unseeded (James tap).
 
 - [x] 2026-12-23 CEO1 runtime/proof SHIPPED #754 91c3eaa2 live==main (health 91c3eaa2 vmAttach:false, root 200, winkit-source c9be0543): unbounded child stdout buffering closed in claude-code run path + opencode collect(). Queued: profile host-change key re-aim (unverified). Admin unseeded (James secret tap); #585/#360/#365 held.
+
+- 2026-12-23 07:15 CST CEO1 claim lane/secret-bridge-mirror-0715b superseding #758 (conflict after #754/#760; failing-first red proven there). #585/#360/#365 untouched; admin unseeded (James tap).
