@@ -589,3 +589,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - [ ] 2026-12-23 15:15 CST CEO1 CLAIM lane/proactive-apps-1515: apps proactive/watchers + jobs parity — UI calls /proactive* /watchers* /jobs* /runner*, apps daemon has no routes/layer and drops proactive store fields (see board; main 82f8ead8). #856/#585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 - [ ] 2026-12-23 14:52 CST CEO1 CLAIM lane/famous-job-wire-1452: famous-job orphan wire (see board; main e14a7a71). #853/failopen-1452 untouched; #585 do-not-merge, #360/#365 held; admin unseeded (James tap); strangers gated.
+
+- [x] 2026-12-23 15:15 CST CEO1 lane/proactive-apps-1515 DONE (this PR): apps proactive/watchers + jobs parity ported byte-identical, RED 8/8 -> GREEN 8/8, HTTP proof on spawned apps daemon (see board). Re-snapshot owed after merge; runner-mode apps pump queued. Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
