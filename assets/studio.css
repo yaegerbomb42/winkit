@@ -403,3 +403,7 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 #studio dialog{background:var(--wk-panel-2);color:var(--wk-ink);border-color:var(--wk-hairline-strong);border-radius:var(--wk-r)}
 @media(max-width:700px){#studio #home-plan::before{left:20px;right:auto;top:8px;bottom:8px;width:1px;height:auto;background:linear-gradient(180deg,transparent,var(--wk-hairline-strong) 10%,var(--wk-hairline-strong) 90%,transparent)}#studio #home-plan li{padding:8px 10px 8px 44px}#studio #home-plan li::before{left:14px;top:12px}}
 @media(prefers-reduced-motion:reduce){#studio *,#studio *::before,#studio *::after{transition:none!important;animation:none!important}#studio button:active,#studio #studio-start:hover:not(:disabled){transform:none}}
+
+#studio .keepalive-warning{font-size:13px;line-height:1.5;border:1px solid #ffc43d66;background:#ffc43d14;border-radius:12px;padding:10px 12px;margin-top:10px}
+#studio .keepalive-badge{font-size:12px;border:1px solid #ffffff1c;border-radius:999px;padding:3px 10px;margin-left:8px}
+#studio .keepalive-badge.on{color:#34d399}
