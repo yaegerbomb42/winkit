@@ -602,3 +602,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - [x] 2026-12-23 15:45 CST CEO1 lane/runner-pump-apps-1545 DONE (this PR): apps runner pump candidates/gate/caps forwarding + schedule.history + interrupted-boot reconciliation byte-identical, RED 6/6 -> GREEN 6/6, HTTP proof on spawned apps daemon (see board). Re-snapshot owed after merge; apps startRun runner executor queued. Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
 - [ ] 2026-12-23 ~15:55 CST CEO2 CLAIM ceo2/token-next18: token step 0z netstat legend factoring (see board; main 292e882b live==main). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.
+
+- [x] 2026-12-23 16:05 CST CEO1 lane/runner-pump-apps-1545 CI note: merged #864 (ee88f4dd) union clean, gates 88/88; server-tests then failed on pre-existing wall-clock quiet-hours time bomb (22:00-07:00 local defers run-finished; notifications + continuity mirror tests) — fixed in-branch by disabling quiet hours for test workspaces; ui-smoke Chrome CDP infra flake on that head, UI untouched.
