@@ -19903,6 +19903,7 @@ async function handleUpgrade(req, socket, head) {
       const k = req.rawHeaders[i];
       const lk = k.toLowerCase();
       if (lk === "host" || lk === "origin" || lk === "cookie" || lk === "authorization") continue;
+      if (/[\r\n]/.test(k) || /[\r\n]/.test(String(req.rawHeaders[i + 1]))) continue;
       lines.push(k + ": " + req.rawHeaders[i + 1]);
     }
     lines.push("Host: 127.0.0.1:" + w.vncHostPort);
