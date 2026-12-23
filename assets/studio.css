@@ -1035,3 +1035,26 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 :where(#studio,.wrap,#provider-picker) ::grammar-error{text-decoration-color:CanvasText}
 :where(#studio,.wrap,#provider-picker) ::-webkit-resizer{background:none}
 }
+
+/* Premium custom UI slice 22: stage state-change motion finish.
+   Buttons, dialogs and disclosures animate, but the stage itself
+   hard-cut: --stage-light/--stage-core were unregistered custom
+   properties (@property 0), so every data-agent-state change
+   (idle/working/approval/verified/failed) snapped the glow
+   gradient, outcome, stage-state and role-lane colours in one
+   frame — the glow's only transition was opacity. Trajectory
+   phase nodes and the agent-state dot snapped too. Registering
+   both stage colours as <color> lets the whole stage cross-fade
+   over 600ms; nodes/dot ease at the standard 180ms. Progressive:
+   engines without @property keep today's instant swap, and
+   reduced-motion restores it everywhere. :where() zero-
+   specificity; no new colours, amber stays the wink. */
+@property --stage-light{syntax:"<color>";inherits:true;initial-value:#ffc43d22}
+@property --stage-core{syntax:"<color>";inherits:true;initial-value:#ffc43d}
+:where(#studio){transition:--stage-light 600ms var(--wk-ease,cubic-bezier(.2,0,0,1)),--stage-core 600ms var(--wk-ease,cubic-bezier(.2,0,0,1))}
+:where(#studio #home-plan li)::before{transition:background-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),box-shadow var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+:where(#studio #agent-state i){transition:background-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),box-shadow var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+@media(prefers-reduced-motion:reduce){
+:where(#studio){transition:none}
+:where(#studio #home-plan li)::before,:where(#studio #agent-state i){transition:none}
+}

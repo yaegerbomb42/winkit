@@ -43,6 +43,6 @@ test("trajectory nodes + agent dot join the cross-fade, reduced-motion instant",
     "phase node colour/shadow ease instead of snapping");
   assert.match(layer, /:where\(#studio #agent-state i\)\{transition:background-color var\(--wk-dur,180ms\) var\(--wk-ease,cubic-bezier\(\.2,0,0,1\)\),box-shadow var\(--wk-dur,180ms\) var\(--wk-ease,cubic-bezier\(\.2,0,0,1\)\)\}/,
     "agent-state dot eases ready/not-ready");
-  assert.match(layer, /@media\(prefers-reduced-motion:reduce\)\{[\s\S]*:where\(#studio\)\{transition:none\}[\s\S]*::before\{transition:none\}/,
+  assert.match(layer, /@media\(prefers-reduced-motion:reduce\)\{[\s\S]*:where\(#studio\)\{transition:none\}[\s\S]*::before,:where\(#studio #agent-state i\)\{transition:none\}/,
     "reduced-motion: state change is instant again");
 });
