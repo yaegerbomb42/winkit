@@ -135,11 +135,60 @@ async function waitForHuman() {
   return true;
 }
 
+const APPROVAL_INPUT_DISPLAY_CAP = 2000;
+const APPROVAL_INPUT_FULL_CAP = 262144;
+
+/** Capped structured summary of a redacted approval payload: identity fields
+ * stay whole, long strings show head+tail with their true length. */
+function summarizeApprovalValue(value, depth = 0) {
+  if (typeof value === "string") {
+    if (value.length <= 240) return value;
+    return value.slice(0, 160) + " …[" + value.length + " chars total]… " + value.slice(-60);
+  }
+  if (Array.isArray(value)) {
+    const out = value.slice(0, 10).map((v) => summarizeApprovalValue(v, depth + 1));
+    if (value.length > 10) out.push("…[" + value.length + " items total]");
+    return out;
+  }
+  if (value && typeof value === "object") {
+    if (depth >= 3) return "[nested object]";
+    const out = {};
+    const entries = Object.entries(value);
+    for (const [k, v] of entries.slice(0, 24)) out[k] = summarizeApprovalValue(v, depth + 1);
+    if (entries.length > 24) out["…"] = entries.length + " fields total";
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Approval-record input fields. Never slice serialized JSON (that produced
+ * invalid JSON the human could not fully see and the daemon could not mint
+ * a grant from): small payloads stay verbatim; large ones carry a structured
+ * capped summary for display, truncated:true + byte count + SHA-256 of the
+ * full redacted payload, and the bounded full payload itself so the daemon
+ * mints the grant from the same canonical form dispatch verifies. Payloads
+ * beyond the full cap carry no inputFull and mint no grant (fail closed).
+ */
+function approvalRecordInput(input) {
+  const full = JSON.stringify(redact(input || {}));
+  const inputSha256 = crypto.createHash("sha256").update(full).digest("hex");
+  const inputBytes = Buffer.byteLength(full, "utf8");
+  if (full.length <= APPROVAL_INPUT_DISPLAY_CAP) {
+    return { input: full, truncated: false, inputBytes, inputSha256 };
+  }
+  const summary = summarizeApprovalValue(JSON.parse(full));
+  const out = { input: JSON.stringify(summary), summary, truncated: true, inputBytes, inputSha256 };
+  if (full.length <= APPROVAL_INPUT_FULL_CAP) out.inputFull = full;
+  else out.payloadTooLarge = true;
+  return out;
+}
+
 async function requestApproval(tool, input, reason) {
   fs.mkdirSync(APPROVALS, { recursive: true });
   const id = crypto.randomBytes(8).toString("hex");
   const file = path.join(APPROVALS, id + ".json");
-  const record = { id, tool, reason, input: JSON.stringify(redact(input || {})).slice(0, 2000), status: "pending", createdAt: new Date().toISOString() };
+  const record = { id, tool, reason, ...approvalRecordInput(input), status: "pending", createdAt: new Date().toISOString() };
   fs.writeFileSync(file + ".tmp", JSON.stringify(record));
   fs.renameSync(file + ".tmp", file);
   const start = Date.now();
@@ -203,4 +252,4 @@ async function main() {
 if (require.main === module) {
   main().catch(() => reply("deny", "Winkit hook error; failing closed"));
 }
-module.exports = { classify, hitlLocked, redact, failClosedDecision, isDestructiveCommand, toolNeedsApproval, MUTATING_TOOLS };
+module.exports = { approvalRecordInput, classify, hitlLocked, redact, failClosedDecision, isDestructiveCommand, toolNeedsApproval, MUTATING_TOOLS };
