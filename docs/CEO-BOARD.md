@@ -230,3 +230,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - 2026-12-22 22:28 SubQ lane5 CLAIM lane/platform-workspace-phantom: platform workspace hint dropped for hosted tenants (prefix uabc- exact-match fail, connectors/extensions save to phantom uabc-) -> namespace-family match + uabc-default fallback, proxy-shaped failing-first test; #585/#360/#365 untouched
 
 - 2026-12-22 keep-alive CLAIM lane/keep-alive: Wake Lock for >1h browser runs + visible badge + honest keeping-run-alive warning + unsupported/denied fallback + release on finish; index/studio/sw + tests/keep-alive.test.mjs; execution-mode lane coordinate (mode selector untouched); #585/#360/#365 held.
+
+- 2026-12-22 delivery-receipt CLAIM lane/delivery-receipt: signature delivery receipt per spec PR #629 (final state, deliverables, checks+evidence, sources, model/tokens/cost/duration, checkpoints, uncertain items, replay link, redacted copy/download) in output view; territory assets/delivery-receipt.js + index.html output + sw + tests/delivery-receipt.test.mjs; parallel lanes untouched, strangers gated
