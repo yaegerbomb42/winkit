@@ -176,7 +176,7 @@
   .traj-head{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;margin:22px 0 4px}
   .traj-head h2{font-size:16px;margin:0;letter-spacing:-.01em}
   .traj-filters{display:flex;flex-wrap:wrap;gap:6px}
-  .traj-filter{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:5px 12px;min-height:34px;font-size:12.5px}
+  .traj-filter{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:5px 12px;min-height:44px;font-size:12.5px}
   .traj-filter[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:#171204;font-weight:600}
   .timeline{position:relative;margin:10px 0 0;padding-left:26px;display:flex;flex-direction:column;gap:10px;max-height:56dvh;overflow:auto}
   .timeline::before{content:"";position:absolute;left:8px;top:6px;bottom:6px;width:2px;background:var(--line)}
@@ -558,7 +558,7 @@
           <button class="traj-filter" type="button" data-traj-filter="error" aria-pressed="false">Errors</button>
         </div>
       </div>
-      <div class="timeline" id="run-journal" aria-live="off"></div>
+      <div class="timeline" id="run-journal" role="list" aria-label="Live trajectory entries" tabindex="0" aria-live="off"></div>
       <div class="pane-box" id="run-files" hidden><h3>Files</h3><div id="run-files-body">No files reported yet.</div></div>
       <div class="pane-box" id="run-output-pane" hidden><h3>Output so far</h3><div id="run-output-body">Nothing yet.</div></div>
       </div>
@@ -596,7 +596,7 @@
         <input id="replay-scrub" type="range" min="0" max="0" value="0" step="1" aria-label="Replay position">
         <span class="replay-pos" id="replay-pos" aria-live="polite"></span>
       </div>
-      <div class="timeline" id="output-journal" style="max-height:none"></div>
+      <div class="timeline" id="output-journal" role="list" aria-label="Recorded trajectory entries" tabindex="0" style="max-height:none"></div>
       <section class="feedback-card" id="feedback-card" aria-labelledby="feedback-title">
         <h2 id="feedback-title" style="font-size:16px;margin:0 0 8px">Optional review</h2>
         <label for="feedback-optin"><input type="checkbox" id="feedback-optin"> Help improve Winkit — store a rating in this browser only</label>
@@ -2356,17 +2356,6 @@ function applyVerdict(run, parsed, model) {
    deadline and the token economy are visible while the agent runs. */
 let trajFilter = "all";
 let trajFollow = true;
-function trajKindClass(kind) {
-  const k = String(kind || "").toLowerCase();
-  if (k.includes("error") || k.includes("uncertain")) return "error";
-  if (/^(step|output|verification)/.test(k)) return "step";
-  if (/model|fallback|retry|routing|brain|society|daemon|reasoning/.test(k)) return "routing";
-  return "";
-}
-function trajMatches(kind) {
-  if (trajFilter === "all") return true;
-  return trajKindClass(kind) === trajFilter;
-}
 function fmtTokens(n) {
   const v = Number(n) || 0;
   if (v >= 1000000) return (v / 1000000).toFixed(2) + "M";
@@ -2447,62 +2436,30 @@ function renderTrajHud() {
 
 function normalizeJournalEntry(e, i) {
   if (!e || typeof e !== "object") return null;
-  const kind = String(e.kind || e.type || "event").slice(0, 80);
+  const kind = String(e.event || e.kind || e.type || "event").slice(0, 80);
   const text = String(e.text || e.detail || e.title || e.message || "").slice(0, 8000);
   const atRaw = e.atMs != null ? e.atMs : e.offsetMs;
   const atMs = Number(atRaw);
-  const seq = Number.isSafeInteger(e.seq) ? e.seq : (Number(i) || 0) + 1;
+  const hasSeq = Object.prototype.hasOwnProperty.call(e, "seq");
+  const seq = Number.isSafeInteger(e.seq) && e.seq > 0 ? e.seq : (hasSeq ? null : (Number(i) || 0) + 1);
   if (!kind && !text) return null;
-  return { atMs: Number.isFinite(atMs) ? Math.max(0, atMs) : 0, kind: kind || "event", text: text || kind, seq };
+  const gaps = Array.isArray(e.gaps) ? e.gaps.map((g) => ({
+    from: Number(g && g.from), to: Number(g && g.to)
+  })).filter((g) => Number.isSafeInteger(g.from) && g.from > 0 && Number.isSafeInteger(g.to) && g.to >= g.from) : [];
+  return { atMs: Number.isFinite(atMs) ? Math.max(0, atMs) : 0, kind: kind || "event", text: text || kind, seq,
+    ...(gaps.length ? { gaps } : {}),
+    ...(hasSeq && seq == null ? { sequenceUnknown: true } : {}),
+    ...(e.recordingDegraded ? { recordingDegraded: true } : {}),
+    ...(typeof e.status === "string" ? { status: e.status.slice(0, 40) } : {}),
+    ...(e.verified === true ? { verified: true } : {}) };
 }
 function normalizeJournal(journal) {
   return (Array.isArray(journal) ? journal : []).map(normalizeJournalEntry).filter(Boolean);
-}
-function registryStepsToJournal(steps) {
-  return normalizeJournal((Array.isArray(steps) ? steps : []).map((s) => ({
-    atMs: s && (s.offsetMs != null ? s.offsetMs : s.atMs),
-    kind: s && s.kind,
-    text: s ? [s.title, s.detail].filter(Boolean).join("\n") : "",
-    seq: s && s.seq
-  })));
 }
 function runJournal(run) {
   if (!run) return [];
   if (Array.isArray(run.registryJournal) && run.registryJournal.length) return normalizeJournal(run.registryJournal);
   return normalizeJournal(run.journal);
-}
-function reconstructReplay(run, cursor) {
-  const journal = runJournal(run);
-  const n = journal.length;
-  if (!n) return { cursor: -1, length: 0, journal: [], fullJournal: [], elapsedMs: 0, current: null, tokens: runTokens(run) };
-  const i = Math.max(0, Math.min(n - 1, Math.trunc(Number(cursor) || 0)));
-  const slice = journal.slice(0, i + 1);
-  return {
-    cursor: i, length: n, journal: slice, fullJournal: journal,
-    elapsedMs: slice[slice.length - 1].atMs || 0,
-    current: slice[slice.length - 1],
-    tokens: runTokens(run)
-  };
-}
-function journalHtml(journal, cursor) {
-  const list = normalizeJournal(journal);
-  if (!list.length) return '<p class="quiet">No trajectory entries yet — the first step lands here live.</p>';
-  const shown = list.filter((e) => trajMatches(e.kind));
-  if (!shown.length) return '<p class="quiet">Nothing in this filter yet.</p>';
-  const cur = cursor == null ? null : Math.trunc(Number(cursor));
-  return shown.map((e, idx) => {
-    const text = String(e.text || "");
-    const head = text.split("\n")[0].slice(0, 240);
-    const rest = text.slice(head.length).trim();
-    const fullIdx = list.indexOf(e);
-    const mark = cur == null ? "" : (fullIdx === cur ? " current" : (fullIdx > cur ? " ahead" : ""));
-    return '<div class="tnode ' + trajKindClass(e.kind) + mark + '" data-replay-idx="' + fullIdx + '">' +
-      '<div class="meta"><span class="kind">' + esc(e.kind) + "</span><span>+" +
-      esc(fmtDuration(e.atMs)) + "</span>" + (e.seq ? "<span>#" + esc(String(e.seq)) + "</span>" : "") + "</div>" +
-      '<div class="body">' + esc(head) + "</div>" +
-      (rest ? "<details><summary>Full step detail</summary><div class=\"body\">" + esc(rest.slice(0, 6000)) + "</div></details>" : "") +
-      "</div>";
-  }).join("");
 }
 
 /* ---------- qualified tasks, free allowance, ranked next action ----------
@@ -2672,13 +2629,6 @@ function renderRunPanes() {
   const last = [...entries].reverse().find((e) => /^(step|output|daemon)/.test(e.kind || ""));
   $("run-output-body").textContent = active.run.output || (last ? last.text : "Nothing yet.");
 }
-function renderRunJournal() {
-  if (!active) return;
-  const el = $("run-journal");
-  el.innerHTML = journalHtml(active.run.journal);
-  if (trajFollow) el.scrollTop = el.scrollHeight;
-  renderRunPanes();
-}
 /* Tiny safe markdown subset: escape first, then format. */
 function renderMarkdown(text) {
   const lines = String(text || "").split("\n");
@@ -2774,7 +2724,48 @@ async function initGithubStar() {
   }
 }
 
+let trajectoryUiLoaded = false;
+let trajectoryUiPromise = null;
+function loadTrajectoryUi() {
+  if (trajectoryUiLoaded) return Promise.resolve();
+  if (trajectoryUiPromise) return trajectoryUiPromise;
+  const stylesheet = document.createElement("link");
+  stylesheet.rel = "stylesheet";
+  stylesheet.setAttribute("href", "./trajectory-run-view.css");
+  const script = document.createElement("script");
+  script.setAttribute("src", "./trajectory-run-view.js");
+  trajectoryUiPromise = new Promise((resolve, reject) => {
+    stylesheet.onload = () => {
+      script.onload = () => { trajectoryUiLoaded = true; resolve(); };
+      script.onerror = () => {
+        script.remove();
+        stylesheet.remove();
+        trajectoryUiPromise = null;
+        reject(new Error("Trajectory view could not be loaded."));
+      };
+      document.head.appendChild(script);
+    };
+    stylesheet.onerror = () => {
+      stylesheet.remove();
+      trajectoryUiPromise = null;
+      reject(new Error("Trajectory styles could not be loaded."));
+    };
+  });
+  document.head.appendChild(stylesheet);
+  return trajectoryUiPromise;
+}
 function showOutput(run) {
+  if (!trajectoryUiLoaded) {
+    void loadTrajectoryUi().then(() => showOutput(run), () => {
+      const message = "Trajectory replay could not be loaded. Reconnect, then reopen this run.";
+      $("output-body").textContent = message;
+      $("output-meta").textContent = message;
+      $("output-verification").textContent = "UNCERTAIN";
+      $("output-verification").className = "tag unverified";
+      show("output");
+    });
+    return;
+  }
   shownRun = run;
   const banner = $("shared-banner");
   banner.hidden = !run.shared;
@@ -2836,23 +2827,6 @@ function stopReplayPlay() {
   if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
   const btn = $("replay-play");
   if (btn) { btn.textContent = "Play"; btn.setAttribute("aria-pressed", "false"); }
-}
-function renderReplay(run, cursor) {
-  const snap = reconstructReplay(run, cursor);
-  replayCursor = snap.cursor < 0 ? 0 : snap.cursor;
-  $("output-hud").innerHTML = trajHudHtml(run, snap.elapsedMs || run.elapsedMs || 0);
-  $("output-journal").innerHTML = journalHtml(snap.fullJournal, snap.cursor);
-  const scrub = $("replay-scrub");
-  scrub.max = String(Math.max(0, snap.length - 1));
-  scrub.value = String(replayCursor);
-  scrub.disabled = snap.length < 2;
-  const cur = snap.current;
-  const cp = run.checkpoint && typeof run.checkpoint === "object" && run.checkpoint.v === 1 ? run.checkpoint : null;
-  $("replay-pos").textContent = (snap.length
-    ? ("Step " + (snap.cursor + 1) + " of " + snap.length + (cur ? " · " + cur.kind + " · +" + fmtDuration(cur.atMs) : ""))
-    : "No trajectory entries to replay.") + (cp ? " · checkpoint at step " + (Math.max(0, Math.trunc(Number(cp.step) || 0))) : "");
-  const node = $("output-journal").querySelector(".tnode.current");
-  if (node && node.scrollIntoView) node.scrollIntoView({ block: "nearest" });
 }
 function renderNextActions(run, elId) {
   const el = $(elId);
@@ -3566,7 +3540,7 @@ function beginRunView(run) {
   $("run-kill").textContent = "Kill run";
   $("run-pulse").className = "pulse";
   setStep("Starting…");
-  trajFilter = "all"; trajFollow = true;
+  trajFilter = "all"; trajFollow = true; trajWindowStart = 0;
   document.querySelectorAll("[data-traj-filter]").forEach((b) =>
     b.setAttribute("aria-pressed", String(b.dataset.trajFilter === "all")));
   $("traj-follow").textContent = "Following live";
@@ -3586,7 +3560,12 @@ function finishRun(status, output) {
   const run = active.run;
   if (["done", "time-up", "step-limit"].includes(status)) {
     journal("verification", verificationNote(run) + ".");
+  } else if (status === "failed") {
+    journal("failure", "Run failed; no successful proof is recorded.");
+  } else if (["uncertain", "killed", "stopped"].includes(status)) {
+    journal("uncertain", "Run stopped without verified proof; outcome is UNCERTAIN.");
   }
+  if (active.journalAbort) active.journalAbort.abort();
   clearInterval(active.timer);
   run.status = status;
   run.output = output || "";
@@ -3840,18 +3819,6 @@ function sseFramesText(raw) {
   }
   return result || assistant.join("\n\n");
 }
-async function attachRegistryJournal(base, id) {
-  if (!active || !id) return;
-  try {
-    const r = await daemonJson(base, "/runs/" + encodeURIComponent(id) + "/replay", { method: "GET" });
-    const steps = r && r.data && (r.data.steps || r.data.journal);
-    const mapped = registryStepsToJournal(Array.isArray(steps) ? steps : []);
-    if (mapped.length) {
-      active.run.registryJournal = mapped;
-      active.run.journal = mapped;
-    }
-  } catch { /* local poll journal remains the fallback timeline */ }
-}
 async function daemonOutputText(base, id) {
   try {
     const headers = { Accept: "text/event-stream" };
@@ -3865,7 +3832,7 @@ async function daemonOutputText(base, id) {
 }
 async function runViaDaemon(base, task, preset) {
   const run = newRun(task, preset, "local daemon", settings.model);
-  active = { run, paused: false, killed: false, elapsedMs: 0, lastTick: 0, timer: null, abort: null, inFlight: false, daemonBase: base, daemonId: null };
+  active = { run, paused: false, killed: false, elapsedMs: 0, lastTick: 0, timer: null, abort: null, journalAbort: null, inFlight: false, daemonBase: base, daemonId: null };
   beginRunView(run);
   journal("start", "Config: " + configSummaryText() + ". Sent to the paired daemon at " + base + " with a " + preset.label + " budget. Closing this tab does not stop a daemon run. Your provider key was sent to the paired daemon over HTTPS for this run; it is not written to the run journal.");
   setStep("Daemon is running the trajectory…");
@@ -3912,6 +3879,12 @@ async function runViaDaemon(base, task, preset) {
   active.daemonId = String(id);
   active.run.daemonId = active.daemonId;
   active.run.daemonBase = base;
+  const journalAbort = new AbortController();
+  active.journalAbort = journalAbort;
+  const streamRunId = active.daemonId;
+  void streamDaemonJournal(base, streamRunId, journalAbort.signal).catch(() => {
+    if (!journalAbort.signal.aborted) markJournalStreamUncertain(streamRunId);
+  });
   journal("daemon", "Daemon run id " + active.daemonId + ".");
   let seenJournal = 0, pollFailures = 0;
   while (active && !active.killed) {
@@ -4354,6 +4327,13 @@ async function startRun(task) {
   $("home-notice").textContent = "";
   refreshStart();
   try {
+    try { await loadTrajectoryUi(); }
+    catch {
+      const message = "Trajectory controls could not be loaded. Check your connection and try again.";
+      $("home-notice").textContent = message;
+      $("chat-hint").textContent = message;
+      return;
+    }
     setStepSafe("Checking for a paired daemon…");
     const mode = execMode();
     const base = mode === "browser" ? null : await probeDaemon();
