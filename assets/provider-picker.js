@@ -26,6 +26,197 @@
   const hasFree = (p) => freeModelCount(p) > 0;
   const kind = (p) => isLocal(p) ? "local" : hasFree(p) ? "free" : "paid";
 
+  /* --- .env import: parse, map, review, probe, save --------------------
+     Multi-key onboarding: paste or drop a whole .env, review masked rows
+     (include/exclude, model auto-pick preview), then probe each included
+     provider and save only on probe-Connected or explicit save-without-
+     probe per row. Unknown names are listed as unmapped, never dropped.
+     Keys live in memory only and are wiped from the review state + DOM
+     when the import finishes or the picker closes. Pure helpers first so
+     tests can extract and prove them. */
+  function envLim() {
+    return { maxChars: 64 * 1024, maxLines: 300, maxRows: 60, maxKey: 512, maxName: 128 };
+  }
+  function envAlias() {
+    return {
+      "ZAI_API_KEY": ["zai"],
+      "HUGGINGFACE_API_KEY": ["huggingface"],
+      "HUGGINGFACE_HUB_TOKEN": ["huggingface"]
+    };
+  }
+  function maskKey(value) {
+    const s = String(value || "");
+    if (!s) return "";
+    return s.length <= 8 ? "••••" : "••••" + s.slice(-4);
+  }
+  function scrubKey(text, key) {
+    const s = String(text == null ? "" : text);
+    if (typeof redact === "function") return redact(s, key);
+    return s.split(String(key || "")).join("[key hidden]");
+  }
+  function envHost(base) {
+    try { return new URL(String(base || "")).host.toLowerCase(); } catch { return ""; }
+  }
+  function envResolve(name, catalogList) {
+    const list = catalogList || [], order = envAlias()[name] || [];
+    let c = list.filter((p) => (p.env || []).includes(name));
+    if (!c.length) c = order.map((id) => list.find((p) => p.id === id)).filter(Boolean)
+      .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    if (!c.length) return null;
+    for (const p of c) {
+      const base = p.api && safeProviderBase(p.api, true);
+      if (base) return { provider: p, base, host: envHost(base) };
+    }
+    return { provider: c[0], base: "", host: "" };
+  }
+  function envBaseHint(row, bases, catalogList) {
+    const hit = (bases || []).find((b) => b.id === row.id);
+    if (!hit) return { base: row.base, note: "" };
+    const clean = safeProviderBase(hit.value, true);
+    if (!clean || envHost(clean) !== envHost(row.base))
+      return { base: row.base, note: { name: hit.name, value: "", reason: "base URL host does not match " + row.pname + " (" + envHost(row.base) + ") — kept the catalog endpoint" } };
+    return { base: clean, note: "" };
+  }
+  function parseEnvText(text, opts) {
+    const lim = Object.assign(envLim(), opts || {});
+    const src = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    const truncated = src.length > lim.maxChars;
+    const lines = (truncated ? src.slice(0, lim.maxChars) : src).replace(/\n+$/, "").split("\n");
+    const lineTruncated = lines.length > lim.maxLines;
+    const useLines = lineTruncated ? lines.slice(0, lim.maxLines) : lines;
+    const entries = [], malformed = [], seen = new Map();
+    let duplicates = 0;
+    const bad = (i, name, reason) => malformed.push({ line: i + 1, name, reason });
+    for (let i = 0; i < useLines.length; i++) {
+      const trimmed = useLines[i].replace(/^\uFEFF/, "").trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const m = trimmed.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]*)$/);
+      if (!m) { bad(i, undefined, "not a KEY=value line"); continue; }
+      const name = m[1].slice(0, lim.maxName);
+      let v = m[2].trim();
+      const q = v[0];
+      if (q === '"' || q === "'") {
+        let end = -1;
+        for (let c = 1; c < v.length; c++) {
+          if (q === '"' && v[c] === "\\") { c++; continue; }
+          if (v[c] === q) { end = c; break; }
+        }
+        if (end < 0) { bad(i, name, "unterminated quote"); continue; }
+        const inner = v.slice(1, end);
+        v = q === '"' ? inner.replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\"/g, '"').replace(/\\\\/g, "\\") : inner;
+        const rest = m[2].trim().slice(end + 1).trim();
+        if (rest && !rest.startsWith("#")) { bad(i, name, "unexpected text after closing quote"); continue; }
+      } else {
+        const hash = v.search(/\s#/);
+        if (hash >= 0) v = v.slice(0, hash).trim();
+      }
+      if (v.length > lim.maxKey) { bad(i, name, "value longer than " + lim.maxKey + " chars"); continue; }
+      if (seen.has(name)) {
+        duplicates++;
+        const at = entries.findIndex((e) => e.name === name);
+        if (at >= 0) entries.splice(at, 1);
+      }
+      seen.set(name, true);
+      entries.push({ name, value: v, line: i + 1 });
+      if (entries.length >= lim.maxRows) { bad(i, undefined, "row cap " + lim.maxRows + " reached — remaining lines ignored"); break; }
+    }
+    return { entries, malformed, truncated: truncated || lineTruncated,
+      truncatedLines: lineTruncated ? lines.length - lim.maxLines : 0, duplicates };
+  }
+  function isEnvFile(raw) {
+    const src = String(raw == null ? "" : raw);
+    if (src.length > envLim().maxChars) return true;
+    const lines = src.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) return false;
+    const comments = lines.filter((l) => l.startsWith("#")).length;
+    const code = lines.filter((l) => !l.startsWith("#"));
+    const assigns = code.filter((l) => /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=/.test(l));
+    return assigns.length === code.length && (assigns.length >= 2 || comments >= 1 && assigns.length >= 1);
+  }
+  function envPlan(parsed, catalogList) {
+    const rows = [], unmapped = [], bases = [], byProvider = new Map();
+    const skip = (e, reason) => unmapped.push({ name: e.name, value: e.value || "", reason });
+    for (const e of (parsed && parsed.entries) || []) {
+      if (!e.value) { skip(e, "empty value — nothing to save"); continue; }
+      const bm = e.name.match(/^([A-Za-z0-9_]+?)_(?:BASE_URL|BASE|ENDPOINT_URL|ENDPOINT|API_URL)$/);
+      if (bm) {
+        const owner = envResolve(bm[1] + "_API_KEY", catalogList) || envResolve(bm[1] + "_KEY", catalogList);
+        if (owner && owner.base) bases.push({ name: e.name, id: owner.provider.id, value: e.value });
+        else skip(e, "no key in this file maps to this base URL");
+        continue;
+      }
+      const hit = envResolve(e.name, catalogList);
+      if (!hit) { skip(e, "not a known provider env name"); continue; }
+      if (!hit.base) { skip(e, "catalog provider " + hit.provider.name + " has no safe endpoint (set it up manually)"); continue; }
+      const existing = byProvider.get(hit.provider.id);
+      if (existing) {
+        if (existing.value === e.value) existing.envs.push(e.name);
+        else skip(e, "already mapped from " + existing.envName + " with a different value — kept the first");
+        continue;
+      }
+      const best = bestModel(hit.provider.models || []);
+      const row = { id: hit.provider.id, pname: hit.provider.name, envName: e.name, envs: [e.name],
+        value: e.value, masked: maskKey(e.value), base: hit.base, host: hit.host,
+        model: best ? best.id : "", include: true, mode: "probe", status: "pending", error: "" };
+      byProvider.set(row.id, row);
+      rows.push(row);
+    }
+    for (const row of rows) {
+      const merged = envBaseHint(row, bases, catalogList);
+      row.base = merged.base;
+      row.host = envHost(row.base);
+      if (merged.note) unmapped.push(merged.note);
+    }
+    for (const b of bases)
+      if (!byProvider.has(b.id)) unmapped.push({ name: b.name, value: "", reason: "no key in this file for " + b.id + " — base URL alone is not saved" });
+    return { rows, unmapped };
+  }
+  function envRowHTML(row, index) {
+    const i = Number(index) || 0;
+    const model = row.model ? `auto-pick: <strong>${esc(row.model)}</strong>` : "no model listed — set one after";
+    return `<li class="pp-env-row" data-env-id="${esc(row.id)}">` +
+      `<label class="pp-env-check"><input type="checkbox" data-env-include="${i}" aria-label="Include ${esc(row.pname)}"${row.include ? " checked" : ""}></label>` +
+      `<div class="pp-env-info"><strong>${esc(row.pname)}</strong>` +
+      `<span class="pp-env-env">${esc(row.envName)}</span>` +
+      `<code class="pp-env-key" aria-label="masked key">${esc(row.masked)}</code>` +
+      `<span class="pp-env-model">${model}</span><span class="pp-env-host">${esc(row.host)}</span>` +
+      `<details class="pp-env-more"><summary>Save without probe</summary>` +
+      `<label><input type="checkbox" data-env-noprobe="${i}" aria-label="Save ${esc(row.pname)} unprobed"${row.mode === "noprobe" ? " checked" : ""}> Save without probe</label>` +
+      `</details><p class="pp-env-status" data-env-status="${i}" role="status"></p></div></li>`;
+  }
+  async function envRunRows(rows, io) {
+    const results = [];
+    for (const row of rows || []) {
+      if (!row.include) { results.push({ id: row.id, status: "excluded", error: "" }); continue; }
+      if (row.mode === "noprobe") {
+        if (!row.model) {
+          results.push({ id: row.id, status: "failed", error: "no model to save — pick a model first" });
+          continue;
+        }
+        try {
+          const saved = await io.save(row, { probed: false, offered: null, model: row.model });
+          if (saved && saved.ok === false) throw new Error(saved.error || "save failed");
+          results.push({ id: row.id, status: "saved-unprobed", model: saved && saved.model || row.model, error: "" });
+        } catch (e) {
+          results.push({ id: row.id, status: "failed", error: scrubKey(String(e && e.message || e || "save failed"), row.value) });
+        }
+        continue;
+      }
+      try {
+        const r = await io.probe(row);
+        if (!r || !r.ok) {
+          results.push({ id: row.id, status: "failed", error: scrubKey(String(r && r.error || "probe failed"), row.value) });
+          continue;
+        }
+        const saved = await io.save(row, { probed: true, offered: r.offered || [], model: r.model || row.model });
+        if (saved && saved.ok === false) throw new Error(saved.error || "save failed");
+        results.push({ id: row.id, status: "connected", model: saved && saved.model || r.model || "", error: "" });
+      } catch (e) {
+        results.push({ id: row.id, status: "failed", error: scrubKey(String(e && e.message || e || "failed"), row.value) });
+      }
+    }
+    return results;
+  }
   /* --- Lane A onboarding: dead-simple connect -------------------------
      Paste anything (key / env line / base URL / provider name), we detect
      the provider, probe, auto-pick the best model, close, focus the task.
@@ -679,12 +870,24 @@
     dlg = document.createElement("dialog");
     dlg.id = "provider-picker";
     dlg.innerHTML = `<div class="pp-head"><div><h2>Add a provider</h2>
-      <p>Paste a key and you're done. Keys never leave this browser except to that provider.</p></div>
+      <p>Paste a key, or import a whole .env. Keys never leave this browser except to that provider.</p></div>
       <button type="button" id="pp-close" aria-label="Close">${ppIcon("M6 6l12 12M6 18 18 6")}</button></div>
       <div class="pp-paste"><input id="pp-paste" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go"
         placeholder="Paste an API key, GROQ_API_KEY=…, a base URL, or a provider name" aria-label="Paste API key or provider">
       <button type="button" id="pp-paste-go" class="go">Connect</button></div>
       <p class="pp-note" id="pp-paste-note" role="status"></p>
+      <div class="pp-envbar"><button type="button" id="pp-env-open" aria-expanded="false" aria-controls="pp-env-panel">Import .env — several keys</button>
+        <label class="pp-env-file" for="pp-env-file">Choose file<input id="pp-env-file" type="file" accept=".env,text/plain" hidden></label></div>
+      <div id="pp-env-panel" class="pp-env-panel" hidden>
+        <label for="pp-env-text">Paste or drop a .env (KEY=value lines; comments, quotes, blanks handled)</label>
+        <textarea id="pp-env-text" rows="5" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+          placeholder="GROQ_API_KEY=…" aria-label=".env contents"></textarea>
+        <div class="pp-env-drop" id="pp-env-drop" tabindex="0" role="button" aria-label="Drop a .env here or press Enter to choose one">Drop a .env here</div>
+        <p class="pp-note" id="pp-env-note" role="status"></p>
+        <div class="pp-actions"><button type="button" id="pp-env-review-go" class="go">Review keys</button>
+          <button type="button" id="pp-env-cancel">Cancel</button></div>
+      </div>
+      <div id="pp-env-review" class="pp-env-review" hidden></div>
       <input id="pp-search" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" placeholder="Search providers or models… (try groq, claude, free, local, vision)" aria-label="Search providers">
       <div class="pp-filters" role="tablist">${["all","free","local","paid","connected"].map((f) =>
         `<button type="button" data-pp-filter="${f}" class="${f === "all" ? "on" : ""}">${f[0].toUpperCase() + f.slice(1)}</button>`).join("")}
@@ -695,7 +898,7 @@
       <p class="pp-note">Catalog data: <a href="https://models.dev" target="_blank" rel="noopener">models.dev</a> (MIT), the same list OpenCode uses. Free/paid labels come from listed model prices — verify at the provider.</p>`;
     document.body.appendChild(dlg);
     dlg.querySelector("#pp-close").onclick = () => dlg.close();
-    dlg.addEventListener("close", () => { probeGeneration++; });
+    dlg.addEventListener("close", () => { probeGeneration++; envClear(); });
     dlg.querySelector("#pp-search").oninput = (e) => { query = e.target.value.toLowerCase(); renderList(); };
     dlg.querySelectorAll("[data-pp-filter]").forEach((b) => b.onclick = () => {
       filter = b.dataset.ppFilter;
@@ -705,7 +908,13 @@
     const pasteGo = () => {
       const note = dlg.querySelector("#pp-paste-note");
       if (!catalog) { note.textContent = "Catalog still loading — one second, then Connect again."; return; }
-      const d = detectPaste(dlg.querySelector("#pp-paste").value, catalog);
+      const raw = dlg.querySelector("#pp-paste").value;
+      if (isEnvFile(raw)) {
+        note.textContent = "Looks like a .env — review first.";
+        envOpen(raw);
+        return;
+      }
+      const d = detectPaste(raw, catalog);
       if (d.providerId) {
         const prov = catalog.find((x) => x.id === d.providerId);
         note.textContent = "";
@@ -723,6 +932,46 @@
     };
     dlg.querySelector("#pp-paste-go").onclick = pasteGo;
     dlg.querySelector("#pp-paste").addEventListener("keydown", (e) => { if (e.key === "Enter") pasteGo(); });
+    const $q = (sel) => dlg.querySelector(sel);
+    $q("#pp-env-open").onclick = () => {
+      const panel = $q("#pp-env-panel");
+      panel.hidden = !panel.hidden;
+      $q("#pp-env-open").setAttribute("aria-expanded", String(!panel.hidden));
+      if (!panel.hidden) $q("#pp-env-text").focus();
+    };
+    $q("#pp-env-cancel").onclick = () => { envClear(); renderList(); };
+    $q("#pp-env-review-go").onclick = () => envReview();
+    $q("#pp-env-review").onclick = (e) => {
+      if (e.target.closest("#pp-env-back")) { envClear(); renderList(); return; }
+      if (e.target.closest("#pp-env-apply")) { envApply(); return; }
+      const inc = e.target.closest("[data-env-include]"), np = e.target.closest("[data-env-noprobe]");
+      if (inc && envState) { const row = envState.rows[Number(inc.dataset.envInclude)]; if (row) row.include = !!inc.checked; }
+      if (np && envState) { const row = envState.rows[Number(np.dataset.envNoprobe)]; if (row) row.mode = np.checked ? "noprobe" : "probe"; }
+    };
+    $q("#pp-env-review").addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && $q("#pp-env-back")) { e.preventDefault(); envClear(); renderList(); }
+    });
+    $q("#pp-env-text").addEventListener("input", () => { $q("#pp-env-note").textContent = ""; });
+    const fileIn = $q("#pp-env-file");
+    fileIn.addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) envReadFile(f);
+      e.target.value = "";
+    });
+    const drop = $q("#pp-env-drop");
+    drop.onclick = () => fileIn.click();
+    drop.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); }
+    });
+    const onDrag = (e) => { e.preventDefault(); drop.classList.add("over"); };
+    dlg.addEventListener("dragover", onDrag);
+    dlg.addEventListener("dragenter", onDrag);
+    dlg.addEventListener("dragleave", () => drop.classList.remove("over"));
+    dlg.addEventListener("drop", (e) => {
+      e.preventDefault(); drop.classList.remove("over");
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) envReadFile(f);
+    });
     dlg.addEventListener("keydown", (e) => {
       const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
       if (e.key === "/" && !typing) { e.preventDefault(); dlg.querySelector("#pp-search").focus(); }
@@ -735,12 +984,210 @@
         const next = cards[Math.min(cards.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
         if (next) next.focus();
       }
-      if (e.key === "Escape" && document.getElementById("pp-back")) {
-        e.preventDefault(); renderList();
+      if (e.key === "Escape" && (document.getElementById("pp-back") || document.getElementById("pp-env-back"))) {
+        e.preventDefault();
+        if (document.getElementById("pp-env-back")) envClear();
+        renderList();
       }
     });
     dlg.querySelector("#pp-custom").onclick = () => renderDetail({ id: "custom-" + Date.now().toString(36), name: "Custom endpoint", api: "", env: [], doc: "", models: [] }, true);
     return dlg;
+  }
+
+  let envState = null;
+
+  function envClear() {
+    if (envState) {
+      for (const r of envState.rows || []) r.value = "";
+      envState.rows = []; envState.unmapped = [];
+    }
+    envState = null;
+    const text = document.getElementById("pp-env-text");
+    if (text) text.value = "";
+    const box = document.getElementById("pp-env-review");
+    if (box) { box.hidden = true; box.innerHTML = ""; }
+    const note = document.getElementById("pp-env-note");
+    if (note) note.textContent = "";
+    const open = document.getElementById("pp-env-open");
+    if (open) open.setAttribute("aria-expanded", "false");
+    const panel = document.getElementById("pp-env-panel");
+    if (panel) panel.hidden = true;
+  }
+
+  function envOpen(raw, sourceLabel) {
+    const dlg = ensureDialog();
+    const panel = dlg.querySelector("#pp-env-panel");
+    const text = dlg.querySelector("#pp-env-text");
+    panel.hidden = false;
+    dlg.querySelector("#pp-env-open").setAttribute("aria-expanded", "true");
+    if (typeof raw === "string" && raw) {
+      text.value = raw.length > envLim().maxChars ? raw.slice(0, envLim().maxChars) : raw;
+      dlg.querySelector("#pp-env-note").textContent = sourceLabel
+        ? sourceLabel + " loaded — review keys first."
+        : "Loaded — review keys first.";
+    }
+    envReview();
+    text.focus();
+  }
+
+  function envReview() {
+    const dlg = ensureDialog(), $q = (x) => dlg.querySelector(x);
+    const note = $q("#pp-env-note");
+    if (!catalog) { note.textContent = "Catalog still loading — try again in a second."; return; }
+    const raw = $q("#pp-env-text").value;
+    if (!raw.trim()) { note.textContent = "Paste a .env first."; return; }
+    const parsed = parseEnvText(raw), plan = envPlan(parsed, catalog);
+    envState = { rows: plan.rows, unmapped: plan.unmapped, parsed, active: false, busy: false };
+    $q("#pp-env-text").value = "";
+    $q("#pp-env-panel").hidden = true;
+    const box = $q("#pp-env-review"); box.hidden = false;
+    const diag = [];
+    if (parsed.truncated) diag.push(parsed.truncatedLines
+      ? "Input too long — only the first " + envLim().maxLines + " lines read."
+      : "Input capped at " + Math.round(envLim().maxChars / 1024) + " KB — later lines not read.");
+    if (parsed.duplicates) diag.push(parsed.duplicates + " duplicate name(s) — last value won.");
+    if (parsed.malformed.length) diag.push(parsed.malformed.length + " line(s) skipped (not KEY=value).");
+    const unmap = plan.unmapped.length ? `<div class="pp-env-unmapped"><h4>Not imported: ${plan.unmapped.length}</h4>` +
+      `<ul>${plan.unmapped.map((u) => `<li><code>${esc(u.name)}</code> — ${esc(u.reason)}</li>`).join("")}</ul>` +
+      `<p class="pp-note">Listed; never saved.</p></div>` : "";
+    box.innerHTML = `<div class="pp-env-head"><h3>Review</h3>` +
+      `<p class="pp-note">${plan.rows.length} provider${plan.rows.length === 1 ? "" : "s"} matched. Masked (last 4 only).</p></div>` +
+      (diag.length ? `<p class="pp-env-warn" role="alert">${esc(diag.join(" "))}</p>` : "") +
+      (plan.rows.length ? `<ul class="pp-env-list">${plan.rows.map((r, i) => envRowHTML(r, i)).join("")}</ul>`
+        : `<p class="pp-note">No known provider keys in this file.</p>`) + unmap +
+      `<div class="pp-actions"><button type="button" id="pp-env-apply" class="go">Probe &amp; save</button>` +
+      `<button type="button" id="pp-env-back">← Back</button></div>` +
+      `<p class="pp-note">Included providers are probed one at a time; one failure never blocks the rest. Keys are cleared when you finish.</p>`;
+    const apply = box.querySelector("#pp-env-apply");
+    if (apply) apply.disabled = !plan.rows.length;
+    const first = box.querySelector("[data-env-include]"); if (first) first.focus({ preventScroll: true });
+  }
+
+  async function envReadFile(f) {
+    const note = document.getElementById("pp-env-note");
+    if (f.size > envLim().maxChars * 4)
+      return (note.textContent = "That file is too large (" + Math.round(f.size / 1024) + " KB) — trim it under " + Math.round(envLim().maxChars / 1024) + " KB.");
+    try { envOpen(await f.text(), "File"); }
+    catch { note.textContent = "Could not read that file — paste its contents above instead."; }
+  }
+
+  async function probeModels(base, key) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 15000);
+    try {
+      const r = await fetch(base + "/models", { headers: key ? { Authorization: "Bearer " + key } : {}, signal: ctl.signal });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const j = JSON.parse(await readBodyCapped(r, 1024 * 1024));
+      const offered = [...new Set((Array.isArray(j.data) ? j.data : [])
+        .map((m) => m && typeof m.id === "string" ? m.id.slice(0, 200) : "").filter(Boolean))].slice(0, 200);
+      if (!offered.length) throw new Error("no models returned");
+      return offered;
+    } finally { clearTimeout(timer); }
+  }
+  function envSaveRow(row, result, base, state) {
+    const prov = (catalog || []).find((p) => p.id === row.id) || { models: [], doc: "" };
+    const offered = result.offered || null;
+    const model = result.model || row.model || "";
+    if (!base) throw new Error("no safe endpoint");
+    if (!model) throw new Error("no model to save");
+    settings.customProviders = settings.customProviders || {};
+    settings.customProviders[row.id] = { name: prov.name || row.pname, base, doc: prov.doc || "",
+      models: offered || (prov.models || []).map((m) => m.id), local: false, notFree: kind(prov) === "paid", recentAt: Date.now() };
+    PROVIDERS[row.id] = Object.assign({}, PROVIDERS[row.id], { name: prov.name || row.pname, tagline: kind(prov),
+      base, keyUrl: prov.doc || "", defaultModel: model, local: false, notFree: kind(prov) === "paid" });
+    settings.keys[row.id] = row.value;
+    if (offered) settings.validated[row.id] = offered;
+    if (state && !state.active && (!settings.providerId || !settings.model || !settings.keys[settings.providerId])) {
+      settings.providerId = row.id;
+      settings.model = model;
+      state.active = true;
+    }
+    saveSettings();
+    return { ok: true, model };
+  }
+
+  async function envApply() {
+    if (!envState || envState.busy) return;
+    const dlg = ensureDialog();
+    envState.busy = true;
+    const box = dlg.querySelector("#pp-env-review");
+    const apply = box.querySelector("#pp-env-apply"), back = box.querySelector("#pp-env-back");
+    if (apply) { apply.disabled = true; apply.textContent = "Probing included providers…"; }
+    if (back) back.disabled = true;
+    const state = envState, rows = state.rows;
+    const alive = () => envState === state;
+    const checkBase = (row) => {
+      const prov = (catalog || []).find((p) => p.id === row.id);
+      const base = safeProviderBase(row.base, !!row.value);
+      return !base || !prov || envHost(base) !== envHost(prov.api || "") ? null : { prov, base };
+    };
+    const results = await envRunRows(rows, {
+      probe: async (row) => {
+        if (!alive()) return { ok: false, error: "cancelled" };
+        const ok = checkBase(row);
+        if (!ok) return { ok: false, error: "refused: endpoint mismatch" };
+        try {
+          const offered = await probeModels(ok.base, row.value);
+          const known = (ok.prov.models || []).filter((m) => offered.includes(m.id));
+          const chosen = (bestModel(known.length ? known : offered.map((id) => ({ id }))) || {}).id || offered[0];
+          return { ok: true, offered, model: chosen };
+        } catch (e) {
+          return { ok: false, error: e && e.name === "AbortError" ? "probe timed out after 15s" : scrubKey(String(e && e.message || e), row.value) };
+        }
+      },
+      save: async (row, r) => {
+        if (!alive()) throw new Error("cancelled");
+        const ok = checkBase(row);
+        if (!ok) throw new Error("refused: endpoint mismatch");
+        return envSaveRow(row, r, ok.base, state);
+      },
+    });
+    if (!alive()) return;
+    const byId = Object.fromEntries(results.map((r) => [r.id, r]));
+    const count = { connected: 0, "saved-unprobed": 0, failed: 0, excluded: 0 };
+    rows.forEach((row, i) => {
+      const res = byId[row.id] || { status: "failed", error: "no result" };
+      count[res.status] = (count[res.status] || 0) + 1;
+      const status = box.querySelector(`[data-env-status="${i}"]`);
+      if (!status) return;
+      const model = res.model || row.model;
+      status.className = "pp-env-status " + res.status;
+      status.textContent = res.status === "connected" ? "Connected · " + model + " · probe OK"
+        : res.status === "saved-unprobed" ? "Saved without probe (not validated yet) · " + model
+        : res.status === "excluded" ? "Excluded — not probed or saved"
+        : "Failed — not saved" + (res.error ? ": " + res.error : "");
+    });
+    const anySaved = count.connected + count["saved-unprobed"] > 0;
+    if (anySaved) {
+      if (typeof refreshModelLink === "function") refreshModelLink();
+      window.dispatchEvent(new CustomEvent("winkit:provider-changed"));
+    }
+    const summary = `${count.connected} connected, ${count["saved-unprobed"]} saved unprobed, ${count.failed} failed` +
+      (count.excluded ? ", " + count.excluded + " excluded" : "") + ".";
+    for (const r of rows) r.value = "";
+    const text = dlg.querySelector("#pp-env-text");
+    if (text) text.value = "";
+    envState.busy = false;
+    const persistFailed = typeof settingsPersistFailed !== "undefined" && !!settingsPersistFailed;
+    box.innerHTML = `<div class="pp-env-head"><h3>Import done</h3>
+      <p class="pp-env-summary" role="status">${esc(summary)}${persistFailed ? " Warning: settings could not be saved (storage full or blocked) — this will not survive a reload." : ""}</p>
+      <p class="pp-note">Keys cleared; each provider only ever saw its own key.</p></div>
+      <div class="pp-actions"><button type="button" id="pp-env-done" class="go">Done</button>
+        <button type="button" id="pp-env-back">← Back to providers</button></div>`;
+    const done = box.querySelector("#pp-env-done");
+    if (done) {
+      done.focus({ preventScroll: true });
+      done.onclick = () => {
+        envClear();
+        if (anySaved && !persistFailed) {
+          const d = document.getElementById("provider-picker");
+          if (d && d.open) d.close();
+          const prompt = document.getElementById("prompt"), studio = document.getElementById("studio");
+          const task = prompt && studio && !studio.hidden ? prompt : document.getElementById("task");
+          if (task) task.focus();
+        } else renderList();
+      };
+    }
   }
 
   function matches(p) {
@@ -753,6 +1200,7 @@
   function renderList() {
     probeGeneration++;
     detailOpen = false;
+    if (envState && !envState.busy) envClear();
     if (!catalog) {
       const b = document.getElementById("pp-body");
       if (b) b.innerHTML = '<p class="pp-note">Loading catalog…</p>';
@@ -780,6 +1228,7 @@
   function renderDetail(p, custom, prefill) {
     probeGeneration++;
     detailOpen = true;
+    if (envState && !envState.busy) envClear();
     selected = p;
     const body = document.getElementById("pp-body");
     const saved = (settings.customProviders || {})[p.id] || {};
@@ -898,20 +1347,9 @@
       buttons.forEach((b) => { b.disabled = true; });
       $id("pp-probe").disabled = true;
       $id("pp-status").textContent = "Probing " + c.base + "/models …";
-      const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), 15000);
       try {
-        const r = await fetch(c.base + "/models", {
-          headers: c.key ? { Authorization: "Bearer " + c.key } : {},
-          signal: ctl.signal });
+        const offered = await probeModels(c.base, c.key);
         if (stale()) return;
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        const j = JSON.parse(await readBodyCapped(r, 1024 * 1024));
-        if (stale()) return;
-        const offered = [...new Set((Array.isArray(j.data) ? j.data : [])
-          .map((m) => m && typeof m.id === "string" ? m.id.slice(0, 200) : "")
-          .filter(Boolean))].slice(0, 200);
-        if (!offered.length) throw new Error("no models returned");
         /* Never silently save a different model than the user picked:
            disclose the substitution in the same status line. */
         const picked = c.model;
@@ -929,7 +1367,6 @@
           ? "probe timed out after 15s" : redact(String(e.message || e), c.key);
         statusEl.textContent = "Probe failed (" + why + "). Key not saved. Check base URL/key, or Save without probe if this provider blocks browser calls (CORS).";
       } finally {
-        clearTimeout(timer);
         buttons.forEach((b) => { b.disabled = false; });
       }
     };
