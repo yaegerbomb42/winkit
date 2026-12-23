@@ -56,8 +56,10 @@ test("apps ledger helper blocks byte-identical to wiring.mjs source", (t) => {
   assert.ok(!/catch \{\}/.test(block), "ledger helpers carry no noop catch (apps catchgate)");
   for (const name of ["pillarEnabled", "connectorReceipt", "connectorVerifyReceipt", "classifyConnectorError", "executeViaLedger"])
     assert.ok(block.includes(name), `helper present: ${name}`);
-  assert.ok(apps.includes('import { HonestyLedger } from "../daemon/runs/pillar1.mjs";'), "apps imports HonestyLedger from pillar1");
-  assert.ok(apps.includes("export { HonestyLedger };"), "apps re-exports HonestyLedger like server");
+  // Import expanded by lane/persistent-apps-1452 (BarrierGovernor/
+  // StallDetector/ActiveClock for the persistent engine).
+  assert.ok(/import \{[^}]*HonestyLedger[^}]*\} from "\.\.\/daemon\/runs\/pillar1\.mjs"/.test(apps), "apps imports HonestyLedger from pillar1");
+  assert.ok(/export \{[^}]*HonestyLedger[^}]*\};/.test(apps), "apps re-exports HonestyLedger like server");
 });
 
 test("apps connectorLedgerFor + executeConnectorAction byte-identical to server", (t) => {
