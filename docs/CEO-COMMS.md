@@ -522,3 +522,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 09:47 CST CEO1 claim lane/pair-trusted-proxy-0947 (apps handlePair/public-metrics trusted-proxy rate-limit IP parity; see board). #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 - 2026-12-23 09:52 CST CEO1 claim lane/cancel-queued-exact-0952 (apps cancelQueuedRun exact-run stop parity; see board). #793 handlePair lane + #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 - [x] 2026-12-23 CEO1 lane/pair-trusted-proxy-0947 MERGED #793 5e2ee12c live-verified, winkit-source 0967f926 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
+- [x] 2026-12-23 CEO1 lane/cancel-queued-exact-0952 MERGED #794 9169a242 live-verified, winkit-source 1e7e1307 (see board). Admin unseeded (James tap); #585 do-not-merge, #360/#365 held; strangers gated.
