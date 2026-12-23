@@ -20,7 +20,9 @@ function walkFiles(root, { maxFiles = 400 } = {}) {
   const base = fs.realpathSync(root), out = [];
   const walk = (dir) => {
     if (out.length >= maxFiles) return;
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    // Sorted walk: same repo serializes byte-identically on any filesystem,
+    // so the map is a cache-stable prompt prefix, not readdir-order noise.
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       if (out.length >= maxFiles) return;
       if (SKIP_DIR.has(e.name)) continue;
       const p = path.join(dir, e.name);
@@ -48,8 +50,16 @@ export function isGitRepo(root) {
   return git(root, ["rev-parse", "--is-inside-work-tree"], { allowFail: true }).status === 0;
 }
 
-/** Compact path + symbol map. Token count is measured on the serialized map. */
-export function buildRepoMap(root, { maxFiles = 200, maxSymbolsPerFile = 24 } = {}) {
+/**
+ * Compact path + symbol map under a token budget, in hot/warm/cold tiers:
+ * focus files first with full symbols (hot), every other file path-only
+ * (warm index), then symbol upgrades in sorted order while budget remains;
+ * the tail that fits neither tier is elided with an honest marker (cold).
+ * Without maxTokens the full sorted map is returned. Measured 2026-12-23:
+ * this repo's daemon map is 5,747 tokens unbudgeted vs the 1,200-token
+ * default step budget — the map alone used to fail every step.
+ */
+export function buildRepoMap(root, { maxFiles = 200, maxSymbolsPerFile = 24, maxTokens = Infinity, focusFiles = [] } = {}) {
   const files = [];
   for (const rel of walkFiles(root, { maxFiles })) {
     const ext = path.extname(rel);
@@ -63,8 +73,45 @@ export function buildRepoMap(root, { maxFiles = 200, maxSymbolsPerFile = 24 } = 
     }
     files.push(rec);
   }
-  const text = files.map((f) => f.file + (f.symbols?.length ? " :: " + f.symbols.join(",") : "")).join("\n");
-  return { files, text, mapTokens: estimateTokens(text), fileCount: files.length };
+  files.sort((a, b) => (a.file < b.file ? -1 : 1));
+  const focusRank = new Map(focusFiles.map((f, i) => [f, i]));
+  const ordered = [...files].sort((a, b) =>
+    (focusRank.get(a.file) ?? Infinity) - (focusRank.get(b.file) ?? Infinity) ||
+    (a.file < b.file ? -1 : 1));
+  const fullLine = (f) => f.file + (f.symbols?.length ? " :: " + f.symbols.join(",") : "");
+  // Per-line ceil sum >= whole-text ceil, so fitting the sum fits the text.
+  const lineTokens = (line) => estimateTokens(line + "\n");
+  const marker = (n) => `… +${n} files elided (repo-map budget ${maxTokens} tokens)`;
+  if (!Number.isFinite(maxTokens) || ordered.reduce((n, f) => n + lineTokens(fullLine(f)), 0) <= maxTokens) {
+    const text = ordered.map(fullLine).join("\n");
+    return { files, text, mapTokens: estimateTokens(text), fileCount: files.length, elidedFiles: 0, degradedFiles: 0 };
+  }
+  let used = lineTokens(marker(ordered.length)); // reserve worst-case marker
+  const included = new Map(); // file -> line
+  for (const f of ordered) { // hot: focus full, warm: path-only index
+    const hot = focusRank.has(f.file);
+    const line = hot ? fullLine(f) : f.file;
+    if (used + lineTokens(line) > maxTokens) {
+      if (hot && used + lineTokens(f.file) <= maxTokens) { included.set(f.file, f.file); used += lineTokens(f.file); }
+      continue;
+    }
+    included.set(f.file, line);
+    used += lineTokens(line);
+  }
+  for (const f of ordered) { // symbol upgrades while budget remains
+    if (focusRank.has(f.file) || !included.has(f.file) || !f.symbols?.length) continue;
+    const delta = lineTokens(fullLine(f)) - lineTokens(f.file);
+    if (used + delta <= maxTokens) { included.set(f.file, fullLine(f)); used += delta; }
+  }
+  const elidedFiles = ordered.length - included.size;
+  const lines = ordered.filter((f) => included.has(f.file)).map((f) => included.get(f.file));
+  if (elidedFiles > 0) lines.push(marker(elidedFiles));
+  const text = lines.join("\n");
+  return {
+    files, text, mapTokens: estimateTokens(text), fileCount: files.length,
+    elidedFiles,
+    degradedFiles: ordered.filter((f) => included.get(f.file) === f.file && f.symbols?.length).length,
+  };
 }
 
 function isTestFile(rel) {
@@ -206,24 +253,45 @@ export function trajectoryDiffView(trajectory) {
 }
 
 export function assembleStepContext({ mapText, slices, tokenBudget }) {
+  const sliceList = slices || [];
+  const sliceTokens = sliceList.reduce((n, sl) => n + estimateTokens(sl.slice || sl.text || ""), 0);
+  // Hot slices are never elided: if they alone bust the budget, fail honestly.
+  if (sliceTokens > tokenBudget) {
+    return { ok: false, reason: "token_budget", tokensUsed: sliceTokens, tokenBudget, parts: [] };
+  }
   const parts = [];
   let used = 0;
-  const push = (label, text) => {
-    const t = estimateTokens(text);
-    if (used + t > tokenBudget) return false;
-    parts.push({ label, text, tokens: t });
-    used += t;
-    return true;
-  };
-  if (mapText && !push("repo-map", mapText)) {
-    return { ok: false, reason: "token_budget", tokensUsed: estimateTokens(mapText), tokenBudget, parts: [] };
-  }
-  for (const sl of slices || []) {
-    if (!push(sl.label || sl.file, sl.slice || sl.text || "")) {
-      return { ok: false, reason: "token_budget", tokensUsed: used, tokenBudget, parts };
+  let mapElidedLines = 0;
+  if (mapText) {
+    // Warm map degrades to fit what the slices leave, instead of failing
+    // the whole step (previously any map > budget rolled back every step).
+    const room = tokenBudget - sliceTokens;
+    let map = mapText;
+    if (estimateTokens(map) > room) {
+      const lines = map.split("\n");
+      const kept = [];
+      let keptTokens = estimateTokens("… map lines elided (step budget)\n");
+      for (const line of lines) {
+        const t = estimateTokens(line + "\n");
+        if (keptTokens + t > room) break;
+        kept.push(line);
+        keptTokens += t;
+      }
+      mapElidedLines = lines.length - kept.length;
+      map = kept.length ? kept.join("\n") + "\n… map lines elided (step budget)" : "";
+      if (estimateTokens(map) > room) map = "";
+    }
+    if (map) {
+      parts.push({ label: "repo-map", text: map, tokens: estimateTokens(map) });
+      used += estimateTokens(map);
     }
   }
-  return { ok: true, tokensUsed: used, tokenBudget, parts, text: parts.map((p) => p.text).join("\n\n") };
+  for (const sl of sliceList) {
+    const text = sl.slice || sl.text || "";
+    parts.push({ label: sl.label || sl.file, text, tokens: estimateTokens(text) });
+    used += estimateTokens(text);
+  }
+  return { ok: true, tokensUsed: used, tokenBudget, parts, mapElidedLines, text: parts.map((p) => p.text).join("\n\n") };
 }
 
 /**
@@ -236,7 +304,7 @@ export function benchmarkContextVsNaive(root, { query, tokenBudget = 4000 } = {}
   for (const rel of sources) naiveText += fs.readFileSync(jailPath(root, rel), "utf8") + "\n";
   const naiveTokens = estimateTokens(naiveText);
 
-  const map = buildRepoMap(root);
+  const map = buildRepoMap(root, { maxTokens: Math.floor(tokenBudget / 2) });
   const slices = [];
   if (query) {
     const hits = grepTree(root, { pattern: query, maxResults: 12 }).hits;
@@ -260,6 +328,7 @@ export function benchmarkContextVsNaive(root, { query, tokenBudget = 4000 } = {}
     savedTokens: naiveTokens - efficient.tokensUsed,
     reductionPct: naiveTokens ? Math.round((1 - efficient.tokensUsed / naiveTokens) * 1000) / 10 : 0,
     mapTokens: map.mapTokens,
+    mapElidedFiles: map.elidedFiles,
     sliceCount: slices.length,
     query: query || null,
   };
@@ -328,7 +397,10 @@ export function runCodeLoop({
   runTypecheck = true,
 } = {}) {
   const trajectory = { steps: [] };
-  const map = buildRepoMap(root);
+  // Warm map gets at most half the step budget; hot slices keep the rest.
+  // Files the plan patches are the hot tier (full symbols, first lines).
+  const focusFiles = [...new Set(steps.flatMap((s) => (s.patches || []).map((p) => p.file)))];
+  const map = buildRepoMap(root, { maxTokens: Math.floor(tokenBudgetPerStep / 2), focusFiles });
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
     const n = i + 1;
