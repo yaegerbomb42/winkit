@@ -38,6 +38,7 @@ import { armGatewayStreamIdle, writeGatewayChunk, readProviderBodyCapped, safeFa
 import { classifyWebHost } from "../shared/web-tools.mjs";
 import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
 import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
+import { deliver, loadReceipts } from "../daemon/runs/queue-store.mjs";
 import { createRecurringTask, addTask as addRecurringTask, getTask as getRecurringTask, removeTask as removeRecurringTask, pauseTask as pauseRecurringTask, resumeTask as resumeRecurringTask } from "../daemon/runs/recurring.mjs";
 import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
@@ -9519,7 +9520,7 @@ function normalizeRunRequest(src = {}) {
   if (profileId !== null && !/^[A-Za-z0-9._-]{1,80}$/.test(profileId)) throw new HttpError(400, "invalid profile id");
   const model = input.model === undefined || input.model === null ? "" : String(input.model).trim().slice(0, 120);
   const priority = Math.max(-10, Math.min(10, Math.round(Number(input.priority) || 0)));
-  return { prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), priority, deadlineAt: normalizeDeadlineAt(input.deadlineAt) };
+  return { prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), priority, deadlineAt: normalizeDeadlineAt(input.deadlineAt), dedupeKey: typeof input.dedupeKey === "string" && input.dedupeKey ? input.dedupeKey.slice(0, 120) : null };
 }
 
 /* ── cron (5-field: minute hour day-of-month month day-of-week) ── */
@@ -9712,7 +9713,7 @@ export function nextRunAt(schedule, from = Date.now()) {
  * "running" by another process (a daemon restart) becomes an error instead of a phantom run.
  */
 export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid) {
-  const store = { version: SCHEDULER_VERSION, schedules: [], queue: [], updatedAt: now };
+  const store = { version: SCHEDULER_VERSION, receipts: loadReceipts(raw?.receipts), schedules: [], queue: [], updatedAt: now };
   if (!raw || typeof raw !== "object") return store;
   const seen = new Set();
   for (const s of Array.isArray(raw.schedules) ? raw.schedules : []) {
@@ -9779,6 +9780,8 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       enqueuedAt: Number(q.enqueuedAt) || now,
       startedAt: Number(q.startedAt) || null,
       finishedAt: Number(q.finishedAt) || null,
+      dedupeKey: typeof q.dedupeKey === "string" ? q.dedupeKey.slice(0, 120) : null,
+      keyed: q.keyed === true,
       accountingPending: q.accountingPending === true,
       usageRecorded: q.usageRecorded === true,
       bootId: status === "running" && typeof q.bootId === "string" ? q.bootId.slice(0, 40) : null,
@@ -10175,7 +10178,11 @@ export function runScheduleNow(workspaceId, id, now = Date.now()) {
 export function enqueueManualRun(workspaceId, input, now = Date.now()) {
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const request = normalizeRunRequest(input);
-  return updateSchedulerStore((store) => {
+  return updateSchedulerStore((store) => deliver(store, workspaceId, input.idempotencyKey, request, () => {
+    if (request.dedupeKey) {
+      const active = store.queue.find((q) => q.workspaceId === workspaceId && q.dedupeKey === request.dedupeKey && ["queued", "running", "paused"].includes(q.status));
+      if (active) return active;
+    }
     const admission = queueAdmission(store, workspaceId);
     if (!admission.ok) throw new HttpError(429,
       admission.reason === "workspace-queue-full"
@@ -10185,7 +10192,7 @@ export function enqueueManualRun(workspaceId, input, now = Date.now()) {
     const item = { id: schedulerId("q"), workspaceId, scheduleId: null, trigger: "manual", ...request, status: "queued", runId: null, pid: null, attempts: 0, retryAt: null, error: null, enqueuedAt: now, startedAt: null, finishedAt: null };
     store.queue.push(item);
     return item;
-  });
+  }, HttpError));
 }
 
 /** Cancels a queued item, or stops the run it already started. */
@@ -15872,7 +15879,7 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/queue" && req.method === "POST") {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
-      const item = enqueueManualRun(target.id, body);
+      const item = enqueueManualRun(target.id, { ...body, idempotencyKey: req.headers["idempotency-key"] ?? body.idempotencyKey });
       void pumpWorkspaceQueue(target).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); });
       return json(res, 201, item);
     }
