@@ -1771,3 +1771,82 @@ test("markup safeguards: few/distinct/fenced/$m/prose/comment verbatim (0o)", ()
     { markupMinSavedTokens: 999999 }).markupFactored || 0, 0,
     "opt-out floor");
 });
+
+test("form factoring: repeated pairs/keys -> legend, expand exact (0p)", () => {
+  // Measured 2026-12-23: 40 form-encoded/query-string lines = 1,579
+  // tok resent verbatim every turn; steps 0a-0o saved 0 (varied ids
+  // defeat template 0g, fragments <24 chars defeat dict 0f, not
+  // JSON/CSV/markup). Constant/categorical pairs (format=json,
+  // timezone=...) and repeated keys (user_id=, session_id=) repeat
+  // per line even when values vary.
+  const form = Array.from({ length: 40 }, (_, i) =>
+    `user_id=${1000 + i}&session_id=sess_${i * 37}`
+    + `&action=${["view", "click", "edit", "delete"][i % 4]}`
+    + `&format=json&locale=en_US&timezone=America%2FChicago`
+    + `&device=${["desktop", "mobile", "tablet"][i % 3]}`
+    + `&referrer=dashboard&version=2.4.1&trace=${i * 7919}`)
+    .join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: form }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.formFactored >= 380,
+    `form occurrences ${out.formFactored}`);
+  assert.ok(out.savedTokens > 600,
+    `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 form factored:"),
+    "header names form legend");
+  const nl = block.text.indexOf("\n");
+  const legend = {};
+  for (const m of block.text.slice(0, nl)
+    .matchAll(/(\$f\d+)=("(?:[^"\\]|\\.)*")/g))
+    legend[m[1]] = JSON.parse(m[2]);
+  assert.ok(Object.keys(legend).length >= 10, "legend entries");
+  const expanded = block.text.slice(nl + 1).split("\n").map((line) =>
+    line.split("&").map((seg) => {
+      if (legend[seg]) return legend[seg]; // whole pair
+      const m = /^(\$f\d+)(=.*)$/.exec(seg); // key ref + =value
+      return m && legend[m[1]] ? legend[m[1]] + m[2] : seg;
+    }).join("&")).join("\n");
+  assert.equal(expanded, form, "expand = exact bytes");
+  assert.ok(block.text.includes("=1000&"), "varied values verbatim");
+  assert.ok(block.text.includes("sess_0"), "varied values verbatim");
+  assert.equal(req.messages[0].content[0].text, form,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).formFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+});
+
+test("form safeguards: few/distinct/fenced/$f/prose/JSON verbatim (0p)", () => {
+  const row = (i) => `user_id=${1000 + i}&session_id=sess_${i * 37}`
+    + `&action=${["view", "click", "edit", "delete"][i % 4]}`
+    + `&format=json&locale=en_US&timezone=America%2FChicago`
+    + `&device=${["desktop", "mobile", "tablet"][i % 3]}`
+    + `&referrer=dashboard&version=2.4.1&trace=${i * 7919}`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const distinct = Array.from({ length: 30 }, (_, i) =>
+    `alpha${i}=value${i}&bravo${i}=other${i}&charlie${i}=third${i}`)
+    .join("\n");
+  const good = Array.from({ length: 30 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $f1 already here";
+  const prose = Array.from({ length: 30 }, (_, i) =>
+    `the format=json and locale=en_US note ${i} here`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 30 }, (_, i) =>
+    ({ user_id: 1000 + i, format: "json", locale: "en_US" })));
+  for (const text of [few, distinct, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).formFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).formFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { formMinSavedTokens: 999999 }).formFactored || 0, 0,
+    "opt-out floor");
+});
