@@ -7483,6 +7483,7 @@ async function startRun(w, req, res, body, opts = {}) {
     }
     run.proc = proc;
     let buf = "";
+    let bufDiscarding = false;
     let assistantTurns = 0;
     const onEvent = (ev) => {
       if (!ev || typeof ev !== "object") return;
@@ -7568,12 +7569,27 @@ async function startRun(w, req, res, body, opts = {}) {
     proc.stdout.setEncoding("utf8");
     proc.stdout.on("data", (d) => {
       touch(w);
-      buf += d.toString();
+      let chunk = d.toString();
+      // Bounded line buffer: a no-newline flood (or one giant line) from the
+      // agent must not grow daemon memory for the whole run. Past the cap we
+      // emit one honest truncation marker and discard until the next newline.
+      if (bufDiscarding) {
+        const nl = chunk.indexOf("\n");
+        if (nl < 0) return;
+        chunk = chunk.slice(nl + 1);
+        bufDiscarding = false;
+      }
+      buf += chunk;
       let i;
       while ((i = buf.indexOf("\n")) >= 0) {
         const lineText = buf.slice(0, i).trim();
         buf = buf.slice(i + 1);
         if (lineText) onEvent(safeJson(lineText) || { type: "winkit", event: "output", text: lineText });
+      }
+      if (buf.length > 8_388_608) {
+        onEvent({ type: "winkit", event: "output", text: "[output line exceeded the 8MB line cap and was truncated; resuming at the next line]" });
+        buf = "";
+        bufDiscarding = true;
       }
     });
     let errTail = "";
@@ -16217,6 +16233,9 @@ export function probeMcpStdio(launch, { timeoutMs = 20_000 } = {}) {
     child.stderr.on("data", (d) => { stderr = (stderr + d).slice(-2000); });
     child.stdout.on("data", (d) => {
       buf += d;
+      // Bounded line buffer: a flooding/broken MCP server must not grow
+      // daemon memory until the probe timeout.
+      if (buf.length > 1_048_576 && buf.indexOf("\n") < 0) return finish({ ok: false, toolCount: 0, tools: [], error: "health probe output exceeded the 1MB line cap" });
       let idx;
       while ((idx = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, idx).trim();
