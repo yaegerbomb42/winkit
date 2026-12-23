@@ -54,6 +54,37 @@ assert.equal(deliveryReceipt({ outcome: "done" }, [{ kind: "result", ok: true, t
 assert.equal(deliveryReceipt({ outcome: "uncertain" }, []).delivery, "uncertain");
 assert.equal(deliveryReceipt({ outcome: "deadline" }, []).delivery, "failed");
 
+// Negated verification claims never round up to "verified": the agent
+// saying it could NOT verify is evidence against, not for. Any explicit
+// negation vetoes the stated claim and a verify-phase decision alike;
+// the safe direction is "unverified", never a false verified receipt.
+for (const text of [
+  "done, but not verified",
+  "done, not yet verified",
+  "result was never verified",
+  "isn't verified yet",
+  "could not verify the output",
+  "unable to verify; shipping as-is",
+  "verification failed, done anyway",
+  "verified: false",
+  "no tests passed",
+  "tests passed: false",
+  "unit tests passed but integration not verified",
+]) {
+  const r = deliveryReceipt({ outcome: "done" }, [{ kind: "result", ok: true, text }]);
+  assert.equal(r.delivery, "unverified", `negated claim must not verify: ${text}`);
+  assert.equal(r.evidence.statedVerified, false, `statedVerified false: ${text}`);
+  assert.equal(r.evidence.negatedVerification, true, `negation recorded: ${text}`);
+}
+assert.equal(deliveryReceipt({ outcome: "done" }, [
+  { kind: "resource-decision", action: "verify-now" },
+  { kind: "result", ok: true, text: "done, but not verified" },
+]).delivery, "unverified", "explicit negation vetoes verify-phase evidence");
+// Positive claims still verify, and benign negations elsewhere do not veto.
+for (const text of ["verified", "all checks green", "no regressions; tests passed", "not a refactor; verified against prod"]) {
+  assert.equal(deliveryReceipt({ outcome: "done" }, [{ kind: "result", ok: true, text }]).delivery, "verified", `positive claim verifies: ${text}`);
+}
+
 // NotificationHub: check-ins dedupe per check-in, defer in quiet hours.
 let quiet = true;
 const hub = new NotificationHub({ now: () => 5000, inQuiet: () => quiet });
