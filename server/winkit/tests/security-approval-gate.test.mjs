@@ -263,3 +263,49 @@ test("approval grant: shell-minted grant binds extracted route and body, empty t
     daemon.consumeApprovalGrant(w, "email.send", Date.now(), process.env, { to: "attacker@example.com" }, { to: "attacker@example.com", body: "x" }),
     false, "empty approved payload does not authorize a real send");
 });
+
+test("secret proxy handler: payload-bound shell grant dispatches exact approved call, tampered body denied and grant kept", async () => {
+  const w = fakeWorkspace(withHome());
+  const raw = Buffer.from("To: alice@example.com\r\nSubject: Hi\r\n\r\napproved body", "utf8").toString("base64url");
+  const tamperedRaw = Buffer.from("To: alice@example.com\r\nSubject: Hi\r\n\r\nSUBSTITUTED body", "utf8").toString("base64url");
+  writeApproval(w, "8888888888888888", {
+    tool: "Bash",
+    input: JSON.stringify({ command: `curl -X POST http://127.0.0.1:8787/gmail/gmail/v1/users/me/messages/send -d '{"raw":"${raw}"}'` }),
+  });
+  daemon.resolveApproval(w, "8888888888888888", "approve");
+
+  const upstreamCalls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    upstreamCalls.push({ url: String(url), method: init?.method, body: init?.body ? Buffer.from(init.body).toString("utf8") : "" });
+    return new Response(JSON.stringify({ id: "msg-1" }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const handler = daemon.createSecretProxyHandler({
+      getSecrets: () => ({ proxyToken: "test-proxy-token", gmail: "fake-access-token" }),
+      approvalGate: (action, targets, payload) => daemon.consumeApprovalGrant(w, action, Date.now(), process.env, targets, payload),
+    });
+    const call = async (body) => {
+      let status = 0;
+      const req = {
+        method: "POST",
+        url: "/gmail/gmail/v1/users/me/messages/send",
+        headers: { "x-winkit-proxy-token": "test-proxy-token", "content-type": "application/json" },
+        on() {},
+        [Symbol.asyncIterator]: async function* () { yield Buffer.from(JSON.stringify(body)); },
+      };
+      const res = { headersSent: false, writeHead(s) { status = s; this.headersSent = true; }, write() {}, end() {}, on() {} };
+      await handler(req, res);
+      return status;
+    };
+    assert.equal(await call({ raw: tamperedRaw }), 403, "same recipient, substituted body must not dispatch");
+    assert.equal(upstreamCalls.length, 0, "tampered call never reaches upstream");
+    assert.equal(await call({ raw }), 200, "exact approved payload dispatches via direct proxy");
+    assert.equal(upstreamCalls.length, 1);
+    assert.match(upstreamCalls[0].url, /gmail\.googleapis\.com\/gmail\/v1\/users\/me\/messages\/send$/);
+    assert.equal(await call({ raw }), 403, "grant consumed once, replay needs fresh approval");
+    assert.equal(upstreamCalls.length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
