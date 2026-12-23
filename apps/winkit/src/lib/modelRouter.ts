@@ -84,9 +84,52 @@ const TASK_HINTS: { kind: TaskKind; re: RegExp }[] = [
   { kind: "edit", re: /\b(edit|fix|change|update|refactor|implement|add)\b/i },
 ];
 
-/** Classifies a prompt into a task kind (first strong hint wins, edit is the default). */
+/**
+ * Leading-verb classes. The verb the user opens with is the action they want;
+ * nouns later in the prompt ("rename the auth variable", "summarize the
+ * security audit") are mentions, not instructions, and must not outvote it.
+ */
+export type LeadingVerbClass = "compactor" | "mechanical" | "implement" | "architect" | null;
+
+const LEADING_STRIP = /^(?:please|can you|could you|would you|i need you to|i want you to|go ahead and|now)[\s,]+/i;
+const COMPACTOR_VERB = /^(?:summar\w+|recap|condense|digest|extract|parse|classify|categori[sz]e|label|tag|translate|transcribe|remember|compact|tl;?dr)\b/i;
+const MECHANICAL_VERB = /^(?:rename|format|lint|list|show|print|count|run|execute|copy|move|bump|delete|remove|grep|find)\b/i;
+const IMPLEMENT_VERB = /^(?:implement|add|build|create|develop|support|refactor|write|integrate|wire|change|update|fix)\b/i;
+const ARCHITECT_VERB = /^(?:design|redesign|architect|plan|audit|review|critique|investigate|debug|diagnose|migrate|rewrite|optimi[sz]e|secure|compare|prevent|resolve|explain)\b/i;
+const MECHANICAL_OBJECT = /\b(typo|indent(?:ation)?|whitespace|unused|dead code|changelog|readme|version|badge|comment|docstring)\b/i;
+
+export function leadingVerbClass(prompt: string): LeadingVerbClass {
+  let p = String(prompt ?? "").trim();
+  for (let i = 0; i < 3 && LEADING_STRIP.test(p); i++) p = p.replace(LEADING_STRIP, "");
+  if (COMPACTOR_VERB.test(p)) return "compactor";
+  if (MECHANICAL_VERB.test(p)) return "mechanical";
+  // "fix the typo" is mechanical; "fix the handler" is implementation.
+  if (/^(?:fix|correct)\b/i.test(p) && MECHANICAL_OBJECT.test(p)) return "mechanical";
+  if (/^(?:update|change)\b/i.test(p) && MECHANICAL_OBJECT.test(p)) return "mechanical";
+  if (IMPLEMENT_VERB.test(p)) return "implement";
+  if (ARCHITECT_VERB.test(p)) return "architect";
+  return null;
+}
+
+const LEADING_KIND: [RegExp, TaskKind][] = [
+  [/^(?:summar\w+|recap|condense|digest|tl;?dr)\b/i, "summarize"],
+  [/^(?:extract|parse|classify|categori[sz]e|label|tag|translate|transcribe)\b/i, "extract"],
+  [/^(?:remember|compact)\b/i, "memory"],
+  [/^(?:rename|format|lint)\b/i, "format"],
+  [/^(?:design|redesign|architect|plan)\b/i, "plan"],
+  [/^(?:debug|investigate|diagnose)\b/i, "debug"],
+  [/^(?:review|audit|critique)\b/i, "review"],
+  [/^test\b/i, "test"],
+  [/^(?:implement|add|build|create|develop|support|refactor|write|integrate|wire|change|update|fix)\b/i, "edit"],
+];
+
+/** Classifies a prompt into a task kind (leading verb wins, then first strong hint, edit is the default). */
 export function classifyTask(prompt: string): TaskKind {
   const p = String(prompt ?? "");
+  let lead = p.trim();
+  for (let i = 0; i < 3 && LEADING_STRIP.test(lead); i++) lead = lead.replace(LEADING_STRIP, "");
+  if (/^fix\b/i.test(lead) && MECHANICAL_OBJECT.test(lead)) return "format";
+  for (const [re, kind] of LEADING_KIND) if (re.test(lead)) return kind;
   for (const h of TASK_HINTS) if (h.re.test(p)) return h.kind;
   return "edit";
 }
@@ -926,22 +969,34 @@ export type TaskClassification = {
 
 export const UNCERTAIN_CONFIDENCE = 0.55;
 
-const PRO_SIGNALS: [RegExp, number, string, boolean?][] = [
-  [/\b(architect|design|redesign|migration|migrate|rewrite|overhaul)\b/i, 30, "architecture/migration scope"],
-  [/\b(root cause|race condition|deadlock|memory leak|intermittent|flaky|heisenbug)\b/i, 30, "hard debugging", true],
-  [/\b(security|auth|payment|billing|production|prod|data loss|delete|drop table|irreversible|password reset|privilege escalation)\b/i, 30, "high-risk change", true],
-  [/\b(why does|why is|explain why|trade-?offs?|compare .* (vs|versus|or))\b/i, 18, "reasoning depth"],
-  [/\b(across|throughout|everywhere|all (the )?(files|modules|services)|codebase|system-?wide)\b/i, 18, "wide scope"],
-  [/\b(optimi[sz]e|performance|latency|throughput|scal(e|ing)|concurren\w+)\b/i, 16, "performance reasoning"],
-  [/\b(plan|strategy|roadmap|approach|break down|spec)\b/i, 14, "planning"],
-  [/\b(review|audit|critique)\b/i, 12, "review judgment"],
+/**
+ * Signal classes: "hard" = the difficulty/risk is intrinsic wherever it
+ * appears (deadlock, data loss) and forces pro. "mention" = a domain or
+ * architecture noun that only implies pro work when the requested action is
+ * itself architectural — "rename the auth variable" and "summarize the
+ * security audit" mention risky nouns but are grunt/compactor work.
+ * "scope" = breadth/reasoning signals that count regardless of verb.
+ */
+type ProSignalClass = "hard" | "mention" | "scope";
+const PRO_SIGNALS: [RegExp, number, string, ProSignalClass][] = [
+  [/\b(architect|design|redesign|migration|migrate|rewrite|overhaul)\b/i, 30, "architecture/migration scope", "mention"],
+  [/\b(root cause|race condition|deadlock|memory leak|intermittent|flaky|heisenbug)\b/i, 30, "hard debugging", "hard"],
+  [/\b(data loss|drop table|irreversible|privilege escalation)\b/i, 30, "high-risk change", "hard"],
+  [/\b(delete|drop|wipe|purge|destroy)\b[^.]{0,40}\b(database|table|data|users?|records?|production|accounts?)\b/i, 30, "destructive action", "hard"],
+  [/\b(security|auth|payment|billing|production|prod|password reset)\b/i, 30, "sensitive domain", "mention"],
+  [/\b(why does|why is|explain why|trade-?offs?|compare .* (vs|versus|or))\b/i, 18, "reasoning depth", "scope"],
+  [/\b(across|throughout|everywhere|all (the )?(files|modules|services)|codebase|system-?wide)\b/i, 18, "wide scope", "scope"],
+  [/\b(optimi[sz]e|performance|latency|throughput|scal(e|ing)|concurren\w+)\b/i, 16, "performance reasoning", "scope"],
+  [/\b(plan|strategy|roadmap|approach|break down|spec)\b/i, 14, "planning", "mention"],
+  [/\b(review|audit|critique)\b/i, 12, "review judgment", "mention"],
 ];
 const GRUNT_SIGNALS: [RegExp, number, string][] = [
   [/\b(typo|rename|format|lint|prettier|whitespace|indent(?:ation)?|comment|docstring)\b/i, 30, "mechanical edit"],
   [/\b(bump|update (the )?version|changelog|readme|badge)\b/i, 22, "mechanical update"],
-  [/\b(run|execute) (the )?(tests?|lint|build|script|command)\b/i, 24, "command execution"],
+  [/\b(run|execute)\b[^.]{0,30}\b(tests?|lint|build|script|command|suite)\b/i, 24, "command execution"],
   [/\b(list|show|print|count|find (all )?(the )?files?|grep|search for)\b/i, 18, "lookup"],
   [/\b(copy|move|duplicate|boilerplate|scaffold|stub)\b/i, 16, "boilerplate"],
+  [/\b(delete|remove)\b[^.]{0,30}\b(unused|dead code|import|whitespace|comment)\b/i, 24, "mechanical removal"],
 ];
 const COMPACTOR_SIGNALS: [RegExp, number, string][] = [
   [/\b(summar\w+|tl;?dr|recap|condense|digest)\b/i, 40, "summarization"],
@@ -964,16 +1019,36 @@ export function extractTaskFeatures(prompt: string, signals: TaskSignals = {}) {
   const kind = leak ? "debug" : implementing ? "edit" : classifyTask(p);
   const reasons: string[] = [];
   let pro = 0, grunt = 0, compactor = 0;
+  let proMention = 0;
   let risky = false;
-  for (const [re, w, why, critical] of PRO_SIGNALS) if (re.test(p)) { pro += w; reasons.push(why); risky ||= !!critical; }
+  for (const [re, w, why, cls] of PRO_SIGNALS) if (re.test(p)) {
+    pro += w; reasons.push(why);
+    if (cls === "hard") risky = true;
+    if (cls === "mention") proMention += w;
+  }
   for (const [re, w, why] of GRUNT_SIGNALS) if (re.test(p)) { grunt += w; reasons.push(why); }
   if (!implementing && !leak) {
     for (const [re, w, why] of COMPACTOR_SIGNALS) if (re.test(p)) { compactor += w; reasons.push(why); }
   }
+  // Mention-vs-action: when the leading verb is mechanical, compactor or
+  // everyday implementation, sensitive/architecture nouns are the object of
+  // cheap work, not a request for pro reasoning — cap their contribution.
+  // Hard signals (deadlock, data loss, destructive action) are never capped.
+  const lead = leadingVerbClass(p);
+  const dominated = !risky && (lead === "mechanical" || lead === "compactor" || lead === "implement");
+  if (dominated && proMention > 8) {
+    pro -= proMention - 8;
+    reasons.push("sensitive nouns are mentions under a " + lead + " verb");
+  }
+  // "Summarize X, then implement Y" is implementation work with a summary
+  // preamble, not compactor work.
+  const compactorThenImplement = lead === "compactor" && /\b(then|and)\b[^.]{0,30}\b(implement|build|fix|add|create|refactor)\b/i.test(p);
   const words = p.split(/\s+/).filter(Boolean).length;
   if (words > 220) { pro += 16; reasons.push("long, detailed brief"); }
   else if (words > 90) { pro += 8; reasons.push("substantial brief"); }
-  else if (words <= 12 && !pro) { grunt += 10; reasons.push("short request"); }
+  // pro<=8 means only capped mention nouns fired — no real pro signal, so a
+  // short mechanical ask ("copy the sample auth config") still counts short.
+  else if (words <= 12 && pro <= 8) { grunt += 10; reasons.push("short request"); }
   const codeBlocks = (p.match(/```/g) ?? []).length / 2;
   if (codeBlocks >= 2) { pro += 10; reasons.push("multiple code blocks"); }
   const paths = new Set(p.match(/[\w./-]+\.(ts|tsx|js|jsx|mjs|py|rs|go|java|c|cpp|css|html|json|md)\b/g) ?? []).size;
@@ -981,21 +1056,27 @@ export function extractTaskFeatures(prompt: string, signals: TaskSignals = {}) {
   if (files >= 6) { pro += 18; reasons.push(files + " files in scope"); }
   else if (files >= 3) { pro += 10; reasons.push(files + " files in scope"); }
   else if (files === 1 && !pro) { grunt += 6; reasons.push("single file"); }
-  if (AMBIGUITY.test(p) && words < 40) { pro += 12; reasons.push("ambiguous ask needs judgment"); }
+  if (AMBIGUITY.test(p) && words < 40) {
+    // A vague ask with no concrete leading verb ("it's broken, make it
+    // better somehow") is judgment work; with a concrete verb the verb wins.
+    pro += lead === null ? 28 : 12;
+    reasons.push("ambiguous ask needs judgment");
+  }
   if ((signals.contextTokens ?? 0) > 120_000) { pro += 12; reasons.push("very large context"); }
   if ((signals.priorFailures ?? 0) >= 2) { pro += 30; reasons.push(signals.priorFailures + " prior failures"); }
   else if ((signals.priorFailures ?? 0) === 1) { pro += 8; reasons.push("one prior failure"); }
   if (signals.hasImages) reasons.push("image input (vision model required)");
 
-  // Technical nouns are not instructions to compress. Risk beats cheap hints.
-  return { p, kind, words, files, codeBlocks, pro, grunt, compactor, risky, reasons };
+  // Technical nouns are not instructions to compress. Hard risk beats cheap hints.
+  return { p, kind, words, files, codeBlocks, pro, grunt, compactor, risky, reasons, lead, compactorThenImplement };
 }
 
 export function classifyTaskDetailed(prompt: string, signals: TaskSignals = {}): TaskClassification {
-  const { p, kind, pro, grunt, compactor, risky, reasons } = extractTaskFeatures(prompt, signals);
+  const { p, kind, pro, grunt, compactor, risky, reasons, compactorThenImplement } = extractTaskFeatures(prompt, signals);
   const complexity = Math.max(0, Math.min(100, 30 + pro - grunt - Math.floor(compactor / 2)));
   let tier: RoutingTier;
   if (risky || (signals.priorFailures ?? 0) >= 2) tier = "pro";
+  else if (compactorThenImplement) tier = pro >= 28 ? "pro" : "standard";
   else if (compactor >= 26 && (compactor >= pro || /^(summarize|recap|condense)\b/i.test(p))) tier = "compactor";
   else if (pro >= 28 || complexity >= 68) tier = "pro";
   else if (grunt >= 18 && pro < 14 && !/^(support|implement|build)\b/i.test(p)) tier = "grunt";
