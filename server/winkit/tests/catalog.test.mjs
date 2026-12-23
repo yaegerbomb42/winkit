@@ -863,3 +863,26 @@ test("catalog route: oversized q refused; partial/fallback not served as public-
   assert.ok(body.sources.some((s) => s.name === "mcp-registry-search"), "search status present in body sources: " + JSON.stringify(body.sources));
   assert.ok(!(r.headers.get("cache-control") || "").includes("public"), "incomplete catalog not public-fresh: " + r.headers.get("cache-control"));
 });
+
+test("POST /api/vm/mcp/install: signed-in tenant cannot write secrets into another tenant's vault namespace", async () => {
+  const auth = await import("../src/lib/server/auth.ts");
+  const { getVault } = await import("../src/lib/server/vault.ts");
+  const { userNamespace } = await import("../src/lib/vps-proxy.ts");
+  const tag = Date.now().toString(36);
+  const a = await auth.registerUser("lane1-a-" + tag + "@example.com", "password123", { bypassSignupGate: true });
+  const b = await auth.registerUser("lane1-b-" + tag + "@example.com", "password123", { bypassSignupGate: true });
+  const { cookieValue } = await auth.createSession(a.id);
+  const headers = { cookie: auth.SESSION_COOKIE + "=" + cookieValue };
+  const foreignWs = userNamespace(b.id) + "default";
+  const ref = "mcp:mcp:github:GH_TOKEN";
+  assert.equal(getVault().get(foreignWs, ref), null, "precondition: victim vault slot empty");
+
+  const attack = await install({ id: "mcp:github", workspaceId: foreignWs, secrets: { GH_TOKEN: "attacker-token" } }, headers);
+  assert.equal(attack.status, 403, "foreign workspace id must be refused");
+  assert.equal(getVault().get(foreignWs, ref), null, "victim vault slot must stay empty");
+
+  const ownWs = userNamespace(a.id) + "default";
+  const own = await install({ id: "mcp:github", workspaceId: ownWs, secrets: { GH_TOKEN: "own-token" } }, headers);
+  assert.equal(own.status, 200, "own namespace still installs");
+  assert.equal(getVault().get(ownWs, ref), "own-token", "secret persisted under resolved own workspace only");
+});

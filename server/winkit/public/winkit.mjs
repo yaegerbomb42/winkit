@@ -529,6 +529,41 @@ export class RateLimiter {
 }
 
 /**
+ * Client address for daemon rate limiters. Behind the production Nginx
+ * proxy every TCP peer is the proxy (172.17.0.1), so keying limiters on
+ * req.socket.remoteAddress made the waitlist 5/hour + 20/day for ALL
+ * users combined. Mirrors src/lib/server/http.ts clientIp: forwarded
+ * headers are consulted only when the peer is a configured trusted proxy
+ * (WINKIT_TRUSTED_PROXIES, comma-separated; singular alias accepted), and
+ * the XFF chain is walked from the nearest hop so a client cannot rotate
+ * the spoofable left-most entry for a fresh bucket. X-Real-IP is only
+ * consulted with no XFF chain. Runner mode defaults the docker-bridge
+ * proxy peer so the live VPS is fixed without an env change; setting the
+ * variable explicitly (even empty) overrides the default.
+ */
+export function clientAddressForRateLimit(req, env = process.env) {
+  const norm = (v) => String(v || "").trim().toLowerCase().replace(/^::ffff:/, "");
+  const peer = norm(req?.socket?.remoteAddress);
+  if (!peer) return "unknown";
+  const e = env && typeof env === "object" ? env : {};
+  let configured = e.WINKIT_TRUSTED_PROXIES ?? e.WINKIT_TRUSTED_PROXY;
+  if (configured === undefined
+      && (e.WINKIT_RUNNER === "1" || String(e.WINKIT_COMPUTE_MODE || "").toLowerCase() === "runner")) {
+    configured = "172.17.0.1";
+  }
+  const trustedList = new Set(String(configured || "").split(",").map(norm).filter(Boolean));
+  const trusted = (ip) => trustedList.has("all") || trustedList.has(ip);
+  if (!trusted(peer)) return peer;
+  const headers = req?.headers || {};
+  const xff = String(headers["x-forwarded-for"] || "").split(",").map(norm).filter(Boolean);
+  const chain = xff.length ? xff
+    : String(headers["x-real-ip"] || "").split(",").map(norm).filter(Boolean);
+  if (!chain.length) return peer;
+  for (let i = chain.length - 1; i >= 0; i--) if (!trusted(chain[i])) return chain[i];
+  return chain[0];
+}
+
+/**
  * One-time pairing codes: 2 minute TTL, single use, revoked after 5 failed attempts.
  * Only a digest of the active code is kept.
  */
@@ -19000,7 +19035,7 @@ function requestIsSecure(req) {
 }
 
 async function handlePair(req, res) {
-  const ip = req.socket.remoteAddress || "unknown";
+  const ip = clientAddressForRateLimit(req);
   const rl = pairLimiter.hit(ip);
   if (!rl.ok) return json(res, 429, { error: "too many pairing attempts" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
   const body = safeJson(await readBody(req, 16 * 1024)) || {};
@@ -19709,7 +19744,7 @@ const server = http.createServer(async (req, res) => {
     // in daemon/runs/library.mjs. Uniform 404 for unknown/expired/revoked.
     const sharedMatch = p.match(/^\/shared\/([^/]+)$/);
     if (sharedMatch && req.method === "GET") {
-      const rl = shareLimiter.hit(req.socket.remoteAddress || "unknown");
+      const rl = shareLimiter.hit(clientAddressForRateLimit(req));
       if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
       const grant = shareStore.resolve(decodeURIComponent(sharedMatch[1]));
       const journal = grant ? journalFor(grant.runId) : null;
@@ -19759,7 +19794,7 @@ const server = http.createServer(async (req, res) => {
       const body = (req.method === "POST" || req.method === "DELETE")
         ? safeJson(await readBody(req, cap)) || {} : {};
       const r = await opsRoute(req.method, p, body,
-        { ...req.headers, "x-winkit-remote": req.socket.remoteAddress || "unknown" });
+        { ...req.headers, "x-winkit-remote": clientAddressForRateLimit(req) });
       if (r) return json(res, r.status, r.body, r.headers || {});
     }
     // Public anonymous funnel ingestion (visit/connect/first_run/second_task/
@@ -19768,7 +19803,7 @@ const server = http.createServer(async (req, res) => {
     // is never stored. Host/Origin policy above still applies.
     if (p === "/metrics/public/events" && req.method === "POST") {
       if (!metricsPublicEnabled()) return json(res, 404, { error: "public metrics disabled", enabled: false });
-      const rl = publicMetricsLimiter.hit(req.socket.remoteAddress || "unknown");
+      const rl = publicMetricsLimiter.hit(clientAddressForRateLimit(req));
       if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
       const body = safeJson(await readBody(req, 16 * 1024)) || {};
       // Pass the whole body: batch-level consent/optOut must reach the sanitizer.
@@ -19779,7 +19814,7 @@ const server = http.createServer(async (req, res) => {
     // flags — turning collection off must not block erasure or resurrect
     // rows on re-enable. Deletion only; reserved shared bucket 400s.
     if (p === "/metrics/public/events" && req.method === "DELETE") {
-      const rl = publicMetricsLimiter.hit(req.socket.remoteAddress || "unknown");
+      const rl = publicMetricsLimiter.hit(clientAddressForRateLimit(req));
       if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
       const body = safeJson(await readBody(req, 16 * 1024)) || {};
       return json(res, 200, { enabled: metricsPublicEnabled(), ...deleteMetricsForAnon(body?.anonId, { publicOnly: true }) });
@@ -19791,7 +19826,7 @@ const server = http.createServer(async (req, res) => {
     // redacted + read-only (daemon/platform/shares.mjs). Host/Origin policy
     // above still applies, and unknown/expired/revoked tokens are uniform 404.
     if (p.startsWith("/platform/shared/")) {
-      const rl = shareLimiter.hit(req.socket.remoteAddress || "unknown");
+      const rl = shareLimiter.hit(clientAddressForRateLimit(req));
       if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
       const r = await platformRoutes.handlePublic({ method: req.method, pathname: p });
       if (r) return json(res, r.status, r.body, r.headers || {});
