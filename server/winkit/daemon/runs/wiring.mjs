@@ -140,6 +140,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   lineNumberMinSavedTokens =
     Number(process.env.WINKIT_LINE_NUMBER_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_LINE_NUMBER_MIN_SAVED_TOKENS) : 64,
+  csvMinSavedTokens =
+    Number(process.env.WINKIT_CSV_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_CSV_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -150,13 +153,13 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       pathPrefixFactored: 0, linePrefixFactored: 0, dictFactored: 0,
       templateFactored: 0, wsCollapsed: 0, jsonKeysFactored: 0,
       jsonValuesFactored: 0, hexdumpFactored: 0, lineNumbersFactored: 0,
-      ndjsonFactored: 0, savedTokens: 0 };
+      ndjsonFactored: 0, csvFactored: 0, savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
     pathPrefixFactored = 0, linePrefixFactored = 0, dictFactored = 0,
     templateFactored = 0, wsCollapsed = 0, jsonKeysFactored = 0,
     jsonValuesFactored = 0, hexdumpFactored = 0, lineNumbersFactored = 0,
-    ndjsonFactored = 0,
+    ndjsonFactored = 0, csvFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -1254,6 +1257,148 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+  // 0n. CSV/TSV repeated cell-value legend factoring. Measured
+  // 2026-12-23: 60-row CSV export = 995 tok resent verbatim every
+  // turn; steps 0a-0m saved 0 (varied word cells defeat template
+  // 0g, values <24 chars defeat dict 0f, no shared prefix, not
+  // JSON). Categorical columns (city/plan/status/source) repeat
+  // the same short values per row: rename whole cells occurring
+  // >=4x to $c1..$cn under one legend header above the run --
+  // lossless: expand $cn cells via the legend for exact bytes,
+  // header row and all other cells verbatim. A run is >=8 data
+  // rows of consistent field count (>=3) under a header-like
+  // first row (comma) or any tab-delimited block; quote-aware
+  // splitting, quoted cells never factored, numeric cells and
+  // protected/fenced/pure-JSON/pillar2-marked results verbatim,
+  // existing $cn refs refuse (no collisions). Runs last of the
+  // 0x steps so template/dict keep their bigger wins, before
+  // dedupe. Deterministic (gain order, value tie-break;
+  // cache-stable prefix), provider-bound copy only; under the
+  // min-savings floor the result rides verbatim.
+  const splitCsvLine = (line, delim) => {
+    const cells = [];
+    let cur = "", quoted = false, inQ = false;
+    for (let k = 0; k < line.length; k++) {
+      const ch = line[k];
+      if (inQ) {
+        cur += ch;
+        if (ch === '"') {
+          if (line[k + 1] === '"') { cur += line[++k]; }
+          else inQ = false;
+        }
+      } else if (ch === '"' && cur === "") {
+        quoted = true; inQ = true; cur += ch;
+      } else if (ch === delim) {
+        cells.push({ raw: cur, quoted }); cur = ""; quoted = false;
+      } else cur += ch;
+    }
+    if (inQ) return null; // unbalanced quote: not a clean row
+    cells.push({ raw: cur, quoted });
+    return cells;
+  };
+  const factorCsv = (text) => {
+    if (text.includes("[pillar2 ") || /\$c\d/.test(text)) return null;
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const fenced = new Array(lines.length).fill(false);
+    let inFence = false;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        inFence = !inFence; fenced[idx] = true;
+      } else fenced[idx] = inFence;
+    });
+    let best = null;
+    for (const delim of [",", "\t"]) {
+      let i = 0;
+      while (i < lines.length) {
+        const first = !fenced[i] && lines[i] && !/^\s/.test(lines[i])
+          && !isProtectedLine(lines[i])
+          ? splitCsvLine(lines[i], delim) : null;
+        if (!first || first.length < 3) { i++; continue; }
+        const rows = [first];
+        let j = i + 1;
+        while (j < lines.length && !fenced[j] && lines[j]
+            && !/^\s/.test(lines[j]) && !isProtectedLine(lines[j])) {
+          const cells = splitCsvLine(lines[j], delim);
+          if (!cells || cells.length !== first.length) break;
+          rows.push(cells); j++;
+        }
+        const headerLike = first.every((c) =>
+          /^[A-Za-z_][\w ]*$/.test(c.raw));
+        const dataStart = headerLike ? 1 : 0;
+        if ((headerLike || delim === "\t")
+            && rows.length - dataStart >= 8) {
+          const counts = new Map();
+          for (const row of rows.slice(dataStart))
+            for (const c of row) {
+              if (c.quoted || c.raw.length < 4
+                  || c.raw.trim() !== c.raw
+                  || /^[-+]?[\d.,%]+$/.test(c.raw)) continue;
+              counts.set(c.raw, (counts.get(c.raw) || 0) + 1);
+            }
+          const entries = [...counts]
+            .filter(([, n]) => n >= 4)
+            .map(([value, n]) => ({ value, n,
+              gain: n * (value.length - 3) - value.length - 10 }))
+            .filter((e) => e.gain > 0)
+            .sort((a, b) => b.gain - a.gain
+              || (a.value < b.value ? -1 : 1))
+            .slice(0, 32);
+          const gain = entries.reduce((a, e) => a + e.gain, 0);
+          if (entries.length && (!best || gain > best.gain))
+            best = { delim, start: i, end: j, rows, dataStart,
+              entries, gain };
+        }
+        i = Math.max(j, i + 1);
+      }
+    }
+    if (!best) return null;
+    best.entries.forEach((e, k) => { e.ref = `$c${k + 1}`; });
+    const byValue = new Map(best.entries.map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const outRows = best.rows.map((row, r) => r < best.dataStart
+      ? lines[best.start + r]
+      : row.map((c) => {
+          const ref = c.quoted ? null : byValue.get(c.raw);
+          if (!ref) return c.raw;
+          factored++;
+          return ref;
+        }).join(best.delim));
+    if (!factored) return null;
+    const header = `[pillar2 csv factored: ${factored} cell `
+      + `occurrence(s) renamed via legend `
+      + best.entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 delimiter ${JSON.stringify(best.delim)}, header row `
+      + `and other cells verbatim; expand $cn cells via the legend `
+      + `for exact values]`;
+    const out = [...lines.slice(0, best.start), header, ...outRows,
+      ...lines.slice(best.end)].join("\n");
+    return { out, factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorCsv(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < csvMinSavedTokens) return; // must pay for itself
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      csvFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -1424,7 +1569,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
     jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
-    ndjsonFactored, savedTokens };
+    ndjsonFactored, csvFactored, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {

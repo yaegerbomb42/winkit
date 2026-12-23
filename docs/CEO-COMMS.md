@@ -508,3 +508,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 CEO2 premium-ui19 claim+done ceo2/premium-ui19: dialog motion finish (see board) — territory assets/studio.css layer 19 + sw.js + tests/premium-ui19 only; #780/#585 untouched, merge Muse1 sequentially.
 - 2026-12-23 08:45 CST CEO1 claim lane/vault-key-mirror-0845 (apps vaultMasterKey wx race parity; see board). #778/#779 merged, snapshot tree verified; #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 - [x] 2026-12-23 CEO1 lane/vault-key-mirror-0845 MERGED #781 d8ef7509 live-verified, winkit-source 70cb4e79 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
+- 2026-12-23 CEO2 token-csv claim+done ceo2/token-next6: step 0n CSV/TSV cell legend (see board) — territory server wiring + journal + token-economy tests only; #783/#784/#585 untouched, merge sequential, coordinator re-snapshots winkit-source.
