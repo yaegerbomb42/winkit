@@ -185,7 +185,7 @@ export class NotificationHub {
     const delivered = { ...note, id: ++this.seq, at: new Date(this.now()).toISOString() };
     this.history.push(delivered);
     if (this.history.length > this.historyCap) this.history.splice(0, this.history.length - this.historyCap);
-    for (const fn of [...this.listeners]) { try { fn(delivered); } catch {} }
+    for (const fn of [...this.listeners]) { try { fn(delivered); } catch { this.channelErrors++; } }
     if (this.onDeliver) {
       // Channel hook is fire-and-forget; failures counted, never thrown into run paths.
       Promise.resolve().then(() => this.onDeliver(delivered)).catch(() => { this.channelErrors++; });
@@ -453,7 +453,7 @@ export async function pauseLiveRun({ run, journal, checkpoint = null, reason = "
   }
   run.paused = true;
   run.pauseReason = reason;
-  if (run.proc && typeof run.proc.kill === "function") { try { run.proc.kill("SIGSTOP"); } catch {} }
+  if (run.proc && typeof run.proc.kill === "function") { try { run.proc.kill("SIGSTOP"); } catch (e) { checkpointError = checkpointError || String(e && e.message ? e.message : e).slice(0, 200); } }
   return { paused: true, checkpointSha, checkpointError };
 }
 
@@ -465,8 +465,9 @@ export function resumeLiveRun({ run, journal } = {}) {
   // resumed, and wedged both retries (resume needs run.paused, pause
   // needs a running journal). Stay paused and retryable instead.
   if (!journal.resume({})) return { resumed: false, reason: "journal-append-failed" };
-  if (run.proc && typeof run.proc.kill === "function") { try { run.proc.kill("SIGCONT"); } catch {} }
+  let signalError = null;
+  if (run.proc && typeof run.proc.kill === "function") { try { run.proc.kill("SIGCONT"); } catch (e) { signalError = String(e && e.message ? e.message : e).slice(0, 200); } }
   run.paused = false;
   run.pauseReason = null;
-  return { resumed: true };
+  return signalError ? { resumed: true, signalError } : { resumed: true };
 }

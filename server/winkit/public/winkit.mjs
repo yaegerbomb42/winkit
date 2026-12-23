@@ -7833,7 +7833,7 @@ export async function machinePresenceTick() {
   return { enabled: true, beat };
 }
 export const notifications = new NotificationHub({
-  inQuiet: (workspaceId) => { try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch { return false; } },
+  inQuiet: (workspaceId) => { try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch (e) { logCatch("notifications:inQuiet", e); return false; } },
   onDeliver: (note) => channelNotify(note),
 });
 
@@ -7854,7 +7854,7 @@ async function channelNotify(note) {
 }
 
 export function notifyRunEvent(note) {
-  try { return notifications.publish(note); } catch { return null; }
+  try { return notifications.publish(note); } catch (e) { logCatch("notifications:notifyRunEvent", e); return null; }
 }
 
 /** Pause every live run in a workspace (machine heartbeat lost). */
