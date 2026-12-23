@@ -322,6 +322,8 @@ for (const f of ["apps/winkit/src/lib/metricsClient.ts", "server/winkit/src/lib/
 assert.match(privacy, /only if you opt in/i, "privacy: funnel sent only on opt-in");
 assert.match(readme, /only if you opt in/i, "README: funnel sent only on opt-in");
 assert.match(index, /anonymous funnel counts only if you opt in/i, "footer: opt-in qualifier");
+assert.match(index, /second_task_qualified: "second_task_qualified"/,
+  "qualified ST7 event forwarded through the consent-gated public funnel, not dropped client-side");
 console.log("growth-assets: funnel consent gate ok");
 
 /* Stranger README first screen (lane/stranger-readme): ELI5 hook, install
