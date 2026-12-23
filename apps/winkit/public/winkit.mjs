@@ -10356,7 +10356,7 @@ export function recurringPump() {
         workspaceId, prompt: task.prompt, name: task.title, tier: "grunt",
       }, Date.now(), { advance: false }));
       if (!item) return null;
-      void pumpWorkspaceQueue(ws(workspaceId)).catch(() => {});
+      void pumpWorkspaceQueue(ws(workspaceId)).catch((e) => { logCatch("recurring:pumpWorkspaceQueue", e); });
       return item.id;
     },
     pollRun: (queueId) => {
@@ -15357,7 +15357,7 @@ const server = http.createServer(async (req, res) => {
         addRecurringTask(store, task);
       } catch (e) { return json(res, 400, { error: String(e?.message || e) }); }
       pump.save();
-      void pump.tick().catch(() => {});
+      void pump.tick().catch((e) => { logCatch("recurring:tick", e); });
       return json(res, 201, { task });
     }
     const rcm = sub.match(/^\/recurring\/([A-Za-z0-9-]{1,64})(?:\/(pause|resume))?$/);
