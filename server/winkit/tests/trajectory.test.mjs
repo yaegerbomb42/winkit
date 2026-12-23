@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-const { emptyTrajectory, reduceTrajectory, trajectoryDelta, trajectoryTokens } = await import("../src/lib/trajectory.ts");
+const { emptyTrajectory, reduceTrajectory, trajectoryDelta, trajectoryTokens, SeqGate } = await import("../src/lib/trajectory.ts");
 
 const fold = (events) => events.reduce((s, e) => reduceTrajectory(s, e), emptyTrajectory());
 const assistant = (seq, id, usage, extra = {}) => {
@@ -155,4 +155,15 @@ test("malformed events and junk usage fields are ignored instead of throwing or 
   assert.equal(s.inputTokens, 0);
   assert.equal(s.outputTokens, 0);
   assert.equal(reduceTrajectory(s, { type: "user", seq: 9 }), s, "irrelevant frame allocates nothing");
+});
+
+test("SeqGate: synthetic journal-gap at the cursor is not a duplicate and does not advance contiguous", () => {
+  const g = new SeqGate(0);
+  g.accept(1); g.accept(2);
+  assert.deepEqual(g.acceptGap("dropped:3:t1"), { duplicate: false, gap: true, contiguous: 2 });
+  assert.equal(g.acceptGap("dropped:3:t1").duplicate, true, "same gap re-sent on reconnect is deduped");
+  assert.equal(g.acceptGap("dropped:3:t2").duplicate, false, "a later distinct loss at the reused slot still surfaces");
+  assert.equal(g.contiguous, 2, "gap does not claim the missing seq");
+  assert.equal(g.accept(3).duplicate, false, "reused slot 3 still accepted after the gap");
+  assert.equal(g.contiguous, 3);
 });
