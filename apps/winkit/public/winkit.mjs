@@ -10125,7 +10125,7 @@ export function createRunSchedule(workspaceId, input, now = Date.now(), id = nul
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const norm = normalizeScheduleInput(input);
   return updateSchedulerStore((store) => {
-    const schedule = { id: id || schedulerId("s"), workspaceId, ...norm, createdAt: now, updatedAt: now, nextRunAt: nextRunAt(norm, now), lastRunAt: null, lastRunId: null, lastStatus: null };
+    const schedule = { id: id || schedulerId("s"), workspaceId, ...norm, createdAt: now, updatedAt: now, nextRunAt: norm.enabled ? nextRunAt(norm, now) : null, lastRunAt: null, lastRunId: null, lastStatus: null };
     store.schedules.push(schedule);
     return schedule;
   });
