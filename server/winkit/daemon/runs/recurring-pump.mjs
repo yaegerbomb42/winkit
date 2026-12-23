@@ -8,7 +8,15 @@
  * the next tick retries within the missed-policy rules.
  * `pollRun(runId)` is injected too and returns a status string
  * ("queued"|"running"|"completed"|"failed"|"uncertain"|...) or null
- * when unknown. Unknown is treated as still-running, never as done.
+ * when unknown. Unknown is treated as still-running, never as done —
+ * but only for a bounded grace: a queue item that stays unknown past
+ * unknownRunGraceMs is lost (terminal items are pruned from the queue
+ * after retention / past the terminal cap, so after long downtime the
+ * item can be gone for good), and unknown-forever would overlap-skip
+ * every future occurrence and wedge the task permanently. Past the
+ * grace the run reaps as "uncertain" — never rounded to done/failed —
+ * and the schedule resumes. The grace is continuous: any known status
+ * resets it, so a transient store read failure cannot reap a live run.
  *
  * Persistence: caller supplies load()/save(store); file helpers below
  * give an atomic JSON store. A corrupt store fails closed (pump does
@@ -38,11 +46,19 @@ export function saveRecurringStoreFile(file, store) {
 
 const TERMINAL = new Set(["completed", "done", "failed", "error", "stopped", "cancelled", "canceled", "uncertain", "interrupted", "unknown-outcome"]);
 
+/* How long pollRun may continuously report a run unknown before it is
+ * reaped as uncertain. Long enough to ride out a transient scheduler
+ * store read failure; short enough that a lost item unwedges the task
+ * the same hour, not never. In-memory only: a daemon restart restarts
+ * the grace, so the worst case is one extra grace window. */
+export const UNKNOWN_RUN_GRACE_MS = 15 * 60_000;
+
 export function createRecurringPump({
   load, save, enqueue, pollRun,
   notify = null, // async (event) => result; null = notifications off
   now = () => Date.now(),
   graceMs = undefined,
+  unknownRunGraceMs = UNKNOWN_RUN_GRACE_MS,
   log = () => {},
 } = {}) {
   if (typeof load !== "function" || typeof save !== "function") throw new Error("recurring pump requires load/save");
@@ -54,6 +70,8 @@ export function createRecurringPump({
   // is ahead of disk; every later tick retries the flush even when nothing
   // new changed, so a restart cannot replay an already-enqueued occurrence.
   let unsaved = false;
+  // runId -> first continuous-unknown sighting (epoch ms).
+  const unknownSince = new Map();
 
   function flush(s) {
     save(s);
@@ -87,6 +105,12 @@ export function createRecurringPump({
     try {
       const s = ensureStore();
       let dirty = false;
+      // Bound the unknown map: drop sightings for runs no task tracks
+      // anymore (task deleted / run replaced while unknown).
+      if (unknownSince.size) {
+        const tracked = new Set(s.tasks.map((t) => t.runningRunId).filter(Boolean));
+        for (const runId of unknownSince.keys()) if (!tracked.has(runId)) unknownSince.delete(runId);
+      }
       for (const task of s.tasks) {
         // Fault isolation: one task's failure (poll throw, poison schedule)
         // is logged and skipped; it must never starve every later task.
@@ -104,10 +128,29 @@ export function createRecurringPump({
               summary.errors.push({ taskId: task.id, error: String(e?.message || e) });
               continue;
             }
-            if (status && TERMINAL.has(String(status).toLowerCase())) {
-              await finishTask(task, String(status).toLowerCase(), nowMs);
-              summary.finished.push(task.id);
-              dirty = true;
+            if (status) {
+              unknownSince.delete(task.runningRunId); // known: grace resets
+              if (TERMINAL.has(String(status).toLowerCase())) {
+                await finishTask(task, String(status).toLowerCase(), nowMs);
+                summary.finished.push(task.id);
+                dirty = true;
+              }
+            } else {
+              // Unknown: still-running for a bounded continuous grace,
+              // then lost. Reap as uncertain so the task unwedges and
+              // the outcome is never rounded to done/failed.
+              const runId = task.runningRunId;
+              const since = unknownSince.get(runId);
+              if (since == null) {
+                unknownSince.set(runId, nowMs);
+                log({ event: "recurring:run-unknown", taskId: task.id, runId });
+              } else if (nowMs - since >= unknownRunGraceMs) {
+                unknownSince.delete(runId);
+                log({ event: "recurring:run-lost", taskId: task.id, runId, unknownForMs: nowMs - since });
+                await finishTask(task, "uncertain", nowMs);
+                summary.finished.push(task.id);
+                dirty = true;
+              }
             }
           }
           const decision = evaluateTask(task, nowMs, graceMs != null ? { graceMs } : {});
