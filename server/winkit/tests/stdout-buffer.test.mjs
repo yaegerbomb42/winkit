@@ -1,4 +1,4 @@
-// stdout-buffer: child stdout must be bounded in the daemon run path.
+// stdout-buffer (failing-first): child stdout must be bounded in the daemon run path.
 // A runaway child emitting a huge newline-free stream must not grow
 // daemon memory until OOM on a 24/7 long run (stderr was already
 // capped; stdout was not). Oversized lines are dropped whole, named
