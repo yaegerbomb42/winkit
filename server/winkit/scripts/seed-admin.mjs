@@ -59,9 +59,24 @@ const home = path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".w
 async function seedFile() {
   const file = path.join(home, "auth.json");
   let data = { v: 1, users: [], sessions: [] };
+  // Absent auth.json is the only empty store. A corrupt one must stop
+  // the seed, never be overwritten (that would wipe every user/session).
+  let raw = null;
   try {
-    data = { v: 1, users: [], sessions: [], ...JSON.parse(fs.readFileSync(file, "utf8")) };
-  } catch {}
+    raw = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if (!e || e.code !== "ENOENT") throw new Error("seed:admin: auth store is corrupt or unreadable; refusing to overwrite it (fix or remove auth.json)");
+  }
+  if (raw !== null) {
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { throw new Error("seed:admin: auth store is corrupt (invalid JSON); refusing to overwrite it (fix or remove auth.json)"); }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+      || (parsed.users !== undefined && !Array.isArray(parsed.users))
+      || (parsed.sessions !== undefined && !Array.isArray(parsed.sessions))) {
+      throw new Error("seed:admin: auth store is corrupt (unexpected shape); refusing to overwrite it (fix or remove auth.json)");
+    }
+    data = { v: 1, users: [], sessions: [], ...parsed };
+  }
   const now = new Date().toISOString();
   let user = data.users.find((u) => u.email === email);
   let action = "updated";

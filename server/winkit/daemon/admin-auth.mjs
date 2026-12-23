@@ -78,13 +78,31 @@ function authFile(home) {
   return path.join(home, "auth.json");
 }
 
+// Absent auth.json is the only empty store (first run). A present but
+// unreadable/misshapen file fails closed: reading it as empty would
+// reopen first-run setup and let the next upsert overwrite the file,
+// wiping every user and session. The operator fixes or removes the
+// file; nothing here ever overwrites a store it could not parse.
 function loadAuth(home) {
+  let raw;
   try {
-    const j = JSON.parse(fs.readFileSync(authFile(home), "utf8"));
-    return { v: 1, users: Array.isArray(j.users) ? j.users : [], sessions: Array.isArray(j.sessions) ? j.sessions : [] };
-  } catch {
-    return { v: 1, users: [], sessions: [] };
+    raw = fs.readFileSync(authFile(home), "utf8");
+  } catch (e) {
+    if (e && e.code === "ENOENT") return { v: 1, users: [], sessions: [] };
+    throw new AdminAuthError(503, "auth store is corrupt or unreadable; refusing to treat it as empty (fix or remove auth.json)");
   }
+  let j;
+  try {
+    j = JSON.parse(raw);
+  } catch {
+    throw new AdminAuthError(503, "auth store is corrupt (invalid JSON); refusing to treat it as empty (fix or remove auth.json)");
+  }
+  if (!j || typeof j !== "object" || Array.isArray(j)
+    || (j.users !== undefined && !Array.isArray(j.users))
+    || (j.sessions !== undefined && !Array.isArray(j.sessions))) {
+    throw new AdminAuthError(503, "auth store is corrupt (unexpected shape); refusing to treat it as empty (fix or remove auth.json)");
+  }
+  return { v: 1, users: j.users ?? [], sessions: j.sessions ?? [] };
 }
 
 function saveAuth(home, data) {
@@ -136,8 +154,21 @@ function upsertAdmin(home, email, passwordHash) {
 
 /** Public status: never leaks the admin email or any credential material. */
 export function adminStatus({ home, env = process.env } = {}) {
-  const admin = findAdmin(home);
   const seedEmail = normalizeAdminEmail(env.WINKIT_ADMIN_EMAIL);
+  let admin;
+  try {
+    admin = findAdmin(home);
+  } catch {
+    // Fail closed: a corrupt store is not "setup required" and must
+    // never advertise setup as available.
+    return {
+      configured: false,
+      setupRequired: false,
+      setupAvailable: false,
+      seedConfigured: isValidAdminEmail(seedEmail),
+      storeError: true,
+    };
+  }
   return {
     configured: !!admin,
     setupRequired: !admin,
@@ -202,7 +233,12 @@ export function authenticateAdmin({ home, email: emailRaw, password } = {}) {
 }
 
 export function adminUserById({ home, id } = {}) {
-  const user = loadAuth(home).users.find((u) => u.id === id && u.role === "admin") || null;
+  let user;
+  try {
+    user = loadAuth(home).users.find((u) => u.id === id && u.role === "admin") || null;
+  } catch {
+    return null; // corrupt store: no admin identity to surface
+  }
   return publicUser(user);
 }
 
@@ -217,7 +253,12 @@ export function adminUserById({ home, id } = {}) {
  */
 export function adminSessionStillValid({ home, id, epoch } = {}) {
   if (!id) return false;
-  const user = loadAuth(home).users.find((u) => u.id === id) || null;
+  let user;
+  try {
+    user = loadAuth(home).users.find((u) => u.id === id) || null;
+  } catch {
+    return false; // corrupt store denies the session, never throws into authenticate()
+  }
   if (!user || user.role !== "admin") return false;
   const minted = Number.isInteger(epoch) && epoch > 0 ? epoch : 0;
   return minted === epochOf(user);

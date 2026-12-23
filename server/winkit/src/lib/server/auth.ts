@@ -98,12 +98,29 @@ class FileAuthBackend implements AuthBackend {
     return path.join(winkitHome(), "auth.json");
   }
   private load(): FileShape {
+    // Absent auth.json is the only empty store (first run). A present
+    // but unreadable/misshapen file fails closed: reading it as empty
+    // would let the next insert/update overwrite it, wiping every
+    // user and session (daemon admin-auth.mjs enforces the same rule).
+    let raw: string;
     try {
-      const j = JSON.parse(fs.readFileSync(this.file, "utf8")) as FileShape;
-      return { v: 1, users: j.users ?? [], sessions: j.sessions ?? [] };
-    } catch {
-      return { v: 1, users: [], sessions: [] };
+      raw = fs.readFileSync(this.file, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return { v: 1, users: [], sessions: [] };
+      throw new Error("auth store is corrupt or unreadable; refusing to treat it as empty (fix or remove auth.json)");
     }
+    let j: FileShape;
+    try {
+      j = JSON.parse(raw) as FileShape;
+    } catch {
+      throw new Error("auth store is corrupt (invalid JSON); refusing to treat it as empty (fix or remove auth.json)");
+    }
+    if (!j || typeof j !== "object" || Array.isArray(j)
+      || (j.users !== undefined && !Array.isArray(j.users))
+      || (j.sessions !== undefined && !Array.isArray(j.sessions))) {
+      throw new Error("auth store is corrupt (unexpected shape); refusing to treat it as empty (fix or remove auth.json)");
+    }
+    return { v: 1, users: j.users ?? [], sessions: j.sessions ?? [] };
   }
   private save(d: FileShape) {
     const now = Date.now();
