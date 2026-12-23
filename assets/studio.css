@@ -768,23 +768,3 @@ body{padding:0!important}
 :where(#studio,.wrap,#provider-picker) :where(.md-figure) :where(img),:where(#studio,.wrap,#provider-picker) :where(.md-img){border-color:CanvasText}
 :where(#studio,.wrap,#provider-picker) :where(figcaption),:where(#studio,.wrap,#provider-picker) :where(.md-done)>:where(span){color:CanvasText}
 }
-
-/* Premium custom UI slice 12: agent-output markdown structure part 2.
-   Slice 11 finished media/checklists, but nested plans flattened to
-   one level and reference citations leaked as raw prose. Nested
-   lists now step down quietly — tighter rhythm, smaller indent than
-   the UA 40px-per-level (deep plans stay readable on mobile),
-   marker weight fading by depth — and long autolink URLs wrap
-   inside the pane instead of blowing it out. currentColor-mixed
-   neutrals sit on the dark stage and the light .wrap; :where()
-   zero-specificity so designed rules keep winning. */
-:where(#studio,.wrap,#provider-picker) :where(li)>:where(ul,ol){margin:6px 0 2px;padding-left:22px}
-:where(#studio,.wrap,#provider-picker) :where(li)>:where(ul){list-style-type:circle}
-:where(#studio,.wrap,#provider-picker) :where(li li)>:where(ul){list-style-type:square}
-:where(#studio,.wrap,#provider-picker) :where(li)>:where(ol){list-style-type:lower-alpha}
-:where(#studio,.wrap,#provider-picker) :where(li li)>:where(ol){list-style-type:lower-roman}
-:where(#studio,.wrap,#provider-picker) :where(li)::marker{color:color-mix(in srgb,currentColor 55%,transparent)}
-:where(#studio,.wrap,#provider-picker) :where(a){overflow-wrap:anywhere}
-@media(forced-colors:active){
-:where(#studio,.wrap,#provider-picker) :where(li)::marker{color:CanvasText}
-}
