@@ -21,6 +21,7 @@ import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { jailPath } from "./coding.mjs";
 import { resolveValidatedAddresses } from "./pinned-fetch.mjs";
+import { createOutputCollector } from "./result-budget.mjs";
 
 export const DEFAULT_LIMITS = Object.freeze({
   timeoutMs: 15_000,
@@ -584,15 +585,13 @@ export class TerminalSandbox {
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
-      let stdout = Buffer.alloc(0), stderr = Buffer.alloc(0);
       let timedOut = false, killed = false;
-      const cap = this.limits.maxOutputBytes;
-      const take = (prev, chunk) => {
-        const next = Buffer.concat([prev, chunk]);
-        return next.length > cap ? next.subarray(0, cap) : next;
-      };
-      child.stdout.on("data", (c) => { stdout = take(stdout, c); });
-      child.stderr.on("data", (c) => { stderr = take(stderr, c); });
+      // Head+tail capture within the output cap: head-only truncation
+      // lost the tail (errors/test summary) on any long command.
+      const stdout = createOutputCollector(this.limits.maxOutputBytes);
+      const stderr = createOutputCollector(this.limits.maxOutputBytes);
+      child.stdout.on("data", (c) => stdout.push(c));
+      child.stderr.on("data", (c) => stderr.push(c));
       const killer = setTimeout(() => {
         timedOut = true; killed = true;
         try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* gone */ } }
@@ -603,8 +602,9 @@ export class TerminalSandbox {
         const durationMs = Date.now() - started;
         const result = {
           exitCode: code, signal, timedOut, killed: killed || signal === "SIGKILL" || signal === "SIGXCPU",
-          stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8"),
-          durationMs, truncated: stdout.length >= cap || stderr.length >= cap,
+          stdout: stdout.text(), stderr: stderr.text(),
+          stdoutBytes: stdout.totalBytes, stderrBytes: stderr.totalBytes,
+          durationMs, truncated: stdout.truncated || stderr.truncated,
         };
         this.journal({ type: "terminal.exit", exitCode: code, timedOut, durationMs });
         resolve(result);
@@ -780,10 +780,11 @@ export class TerminalSandbox {
         env: { PATH: process.env.PATH, WINKIT_RUNTIME: this.runtimeDir, WINKIT_JAIL: this.jailRoot, WINKIT_INNER: inner },
         detached: true, stdio: ["ignore", "pipe", "pipe"],
       });
-      let stdout = "", stderr = "", timedOut = false;
-      const cap = this.limits.maxOutputBytes;
-      child.stdout.on("data", (c) => { onStdout?.(c); stdout = (stdout + c.toString("utf8")).slice(0, cap); });
-      child.stderr.on("data", (c) => { onStderr?.(c); stderr = (stderr + c.toString("utf8")).slice(0, cap); });
+      let timedOut = false;
+      const stdout = createOutputCollector(this.limits.maxOutputBytes);
+      const stderr = createOutputCollector(this.limits.maxOutputBytes);
+      child.stdout.on("data", (c) => { onStdout?.(c); stdout.push(c); });
+      child.stderr.on("data", (c) => { onStderr?.(c); stderr.push(c); });
       const killer = setTimeout(() => {
         timedOut = true;
         try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* gone */ } }
@@ -791,7 +792,9 @@ export class TerminalSandbox {
       child.on("error", (e) => { clearTimeout(killer); reject(e); });
       child.on("close", (code, signal) => {
         clearTimeout(killer);
-        resolve({ exitCode: code, signal, timedOut, stdout, stderr, durationMs: 0 });
+        resolve({ exitCode: code, signal, timedOut, stdout: stdout.text(), stderr: stderr.text(),
+          stdoutBytes: stdout.totalBytes, stderrBytes: stderr.totalBytes,
+          truncated: stdout.truncated || stderr.truncated, durationMs: 0 });
       });
     });
   }

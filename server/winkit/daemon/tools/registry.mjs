@@ -14,6 +14,8 @@
  */
 import { classifyToolRisk } from "../../shared/tool-risk.mjs";
 import { withSignature, validateCapability } from "../../shared/capability-store.mjs";
+import { budgetToolResult, TOOL_RESULT_BUDGET_BYTES } from "./result-budget.mjs";
+export { TOOL_RESULT_BUDGET_BYTES };
 
 export const TOOL_CATEGORIES = [
   "coding", "computer", "search", "browser", "files", "docs", "data",
@@ -258,6 +260,22 @@ export class ToolRegistry {
               new Promise((_, rej) => { vTimer = setTimeout(() => { controller.abort(); rej(timeoutError()); }, remaining); }),
             ]));
           } finally { clearTimeout(vTimer); }
+        }
+        // Model-context budget: schema/verify saw the real result; what
+        // enters context is head+tail elided to the per-result budget
+        // (default 32 KiB) with disclosure. Callers needing a full
+        // programmatic read pass resultBudgetBytes (null disables; the
+        // 8 MiB hard cap above already applied).
+        const budgetOpt = isObj(opts) && "resultBudgetBytes" in opts ? opts.resultBudgetBytes : undefined;
+        const budgeted = budgetToolResult(result, {
+          maxBytes: budgetOpt === undefined ? TOOL_RESULT_BUDGET_BYTES : budgetOpt,
+        });
+        if (budgeted.elidedBytes > 0) {
+          resultBytes = budgeted.bytes;
+          return settle("ok", { result: budgeted.result, verified, risk,
+            resultBudget: { budgetBytes: budgetOpt === undefined ? TOOL_RESULT_BUDGET_BYTES : budgetOpt,
+              originalBytes: budgeted.originalBytes, bytes: budgeted.bytes,
+              elidedBytes: budgeted.elidedBytes } });
         }
         return settle("ok", { result, verified, risk });
       } catch (e) {
