@@ -6504,7 +6504,7 @@ export function connectorLedgerFor(workDir) {
       l = new HonestyLedger({ dir: path.join(workDir, ".winkit", "honesty"),
         verifyReceipt: (receipt, key, outcome) =>
           connectorVerifyReceipt(receipt?.service, receipt?.action)(receipt, key, outcome) });
-    } catch { return null; }
+    } catch (e) { logCatch("connectors:ledger", e); return null; }
     connectorLedgers.set(workDir, l);
   }
   return l;
