@@ -520,3 +520,90 @@ test("same blob in two results elides to identical bytes", () => {
     out.req.messages[2].content[0].text);
   assert.match(out.req.messages[2].content[0].text, /base64 elided/);
 });
+
+test("repeated lines collapse: build/eslint/poll logs under slice threshold", () => {
+  // Measured 2026-12-23: fixtures 3,672 / 1,801 / 3,153 tok resent
+  // every turn, steps 0a-4 saved 0 (under 4,000-tok slice threshold);
+  // exact-duplicate warning/poll lines are 76-97% of payload.
+  let build = "$ npm run build\n";
+  for (let i = 0; i < 60; i++)
+    build += `compiling module-${i} src/feature-${i}/index.ts (${120 + i}ms)\n`
+      + "warning: the `legacy-peer-deps` setting is deprecated and will be removed in a future release\n"
+      + "warning: chunk size limit exceeded for some chunks, consider using dynamic import() to code-split\n";
+  build += "\n".repeat(12) + "exit_code: 0 tests: 412 passed 0 failed\n";
+  let eslint = "$ npx eslint src\n";
+  for (let i = 0; i < 40; i++)
+    eslint += `/repo/src/file-${i}.ts\n`
+      + "  12:5  warning  Unexpected console statement  no-console\n"
+      + "  30:1  warning  Missing return type on function  explicit-module-boundary-types\n";
+  eslint += "problems: 80 warnings\nexit_code: 0\n";
+  const poll = "$ kubectl rollout status deploy/api\n"
+    + "waiting for deployment \"api\" rollout to finish: 1 of 3 updated replicas are available...\n".repeat(140)
+    + "\n".repeat(60)
+    + "deployment \"api\" successfully rolled out\nexit_code: 0\n";
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: build },
+    { type: "tool_result", toolUseId: "t2", text: eslint },
+    { type: "tool_result", toolUseId: "t3", text: poll },
+  ] }] };
+  const rawTok = [build, eslint, poll].reduce((s, t) => s + estimateTokens(t), 0);
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.repeatCollapsed > 400, `collapsed ${out.repeatCollapsed} lines`);
+  assert.ok(out.savedTokens > rawTok * 0.7,
+    `saved ${out.savedTokens} of ${rawTok} tok/turn`);
+  const [b, e, p] = out.req.messages[0].content.map((x) => x.text);
+  for (const t of [b, e, p])
+    assert.match(t, /\[pillar2 repeated lines collapsed: \d+ duplicate line\(s\) \(\d+ distinct, max x\d+\)/);
+  // First occurrences + unique + protected lines verbatim.
+  assert.equal(b.split("legacy-peer-deps").length - 1, 1);
+  assert.ok(b.includes("compiling module-59"));
+  assert.ok(b.includes("exit_code: 0 tests: 412 passed 0 failed"));
+  assert.ok(e.includes("/repo/src/file-39.ts"));
+  assert.equal(e.split("Unexpected console statement").length - 1, 1);
+  assert.ok(p.includes("successfully rolled out"));
+  assert.ok(!p.includes("\n\n\n"), "blank runs collapsed to one blank line");
+  assert.equal(req.messages[0].content[0].text, build, "caller not mutated");
+  // Byte-stable + idempotent (cache-stable prefix).
+  assert.equal(sliceRequestToolResults(req, { query: "other" })
+    .req.messages[0].content[0].text, b);
+  assert.equal(sliceRequestToolResults(out.req, {}).repeatCollapsed, 0);
+});
+
+test("repeat collapse safeguards: protected/fence/JSON/short/small untouched", () => {
+  const warn = "warning: something repeated often enough to matter here ok\n";
+  const raw = [
+    "exit_code: 1 tests: 3 passed 2 failed",
+    "exit_code: 1 tests: 3 passed 2 failed",
+    "exit_code: 1 tests: 3 passed 2 failed",
+    "```js",
+    ...Array(30).fill("const repeated = computeSomething(argumentOne, argumentTwo);"),
+    "```",
+    ...Array(30).fill("}"),
+    "unique tail line for the safeguard fixture here",
+  ].join("\n") + "\n";
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: raw }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.repeatCollapsed, 0,
+    "protected + fenced + short lines never collapse");
+  assert.equal(out.req, req, "unchanged request returned as-is");
+  // Pure JSON: repeated long lines are structure, never collapsed.
+  const json = JSON.stringify(Array.from({ length: 60 },
+    () => ({ note: "identical record payload text here", ok: true })), null, 2);
+  const jreq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: json }] }] };
+  const jout = sliceRequestToolResults(jreq, {});
+  assert.equal(jout.repeatCollapsed, 0);
+  assert.doesNotThrow(() => JSON.parse(
+    jout.req.messages[0].content[0].text));
+  // Below min-savings floor / opt-out: verbatim.
+  const small = { messages: [{ role: "user", content: [
+    { type: "tool_result", text: warn.repeat(4) }] }] };
+  assert.equal(sliceRequestToolResults(small, {}).repeatCollapsed, 0,
+    "small repeat rides verbatim");
+  const big = { messages: [{ role: "user", content: [
+    { type: "tool_result", text: warn.repeat(80) }] }] };
+  assert.equal(sliceRequestToolResults(big,
+    { repeatCollapseMinSavedTokens: 999999 }).repeatCollapsed, 0, "opt-out");
+  assert.ok(sliceRequestToolResults(big, {}).repeatCollapsed >= 79);
+});
