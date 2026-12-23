@@ -829,3 +829,28 @@ body{padding:0!important}
 :where(#studio,.wrap,#provider-picker) :where(mark){background:Mark;color:MarkText}
 :where(#studio,.wrap,#provider-picker) :where(blockquote)>:where(blockquote){border-left-color:CanvasText}
 }
+
+/* Premium custom UI slice 14: agent-output alert finish.
+   Slice 13 finished citations, but GitHub-style alerts agents emit
+   constantly (> [!NOTE] / [!WARNING] ...) still showed the raw
+   marker in a plain quote, and __bold__ was literal text. The
+   renderer now hooks a leading whitelisted marker as .md-alert-t;
+   this layer does the visual work (inline-script budget nearly
+   exhausted, so the slice is CSS-led): a quiet warm card with a
+   small-caps title and hand-built dot marker, neutrals for
+   note/tip/important, amber reserved for warning/caution — the
+   wink, never neon. currentColor-mixed neutrals sit on the dark
+   stage and the light .wrap; :where() zero-specificity so designed
+   rules keep winning. */
+:where(#studio,.wrap,#provider-picker) :where(blockquote:has(>.md-alert-t)){margin:16px 0;padding:12px 16px 13px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-left:3px solid color-mix(in srgb,currentColor 42%,transparent);border-radius:12px;background:color-mix(in srgb,currentColor 4%,transparent);color:color-mix(in srgb,currentColor 92%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(.md-alert-t){display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:.78em;font-weight:700;letter-spacing:.09em;text-transform:capitalize;color:color-mix(in srgb,currentColor 68%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(.md-alert-t)::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.55}
+:where(#studio,.wrap,#provider-picker) :where(blockquote:has(>.md-alert-t.warning),blockquote:has(>.md-alert-t.caution)){border-left-color:#ffc43d;background:color-mix(in srgb,#ffc43d 7%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(.md-alert-t.warning,.md-alert-t.caution){color:#ffc43d}
+:where(#studio,.wrap,#provider-picker) :where(.md-alert-t.warning,.md-alert-t.caution)::before{opacity:1}
+:where(#studio,.wrap,#provider-picker) :where(.md-alert-t)+:where(p:empty){display:none}
+@media(forced-colors:active){
+:where(#studio,.wrap,#provider-picker) :where(blockquote:has(>.md-alert-t)){border-color:CanvasText;color:CanvasText;background:Canvas}
+:where(#studio,.wrap,#provider-picker) :where(.md-alert-t){color:CanvasText}
+:where(#studio,.wrap,#provider-picker) :where(.md-alert-t)::before{background:CanvasText;opacity:1}
+}

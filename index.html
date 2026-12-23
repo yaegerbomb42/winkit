@@ -2641,7 +2641,7 @@ function renderRunPanes() {
 function renderMarkdown(text) {
   const lines = String(text || "").split("\n");
   const emph = (s) => s
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g,"<strong>$1$2</strong>")
     .replace(/~~([^~]+)~~/g, "<s>$1</s>")
     .replace(/==([^=\s][^=]*?)==/g, "<mark>$1</mark>")
     .replace(/\^([^\s^]+)\^/g, "<sup>$1</sup>").replace(/(^|[^~])~([^\s~]+)~(?![~])/g, "$1<sub>$2</sub>")
@@ -2826,7 +2826,7 @@ function renderMarkdown(text) {
           if (structural) { flushPara(); inner.push(l); } else para.push(l.trim());
         });
         flushPara();
-        html += "<blockquote>" + renderBlocks(inner, depth + 1) + "</blockquote>"; continue;
+        html += "<blockquote>" + renderBlocks(inner, depth + 1).replace(/^<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i,(m,t)=>'<p class="md-alert-t '+t.toLowerCase()+'">'+t.toLowerCase()+'</p><p>') + "</blockquote>"; continue;
       }
       const fig = line.trim().match(/^!\[([^\]]{0,200})\]\((https:\/\/[^\s)]{1,500})(?:\s+"([^"]{0,200})")?\)$/i);
       const h = line.match(/^(#{1,6})[ \t]+(\S.*)$/);
