@@ -6,10 +6,12 @@ words (HN bans AI-written text) — drafts below are scaffolds with
 `[JAMES: ...]` placeholders for him to rewrite, not copy-paste finals.
 
 ## Wedge (one transformation, not a feature list)
-Paste a GitHub link → Winkit runs the project in a local workspace on your
-own computer → you watch the VM/agent work → working app preview →
-"now change something" in the same workspace. That follow-up is the
-second task (ST7 north star). Sell completed work, not agent access.
+No-VM root (2026-12-21 pivot): many models → one agent. Type one task,
+pick a deadline (10m–24h), connect a free provider or local Ollama, walk
+away; visible trajectory, checkpoints, verified output or honest
+UNCERTAIN. The follow-up second distinct task is the ST7 north star.
+Sell completed work, not agent access. A paired local computer screen is
+secondary, never the pitch.
 
 ## Pack
 - [`launch-checklist.md`](launch-checklist.md) — gates that must be green before any post
@@ -20,10 +22,14 @@ second task (ST7 north star). Sell completed work, not agent access.
 - [`metrics-st7.md`](metrics-st7.md) — ST7 definition + dashboard query
 - [`../growth-pro12-readiness.md`](../growth-pro12-readiness.md) — Pro $12 waitlist→paid gates (no Stripe yet)
 
-## Sequence (distribution order)
-10 private testers → 30–50 real hardware installs → targeted communities
-(r/LocalLLaMA, r/ollama) → Hacker News → fix highest-volume failures →
-Product Hunt → repeatable job-specific demos.
+## Sequence (distribution order, corrected 2026-12-22)
+Gate first: James approves UI/bugs; nothing posts before that, and every
+post needs his per-post approval. Then: r/Ollama first testers →
+r/LocalLLaMA once participation is earned → X demo storytelling →
+Product Hunt → Indie Hackers. Show HN is temporarily restricted — a
+future opportunity, not the launch plan; when it happens James writes
+his own text (HN bans AI-written text), scaffolds here are not finals.
+Private testers (10) precede any public post.
 
 ## Honesty rules for every draft
 - Measured claims only; label synthetic/sim numbers; no superlatives.
