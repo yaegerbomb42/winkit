@@ -753,6 +753,30 @@ export function journalFor(runId, dir = RUNS_DIR) {
 /** A "running" journal with no live process is stale after this long even without a recorded PID. */
 export const RUN_STALE_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * A run:finished tail prune may finalize from. Recovery binds the tail to
+ * the verified hash-chain head; prune trusted the raw last parseable line,
+ * so a corrupt, cross-run, or agent-appended fake finish frame could
+ * terminalize a resumable paused run and start retention deletion. Chained
+ * journals (all current runs) must verify end-to-end with the tail as the
+ * verified head. Legacy unchained journals have no chain to verify: accept
+ * only a hashless tail bound to this runId at the scanned last seq.
+ * Full scan runs only when a running/paused meta has a finished-looking
+ * tail — the rare meta-lag case, not every prune pass.
+ */
+function verifiedFinishedTail(id, dir, meta, tail) {
+  if (!tail || tail.runId !== id) return false;
+  const probe = Object.create(RunJournal.prototype);
+  Object.assign(probe, { runId: id, dir, meta });
+  let scanned;
+  try { scanned = probe.readDiskDetailed(Number.MAX_SAFE_INTEGER); } catch { return false; }
+  if (scanned.chained) {
+    return !scanned.invalidAt && scanned.lastSeq === tail.seq
+      && typeof tail.journalHash === "string" && scanned.head === tail.journalHash;
+  }
+  return !tail.journalHash && scanned.lastSeq === tail.seq;
+}
+
 export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_MS, staleRunningMs = RUN_STALE_MS, now = Date.now(), alive = pidAlive } = {}) {
   let removed = 0;
   let files = [];
@@ -763,12 +787,12 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
     let meta = loadRunMeta(id, dir);
     if (!meta) continue;
     if (meta.status === "running" || meta.status === "paused") {
-      // A durable run:finished tail frame proves the run ended even when
+      // A chain-verified run:finished tail frame proves the run ended even when
       // terminal meta never landed (persist failure + restart). Finalize
       // from the frame; marking it interrupted would let the scheduler
       // re-queue and re-act a completed/stopped run.
       const tail = tailLastFrame(path.join(dir, id + ".ndjson"));
-      if (finishedStatus(tail)) {
+      if (finishedStatus(tail) && verifiedFinishedTail(id, dir, meta, tail)) {
         meta = {
           ...meta,
           status: tail.status,
