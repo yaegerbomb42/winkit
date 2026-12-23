@@ -13774,6 +13774,34 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     return { reset: arm, clear: () => clearTimeout(timer) };
   };
 
+  // Write-side backpressure: res.write() === false means the client
+  // socket buffer is full. Awaiting drain (bounded by the same stream
+  // idle limit, and by client close) before the next upstream read
+  // keeps a slow/stalled consumer from pinning the whole provider
+  // stream in Node memory. Returns false when the caller must stop:
+  // client gone, response ended, or no drain within the idle bound.
+  const writeChunk = async (chunk) => {
+    if (ac.signal.aborted || res.writableEnded) return false;
+    if (res.write(chunk)) return true;
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        res.removeListener?.("drain", onDrain);
+        res.removeListener?.("close", onClose);
+        resolve(ok);
+      };
+      const onDrain = () => done(true);
+      const onClose = () => done(false);
+      const timer = streamIdleMs ? setTimeout(() => done(false), streamIdleMs) : null;
+      timer?.unref?.();
+      res.once("drain", onDrain);
+      res.once("close", onClose);
+    });
+  };
+
   if (protocol === "anthropic") {
     const out = {};
     r.headers.forEach((v, k) => { if (!HOP_HEADERS.has(k) || k === "content-type") out[k] = v; });
@@ -13789,7 +13817,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     const onClose = () => { try { r.body?.cancel()?.catch?.((e) => logCatch("gateway:stream-cancel", e)); } catch (e) { logCatch("gateway:stream-cancel", e); } };
     res.on("close", onClose);
     const idle = armStreamIdle(onClose);
-    try { for await (const c of r.body) { idle.reset(); res.write(c); } } catch (e) { logCatch("b1:modelRejected", e); }
+    try { for await (const c of r.body) { idle.reset(); if (!await writeChunk(c)) { try { await r.body?.cancel?.(); } catch {} break; } idle.reset(); } } catch (e) { logCatch("b1:modelRejected", e); }
     idle.clear();
     res.removeListener?.("close", onClose);
     return res.end();
@@ -13804,7 +13832,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const enc = createAnthropicSSEEncoder(model);
   const parser = adapter.parser();
-  const write = (events) => { for (const e of events) res.write("event: " + e.event + "\ndata: " + JSON.stringify(e.data) + "\n\n"); };
+  const write = async (events) => { for (const e of events) { if (!await writeChunk("event: " + e.event + "\ndata: " + JSON.stringify(e.data) + "\n\n")) return false; } return true; };
   const reader = r.body.getReader();
   const gwRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(gwRec); try { reader.cancel().catch(() => {}); } catch {} } };
   liveSseResponses.add(gwRec);
@@ -13816,7 +13844,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   const dec = new TextDecoder();
   let buf = "";
   let aborted = false;
-  const line = (l) => {
+  const line = async (l) => {
     const s = l.trim();
     if (aborted) return;
     // Some providers send bare JSON error objects instead of `data:` frames.
@@ -13832,7 +13860,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
         });
       }
     }
-    write(enc.push(events));
+    if (!await write(enc.push(events))) aborted = true;
     if (enc.errored) aborted = true;
   };
   try {
@@ -13843,15 +13871,15 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       idle.reset();
       buf += dec.decode(value, { stream: true });
       let i;
-      while ((i = buf.indexOf("\n")) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      while ((i = buf.indexOf("\n")) >= 0) { await line(buf.slice(0, i)); buf = buf.slice(i + 1); if (aborted) break; }
     }
     if (aborted) {
       try { await reader.cancel(); } catch (e) { logCatch("b1:line", e); }
       return res.end();
     }
-    if (buf.trim()) line(buf);
+    if (buf.trim()) await line(buf);
     if (aborted) return res.end();
-    write(enc.push(parser.end()));
+    if (!await write(enc.push(parser.end()))) aborted = true;
   } catch (e) {
     aborted = true;
     if (!ac.signal.aborted) res.write("event: error\ndata: " + JSON.stringify({ type: "error", error: { type: "api_error", message: String(e) } }) + "\n\n");
@@ -13859,7 +13887,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     idle.clear();
     res.removeListener?.("close", onClose);
   }
-  if (!aborted && !enc.errored) write(enc.end());
+  if (!aborted && !enc.errored) await write(enc.end());
   res.end();
 }
 

@@ -19334,6 +19334,34 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     return { reset: arm, clear: () => clearTimeout(timer) };
   };
 
+  // Write-side backpressure: res.write() === false means the client
+  // socket buffer is full. Awaiting drain (bounded by the same stream
+  // idle limit, and by client close) before the next upstream read
+  // keeps a slow/stalled consumer from pinning the whole provider
+  // stream in Node memory. Returns false when the caller must stop:
+  // client gone, response ended, or no drain within the idle bound.
+  const writeChunk = async (chunk) => {
+    if (ac.signal.aborted || res.writableEnded) return false;
+    if (res.write(chunk)) return true;
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        res.removeListener?.("drain", onDrain);
+        res.removeListener?.("close", onClose);
+        resolve(ok);
+      };
+      const onDrain = () => done(true);
+      const onClose = () => done(false);
+      const timer = streamIdleMs ? setTimeout(() => done(false), streamIdleMs) : null;
+      timer?.unref?.();
+      res.once("drain", onDrain);
+      res.once("close", onClose);
+    });
+  };
+
   // Direct Anthropic pass-through keeps native thinking signatures intact.
   if (protocol === "anthropic") {
     const out = {};
@@ -19347,7 +19375,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     res.on("close", onClose);
     let stalled = false;
     const idle = armStreamIdle(() => { stalled = true; reader.cancel().catch(() => {}); });
-    try { for (;;) { const { done, value } = await reader.read(); if (stalled) throw new Error("provider stream idle timeout"); if (done) break; idle.reset(); res.write(value); } terminal(ac.signal.aborted ? "aborted" : "completed"); try { await ledgerHold?.finish?.({ ambiguous: ac.signal.aborted, usage: null }); } catch {} } catch { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); }
+    try { for (;;) { const { done, value } = await reader.read(); if (stalled) throw new Error("provider stream idle timeout"); if (done) break; idle.reset(); if (!await writeChunk(value)) { await reader.cancel().catch(() => {}); if (!ac.signal.aborted && !res.writableEnded) throw new Error("client drain timeout"); break; } idle.reset(); } terminal(ac.signal.aborted ? "aborted" : "completed"); try { await ledgerHold?.finish?.({ ambiguous: ac.signal.aborted, usage: null }); } catch {} } catch { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); }
     idle.clear();
     res.removeListener?.("close", onClose);
     return res.end();
@@ -19371,7 +19399,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const enc = createAnthropicSSEEncoder(model);
   const parser = adapter.parser();
-  const write = (events) => { if (ac.signal.aborted) return; for (const e of events) res.write("event: " + e.event + "\ndata: " + JSON.stringify(e.event === "error" ? { type: "error", error: { type: "api_error", message: safeFailure(502) } } : e.data) + "\n\n"); };
+  const write = async (events) => { if (ac.signal.aborted) return false; for (const e of events) { if (!await writeChunk("event: " + e.event + "\ndata: " + JSON.stringify(e.event === "error" ? { type: "error", error: { type: "api_error", message: safeFailure(502) } } : e.data) + "\n\n")) return false; } return true; };
   const reader = r.body.getReader();
   // Client disconnect (stop run / harness timeout) and mid-body provider
   // stall must both cancel the upstream read; ac.signal alone is never
@@ -19384,7 +19412,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   let buf = "";
   let aborted = false;
   let streamUsage = null;
-  const line = (l) => {
+  const line = async (l) => {
     const s = l.trim();
     if (aborted) return;
     // Some providers send bare JSON error objects instead of `data:` frames.
@@ -19404,7 +19432,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
         });
       }
     }
-    write(enc.push(events));
+    if (!await write(enc.push(events))) aborted = true;
     if (enc.errored) aborted = true;
   };
   try {
@@ -19418,7 +19446,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       // One SSE frame is one line: a provider that never sends a newline
       // must not grow this buffer without bound.
       if (((i = buf.indexOf("\n")) < 0 ? buf.length : i) > PROVIDER_SSE_LINE_CHARS) throw new Error("provider SSE line too large");
-      while ((i = buf.indexOf("\n")) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      while ((i = buf.indexOf("\n")) >= 0) { await line(buf.slice(0, i)); buf = buf.slice(i + 1); if (aborted) break; }
       if (buf.length > PROVIDER_SSE_LINE_CHARS) throw new Error("provider SSE line too large");
     }
     if (aborted) {
@@ -19427,7 +19455,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       terminal("error");
       return res.end();
     }
-    if (buf.trim()) line(buf);
+    if (buf.trim()) await line(buf);
     if (aborted) { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); return res.end(); }
     if (!aborted) {
       const endEvents = parser.end();
@@ -19444,7 +19472,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
           });
         }
       }
-      write(enc.push(endEvents));
+      if (!await write(enc.push(endEvents))) aborted = true;
     }
   } catch {
     aborted = true;
@@ -19455,7 +19483,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     res.removeListener?.("close", onClose);
   }
   // Stream error is terminal: never append a success trailer after it.
-  if (!aborted && !enc.errored) write(enc.end());
+  if (!aborted && !enc.errored) await write(enc.end());
   const streamAmbiguous = ac.signal.aborted || aborted || enc.errored;
   try { await ledgerHold?.finish?.({ usage: streamUsage, ambiguous: streamAmbiguous }); } catch {}
   terminal(ac.signal.aborted ? "aborted" : aborted || enc.errored ? "error" : "completed");
