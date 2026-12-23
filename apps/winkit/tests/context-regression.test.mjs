@@ -194,7 +194,8 @@ test("R56-3c CHARACTERIZATION (contract): string content pre-cutoff throws forEa
 /* ── R56-4: cachedTokensFromUsage finite contract (post-fix) ──────────────── */
 test("R56-4: cachedTokensFromUsage finite-check contract (F3 fixed)", () => {
   expectCachedFinite(cachedTokensFromUsage);
-  assert.equal(cachedTokensFromUsage({ cached_tokens: "12.9" }), 12.9);
+  assert.equal(cachedTokensFromUsage({ cached_tokens: "12.9" }), 12, "fractional upstream count floors (2026-12-23 null-guards lane)");
+  assert.equal(cachedTokensFromUsage({ cached_tokens: 1e12 }), 0, "absurd upstream count reads as unmeasured");
   assert.equal(cachedTokensFromUsage({ cached_tokens: -5 }), 0);
   assert.equal(cachedTokensFromUsage({ prompt_tokens_details: { cached_tokens: 5 }, cached_tokens: 9 }), 5);
   assert.equal(cachedTokensFromUsage({ prompt_tokens_details: null, input_tokens_details: { cached_tokens: 7 } }), 7);
@@ -263,8 +264,8 @@ test("R83-2: estimateCanonicalTokens skips null messages, still counts null bloc
   assert.equal(estimateCanonicalTokens({ system: "", tools: [], messages: [{ role: "user", content: [null, { type: "text", text: "x".repeat(400) }] }] }), 100);
 });
 
-test("R83-3 CHARACTERIZATION (contract): estimateCanonicalTokens null tool entry still throws reading 'name'", () => {
-  assert.throws(() => estimateCanonicalTokens({ system: "", tools: [null], messages: [] }), /reading 'name'/);
+test("R83-3: estimateCanonicalTokens skips null tool entries (fixed 2026-12-23 null-guards lane)", () => {
+  assert.equal(estimateCanonicalTokens({ system: "", tools: [null], messages: [] }), 0);
 });
 
 test("R83-4: compactContexts over assistant null-block event yields finite zero total", () => {

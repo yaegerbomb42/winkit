@@ -15699,7 +15699,7 @@ function eventText(ev) {
   if (ev.type === "assistant" || ev.type === "user") {
     const c = ev.message && ev.message.content;
     if (typeof c === "string") return c;
-    if (Array.isArray(c)) return c.map((b) => b.text || (b.type === "tool_use" ? b.name + " " + JSON.stringify(b.input || {}) : b.type === "tool_result" ? (typeof b.content === "string" ? b.content : JSON.stringify(b.content || "")) : "")).join("\n");
+    if (Array.isArray(c)) return c.map((b) => !b || typeof b !== "object" ? (typeof b === "string" ? b : "") : b.text || (b.type === "tool_use" ? b.name + " " + JSON.stringify(b.input || {}) : b.type === "tool_result" ? (typeof b.content === "string" ? b.content : JSON.stringify(b.content || "")) : "")).join("\n");
   }
   if (ev.type === "result") return String(ev.result || "");
   return "";
@@ -15710,6 +15710,7 @@ function countImages(ev) {
   if (!Array.isArray(c)) return 0;
   let n = 0;
   for (const b of c) {
+    if (!b || typeof b !== "object") continue;
     if (b.type === "image") n++;
     if (b.type === "tool_result" && Array.isArray(b.content)) n += b.content.filter((x) => x && x.type === "image").length;
   }
@@ -15773,13 +15774,14 @@ export function compactContextTurns(turns, lastTurn, { budget = 200000, system =
 export const CONTEXT_TEXT_KEEP = 512;
 
 export function summarizeContextEvent(ev) {
-  const full = eventText(ev);
+  const e = ev && typeof ev === "object" ? ev : {};
+  const full = eventText(e);
   return {
     text: full.length > CONTEXT_TEXT_KEEP ? full.slice(0, CONTEXT_TEXT_KEEP) : full,
     tokens: estimateTokens(full),
     chars: full.length,
-    images: countImages(ev),
-    toolResult: ev.type === "user" && Array.isArray(ev.message && ev.message.content) && ev.message.content.some((b) => b.type === "tool_result"),
+    images: countImages(e),
+    toolResult: e.type === "user" && Array.isArray(e.message && e.message.content) && e.message.content.some((b) => b && typeof b === "object" && b.type === "tool_result"),
   };
 }
 
@@ -17705,7 +17707,10 @@ export function reasoningText(v) {
 export function cachedTokensFromUsage(u) {
   if (!u || typeof u !== "object") return 0;
   const v = u.prompt_tokens_details?.cached_tokens ?? u.input_tokens_details?.cached_tokens ?? u.cache_read_input_tokens ?? u.cached_tokens ?? u.prompt_cache_hit_tokens;
-  return Number(v) > 0 ? Number(v) : 0;
+  const n = Number(v);
+  // Upstream counts are untrusted: non-finite/absurd reads as 0 =
+  // unmeasured (adapters MAX_USAGE_TOKENS cap), never fabricated.
+  return Number.isFinite(n) && n > 0 && n <= 100_000_000 ? Math.floor(n) : 0;
 }
 
 /** #6: an upstream error delivered inside an HTTP 200 body/SSE frame. */
@@ -18476,22 +18481,33 @@ export function contextWindowForModel(model) {
   return null;
 }
 
+/** JSON length estimate that never throws on circular/hostile structures. */
+function estimateJsonTokens(value) {
+  try { return estimateTokens(JSON.stringify(value ?? {})); } catch { return 0; }
+}
+
 /** Estimated tokens for one canonical content block (images at the flat visual-ring rate). */
 function canonicalBlockTokens(block) {
   if (!block || typeof block !== "object") return 0;
   if (block.type === "text") return estimateTokens(block.text || "");
   if (block.type === "image") return IMAGE_TOKENS;
-  if (block.type === "tool_use") return estimateTokens(block.name || "") + estimateTokens(JSON.stringify(block.input ?? {}));
+  if (block.type === "tool_use") return estimateTokens(block.name || "") + estimateJsonTokens(block.input);
   if (block.type === "tool_result") return estimateTokens(block.text || "") + (Array.isArray(block.images) ? block.images.length : 0) * IMAGE_TOKENS;
-  return estimateTokens(JSON.stringify(block));
+  return estimateJsonTokens(block);
 }
 
 /** Estimated prompt tokens for a canonical request: system + tool schemas + history. */
 export function estimateCanonicalTokens(req) {
   if (!req || typeof req !== "object") return 0;
   let total = estimateTokens(req.system || "");
-  for (const t of req.tools || []) total += estimateTokens(t.name || "") + estimateTokens(t.description || "") + estimateTokens(JSON.stringify(t.inputSchema ?? {}));
-  for (const m of req.messages || []) for (const b of m.content || []) total += canonicalBlockTokens(b);
+  for (const t of Array.isArray(req.tools) ? req.tools : []) {
+    if (!t || typeof t !== "object") continue;
+    total += estimateTokens(t.name || "") + estimateTokens(t.description || "") + estimateJsonTokens(t.inputSchema);
+  }
+  for (const m of Array.isArray(req.messages) ? req.messages : []) {
+    if (!m || typeof m !== "object" || !Array.isArray(m.content)) continue;
+    for (const b of m.content) total += canonicalBlockTokens(b);
+  }
   return total;
 }
 
