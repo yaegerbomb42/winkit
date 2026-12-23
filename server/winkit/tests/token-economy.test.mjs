@@ -1820,8 +1820,11 @@ test("form factoring: repeated pairs/keys -> legend, expand exact (0p)", () => {
 });
 
 test("form safeguards: few/distinct/fenced/$f/prose/JSON verbatim (0p)", () => {
-  const row = (i) => `user_id=${1000 + i}&format=json&locale=en_US`
-    + `&timezone=America%2FChicago&referrer=dashboard&version=2.4.1`;
+  const row = (i) => `user_id=${1000 + i}&session_id=sess_${i * 37}`
+    + `&action=${["view", "click", "edit", "delete"][i % 4]}`
+    + `&format=json&locale=en_US&timezone=America%2FChicago`
+    + `&device=${["desktop", "mobile", "tablet"][i % 3]}`
+    + `&referrer=dashboard&version=2.4.1&trace=${i * 7919}`;
   const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
   const distinct = Array.from({ length: 30 }, (_, i) =>
     `alpha${i}=value${i}&bravo${i}=other${i}&charlie${i}=third${i}`)

@@ -146,6 +146,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   markupMinSavedTokens =
     Number(process.env.WINKIT_MARKUP_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_MARKUP_MIN_SAVED_TOKENS) : 64,
+  formMinSavedTokens =
+    Number(process.env.WINKIT_FORM_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_FORM_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -156,14 +159,14 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       pathPrefixFactored: 0, linePrefixFactored: 0, dictFactored: 0,
       templateFactored: 0, wsCollapsed: 0, jsonKeysFactored: 0,
       jsonValuesFactored: 0, hexdumpFactored: 0, lineNumbersFactored: 0,
-      ndjsonFactored: 0, csvFactored: 0, markupFactored: 0,
+      ndjsonFactored: 0, csvFactored: 0, markupFactored: 0, formFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
     pathPrefixFactored = 0, linePrefixFactored = 0, dictFactored = 0,
     templateFactored = 0, wsCollapsed = 0, jsonKeysFactored = 0,
     jsonValuesFactored = 0, hexdumpFactored = 0, lineNumbersFactored = 0,
-    ndjsonFactored = 0, csvFactored = 0, markupFactored = 0,
+    ndjsonFactored = 0, csvFactored = 0, markupFactored = 0, formFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -1532,6 +1535,134 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+  // 0p. Form-encoded / query-string pair+key legend factoring.
+  // Measured 2026-12-23: 40 form lines = 1,579 tok resent verbatim
+  // every turn; steps 0a-0o saved 0 (varied ids defeat template 0g,
+  // fragments <24 chars defeat dict 0f, not JSON/CSV/markup).
+  // Constant/categorical pairs (format=json, timezone=...) repeat
+  // whole, and keys (user_id=, session_id=) repeat even when values
+  // vary: rename whole pairs to $f1..$fn and repeated keys to
+  // $fn=value under one legend header -- lossless: a bare $fn
+  // segment expands to its pair, $fn=value expands the key, exact
+  // bytes; varied values and all other lines verbatim. A form line
+  // is >=3 &-separated key=value segments and nothing else (no
+  // spaces/quotes, so prose and URLs with paths never qualify);
+  // >=8 form lines, protected/fenced/pure-JSON lines verbatim,
+  // existing $fn refs refuse (no collisions). Runs last of the 0x
+  // steps so template/dict keep their bigger wins, before dedupe.
+  // Deterministic (gain order, value tie-break; cache-stable
+  // prefix), provider-bound copy only; under the min-savings floor
+  // the result rides verbatim. Measured after: saves 832
+  // tok/result on the 40-line fixture (1,579 -> 747).
+  const parseFormLine = (line) => {
+    if (!line.includes("&") || /[\s"'<>`]/.test(line)) return null;
+    const segs = line.split("&");
+    if (segs.length < 3) return null;
+    const parsed = [];
+    for (const seg of segs) {
+      const eq = seg.indexOf("=");
+      if (eq < 1) return null;
+      const key = seg.slice(0, eq);
+      if (!/^[A-Za-z0-9_.\-[\]%]+$/.test(key)
+          || !/[A-Za-z]/.test(key)) return null;
+      parsed.push({ seg, key });
+    }
+    return parsed;
+  };
+  const factorForm = (text) => {
+    if (/\$f\d/.test(text)) return null; // $fn refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const parsed = new Array(lines.length).fill(null);
+    let inFence = false, formLines = 0;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || isProtectedLine(line)
+          || line.startsWith("[pillar2 ")) return;
+      parsed[idx] = parseFormLine(line);
+      if (parsed[idx]) formLines++;
+    });
+    if (formLines < 8) return null;
+    const pairCounts = new Map();
+    for (const segs of parsed) if (segs)
+      for (const { seg } of segs)
+        if (seg.length >= 10)
+          pairCounts.set(seg, (pairCounts.get(seg) || 0) + 1);
+    const pairEntries = [...pairCounts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ kind: "pair", value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0);
+    const chosenPairs = new Set(pairEntries.map((e) => e.value));
+    const keyCounts = new Map();
+    for (const segs of parsed) if (segs)
+      for (const { seg, key } of segs)
+        if (!chosenPairs.has(seg) && key.length >= 5)
+          keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
+    const keyEntries = [...keyCounts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ kind: "key", value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0);
+    const entries = [...pairEntries, ...keyEntries]
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$f${k + 1}`; });
+    const byPair = new Map(entries.filter((e) => e.kind === "pair")
+      .map((e) => [e.value, e.ref]));
+    const byKey = new Map(entries.filter((e) => e.kind === "key")
+      .map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const segs = parsed[idx];
+      if (!segs) return line;
+      return segs.map(({ seg, key }) => {
+        const pairRef = byPair.get(seg);
+        if (pairRef) { factored++; return pairRef; }
+        const keyRef = byKey.get(key);
+        if (keyRef) {
+          factored++;
+          return keyRef + seg.slice(key.length); // $fn=value
+        }
+        return seg;
+      }).join("&");
+    });
+    if (!factored) return null;
+    const header = `[pillar2 form factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 a bare $fn segment expands to its key=value pair, `
+      + `$fn=value expands the key; other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorForm(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < formMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      formFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -1702,7 +1833,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
     jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
-    ndjsonFactored, csvFactored, markupFactored, savedTokens };
+    ndjsonFactored, csvFactored, markupFactored, formFactored, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
