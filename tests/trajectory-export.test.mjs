@@ -9,8 +9,8 @@ import assert from "node:assert/strict";
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 assert.equal(scripts.length, 1);
-new Script(scripts[0], { filename: "index.html:inline" });
-const js = scripts[0];
+const js = readFileSync(new URL("../trajectory-run-view.js", import.meta.url), "utf8") + "\n" + scripts[0];
+new Script(js, { filename: "trajectory-run-view.js + index.html:inline" });
 
 function extract(name) {
   const start = js.indexOf("function " + name + "(");

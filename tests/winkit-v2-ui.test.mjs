@@ -8,17 +8,27 @@ const read = (p) => readFileSync(new URL(p, root), "utf8");
 
 const html = read("index.html");
 const sw = read("sw.js");
+const trajectory = read("trajectory-run-view.js");
+const trajectoryCss = read("trajectory-run-view.css");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
-const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
+const touched = { "index.html": html, "sw.js": sw, "trajectory-run-view.js": trajectory, "trajectory-run-view.css": trajectoryCss, "apps/winkit/index.html": redirect };
 assert.ok(sw.includes("winkit-v2-2026-12-22-extensions-entity-graph-wink-formless-life-migration-eval-role-morphing-fullscreen-shader"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 assert.equal(scripts.length, 1, "exactly one inline script");
-new Script(scripts[0], { filename: "index.html:inline" });
+assert.ok(html.includes('script.setAttribute("src", "./trajectory-run-view.js")'), "trajectory helpers load on demand");
+assert.ok(html.includes('stylesheet.setAttribute("href", "./trajectory-run-view.css")'), "trajectory styles load on demand");
+assert.ok(!html.includes('<script src="./trajectory-run-view.js"></script>'), "trajectory helpers are not part of the landing download");
+assert.ok(!html.includes('<link rel="stylesheet" href="./trajectory-run-view.css">'), "trajectory styles are not part of the landing download");
+assert.ok(!html.includes('id="run-phases"'), "trajectory phase strips are created after the lazy view loads");
+const shellAssets = sw.match(/const SHELL = \[([\s\S]*?)\];/)?.[1] || "";
+assert.ok(!shellAssets.includes("trajectory-run-view"), "trajectory assets are not precached on first visit");
+assert.ok(sw.includes('"trajectory-run-view.js"') && sw.includes('"trajectory-run-view.css"'), "service worker caches trajectory assets after first use");
+new Script(trajectory + "\n" + scripts[0], { filename: "trajectory-run-view.js + index.html:inline" });
 new Script(sw, { filename: "sw.js" });
-const js = scripts[0];
+const js = trajectory + "\n" + scripts[0];
 
 /* First paint is one bar with the required presets. */
 assert.match(html, /id="task"/);
