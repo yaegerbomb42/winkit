@@ -190,3 +190,83 @@ test("pump: unknown grace is continuous — a known status resets it", async () 
   await pump.tick(T0 + 100_000); // 60,000ms continuous unknown: reap
   assert.equal(task.runningRunId, null);
 });
+
+/* Disk-model harness: load() returns a fresh deserialized copy and save()
+ * persists a copy, exactly like the file store. The same-object load()
+ * used above cannot express the reload-during-tick race. */
+function diskHarness(tasks) {
+  let disk = createStore();
+  for (const t of tasks) addTask(disk, t);
+  disk = JSON.parse(JSON.stringify(disk));
+  return {
+    load: () => JSON.parse(JSON.stringify(disk)),
+    save: (s) => { disk = JSON.parse(JSON.stringify(s)); },
+    disk: () => disk,
+  };
+}
+
+test("pump: reload during an in-flight tick must not re-enqueue the same occurrence", async () => {
+  // Routes call reload() on every /recurring request. If a list-view lands
+  // while tick() awaits enqueue, reload must not swap the store object
+  // under the tick: the tick flushes its (old) object, memory reverts to
+  // the pre-tick disk state (due, runningRunId null), and the next tick
+  // enqueues the same occurrence a second time — duplicate execution.
+  const h = diskHarness([intervalTask("only")]);
+  let enqueueCalls = 0;
+  let pump;
+  pump = createRecurringPump({
+    load: h.load, save: h.save,
+    enqueue: async () => { enqueueCalls++; pump.reload(); return "q-1"; }, // GET /recurring mid-tick
+    pollRun: async () => "completed", // fast run: queue dedupe no longer protects
+  });
+  const s1 = await pump.tick(DUE);
+  assert.equal(s1.started.length, 1);
+  const s2 = await pump.tick(DUE + 15_000);
+  assert.equal(enqueueCalls, 1, "same occurrence enqueued exactly once");
+  assert.deepEqual(s2.started, []);
+  assert.equal(h.disk().tasks[0].runCount, 1);
+  assert.equal(pump.store().tasks[0].runCount, 1, "memory and disk agree after the tick");
+});
+
+test("pump: route mutation during an in-flight tick survives the tick flush", async () => {
+  // POST /recurring mid-tick: reload() -> addTask -> save(). The tick's
+  // end-of-tick flush of its own store object must not erase the create.
+  const h = diskHarness([intervalTask("only")]);
+  let pump;
+  pump = createRecurringPump({
+    load: h.load, save: h.save,
+    enqueue: async () => {
+      const store = pump.reload();
+      addTask(store, intervalTask("created-mid-tick"));
+      pump.save();
+      return "q-1";
+    },
+    pollRun: async () => "running",
+  });
+  await pump.tick(DUE);
+  assert.deepEqual(h.disk().tasks.map((t) => t.id).sort(), ["created-mid-tick", "only"],
+    "mid-tick create is not overwritten by the tick flush");
+  assert.equal(h.disk().tasks.find((t) => t.id === "only").runningRunId, "q-1");
+});
+
+test("pump: task deleted mid-tick is not enqueued and does not skip its neighbour", async () => {
+  const h = diskHarness([intervalTask("a"), intervalTask("b"), intervalTask("c")]);
+  const enqueued = [];
+  let pump;
+  pump = createRecurringPump({
+    load: h.load, save: h.save,
+    enqueue: async (task) => {
+      enqueued.push(task.id);
+      if (task.id === "a") {
+        const store = pump.reload();
+        store.tasks = store.tasks.filter((t) => t.id !== "b"); // DELETE /recurring/b mid-tick
+        pump.save();
+      }
+      return `q-${task.id}`;
+    },
+    pollRun: async () => "running",
+  });
+  await pump.tick(DUE);
+  assert.deepEqual(enqueued, ["a", "c"], "deleted task never enqueues; neighbour not skipped by splice");
+  assert.deepEqual(h.disk().tasks.map((t) => t.id), ["a", "c"]);
+});
