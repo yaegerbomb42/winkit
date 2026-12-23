@@ -440,3 +440,28 @@ test("token preflight: proof ask drops injected reminder blocks, keeps real user
   const task = harness(["Build the proof dashboard and reply with a summary. " + bulky(8000)]);
   assert.equal(tokenPreflightCompact(task, { budget: 128000 }).preflight.mode, "none");
 });
+
+test("token preflight: proof ask with Winkit-appended runner/isolation suffix still strips", () => {
+  // Real harness shape measured 2026-12-22: startRun appends
+  // "  [runner] ... [isolation] ..." to the task, so the ask block was
+  // 631 chars and isProofAsk's 500-char cap missed it. Proof-minimal
+  // never fired; ~22k harness tokens hit Groq free tier's 8k TPM and
+  // the run died in an api_retry 429 storm.
+  const reminder = "<system-reminder>\n" + "workspace context line\n".repeat(560) + "</system-reminder>";
+  const ask = "Reply with exactly: winkit-proof-ok";
+  const suffixed = ask + "  [runner] You are running headless on a daemon runner (no desktop VM attached): shell and file tools plus browser-via-proxy connectors are available; computer-use/GUI automation is not.\n\n[isolation] You are one of possibly several concurrent runs. Your working directory is /workspace — do all file work inside it and do not edit files outside it. The desktop/browser is shared; prefer files in your working directory and verify outcomes with evidence before reporting done.";
+  assert.ok(suffixed.length > 500, "fixture reproduces the over-cap ask block: " + suffixed.length);
+  const req = {
+    model: "openai/gpt-oss-120b", system: bulky(40000),
+    messages: [{ role: "user", content: [reminder, suffixed].map((text) => ({ type: "text", text })) }],
+    tools: [{ name: "Bash", description: bulky(20000), inputSchema: { type: "object" } }],
+    stream: false, maxTokens: 100,
+  };
+  const out = tokenPreflightCompact(req, { budget: 128000 });
+  assert.equal(out.preflight.mode, "proof-minimal");
+  assert.ok(out.after < 1000, "proof input under target: " + out.after);
+  assert.deepEqual(out.req.messages, [{ role: "user", content: [{ type: "text", text: ask }] }]);
+  // A long real task with the same suffix is not a proof run.
+  const task = { ...req, messages: [{ role: "user", content: [{ type: "text", text: "Build the proof dashboard and reply with a summary. " + bulky(8000) + "\n\n[runner] headless" }] }] };
+  assert.equal(tokenPreflightCompact(task, { budget: 128000 }).preflight.mode, "none");
+});

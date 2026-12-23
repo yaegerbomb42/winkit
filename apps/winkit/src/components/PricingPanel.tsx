@@ -36,8 +36,8 @@ export function PricingPanel() {
           scheduled local tasks), never model quota.
         </div>
         <div className="mt-2 text-[11px] text-white/35">
-          Join the waitlist on winkit.live — entries are stored only in
-          your browser today; there is no public waitlist inbox yet.
+          Join the waitlist on winkit.live — entries are stored on the
+          server; you get a one-time deletion token to erase yours.
         </div>
       </div>
     </div>

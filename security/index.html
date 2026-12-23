@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Security — Winkit</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#f4f2ff;background:#07080d}a{color:#ffc43d}h1{letter-spacing:-.02em}.muted{color:#aaa4c4;font-size:14px}code{background:#10101a;padding:1px 5px;border-radius:4px}nav a{margin-right:14px}</style></head><body><nav><a href="/">← winkit.live</a><a href="/docs/">Docs</a><a href="/why/">Why UNCERTAIN</a><a href="/security/">Security</a><a href="/legal/privacy.html">Privacy</a><a href="/legal/terms.html">Terms</a></nav>
+<h1>Security at Winkit</h1>
+<p>Where your keys and tasks live depends on how you run Winkit. This page describes each mode honestly, including what it does not protect.</p>
+<h2>Browser mode (default on winkit.live)</h2>
+<ul>
+<li>Provider keys you enter are stored in this browser's local storage, or in the optional encrypted browser vault (passphrase-derived key, PBKDF2-HMAC-SHA256, AES-256-GCM per entry). If you forget the vault passphrase, its contents cannot be recovered.</li>
+<li>Keys are sent over TLS to the provider you selected. Task content goes to that provider under its policies, or stays on your machine with a local model such as Ollama.</li>
+<li>Imports (ChatGPT/Claude/Cursor/OpenCode/GitHub/bookmarks) are parsed in your browser; keys and tokens found in imported configs are stripped before storage.</li>
+<li>Browser runs live in the tab: closing the tab, sleeping the machine, or losing network stops the run. Checkpoints let you replay/resume from the journal instead of starting over.</li>
+</ul>
+<h2>Paired daemon / your own machine</h2>
+<ul>
+<li>A daemon you run on your own computer stores provider profiles and keys in its local vault under <code>~/.winkit</code> on that machine, and can keep working while the browser tab is closed, as long as the machine stays awake and online.</li>
+<li>Whoever operates the daemon host can access its files. Only pair with a daemon you trust.</li>
+</ul>
+<h2>Hosted winkit.live server</h2>
+<ul>
+<li>The public site and waitlist run on Winkit's server. Joining the Pro waitlist stores your email, tier interest, campaign tags, timestamp, and consent version server-side; you get a deletion token and can delete the entry. See the <a href="/legal/privacy.html">Privacy Policy</a>.</li>
+<li>Anonymous funnel metrics are off by default and sent only if you opt in; they carry no task text, keys, or email.</li>
+<li>Do not paste provider keys into public issues, shared runs, or task text. Shared artifacts are redacted, but redaction is a safety net, not a place to store secrets.</li>
+</ul>
+<h2>What local storage does not protect</h2>
+<p>Other people using the same computer and browser profile, malicious browser extensions, and anyone with access to your unlocked machine can read unencrypted local storage. Use the encrypted vault and lock your machine if that matters to you.</p>
+<h2>Approvals and uncertainty</h2>
+<p>Consequential actions can require your approval, and approvals are bound to the exact action payload. When verification fails or an outcome is unknown, Winkit reports UNCERTAIN instead of claiming success. See <a href="/why/">Why UNCERTAIN</a>.</p>
+<h2>Report a vulnerability</h2>
+<p>Use a <a href="https://github.com/yaegerbomb42/winkit/security/advisories/new">GitHub security advisory</a> for vulnerabilities. Do not test against other people's instances, and never include real keys in a report.</p>
+<p class="muted">Last updated 2026-12-22. Questions: <a href="https://github.com/yaegerbomb42/winkit/issues">GitHub repo issues</a> — never post keys or secrets there.</p></body></html>
