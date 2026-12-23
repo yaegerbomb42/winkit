@@ -2837,3 +2837,111 @@ test("top safeguards: few/fenced/$y/prose/JSON verbatim (0y)", () => {
     { topMinSavedTokens: 999999 }).topFactored || 0, 0,
     "opt-out floor");
 });
+
+test("netstat factoring: proto/queues+hosts+state+/program -> legend (0z)", () => {
+  // Measured 2026-12-23: netstat -anp 40 varied rows = 979 tok
+  // resent every turn; steps 0a-0y saved 118 (ws-collapse only;
+  // proto/queues, local IP, foreign addr, state and /program
+  // repeat as infixes; mount 698/0, aws-table 850/0 generic,
+  // git-log-oneline 468/0, go-test 555/0 protected PASS).
+  const states = ["ESTABLISHED", "TIME_WAIT", "LISTEN", "CLOSE_WAIT",
+    "ESTABLISHED", "ESTABLISHED"];
+  const progs = ["node", "nginx", "postgres", "redis-server",
+    "sshd", "dockerd"];
+  const rows = Array.from({ length: 40 }, (_, i) => {
+    const st = states[i % 6], listen = st === "LISTEN";
+    const proto = i % 7 === 6 ? "udp" : "tcp";
+    const local = listen ? `0.0.0.0:${8000 + i * 3}`
+      : `192.168.1.10:${40000 + i * 137}`;
+    const foreign = listen ? "0.0.0.0:*"
+      : `${["93.184.216.34", "140.82.112.3", "151.101.1.69",
+        "172.217.14.206"][i % 4]}:${i % 3 ? 443 : 80}`;
+    return `${proto}        ${i % 5 ? 0 : 128}      0 `
+      + `${local.padEnd(23)} ${foreign.padEnd(23)} `
+      + `${st.padEnd(12)} ${1000 + i * 137}/${progs[i % 6]}`;
+  });
+  rows[1] = rows[1].replace(/\/nginx$/, "/error-handler");
+  const listing = "Active Internet connections "
+    + "(servers and established)\n"
+    + "Proto Recv-Q Send-Q Local Address           "
+    + "Foreign Address         State       PID/Program name\n"
+    + rows.join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: listing }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.netstatFactored >= 60,
+    `netstat occurrences ${out.netstatFactored}`);
+  assert.ok(out.savedTokens > 64, `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 netstat factored:"),
+    "header names netstat legend");
+  const expand = (text) => {
+    const lines = text.split("\n");
+    const legend = {};
+    let bodyAt = 0;
+    while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+      for (const m of lines[bodyAt]
+        .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+        legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+      bodyAt++;
+    }
+    assert.ok(Object.keys(legend).length >= 5, "legend entries");
+    let expanded = lines.slice(bodyAt).join("\n");
+    for (let pass = 0; pass < 4; pass++)
+      expanded = expanded
+        .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
+    return expanded;
+  };
+  // ws-collapse (earlier step) may single-space alignment;
+  // netstat factoring expands byte-exact to that post-ws text.
+  // ESTABLISHED rows are protected only via the errno pattern,
+  // so ws-collapse keeps them aligned; the error row too.
+  const collapsed = listing.split("\n")
+    .map((l) => isProtectedLine(l) ? l : l.replace(/ {2,}/g, " "))
+    .join("\n");
+  assert.ok([listing, collapsed].includes(expand(block.text)),
+    "expand = raw or post-ws exact bytes");
+  assert.ok(block.text.includes(rows[1]),
+    "protected error row verbatim");
+  assert.equal(req.messages[0].content[0].text, listing,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).netstatFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+  // With ws-collapse floored off, raw aligned listing factors and
+  // expands byte-exact to the original.
+  const raw = sliceRequestToolResults(req,
+    { wsCollapseMinSavedTokens: 999999 });
+  assert.ok(raw.netstatFactored >= 60, "raw aligned rows factor");
+  assert.equal(expand(raw.req.messages[0].content[0].text), listing,
+    "raw expand = exact bytes");
+});
+
+test("netstat safeguards: few/fenced/$z/prose/JSON verbatim (0z)", () => {
+  const row = (i) => `tcp        0      0 `
+    + `192.168.1.10:${40000 + i * 137}      `
+    + `93.184.216.34:443        ESTABLISHED `
+    + `${1000 + i * 137}/${["node", "nginx", "sshd"][i % 3]}`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const good = Array.from({ length: 40 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $z1 already here";
+  const prose = Array.from({ length: 40 }, (_, i) =>
+    `the connection number ${i} is established and healthy`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 40 }, (_, i) =>
+    ({ proto: "tcp", state: "ESTABLISHED", pid: 1000 + i })));
+  for (const text of [few, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).netstatFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).netstatFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { netstatMinSavedTokens: 999999 }).netstatFactored || 0, 0,
+    "opt-out floor");
+});
