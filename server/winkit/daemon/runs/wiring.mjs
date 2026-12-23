@@ -122,6 +122,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   dictMinSavedTokens =
     Number(process.env.WINKIT_DICT_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_DICT_MIN_SAVED_TOKENS) : 64,
+  templateMinSavedTokens =
+    Number(process.env.WINKIT_TEMPLATE_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_TEMPLATE_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -130,10 +133,12 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
       jsonMinified: 0, ansiStripped: 0, base64Elided: 0, repeatCollapsed: 0,
       pathPrefixFactored: 0, linePrefixFactored: 0, dictFactored: 0,
+      templateFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
     pathPrefixFactored = 0, linePrefixFactored = 0, dictFactored = 0,
+    templateFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -367,6 +372,117 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       repeatCollapsed += r.omitted; savedTokens += saved;
     }));
     if (collapsed) req = { ...req, messages: collapsed };
+  }
+  // 0g. Near-duplicate template factoring. Measured 2026-12-23:
+  // request-log (2,389 tok; step 0e prefix factoring saves only
+  // 292), HTML rows (1,748 tok), progress (1,901 tok), timestamp
+  // heartbeat (2,091 tok), shared-suffix (2,638 tok), compact-JSON
+  // keys (3,421 tok), aligned-whitespace (1,658 tok) tool results
+  // resent verbatim every turn; the biggest safe win is lines
+  // identical except for numbers (request logs, progress, HTML
+  // rows, heartbeats) — factor the best such group (>=8 lines,
+  // chosen by exact byte gain) to one header template plus a
+  // values-only row per line. Lossless: substitute each row's
+  // values into {1}..{k} to recover the exact bytes; numbers
+  // constant across the group stay inline in the template, only
+  // varying slots are listed. Protected lines (errors/exit/test
+  // totals/diff), fenced code, pure JSON, code lines (ending
+  // ; { }), pillar2 markers, dict $n refs, and any result already
+  // containing the section-sign row marker ride verbatim. One
+  // group per result (parity with 0d/0e); bounded line/slot/shape
+  // caps keep hostile input linear. Runs after repeat-collapse,
+  // before path/line-prefix/dict factoring: for numeric-varying
+  // lines the template subsumes those (prefix-only saved 292 of
+  // the request-log fixture vs 1,798 here), and results already
+  // carrying a pillar2 marker keep that single earlier layer.
+  // Static boilerplate must be >=36 chars so short scannable
+  // lines (test-runner rows) are never reduced to bare values.
+  // Deterministic (gain order, shape tie-break; cache-stable
+  // prefix), provider-bound copy only; under the min-savings
+  // floor the result rides verbatim.
+  const factorTemplate = (text) => {
+    if (text.includes("\u00a7") || text.includes("[pillar2 "))
+      return null; // row-marker collision / earlier layer claimed it
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const groups = new Map(); // shape -> [{idx, vals}]
+    let inFence = false;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || line.length < 24 || line.length > 512
+        || isProtectedLine(line) || line.startsWith("[pillar2 ")
+        || /\$\d+(?![\d.])/.test(line) || /[;{}]\s*$/.test(line)
+        || /^\s*"[^"]+"\s*:/.test(line)) return; // JSON-key fragment
+      const vals = [];
+      const shape = line.replace(/\d+(?:\.\d+)?/g, (m) => {
+        vals.push(m); return "\u0000";
+      });
+      if (!vals.length || vals.length > 12
+        || shape.length - vals.length < 36
+        || /\{\d+\}/.test(shape)) return;
+      let g = groups.get(shape);
+      if (!g) {
+        if (groups.size >= 4096) return; // hostile-input bound
+        g = []; groups.set(shape, g);
+      }
+      g.push({ idx, vals });
+    });
+    let best = null;
+    for (const [shape, rows] of groups) {
+      if (rows.length < 8) continue;
+      const slots = rows[0].vals.length;
+      const varying = [];
+      for (let k = 0; k < slots; k++)
+        if (rows.some((r) => r.vals[k] !== rows[0].vals[k]))
+          varying.push(k);
+      if (!varying.length) continue; // exact dupes: step 0c owns them
+      let n = 0;
+      const parts = shape.split("\u0000");
+      const template = parts.map((part, k) => part + (k < slots
+        ? (varying.includes(k) ? `{${++n}}` : rows[0].vals[k]) : ""))
+        .join("");
+      const header = `[pillar2 template factored: ${rows.length} `
+        + `line(s) match \u00a7 = ${JSON.stringify(template)}; each `
+        + `\u00a7 row lists ${varying.map((_, k) => `{${k + 1}}`).join(" ")} `
+        + `values in order \u2014 protected/fenced lines verbatim, `
+        + `substitute values for exact text]`;
+      const orig = rows.reduce((a, r) => a + lines[r.idx].length, 0);
+      const compact = header.length + 1 + rows.reduce((a, r) => a + 2
+        + varying.map((k) => r.vals[k]).join(" ").length, 0);
+      const gain = orig - compact;
+      if (gain <= 0) continue;
+      if (!best || gain > best.gain
+        || (gain === best.gain && shape < best.shape))
+        best = { shape, rows, varying, header, gain };
+    }
+    if (!best) return null;
+    const out = lines.slice();
+    for (const r of best.rows)
+      out[r.idx] = "\u00a7 "
+        + best.varying.map((k) => r.vals[k]).join(" ");
+    return { out: best.header + "\n" + out.join("\n"),
+      factored: best.rows.length };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorTemplate(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < templateMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j], text: r.out };
+      templateFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
   }
   // 0d. Shared absolute path-prefix factoring. Measured 2026-12-23:
   // grep -rn (3,068 tok), find (2,138 tok), and stack-trace tool
@@ -631,6 +747,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     }));
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -799,7 +916,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
     inputElided, imagesElided, jsonMinified, ansiStripped,
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
-    dictFactored, savedTokens };
+    dictFactored, templateFactored, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
