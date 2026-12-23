@@ -1311,3 +1311,32 @@ body:has(dialog[open]) #studio{overflow:visible}
 @media print{
 #replay-scrub{print-color-adjust:exact;-webkit-print-color-adjust:exact}
 }
+
+/* Premium custom UI slice 34: dark trajectory phase/gap finish.
+   trajectory-run-view.css is lazy-appended to <head> after this
+   sheet and still carries light-theme state colors: the phase
+   strip's active step was #8a5a00 on the dark surface (3.18:1
+   for 11-12px labels), failed phases and the UNCERTAIN journal
+   gap card sat on near-white #fff7f6 panels, and uncertain vs
+   failed shared one solid danger border. This layer repaints
+   active amber on the warm soft panel, failed/gap on a dark
+   warm danger panel, dashes uncertain, and eases state changes.
+   The :is() scope outranks the lazy sheet. Forced-colors
+   follows the system; print keeps the state colors. */
+:is(#studio,.wrap,#provider-picker) :is(.phase,.tnode.gap){transition:border-color 160ms var(--wk-ease,ease),background-color 160ms var(--wk-ease,ease),color 160ms var(--wk-ease,ease)}
+:is(#studio,.wrap,#provider-picker) .phase.active{border-color:var(--wk-amber,#ffc43d);background:#2a2110;color:#ffd166}
+:is(#studio,.wrap,#provider-picker) .phase.failed{border-color:var(--danger,#ff8a80);background:#2a1714;color:#ff8a80}
+:is(#studio,.wrap,#provider-picker) .phase.uncertain{border-style:dashed}
+:is(#studio,.wrap,#provider-picker) .tnode.gap{background:#2a1714;color:#f5f1e8}
+:is(#studio,.wrap,#provider-picker) .tnode.gap .meta{color:#d8b8b0}
+:is(#studio,.wrap,#provider-picker) .tnode.gap .kind{color:#ff8a80}
+@media(prefers-reduced-motion:reduce){
+:is(#studio,.wrap,#provider-picker) :is(.phase,.tnode.gap){transition:none}
+}
+@media(forced-colors:active){
+:is(#studio,.wrap,#provider-picker) .phase.active{border-color:Highlight;background:Canvas;color:CanvasText}
+:is(#studio,.wrap,#provider-picker) :is(.phase.failed,.tnode.gap){border-color:ButtonText;background:Canvas;color:CanvasText}
+}
+@media print{
+:is(.phase,.tnode.gap){print-color-adjust:exact;-webkit-print-color-adjust:exact}
+}
