@@ -61,7 +61,7 @@ import { dispatchThroughLedger, extractUsage, LedgerAdmissionError } from "../da
 import { resolveProviderQuota } from "../daemon/core/provider-quota-config.mjs";
 import { persistCalibrationRecord } from "../daemon/runs/intelligence/calibration-store.mjs";
 import { freeProvider, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
-import { AdminAuthError, adminProviderCatalog, adminStatus, adminUserById, authenticateAdmin, buildAdminProviderProfile, seedAdminFromEnv, setupAdmin, validateAdminProviderKey } from "../daemon/admin-auth.mjs";
+import { AdminAuthError, adminProviderCatalog, adminSessionStillValid, adminStatus, adminUserById, authenticateAdmin, buildAdminProviderProfile, seedAdminFromEnv, setupAdmin, validateAdminProviderKey } from "../daemon/admin-auth.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
@@ -661,10 +661,14 @@ export class SessionStore {
       console.error("winkit: could not persist sessions (pairings will not survive restart):", e.message || e);
     }
   }
-  create({ scope = "workspace", label = "", namespace = null, userId = null } = {}) {
+  create({ scope = "workspace", label = "", namespace = null, userId = null, epoch = null } = {}) {
     const token = randomToken(32);
     const now = this.now();
-    this.sessions.set(sha256(token), { scope, label, namespace, userId, createdAt: now, expiresAt: now + this.ttlMs });
+    const record = { scope, label, namespace, userId, createdAt: now, expiresAt: now + this.ttlMs };
+    // Admin sessions stamp the account's sessionEpoch so a later password
+    // rotation / demotion revokes them (see adminSessionStillValid).
+    if (Number.isInteger(epoch) && epoch >= 0) record.epoch = epoch;
+    this.sessions.set(sha256(token), record);
     this.save();
     return { token, expiresAt: now + this.ttlMs, scope };
   }
@@ -19412,18 +19416,29 @@ function bearer(req) {
  * backwards compatibility with manual pairing, the persistent operator token from ~/.winkit/token.
  */
 function authenticate(req) {
+  // Admin scope is unbound host-operator authority with a 30d TTL, so it
+  // is re-validated against auth.json on every request: password
+  // rotation (epoch bump), demotion, or deletion revokes the session
+  // immediately instead of at expiry. Revoked records are dropped so a
+  // stale token cannot come back if the account is later re-promoted.
+  const sessionAuth = (kind, token) => {
+    const s = sessions.verify(token);
+    if (!s) return null;
+    if (s.scope === "admin" && !adminSessionStillValid({ home: HOME, id: s.userId, epoch: s.epoch })) {
+      sessions.revoke(token);
+      return null;
+    }
+    return { kind, scope: s.scope, digest: s.digest, namespace: s.namespace || null, userId: s.userId || null, label: s.label || "" };
+  };
   const token = bearer(req);
   if (token) {
-    const s = sessions.verify(token);
-    if (s) return { kind: "session", scope: s.scope, digest: s.digest, namespace: s.namespace || null, userId: s.userId || null, label: s.label || "" };
+    const auth = sessionAuth("session", token);
+    if (auth) return auth;
     if (safeEqual(token, TOKEN)) return { kind: "operator", scope: "workspace", digest: sha256("operator:" + TOKEN), namespace: null };
     return null;
   }
   const cookie = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-  if (cookie) {
-    const s = sessions.verify(cookie);
-    if (s) return { kind: "cookie", scope: s.scope, digest: s.digest, namespace: s.namespace || null, userId: s.userId || null, label: s.label || "" };
-  }
+  if (cookie) return sessionAuth("cookie", cookie);
   return null;
 }
 
@@ -20246,7 +20261,7 @@ const server = http.createServer(async (req, res) => {
           ? setupAdmin({ home: HOME, email: body.email, password: body.password, setupToken: body.setupToken })
           : authenticateAdmin({ home: HOME, email: body.email, password: body.password });
         if (!user) return json(res, 401, { error: "invalid email or password" });
-        const s = sessions.create({ scope: "admin", label: "admin", namespace: null, userId: user.id });
+        const s = sessions.create({ scope: "admin", label: "admin", namespace: null, userId: user.id, epoch: user.sessionEpoch ?? 0 });
         const secure = requestIsSecure(req);
         const origin = req.headers.origin ? originOf(req.headers.origin) : null;
         const crossSite = !!origin && origin.replace(/^https?:\/\//, "") !== req.headers.host;
