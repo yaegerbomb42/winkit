@@ -18,8 +18,8 @@ import { createServer } from "node:http";
 // Logging-only helper for previously silent catches (apps catchgate:
 // no noop catches). Messages only, never secret values.
 function logCatch(tag, err) {
-  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR" || err.code === "ESRCH")) return;
-  console.error(`[winkit:famous-job:${tag}] ${err && err.code ? err.code + " " : ""}${String((err && err.message) || err || "").slice(0, 300)}`);
+  if (["ENOENT", "ENOTDIR", "ESRCH"].includes(err?.code)) return;
+  console.error(`[winkit:famous-job:${tag}] ${err?.code ? err.code + " " : ""}${String(err?.message || err || "").slice(0, 300)}`);
 }
 
 // Repo code (install scripts are --ignore-scripts, but the app itself
@@ -45,30 +45,59 @@ export const RECIPES = {
   },
 };
 
-export function detectProject(dir) {
-  const has = (f) => existsSync(join(dir, f));
-  let pkg = null;
-  if (has("package.json")) { try { pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")); } catch (e) { if (!(e instanceof SyntaxError)) logCatch("detect:package-json", e); pkg = null; } }
-  const deps = { ...(pkg?.dependencies || {}), ...(pkg?.devDependencies || {}) };
+function readPackageJson(dir, has) {
+  if (!has("package.json")) return null;
+  try {
+    return JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  } catch (e) {
+    if (!(e instanceof SyntaxError)) logCatch("detect:package-json", e);
+    return null;
+  }
+}
+
+function detectFramework(deps) {
   if (deps.next) return { kind: "next", recipe: "next" };
-  if (deps.vite) return { kind: deps.react ? "vite-react" : deps.vue ? "vue" : deps.svelte ? "svelte" : "vite", recipe: "vite" };
+  if (deps.vite) {
+    let kind = "vite";
+    if (deps.react) kind = "vite-react";
+    else if (deps.vue) kind = "vue";
+    else if (deps.svelte) kind = "svelte";
+    return { kind, recipe: "vite" };
+  }
   if (deps.astro) return { kind: "astro", recipe: "astro" };
-  const entryCandidates = (pkg || !has("index.html") ? [pkg?.main, "server.js", "index.js", "app.js"] : [])
+  return null;
+}
+
+function detectNodeEntry(pkg, deps, has) {
+  const candidates = (pkg || !has("index.html") ? [pkg?.main, "server.js", "index.js", "app.js"] : [])
     .filter((f) => typeof f === "string" && f && !f.startsWith("/") && !f.split("/").some((s) => s === ".." || s === ""));
-  let entry = entryCandidates.find((f) => has(f)) || null;
+  let entry = candidates.find((f) => has(f)) || null;
   if (!entry && typeof pkg?.scripts?.start === "string") {
     const m = pkg.scripts.start.trim().match(/^node\s+([\w./-]+)$/);
     if (m && has(m[1])) entry = m[1];
   }
-  if (deps.express || entry) {
-    if (!entry) return { kind: deps.express ? "express" : "node", recipe: null, reason: `no runnable entry: package.json main/conventional files absent and start script ${JSON.stringify(pkg?.scripts?.start ?? null)} is not a plain "node <file>"` };
-    return { kind: deps.express ? "express" : "node", recipe: "node-entry", entry };
+  if (!deps.express && !entry) return null;
+  const kind = deps.express ? "express" : "node";
+  if (!entry) {
+    return { kind, recipe: null, reason: `no runnable entry: package.json main/conventional files absent and start script ${JSON.stringify(pkg?.scripts?.start ?? null)} is not a plain "node <file>"` };
   }
-  if (has("requirements.txt") && /flask/i.test(readFileSync(join(dir, "requirements.txt"), "utf8"))) {
-    const flaskApp = ["app.py", "wsgi.py", "main.py"].find((f) => has(f)) || null;
-    if (!flaskApp) return { kind: "flask", recipe: null, reason: "flask in requirements.txt but no app.py/wsgi.py/main.py to run" };
-    return { kind: "flask", recipe: "flask", flaskApp };
-  }
+  return { kind, recipe: "node-entry", entry };
+}
+
+function detectFlask(has, dir) {
+  if (!has("requirements.txt")) return null;
+  if (!/flask/i.test(readFileSync(join(dir, "requirements.txt"), "utf8"))) return null;
+  const flaskApp = ["app.py", "wsgi.py", "main.py"].find((f) => has(f)) || null;
+  if (!flaskApp) return { kind: "flask", recipe: null, reason: "flask in requirements.txt but no app.py/wsgi.py/main.py to run" };
+  return { kind: "flask", recipe: "flask", flaskApp };
+}
+
+export function detectProject(dir) {
+  const has = (f) => existsSync(join(dir, f));
+  const pkg = readPackageJson(dir, has);
+  const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
+  const detected = detectFramework(deps) || detectNodeEntry(pkg, deps, has) || detectFlask(has, dir);
+  if (detected) return detected;
   if (has("index.html")) return { kind: "static", recipe: "static", root: "." };
   if (has(join("docs", "index.html"))) return { kind: "docs", recipe: "static", root: "docs" };
   return { kind: "unsupported", recipe: null, reason: "no recognized stack (package.json entry/index.html/docs/index.html/flask requirements)" };
@@ -231,6 +260,74 @@ function resolveDet(det0) {
     start: recipeDef.start ? recipeDef.start.map((a) => a.replace("{entry}", det0.entry || "index.js")) : null };
 }
 
+/** Preview process/server lifecycle for one famous job. */
+function makePreview({ dir, det, port }) {
+  let proc = null, server = null, procExit = null, procTail = "";
+  const stop = () => {
+    // closeAllConnections: fetch keep-alive sockets otherwise hold the
+    // process open long after the job is done (measured: test hang).
+    if (server) { server.close(); server.closeAllConnections?.(); server = null; }
+    if (proc) {
+      try { process.kill(-proc.pid, "SIGTERM"); } catch (e) {
+        logCatch("preview-group-kill", e);
+        try { proc.kill("SIGTERM"); } catch (error_) { logCatch("preview-kill", error_); }
+      }
+      proc = null;
+    }
+  };
+  const start = async () => {
+    procExit = null; procTail = "";
+    if (det.recipe === "static") {
+      server = staticServer(join(dir, det.root || "."));
+      await new Promise((r) => server.listen(port, "127.0.0.1", r));
+      return;
+    }
+    const argv = det.start.map((a) => a.replace("{port}", String(port)));
+    const env = childEnv({ PORT: String(port) });
+    for (const [k, v] of Object.entries(det.env || {})) env[k] = v.replace("{port}", String(port));
+    proc = spawn(argv[0], argv.slice(1), { cwd: dir, env, detached: true });
+    proc.stdout?.on("data", (d) => { procTail = (procTail + d).slice(-1000); });
+    proc.stderr?.on("data", (d) => { procTail = (procTail + d).slice(-1000); });
+    proc.on("exit", (code) => { procExit = code; });
+    proc.on("error", (e) => { procExit = -1; procTail += String(e.message); });
+  };
+  return { start, stop, state: () => ({ procExit, procTail }) };
+}
+
+/** Applies the follow-up change and verifies it served. Returns a
+ *  failure descriptor {category, reason} or null on verified success. */
+async function applyFollowupChange({ dir, det, change, preview, waitFor, ev, checks }) {
+  const target = resolve(join(dir, change.file));
+  if (target !== resolve(dir) && !target.startsWith(resolve(dir) + "/")) {
+    return { category: "change-file-missing", reason: `change target ${change.file} escapes the repo directory` };
+  }
+  if (!existsSync(target)) {
+    return { category: "change-file-missing", reason: `change target ${change.file} does not exist in this repo` };
+  }
+  const before = readFileSync(target, "utf8");
+  if (!before.includes(change.from)) {
+    return { category: "followup-target-missing", reason: `${JSON.stringify(change.from)} not found in ${change.file}` };
+  }
+  writeFileSync(target, before.replace(change.from, change.to));
+  ev("followup-change", `${change.file}: ${change.from} -> ${change.to}`);
+  if (det.recipe !== "static") {
+    preview.stop();
+    await new Promise((r) => setTimeout(r, 300));
+    await preview.start();
+    ev("restarted", "follow-up change applied");
+  }
+  // Old-absent is only checkable when the old text is not a substring
+  // of the new text ("N" -> "N2" would otherwise wait forever).
+  const reject = change.from !== change.to && !change.to.includes(change.from) ? change.from : null;
+  const after = await waitFor(change.to, reject);
+  if (!after.ok) {
+    return { category: after.category === "preview" ? "preview" : "followup-not-rendered", reason: after.error };
+  }
+  checks.push("followup-change-verified");
+  ev("followup-verified", change.to);
+  return null;
+}
+
 export async function runFamousJob({ dir, marker = null, change = null, timeoutMs = 60000, installTimeoutMs = 240000, skipInstall = false }) {
   const started = Date.now();
   const checks = [];
@@ -255,33 +352,11 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
   if (setupFailure) return fail(setupFailure.category, setupFailure.reason, { kind: det.kind, recipe: det.recipe });
 
   const port = await freePort();
-  let proc = null, server = null, procExit = null, procTail = "";
-  const stop = () => {
-    // closeAllConnections: fetch keep-alive sockets otherwise hold the
-    // process open long after the job is done (measured: test hang).
-    if (server) { server.close(); server.closeAllConnections?.(); server = null; }
-    if (proc) { try { process.kill(-proc.pid, "SIGTERM"); } catch (e) { logCatch("preview-group-kill", e); try { proc.kill("SIGTERM"); } catch (e2) { logCatch("preview-kill", e2); } } proc = null; }
-  };
-  const start = async () => {
-    procExit = null; procTail = "";
-    if (det.recipe === "static") {
-      server = staticServer(join(dir, det.root || "."));
-      await new Promise((r) => server.listen(port, "127.0.0.1", r));
-    } else {
-      const argv = det.start.map((a) => a.replace("{port}", String(port)));
-      const env = childEnv({ PORT: String(port) });
-      for (const [k, v] of Object.entries(det.env || {})) env[k] = v.replace("{port}", String(port));
-      proc = spawn(argv[0], argv.slice(1), { cwd: dir, env, detached: true });
-      proc.stdout?.on("data", (d) => { procTail = (procTail + d).slice(-1000); });
-      proc.stderr?.on("data", (d) => { procTail = (procTail + d).slice(-1000); });
-      proc.on("exit", (code) => { procExit = code; });
-      proc.on("error", (e) => { procExit = -1; procTail += String(e.message); });
-    }
-  };
-  const waitFor = (want, reject) => waitForMarker({ port, timeoutMs, want, reject, getProcState: () => ({ procExit, procTail }) });
+  const preview = makePreview({ dir, det, port });
+  const waitFor = (want, reject) => waitForMarker({ port, timeoutMs, want, reject, getProcState: preview.state });
 
   try {
-    await start();
+    await preview.start();
     ev("started", `port ${port}`);
     const first = await waitFor(marker, null);
     if (!first.ok) return fail(first.category, first.error, { kind: det.kind, recipe: det.recipe });
@@ -295,23 +370,8 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
     ev("preview-verified", `HTTP ${first.preview.status}, assets ${first.preview.assets.length} ok, external skipped ${first.preview.skippedExternal}`);
 
     if (change) {
-      const target = resolve(join(dir, change.file));
-      if (target !== resolve(dir) && !target.startsWith(resolve(dir) + "/")) {
-        return fail("change-file-missing", `change target ${change.file} escapes the repo directory`, { kind: det.kind, recipe: det.recipe });
-      }
-      if (!existsSync(target)) return fail("change-file-missing", `change target ${change.file} does not exist in this repo`, { kind: det.kind, recipe: det.recipe });
-      const before = readFileSync(target, "utf8");
-      if (!before.includes(change.from)) return fail("followup-target-missing", `${JSON.stringify(change.from)} not found in ${change.file}`, { kind: det.kind, recipe: det.recipe });
-      writeFileSync(target, before.replace(change.from, change.to));
-      ev("followup-change", `${change.file}: ${change.from} -> ${change.to}`);
-      if (det.recipe !== "static") { stop(); await new Promise((r) => setTimeout(r, 300)); await start(); ev("restarted", "follow-up change applied"); }
-      // Old-absent is only checkable when the old text is not a substring
-      // of the new text ("N" -> "N2" would otherwise wait forever).
-      const after = await waitFor(change.to,
-        change.from !== change.to && !change.to.includes(change.from) ? change.from : null);
-      if (!after.ok) return fail(after.category === "preview" ? "preview" : "followup-not-rendered", after.error, { kind: det.kind, recipe: det.recipe });
-      checks.push("followup-change-verified");
-      ev("followup-verified", change.to);
+      const changeFailure = await applyFollowupChange({ dir, det, change, preview, waitFor, ev, checks });
+      if (changeFailure) return fail(changeFailure.category, changeFailure.reason, { kind: det.kind, recipe: det.recipe });
     }
     return {
       success: true, kind: det.kind, recipe: det.recipe, port, checks, events, tokens,
@@ -319,7 +379,7 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
       browserRendered: false, // never claimed by this layer
       durationMs: Date.now() - started,
     };
-  } finally { stop(); }
+  } finally { preview.stop(); }
 }
 
 
