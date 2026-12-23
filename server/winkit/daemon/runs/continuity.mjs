@@ -301,6 +301,28 @@ export function deriveResumeState(meta = {}, frames = []) {
     const at = ordered.length ? ordered[ordered.length - 1].seq : Number(meta.lastSeq) || 0;
     journalGaps.push({ from: at, to: at });
   }
+  // Blind/corrupt journal honesty: frames the derivation never saw are an
+  // explicit gap, not a clean slate. Callers cap frame reads on long
+  // journals (seq > 5000 passes none) and the disk scan drops corrupt
+  // lines, so unseen head/tail ranges and internal seq discontinuities
+  // can hide pending approvals, unresolved tool side effects, or a
+  // recorded result. Without this, resume redispatches blind and can
+  // re-execute work with no UNCERTAIN anywhere.
+  const metaLastSeq = Number.isSafeInteger(Number(meta.lastSeq)) && Number(meta.lastSeq) > 0
+    ? Number(meta.lastSeq) : 0;
+  const seenMax = ordered.length ? ordered[ordered.length - 1].seq : 0;
+  const addGap = (from, to) => {
+    if (from > to) return;
+    if (!journalGaps.some((g) => g.from <= from && to <= g.to)) journalGaps.push({ from, to });
+  };
+  let prevSeen = 0;
+  for (const f of ordered) {
+    if (f.seq > prevSeen + 1) addGap(prevSeen + 1, f.seq - 1);
+    prevSeen = Math.max(prevSeen, f.seq);
+  }
+  if (metaLastSeq > seenMax) addGap(seenMax + 1, metaLastSeq);
+  journalGaps.sort((a, b) => a.from - b.from);
+  const journalIncomplete = journalGaps.length > 0;
   const completedTools = toolCalls.filter((c) => c.resolved).map((c) => c.name);
   const uncertainTools = toolCalls.filter((c) => !c.resolved)
     .map((c) => ({ id: c.id, name: c.name, seq: c.seq }));
@@ -324,6 +346,7 @@ export function deriveResumeState(meta = {}, frames = []) {
     completedTools,
     uncertainTools,
     journalGaps,
+    journalIncomplete,
     reconciliationRequired: uncertainTools.length > 0 || journalGaps.length > 0,
     resultRecorded,
     lastCheckpoint,
@@ -359,6 +382,13 @@ export function resumePlan(state, { liveProc = false } = {}) {
   if (!state || !state.runId) return { action: "none", reason: "no-run" };
   if (["completed", "error", "stopped", "cancelled", "done"].includes(state.status)) {
     return { action: "none", reason: "terminal", status: state.status };
+  }
+  if (state.journalIncomplete) {
+    // Unseen frames may hold a pending approval, an unresolved side
+    // effect, or the result itself. Never auto-re-act: surface UNCERTAIN
+    // and let a human/full-journal read reconcile first.
+    return { action: "uncertain", reason: "journal-incomplete", status: state.status,
+      journalGaps: state.journalGaps || [], reconciliationRequired: true };
   }
   if (state.resultRecorded) {
     // Crash/sleep after the result frame but before terminal meta: the work
