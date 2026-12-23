@@ -66,9 +66,13 @@ export const SECRET_PATTERNS = [
   // URL userinfo (clone URLs, DATABASE_URL): scheme://[redacted]@host
   /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?(@)/gi,
   // Query-string secrets, incl. signed-URL signatures.
-  /([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|key|token|secret|password|auth|sig|signature|x-amz-signature|x-goog-signature)=)[^&\s"']+/gi,
+  /([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|pwd|passphrase|passcode|otp|totp|code|mnemonic|seed[_-]?phrase|dsn|connection[_-]?string|database[_-]?url|webhook[_-]?url|service[_-]?role[_-]?key|(?:signing|encryption|master|vault|ssh|gpg|hmac|license|activation|product|subscription|account|storage|client|consumer|shared|recovery|auth|anon)[_-]?key|(?:verification|recovery|backup|pairing|auth|mfa|pin|reset|invite)[_-]?code|key|token|secret|password|auth|sig|signature|x-amz-signature|x-goog-signature)=)[^&\s"']+/gi,
+  // Multi-word credential values (passphrase, seed phrase, connection
+  // string) eat to end of line/quote: a single-token assignment would
+  // redact the first word and leak the rest.
+  /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:passphrase|seed[_-]?phrase|mnemonic|connection[_-]?string|dsn))["']?\s*[:=]\s*["']?)[^"'\r\n]+/gi,
   // Assignments in env dumps / JSON-ish text: KEY=value, "password": "value".
-  /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token|auth|cookie|session[_-]?id|bearer))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
+  /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|secret|password|passwd|pwd|passcode|otp|totp|database[_-]?url|webhook[_-]?url|service[_-]?role[_-]?key|(?:signing|encryption|master|vault|ssh|gpg|hmac|license|activation|product|subscription|account|storage|client|consumer|shared|recovery|auth|anon)[_-]?key|(?:verification|recovery|backup|pairing|auth|mfa|pin|reset|invite)[_-]?code|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token|auth|cookie|session[_-]?id|bearer))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
 ];
 
 /** Redact credential shapes and host home paths from free text. */
@@ -133,12 +137,24 @@ export function isSecretKey(key) {
     .filter(Boolean);
   if (!words.length) return false;
   if (words.length === 1 && ["token", "auth", "vault", "apikey"].includes(words[0])) return true;
-  const nouns = new Set(["secret", "secrets", "password", "passwd", "authorization", "cookie", "credential", "credentials", "bearer"]);
+  const nouns = new Set(["secret", "secrets", "password", "passwd", "pwd", "passphrase", "passcode", "otp", "totp", "mnemonic", "dsn", "authorization", "cookie", "credential", "credentials", "bearer"]);
   if (words.some((w) => nouns.has(w))) return true;
   if (words[words.length - 1] === "token") return true;
+  const keyHeads = new Set(["api", "private", "access", "secret", "signing", "encryption", "master", "vault", "ssh", "gpg", "hmac", "license", "activation", "product", "subscription", "account", "storage", "client", "consumer", "shared", "recovery", "auth", "role", "anon", "session", "backup", "jwt"]);
+  const codeHeads = new Set(["verification", "recovery", "backup", "pairing", "pair", "auth", "mfa", "pin", "reset", "invite"]);
   for (let i = 0; i + 1 < words.length; i++) {
-    if (words[i + 1] === "key" && ["api", "private", "access", "secret"].includes(words[i])) return true;
+    // publicKey/publishableKey/cacheKey/sortKey stay benign: only
+    // credential-bearing heads make a *Key name secret.
+    if (words[i + 1] === "key" && keyHeads.has(words[i])) return true;
+    // statusCode/errorCode/countryCode stay benign likewise.
+    if (words[i + 1] === "code" && codeHeads.has(words[i])) return true;
     if (words[i] === "session" && ["id", "token", "key"].includes(words[i + 1])) return true;
+    if (words[i] === "seed" && words[i + 1] === "phrase") return true;
+    if (words[i] === "pass" && ["phrase", "code", "word"].includes(words[i + 1])) return true;
+    if (words[i + 1] === "seed" && ["private", "master"].includes(words[i])) return true;
+    if (words[i + 1] === "url" && ["webhook", "database", "connection"].includes(words[i])) return true;
+    if (words[i] === "connection" && words[i + 1] === "string") return true;
+    if (words[i] === "one" && words[i + 1] === "time" && words[i + 2] === "code") return true;
   }
   return false;
 }
