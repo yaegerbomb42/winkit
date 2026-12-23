@@ -13633,6 +13633,22 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   if (!r) return aerr(last && last.status === 401 ? 401 : (last && last.status) || 502, (last && last.text) || "all provider routes failed");
 
   // Direct Anthropic pass-through keeps native thinking signatures intact.
+  // Streaming-body idle bound (mirror of server): header timer clears at
+  // headers, so a mid-body provider stall would wedge the turn forever.
+  // WINKIT_GATEWAY_STREAM_IDLE_MS=0 disables; reset on every chunk.
+  const streamIdleMs = (() => {
+    const raw = Number(process.env.WINKIT_GATEWAY_STREAM_IDLE_MS);
+    if (raw === 0) return 0;
+    return Number.isFinite(raw) && raw > 0 ? Math.max(1000, raw) : 300_000;
+  })();
+  const armStreamIdle = (cancel) => {
+    if (!streamIdleMs) return { reset() {}, clear() {} };
+    let timer = null;
+    const arm = () => { clearTimeout(timer); timer = setTimeout(cancel, streamIdleMs); timer.unref?.(); };
+    arm();
+    return { reset: arm, clear: () => clearTimeout(timer) };
+  };
+
   if (protocol === "anthropic") {
     const out = {};
     r.headers.forEach((v, k) => { if (!HOP_HEADERS.has(k) || k === "content-type") out[k] = v; });
@@ -13643,7 +13659,14 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     const passRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(passRec); try { r.body?.cancel()?.catch?.(() => {}); } catch {} } };
     liveSseResponses.add(passRec);
     res.once("finish", () => liveSseResponses.delete(passRec));
-    try { for await (const c of r.body) res.write(c); } catch (e) { logCatch("b1:modelRejected", e); }
+    // Disconnect + mid-body stall must cancel the upstream read (header
+    // timer is cleared at headers); otherwise the turn wedges forever.
+    const onClose = () => { try { r.body?.cancel()?.catch?.((e) => logCatch("gateway:stream-cancel", e)); } catch (e) { logCatch("gateway:stream-cancel", e); } };
+    res.on("close", onClose);
+    const idle = armStreamIdle(onClose);
+    try { for await (const c of r.body) { idle.reset(); res.write(c); } } catch (e) { logCatch("b1:modelRejected", e); }
+    idle.clear();
+    res.removeListener?.("close", onClose);
     return res.end();
   }
 
@@ -13661,6 +13684,10 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   const gwRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(gwRec); try { reader.cancel().catch(() => {}); } catch {} } };
   liveSseResponses.add(gwRec);
   res.once("finish", () => liveSseResponses.delete(gwRec));
+  let stalled = false;
+  const idle = armStreamIdle(() => { stalled = true; reader.cancel().catch((e) => logCatch("gateway:stream-cancel", e)); });
+  const onClose = () => { reader.cancel().catch((e) => logCatch("gateway:stream-cancel", e)); };
+  res.on("close", onClose);
   const dec = new TextDecoder();
   let buf = "";
   let aborted = false;
@@ -13686,7 +13713,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      if (stalled) throw new Error("provider stream idle timeout");
       if (done || aborted) break;
+      idle.reset();
       buf += dec.decode(value, { stream: true });
       let i;
       while ((i = buf.indexOf("\n")) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
@@ -13699,9 +13728,13 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     if (aborted) return res.end();
     write(enc.push(parser.end()));
   } catch (e) {
+    aborted = true;
     if (!ac.signal.aborted) res.write("event: error\ndata: " + JSON.stringify({ type: "error", error: { type: "api_error", message: String(e) } }) + "\n\n");
+  } finally {
+    idle.clear();
+    res.removeListener?.("close", onClose);
   }
-  write(enc.end());
+  if (!aborted && !enc.errored) write(enc.end());
   res.end();
 }
 

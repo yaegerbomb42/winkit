@@ -19314,6 +19314,25 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     return aerr(status, isContextLengthError(status, last?.text) ? "context_length_exceeded" : safeFailure(status), retry);
   }
 
+  // Streaming-body idle bound: the per-attempt header timer is cleared at
+  // headers, so without this a provider that stalls mid-body (routine on
+  // free tiers) wedges the turn forever — no error, no failover, ledger
+  // hold never finishes, and a client disconnect/stop cannot free it.
+  // Reset on every chunk; generous default so legit thinking pauses
+  // survive. WINKIT_GATEWAY_STREAM_IDLE_MS=0 disables.
+  const streamIdleMs = (() => {
+    const raw = Number(process.env.WINKIT_GATEWAY_STREAM_IDLE_MS);
+    if (raw === 0) return 0;
+    return Number.isFinite(raw) && raw > 0 ? Math.max(1000, raw) : 300_000;
+  })();
+  const armStreamIdle = (cancel) => {
+    if (!streamIdleMs) return { reset() {}, clear() {} };
+    let timer = null;
+    const arm = () => { clearTimeout(timer); timer = setTimeout(cancel, streamIdleMs); timer.unref?.(); };
+    arm();
+    return { reset: arm, clear: () => clearTimeout(timer) };
+  };
+
   // Direct Anthropic pass-through keeps native thinking signatures intact.
   if (protocol === "anthropic") {
     const out = {};
@@ -19325,8 +19344,11 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     const reader = r.body.getReader();
     const onClose = () => { reader.cancel().catch(() => {}); };
     res.on("close", onClose);
-    try { for (;;) { const { done, value } = await reader.read(); if (done) break; res.write(value); } terminal(ac.signal.aborted ? "aborted" : "completed"); try { await ledgerHold?.finish?.({ ambiguous: ac.signal.aborted, usage: null }); } catch {} } catch { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); }
-    res.removeListener("close", onClose);
+    let stalled = false;
+    const idle = armStreamIdle(() => { stalled = true; reader.cancel().catch(() => {}); });
+    try { for (;;) { const { done, value } = await reader.read(); if (stalled) throw new Error("provider stream idle timeout"); if (done) break; idle.reset(); res.write(value); } terminal(ac.signal.aborted ? "aborted" : "completed"); try { await ledgerHold?.finish?.({ ambiguous: ac.signal.aborted, usage: null }); } catch {} } catch { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); }
+    idle.clear();
+    res.removeListener?.("close", onClose);
     return res.end();
   }
 
@@ -19348,8 +19370,15 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const enc = createAnthropicSSEEncoder(model);
   const parser = adapter.parser();
-  const write = (events) => { for (const e of events) res.write("event: " + e.event + "\ndata: " + JSON.stringify(e.event === "error" ? { type: "error", error: { type: "api_error", message: safeFailure(502) } } : e.data) + "\n\n"); };
+  const write = (events) => { if (ac.signal.aborted) return; for (const e of events) res.write("event: " + e.event + "\ndata: " + JSON.stringify(e.event === "error" ? { type: "error", error: { type: "api_error", message: safeFailure(502) } } : e.data) + "\n\n"); };
   const reader = r.body.getReader();
+  // Client disconnect (stop run / harness timeout) and mid-body provider
+  // stall must both cancel the upstream read; ac.signal alone is never
+  // consulted inside the read loop below.
+  let stalled = false;
+  const idle = armStreamIdle(() => { stalled = true; reader.cancel().catch(() => {}); });
+  const onClose = () => { reader.cancel().catch(() => {}); };
+  res.on("close", onClose);
   const dec = new TextDecoder();
   let buf = "";
   let aborted = false;
@@ -19380,7 +19409,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      if (stalled) throw new Error("provider stream idle timeout");
       if (done || aborted) break;
+      idle.reset();
       buf += dec.decode(value, { stream: true });
       let i;
       // One SSE frame is one line: a provider that never sends a newline
@@ -19418,6 +19449,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     aborted = true;
     await reader.cancel().then(() => true, () => false);
     if (!ac.signal.aborted) res.write("event: error\ndata: " + JSON.stringify({ type: "error", error: { type: "api_error", message: safeFailure(502) } }) + "\n\n");
+  } finally {
+    idle.clear();
+    res.removeListener?.("close", onClose);
   }
   // Stream error is terminal: never append a success trailer after it.
   if (!aborted && !enc.errored) write(enc.end());
