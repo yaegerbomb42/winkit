@@ -4011,7 +4011,7 @@ export function enginePreflight(env = process.env) {
     ? [bin]
     : String((env && env.PATH) || "").split(path.delimiter).filter(Boolean).map((d) => path.join(d, bin));
   for (const c of candidates) {
-    try { fs.accessSync(c, fs.constants.X_OK); return null; } catch {}
+    try { fs.accessSync(c, fs.constants.X_OK); return null; } catch (e) { logCatch("enginePreflight:access", e); }
   }
   return {
     status: 503,
