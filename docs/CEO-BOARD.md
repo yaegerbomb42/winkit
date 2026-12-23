@@ -222,3 +222,4 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - 2026-12-22 22:28 CEO1 CLAIM lane/execution-mode-honesty: #629 P0 execution-mode truth beside Start (This Browser/Paired Daemon/Local Computer, tab/laptop consequences, paired modes unlock only when paired, selection honored never silently switched). Territory index.html selector+startRun + sw.js bump + tests/execution-mode.test.mjs. #627/#628 UI lanes, #629 spec, #585/#360/#365 untouched; strangers gated.
 
 - 2026-12-22 22:23 first-task CLAIM lane/first-task-visible: first-task suggestions visible on first paint
+- 2026-12-22 22:28 SubQ lane5 CLAIM lane/platform-workspace-phantom: platform workspace hint dropped for hosted tenants (prefix uabc- exact-match fail, connectors/extensions save to phantom uabc-) -> namespace-family match + uabc-default fallback, proxy-shaped failing-first test; #585/#360/#365 untouched
