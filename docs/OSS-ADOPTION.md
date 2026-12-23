@@ -57,3 +57,74 @@ Start with a **thin browser-driver capability adapter**, not a vendor drop. Firs
 - Existing worker-adapter notes: `docs/CEO-COMMS.md` step 99; confirm current implementation/tests before reusing.
 - Existing notices: `THIRD_PARTY_NOTICES.md`; current app dependency manifests include `apps/winkit/package.json` and lockfile.
 - Product/competitor legal boundaries: `docs/COMPETITOR-PARITY.md`.
+
+---
+
+# OSS adoption — license-verified 2026-12-22
+
+Verified by reading the LICENSE file at the pinned commit in each
+official repo (GitHub API), not third-party summaries. Re-verify at
+the exact commit before adopting anything. Not legal advice.
+Prefer subprocess/dependency over vendored copies: fewer notices,
+easier updates. THIRD_PARTY_NOTICES.md changes only when code or a
+dependency is actually adopted — the OpenCode adapter below spawns an
+unmodified user-installed binary, so no notice entry is added.
+
+| Project | Pinned commit | License (verified) | Use |
+|---|---|---|---|
+| AutoGPT `autogpt_platform/` | `2e2a1db3` | PolyForm Shield (root LICENSE split) | Inspiration only. Never copy or run inside Winkit (competing use barred). |
+| AutoGPT, rest of repo | `2e2a1db3` | MIT (root LICENSE split) | Allowed with notice |
+| OpenHands (OpenHands/OpenHands) | `c49f1584` | MIT (LICENSE); `enterprise/` excluded | Dependency/adapter, exclude `enterprise/` |
+| OpenCode (anomalyco/opencode) | `46a94d48` | MIT | **Subprocess adapter — shipped** `daemon/platform/opencode-runner.mjs` |
+| Pi (earendil-works/pi) | `24110871` | MIT | Subprocess adapter candidate |
+| Codex CLI (openai/codex) | `254fb636` | Apache-2.0 | Subprocess adapter candidate; study its sandbox |
+| Cline (cline/cline) | `9989d143` | Apache-2.0 | Study checkpoints; JetBrains plugin not open source |
+| Aider (Aider-AI/aider) | `5dc9490b` | Apache-2.0 | Low priority: no push since 2026-05-22 |
+| Goose (aaif-goose/goose) | `2c15ebd0` | Apache-2.0 | Optional adapter |
+| Browser Use (browser-use/browser-use) | `68dd14f0` | MIT | Dependency only if it beats current grounding |
+| Cua (trycua/cua) | `db61eeea` | MIT (LICENSE.md) | Cua Driver as separate MCP process |
+| models.dev (anomalyco/models.dev) | `d936c3bf` | MIT | Snapshot data with attribution (already used) |
+
+## Traps (verified in upstream READMEs at the pins above)
+
+- **Two OpenCodes.** `opencode-ai/opencode` is an older, different
+  codebase (last push 2025-09-18). Pin `anomalyco/opencode`.
+- **No sandbox.** Pi README: "Pi does not include a built-in
+  permission system… containerize or sandbox Pi." OpenCode likewise
+  has no built-in sandbox. The shipped adapter refuses to launch
+  without `sandbox: "container"` attestation.
+- **Browser Use defaults to cloud.** README: default model and
+  browser are Browser Use Cloud (one key pays for both), telemetry
+  events on by default, pin exactly (`browser-use==1.0.12`, never
+  `>=`). Set a local browser explicitly, disable/review telemetry,
+  keep any local debug/CDP port inside a container.
+- **Cua deprecated packages.** README: cuabot "Do not run it: it has
+  known security issues." Optional OmniParser path pulls AGPL-3.0
+  artifacts (Ultralytics/OmniParser model) — network use can trigger
+  AGPL source obligations. Use Cua Driver only, out of process.
+
+## Obligations
+
+- MIT: keep copyright + permission notice.
+- Apache-2.0: include license, keep notices, carry NOTICE contents,
+  mark modified files.
+- GPL/AGPL/PolyForm/source-available: inspiration only.
+
+## Priority for overnight runs
+
+1. Sandboxing: every adapter inside the Winkit container; compare
+   Codex CLI's sandbox. (OpenCode adapter enforces attestation.)
+2. Checkpointing: compare Cline checkpoints with Winkit's journal.
+3. Repo editing: Claude Code wired first; OpenCode is the second
+   RunnerAdapter proving the seam (`opencode-runner.mjs`:
+   detect/version, auth-by-key-name, capabilities, headless JSONL
+   events into trajectory, deadline UNCERTAIN, exit 0 =
+   CompletedUnverified). Next candidate: Codex CLI.
+4. Computer control: trial Cua Driver out of process.
+5. Browser control: benchmark Browser Use (local mode) against
+   existing AX>DOM>CDP>vision grounding before adopting.
+
+Proprietary patterns only (clean-room): independent action gate
+(worker proposes, separate process holds credentials/egress),
+run-level budget approved before work, durable approvals that never
+default to yes.
