@@ -1131,3 +1131,28 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 @media(forced-colors:active){
 #studio #result-view iframe{border-color:ButtonText}
 }
+
+/* Premium custom UI slice 26: example-gallery finish. The landing
+   "Example tasks" list (20 copy-task cards) had zero rules in
+   studio.css or inline — a UA numbered list amid designed surfaces.
+   Counter-numbered card grid, warm hairlines, code inset for the
+   prompt, amber hairline wink on hover only. */
+#examples .example-gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;list-style:none;margin:18px 0 0;padding:0;counter-reset:wk-example}
+#examples .example-gallery>li{position:relative;display:flex;flex-direction:column;gap:8px;counter-increment:wk-example;border:1px solid var(--line,#2a2825);border-radius:var(--wk-r-sm,12px);background:#f5f1e806;padding:16px 18px 18px;transition:border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),background-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+#examples .example-gallery>li::before{content:counter(wk-example,decimal-leading-zero);font-size:11px;font-weight:700;letter-spacing:.18em;font-variant-numeric:tabular-nums;color:var(--muted,#a8a29a)}
+#examples .example-gallery>li>b{font-size:15px;letter-spacing:-.014em;color:var(--ink,#f5f1e8)}
+#examples .example-gallery>li>p{margin:0}
+#examples .example-gallery code{display:block;background:#f5f1e80a;border:1px solid #f5f1e812;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+#examples .example-gallery .copy-task{align-self:flex-start;margin-top:auto}
+#examples .example-gallery>li:hover{border-color:color-mix(in srgb,#ffc43d 45%,transparent)}
+#examples .example-gallery>li:focus-within{border-color:color-mix(in srgb,#ffc43d 45%,transparent)}
+@media(max-width:640px){
+#examples .example-gallery{grid-template-columns:minmax(0,1fr)}
+}
+@media(prefers-reduced-motion:reduce){
+#examples .example-gallery>li{transition:none}
+}
+@media(forced-colors:active){
+#examples .example-gallery>li{border-color:ButtonText}
+#examples .example-gallery code{border-color:ButtonText}
+}
