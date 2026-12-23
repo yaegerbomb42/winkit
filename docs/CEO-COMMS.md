@@ -583,3 +583,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [ ] 2026-12-23 14:31 CST CEO1 CLAIM lane/helper-state-apps-1431: apps daemonState missing helper: readHelperProfile() (UI daemonHardware consumes state.helper; queued after #841, see board). #847/#849 untouched; #585 do-not-merge, #360/#365 held; admin unseeded (James tap); strangers gated.
 
 - [x] 2026-12-23 14:31 CST CEO1 lane/helper-state-apps-1431 MERGED #852 fd3f3aea live-verified, winkit-source re-snapshotted (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
+- [ ] 2026-12-23 14:52 CST CEO1 CLAIM lane/persistent-apps-1452: apps persistent-mode parity — UI calls /persistent* but apps daemon has no routes/engine, 24/7 long runs dead locally (see board; main c75f57fd). #855/#853/#585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
