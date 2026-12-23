@@ -34,7 +34,7 @@ test("deep headings h4/h5/h6 render as elements, 7+ hashes stay prose", () => {
   assert.match(out, /<h5>Deeper<\/h5>/);
   assert.match(out, /<h6>Deepest<\/h6>/);
   assert.match(out, /<p>####### not a heading<\/p>/);
-  assert.ok(!out.includes("<p>####"), "no raw #### leak");
+  assert.ok(!out.includes("<p>#### "), "no raw #### leak");
   const keep = renderMarkdown("# Title\n\n## Section\n\n### Sub");
   assert.match(keep, /<h2>Title<\/h2><h3>Section<\/h3><h3>Sub<\/h3>/, "slice-10 heading mapping unchanged");
 });
@@ -112,7 +112,10 @@ test("slice-11 CSS layer: cascade-last, warm-only, media/task designed", () => {
   assert.match(layer, /:where\(\.md-figure\) :where\(img\)\{[^}]*max-width:100%[^}]*height:auto[^}]*border-radius:/,
     "proof images never blow the pane");
   assert.match(layer, /:where\(figcaption\)\{[^}]*color:color-mix/, "muted caption");
-  assert.match(layer, /:where\(\.md-img\)\{[^}]*max-width:100%/, "inline image capped");
+  assert.match(layer, /:where\(\.md-figure-link\)\{[^}]*color:inherit/,
+    "broken-image alt never renders UA link blue");
+  assert.match(layer, /:where\(\.md-img\)\{[^}]*max-width:100%[^}]*max-height:/,
+    "inline image capped both ways (natural-size SVG cannot blow the line)");
   assert.match(layer, /:where\(h5\)[^{]*\{[^}]*font-size:/, "h5 designed");
   assert.match(layer, /:where\(h6\)[^{]*\{[^}]*font-size:/, "h6 designed");
   assert.match(layer, /:where\(\.md-task\)\{[^}]*list-style:none/, "task marker suppressed");

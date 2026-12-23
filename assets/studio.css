@@ -735,3 +735,35 @@ body{padding:0!important}
 :where(#studio,.wrap,#provider-picker) :where(.md-table) :where(th,td){border-bottom-color:CanvasText}
 :where(#studio,.wrap,#provider-picker) :where(blockquote){border-left-color:CanvasText;color:CanvasText}
 }
+
+/* Premium custom UI slice 11: agent-output media & structure finish.
+   Slice 10 made tables/quotes/links read as designed prose, but the
+   proof surface still leaked raw markdown: ####/##### headings were
+   "#"-text paragraphs, images were "!" + a text link, and GFM task
+   lists were literal [x]/[ ] text (figure/figcaption/img/h5/h6 rules
+   were 0). Hand-built finish in the same warm language: hairline
+   proof figures that never blow the pane, muted centred captions,
+   quiet h5/h6 steps under slice 9's scale, and checklist items on
+   slice 7's hand-built checkbox (amber when done, the wink). Task
+   checkboxes are disabled by design, so they opt out of slice 5's
+   muted not-allowed disabled paint. currentColor-mixed neutrals sit
+   on the dark stage and the light .wrap; :where() zero-specificity
+   so designed rules keep winning. */
+:where(#studio,.wrap,#provider-picker) :where(.md-figure){margin:16px 0;max-width:100%}
+:where(#studio,.wrap,#provider-picker) :where(.md-figure-link){display:block;text-decoration:none;color:inherit}
+:where(#studio,.wrap,#provider-picker) :where(.md-figure) :where(img){display:block;max-width:100%;height:auto;font-size:.85em;color:color-mix(in srgb,currentColor 62%,transparent);border-radius:12px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);background:color-mix(in srgb,currentColor 4%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(figcaption){margin-top:8px;font-size:.85em;line-height:1.45;text-align:center;color:color-mix(in srgb,currentColor 62%,transparent);text-wrap:pretty}
+:where(#studio,.wrap,#provider-picker) :where(.md-img){max-width:100%;max-height:min(320px,60vh);width:auto;height:auto;vertical-align:middle;border-radius:8px;border:1px solid color-mix(in srgb,currentColor 16%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(h5,h6):not([class]){font-weight:700;line-height:1.25;text-wrap:balance}
+:where(#studio,.wrap,#provider-picker) :where(h5):not([class]){font-size:13px;letter-spacing:-.01em;margin:16px 0 6px}
+:where(#studio,.wrap,#provider-picker) :where(h6):not([class]){font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:color-mix(in srgb,currentColor 72%,transparent);margin:14px 0 6px}
+:where(#studio,.wrap,#provider-picker) :where(h5,h6):not([class]):first-child{margin-top:0}
+:where(#studio,.wrap,#provider-picker) :where(.md-task){list-style:none}
+:where(#studio,.wrap,#provider-picker) :where(.md-task)>:where(span){overflow-wrap:anywhere}
+:where(#studio,.wrap,#provider-picker) :where(.md-done)>:where(span){color:color-mix(in srgb,currentColor 62%,transparent)}
+:is(#studio,.wrap,#provider-picker) .md-task input[type="checkbox"]{margin:0 9px 0 -26px;vertical-align:-3px}
+:is(#studio,.wrap,#provider-picker) .md-task input[type="checkbox"]:disabled{opacity:1;cursor:default}
+@media(forced-colors:active){
+:where(#studio,.wrap,#provider-picker) :where(.md-figure) :where(img),:where(#studio,.wrap,#provider-picker) :where(.md-img){border-color:CanvasText}
+:where(#studio,.wrap,#provider-picker) :where(figcaption),:where(#studio,.wrap,#provider-picker) :where(.md-done)>:where(span){color:CanvasText}
+}
