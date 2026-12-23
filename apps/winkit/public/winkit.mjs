@@ -3909,15 +3909,40 @@ export function sanitizeRuntimePlan(raw) {
 
 const LTM_FILE = "WINKIT_MEMORY.md";
 
-/** Reads workspace long-term memory (written by the user or previous runs) within the plan's LTM budget. */
-async function hydrateLtm(w, plan) {
+/**
+ * Reads workspace long-term memory (written by the user or previous runs)
+ * within the plan's LTM budget, as a system-prompt block. Hardened because
+ * the block is sent to the model provider: a symlinked WINKIT_MEMORY.md is
+ * refused (it could point at a secrets file outside the workspace), the read
+ * is bounded to the budget (never the whole file), a zero budget hydrates
+ * nothing, and the closing delimiter is escaped so memory text cannot break
+ * out of its block. Missing/unreadable memory hydrates "" — never blocks a run.
+ */
+export async function hydrateLtm(w, plan) {
   try {
+    const budgetChars = Math.max(0, Math.floor((plan ? plan.memory.ltmTokens : 8000) * 4));
+    if (!budgetChars || !w || !w.work) return "";
     const file = path.join(w.work, LTM_FILE);
-    const text = fs.readFileSync(file, "utf8").trim();
-    if (!text) return "";
-    const budgetChars = Math.max(0, (plan ? plan.memory.ltmTokens : 8000) * 4);
-    const clipped = text.length > budgetChars ? text.slice(0, budgetChars) + "\n…(truncated to LTM budget)" : text;
-    return "<long_term_memory source=\"/workspace/" + LTM_FILE + "\">\n" + clipped + "\n</long_term_memory>";
+    const st = fs.lstatSync(file);
+    if (!st.isFile()) return "";
+    const fd = fs.openSync(file, "r");
+    let text;
+    try {
+      // +1 char of slack (4 bytes/char worst case) so truncation is detected
+      // without ever reading an unbounded memory file into the daemon.
+      const buf = Buffer.alloc(Math.min(st.size, (budgetChars + 1) * 4));
+      const read = fs.readSync(fd, buf, 0, buf.length, 0);
+      text = buf.toString("utf8", 0, read);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const trimmed = text.trim();
+    if (!trimmed) return "";
+    const clipped = trimmed.length > budgetChars
+      ? trimmed.slice(0, budgetChars) + "\n…(truncated to LTM budget)"
+      : trimmed;
+    const safe = clipped.replace(/<\/long_term_memory/gi, "<\\/long_term_memory");
+    return "<long_term_memory source=\"/workspace/" + LTM_FILE + "\">\n" + safe + "\n</long_term_memory>";
   } catch {
     return "";
   }
@@ -4977,7 +5002,7 @@ export function filterJitMcpServers(mcpServers, planContext) {
  * (mounted servers + proxy services only), workspace-context summary, compiled
  * brain context, then the runtime policy (which carries the JIT skill block).
  */
-export function assembleSystemPrompt({ safeMcpServers = {}, purposes = {}, services = [], contextsIndex = null, maxContextTokens = DEFAULT_MAX_CONTEXT_TOKENS, plan = null, brainContext = null, standingMemory = "", textOnlyModel = "" } = {}) {
+export function assembleSystemPrompt({ safeMcpServers = {}, purposes = {}, services = [], contextsIndex = null, maxContextTokens = DEFAULT_MAX_CONTEXT_TOKENS, plan = null, brainContext = null, standingMemory = "", ltm = "", textOnlyModel = "" } = {}) {
   let systemPrompt = SYSTEM;
   if (textOnlyModel) systemPrompt += "\n\n" + TEXT_ONLY_VISION_GUIDANCE;
   systemPrompt += "\n\n" + connectorsPromptIndex(safeMcpServers, purposes, services);
@@ -4985,6 +5010,7 @@ export function assembleSystemPrompt({ safeMcpServers = {}, purposes = {}, servi
   // Standing memory ($WINKIT_HOME/memory/*.md, bounded/redacted); empty
   // appends nothing, prompt byte-identical to no-memory runs.
   if (standingMemory) systemPrompt += "\n\n" + standingMemory;
+  if (ltm) systemPrompt += "\n\n" + ltm;
   const brain = brainContextPromptBlock(brainContext);
   if (brain) systemPrompt += "\n\n" + brain;
   if (plan && plan.runtimePolicy) systemPrompt += "\n\n" + plan.runtimePolicy;
@@ -5345,6 +5371,9 @@ async function startRun(w, req, res, body, opts = {}) {
     // Standing memory files ($WINKIT_HOME/memory/*.md): bounded, redacted,
     // symlink-refusing; loader never throws, absent/empty/opt-out = no block.
     const standingMemory = loadStandingMemory({ home: HOME });
+    // Workspace long-term memory (WINKIT_MEMORY.md) hydrates within the plan
+    // LTM budget, alongside home standing memory; "" when absent/disabled.
+    const ltm = await hydrateLtm(w, plan);
     if (standingMemory.files.length || standingMemory.skipped.length) {
       send({ type: "winkit", event: "run:memory_prompts", files: standingMemory.files.length, bytes: standingMemory.totalBytes, names: standingMemory.files.map((f) => f.name), skipped: standingMemory.skipped });
     }
@@ -5359,11 +5388,12 @@ async function startRun(w, req, res, body, opts = {}) {
       plan,
       brainContext,
       standingMemory: standingMemory.block,
+      ltm,
     });
     if (plan) {
       send({
         type: "winkit", event: "run:policy_applied", fingerprint: plan.fingerprint, tier: plan.tier,
-        hitl: plan.hitl, limits: plan.limits, memory: plan.memory, ltmHydrated: !!brainContext,
+        hitl: plan.hitl, limits: plan.limits, memory: plan.memory, ltmHydrated: !!ltm,
         sampling: { temperature: plan.sampling.temperature, topP: plan.sampling.topP, seed: plan.sampling.seed },
         reasoning: plan.reasoning,
         trajectory: plan.trajectory,
