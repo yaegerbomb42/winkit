@@ -13661,7 +13661,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     res.once("finish", () => liveSseResponses.delete(passRec));
     // Disconnect + mid-body stall must cancel the upstream read (header
     // timer is cleared at headers); otherwise the turn wedges forever.
-    const onClose = () => { try { r.body?.cancel()?.catch?.(() => {}); } catch {} };
+    const onClose = () => { try { r.body?.cancel()?.catch?.((e) => logCatch("gateway:stream-cancel", e)); } catch (e) { logCatch("gateway:stream-cancel", e); } };
     res.on("close", onClose);
     const idle = armStreamIdle(onClose);
     try { for await (const c of r.body) { idle.reset(); res.write(c); } } catch (e) { logCatch("b1:modelRejected", e); }
@@ -13685,8 +13685,8 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   liveSseResponses.add(gwRec);
   res.once("finish", () => liveSseResponses.delete(gwRec));
   let stalled = false;
-  const idle = armStreamIdle(() => { stalled = true; reader.cancel().catch(() => {}); });
-  const onClose = () => { reader.cancel().catch(() => {}); };
+  const idle = armStreamIdle(() => { stalled = true; reader.cancel().catch((e) => logCatch("gateway:stream-cancel", e)); });
+  const onClose = () => { reader.cancel().catch((e) => logCatch("gateway:stream-cancel", e)); };
   res.on("close", onClose);
   const dec = new TextDecoder();
   let buf = "";
