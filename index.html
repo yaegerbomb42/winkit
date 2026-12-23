@@ -2630,34 +2630,25 @@ function renderRunPanes() {
   $("run-output-body").textContent = active.run.output || (last ? last.text : "Nothing yet.");
 }
 /* Tiny safe markdown subset: escape first, then format. Code spans,
-   links and images are placeholder-protected so their content is
-   never re-formatted; only http/https/mailto links linkify and only
-   https images render (lazy, no-referrer; a standalone image line
-   becomes figure+figcaption) — anything else (javascript:, data:,
-   http/relative images, …) stays literal escaped text. Reference
-   definitions ([id]: url "title") are pre-scanned outside code
-   fences, resolve full/collapsed/shortcut references, and never
-   render; lists nest by indentation. Footnote definitions
-   ([^id]: text, indented continuations join) likewise pre-scan
-   outside fences: defined refs become numbered sup anchors in
-   reference order with an end footnotes section + backlinks,
-   undefined refs stay literal. Definition lists (term lines +
-   ": definition"), ==highlight==, ^superscript^, ~subscript~
-   (~~strike~~ untouched) and blockquote inner block markdown
-   (headings/lists/dl/nested quotes, depth-capped) render too. */
+   links/images are placeholder-protected; only http/https/mailto
+   links linkify, only https images render (lazy, no-referrer,
+   standalone -> figure) — javascript:/data:/relative stay literal.
+   Reference + footnote definitions pre-scan outside code fences
+   and never render (footnotes -> numbered sup anchors + end
+   section/backlinks, undefined refs literal); lists nest by
+   indentation; definition lists, ==mark==, ^sup^, ~sub~
+   (~~strike~~ untouched), blockquote inner blocks render too. */
 function renderMarkdown(text) {
   const lines = String(text || "").split("\n");
   const emph = (s) => s
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/~~([^~]+)~~/g, "<s>$1</s>")
-    .replace(/==([^=\s][^=]*?[^=\s]|[^=\s])==/g, "<mark>$1</mark>")
-    .replace(/\^([^\s^]{1,60})\^/g, "<sup>$1</sup>")
-    .replace(/(^|[^~])~([^\s~]{1,60})~(?![~])/g, "$1<sub>$2</sub>")
+    .replace(/==([^=\s][^=]*?)==/g, "<mark>$1</mark>")
+    .replace(/\^([^\s^]+)\^/g, "<sup>$1</sup>").replace(/(^|[^~])~([^\s~]+)~(?![~])/g, "$1<sub>$2</sub>")
     .replace(/\*([^*\s][^*]*)\*/g, "<em>$1</em>")
     .replace(/(^|[^\w])_([^_\s][^_]*)_(?=[^\w]|$)/g, "$1<em>$2</em>");
   const normRef = (s) => s.trim().replace(/\s+/g, " ").toLowerCase();
-  const refs = new Map(), defLines = new Set();
-  const fnDefs = new Map(), fnOrder = [], fnNum = new Map(), fnSeen = new Map();
+  const refs = new Map(), defLines = new Set(), fnDefs = new Map(), fnOrder = [], fnSeen = new Map();
   let fenced = false;
   lines.forEach((line, i) => {
     if (line.trim().startsWith("```")) { fenced = !fenced; return; }
@@ -2665,13 +2656,10 @@ function renderMarkdown(text) {
     const fn = line.match(/^ {0,3}\[\^([^\]\s]{1,50})\]:[ \t]*(\S.*)$/);
     if (fn) {
       let body = fn[2].trim();
-      for (let j = i + 1; j < lines.length && /^(?: {4}|\t)\S/.test(lines[j]); j++) {
-        body += " " + lines[j].trim();
-        defLines.add(j);
-      }
+      for (let j = i + 1; j < lines.length && /^(?: {4}|\t)\S/.test(lines[j]); j++)
+        { body += " " + lines[j].trim(); defLines.add(j); }
       if (!fnDefs.has(normRef(fn[1]))) fnDefs.set(normRef(fn[1]), body);
-      defLines.add(i);
-      return;
+      defLines.add(i); return;
     }
     const d = line.match(/^ {0,3}\[([^\]]{1,100})\]:[ \t]*(?:<([^>\s]{1,500})>|(\S{1,500}))(?:[ \t]+"([^"]{0,200})")?[ \t]*$/);
     if (!d || d[1].startsWith("^")) return;
@@ -2694,11 +2682,11 @@ function renderMarkdown(text) {
       .replace(/\[\^([^\]\s]{1,50})\]/g, (m, id) => {
         const key = normRef(id);
         if (!fnDefs.has(key)) return m;
-        if (!fnNum.has(key)) { fnOrder.push(key); fnNum.set(key, fnOrder.length); }
-        const n = fnNum.get(key), seen = (fnSeen.get(key) || 0) + 1;
-        fnSeen.set(key, seen);
+        let n = fnOrder.indexOf(key) + 1;
+        if (!n) { fnOrder.push(key); n = fnOrder.length; }
+        const seen = (fnSeen.get(key) || 0) + 1; fnSeen.set(key, seen);
         return hold('<sup class="md-fn-ref" id="fnref-' + n + (seen > 1 ? "-" + seen : "") +
-          '"><a href="#fn-' + n + '" aria-label="Footnote ' + n + '">' + n + "</a></sup>");
+          '"><a href="' + "#fn-" + n + '" aria-label="Footnote ' + n + '">' + n + "</a></sup>");
       })
       .replace(/\[!\[([^\]]{0,200})\]\((https:\/\/[^\s)]{1,500})\)\]\(([^)\s]{1,500})\)/gi,
         (m, alt, src, url) => /^(?:https?:\/\/|mailto:)/i.test(url)
@@ -2736,9 +2724,8 @@ function renderMarkdown(text) {
   const defLine = (l) => /^ {0,3}:[ \t]+(\S.*)$/.exec(l || "");
   const termLine = (l) => {
     const t = (l || "").trim();
-    return Boolean(t) && !defLine(l) && !/^(?:#{1,6}[ \t]|>)/.test(t) &&
-      !/^[-+*][ \t]/.test(t) && !/^\d{1,9}[.)][ \t]/.test(t) &&
-      !/^(?:-{3,}|\*{3,}|_{3,}|=+|-+)$/.test(t) && !t.startsWith("```") && !t.includes("|");
+    return Boolean(t) && !defLine(l) && !t.includes("|") &&
+      !/^(?:#{1,6}[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:-{3,}|\*{3,}|_{3,}|=+|-+)$)/.test(t);
   };
   const cells = (line) => {
     const s = line.trim().replace(/^\|/, "").replace(/\|$/, ""), out = [];
@@ -2762,8 +2749,7 @@ function renderMarkdown(text) {
     });
   };
   const renderBlocks = (lines, depth) => {
-    let html = "", inCode = false;
-    const stack = [];
+    let html = "", inCode = false; const stack = [];
     const closeList = () => { while (stack.length) html += "</li></" + stack.pop().type + ">"; };
     const itemOpen = (content) => {
       const task = content.match(/^\[([ xX])\][ \t]+(\S.*)$/);
@@ -2824,28 +2810,23 @@ function renderMarkdown(text) {
         }
         skipUntil = j;
         if (depth >= 4) {
-          html += "<blockquote><p>" + inline(quote.join(" ").replace(/\s+/g, " ").trim()) + "</p></blockquote>";
+          html += "<blockquote><p>" + inline(quote.join(" ").trim()) + "</p></blockquote>";
           continue;
         }
-        const inner = [];
-        let para = [], fencedQuote = false;
+        const inner = []; let para = [], fencedQuote = false;
         const flushPara = () => { if (para.length) { inner.push(para.join(" ")); para = []; } };
         quote.forEach((l, q) => {
           const nx = quote[q + 1] || "";
           if (l.trim().startsWith("```")) { flushPara(); fencedQuote = !fencedQuote; inner.push(l); return; }
           if (fencedQuote) { inner.push(l); return; }
-          const structural = !l.trim() || /^(?:#{1,6}[ \t]|>)/.test(l.trim()) ||
-            /^[\t ]{0,24}(?:[-+*]|\d{1,9}[.)])[ \t]/.test(l) || /^ {2,}\S/.test(l) ||
-            /^\s*(?:-{3,}|\*{3,}|_{3,}|=+|-+)\s*$/.test(l) ||
-            Boolean(defLine(l)) || (termLine(l) && Boolean(defLine(nx))) ||
-            /^ {0,3}\[[^\]]+\]:/.test(l) || l.includes("|") ||
-            (termLine(l) && /^ {0,3}(?:=+|-+)[ \t]*$/.test(nx));
-          if (structural) { flushPara(); inner.push(l); }
-          else para.push(l.trim());
+          const structural = !l.trim() || l.includes("|") || defLine(l) ||
+            /^(?:#{1,6}[ \t]|>)/.test(l.trim()) || /^ {2,}\S/.test(l) ||
+            /^[\t ]{0,24}(?:[-+*]|\d{1,9}[.)])[ \t]/.test(l) || /^\s*(?:-{3,}|\*{3,}|_{3,}|=+|-+)\s*$/.test(l) ||
+            (termLine(l) && (defLine(nx) || /^ {0,3}(?:=+|-+)[ \t]*$/.test(nx)));
+          if (structural) { flushPara(); inner.push(l); } else para.push(l.trim());
         });
         flushPara();
-        html += "<blockquote>" + renderBlocks(inner, depth + 1) + "</blockquote>";
-        continue;
+        html += "<blockquote>" + renderBlocks(inner, depth + 1) + "</blockquote>"; continue;
       }
       const fig = line.trim().match(/^!\[([^\]]{0,200})\]\((https:\/\/[^\s)]{1,500})(?:\s+"([^"]{0,200})")?\)$/i);
       const h = line.match(/^(#{1,6})[ \t]+(\S.*)$/);
@@ -2877,33 +2858,27 @@ function renderMarkdown(text) {
       }
       else if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { closeList(); html += "<hr>"; }
       else if (termLine(line) && defLine(next) && !(depth === 0 && defLines.has(i))) {
-        closeList();
-        html += "<dl>";
-        let j = i;
-        while (j < lines.length) {
-          let k = j;
+        closeList(); html += "<dl>"; let j = i;
+        const groupAt = (from) => {
+          let k = from;
           while (k < lines.length && termLine(lines[k]) && !(depth === 0 && defLines.has(k))) k++;
-          if (k === j || k >= lines.length || !defLine(lines[k])) break;
+          return k > from && k < lines.length && defLine(lines[k]) ? k : 0;
+        };
+        while (j < lines.length) {
+          const k = groupAt(j);
+          if (!k) break;
           while (j < k) { html += "<dt>" + inline(lines[j].trim()) + "</dt>"; j++; }
           while (j < lines.length && defLine(lines[j])) {
-            let body = defLine(lines[j])[1].trim();
-            j++;
-            while (j < lines.length && /^ {2,}\S/.test(lines[j]) && !defLine(lines[j])) {
-              body += " " + lines[j].trim();
-              j++;
-            }
+            let body = defLine(lines[j])[1].trim(); j++;
+            while (j < lines.length && /^ {2,}\S/.test(lines[j]) && !defLine(lines[j]))
+              { body += " " + lines[j].trim(); j++; }
             html += "<dd>" + inline(body) + "</dd>";
           }
           let b = j;
           while (b < lines.length && !lines[b].trim()) b++;
-          if (b === j || b >= lines.length || !termLine(lines[b])) break;
-          let k2 = b;
-          while (k2 < lines.length && termLine(lines[k2])) k2++;
-          if (k2 >= lines.length || !defLine(lines[k2])) break;
-          j = b;
+          if (b === j || !groupAt(b)) break; j = b;
         }
-        html += "</dl>";
-        skipUntil = j;
+        html += "</dl>"; skipUntil = j;
       }
       else if (li) addItem(indentOf(li[1]), "ul", "1", li[2]);
       else if (ol) addItem(indentOf(ol[1]), "ol", ol[2], ol[3]);
@@ -2918,11 +2893,10 @@ function renderMarkdown(text) {
   let html = renderBlocks(lines, 0);
   if (fnOrder.length) {
     html += '<section class="md-footnotes"><hr><ol>';
-    for (let n = 0; n < fnOrder.length; n++) {
+    for (let n = 0; n < fnOrder.length; n++)
       html += '<li id="fn-' + (n + 1) + '">' + inline(fnDefs.get(fnOrder[n])) +
-        ' <a class="md-fn-back" href="#fnref-' + (n + 1) +
+        ' <a class="md-fn-back" href="' + "#fnref-" + (n + 1) +
         '" aria-label="Back to reference ' + (n + 1) + '">&#8617;</a></li>';
-    }
     html += "</ol></section>";
   }
   return html || "<p>(no output)</p>";
