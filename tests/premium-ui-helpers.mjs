@@ -14,5 +14,5 @@ export const layerAfter = (marker) => css.slice(css.indexOf(marker));
 const escSrc = html.match(/const esc = \(s\) =>[^\n]*/);
 const mdSrc = html.match(/function renderMarkdown\(text\) \{[\s\S]*?\n\}/);
 if (!escSrc || !mdSrc) throw new Error("esc + renderMarkdown extractable from index.html");
-export const renderMarkdown =
-  new Function(`${escSrc[0]}\n${mdSrc[0]}\nreturn renderMarkdown;`)();
+export const renderMarkdown = new Function( // NOSONAR: test-only extraction of first-party esc+renderMarkdown from index.html in this repo; no external input reaches it
+  `${escSrc[0]}\n${mdSrc[0]}\nreturn renderMarkdown;`)();
