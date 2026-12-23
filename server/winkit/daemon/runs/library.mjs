@@ -256,6 +256,12 @@ export function sharedRunPayload(meta, frames, { now = Date.now() } = {}) {
   const payload = replayPayload(meta, frames, { now });
   if (!payload) return null;
   const { integrity, steps, artifacts, ...rest } = payload;
+  // Public share must not carry identifiers usable against authenticated
+  // run routes: runId (stream/stop target) or workspace/session ids.
+  if (rest.summary) {
+    const { runId, context, ...summary } = rest.summary;
+    rest.summary = { ...summary, context: context ? { label: context.label, mode: context.mode, isolation: context.isolation } : context };
+  }
   return redactForShare({
     ...rest,
     steps: steps.slice(0, SHARED_STEPS_MAX),
