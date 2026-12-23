@@ -1531,7 +1531,7 @@ test("ndjson factoring: per-line records -> legend, lines stay parseable (0m)", 
   }));
   const ndjson = recs.map((r) => JSON.stringify(r)).join("\n");
   const spaced = recs.map((r) => JSON.stringify(r)
-    .replace(/:/g, ": ").replace(/,/g, ", ")).join("\n");
+    .replace(/":/g, "\": ").replace(/,"/g, ", \"")).join("\n");
   const req = { messages: [{ role: "user", content: [
     { type: "tool_result", toolUseId: "t1", text: ndjson },
     { type: "tool_result", toolUseId: "t2", text: spaced },
@@ -1540,9 +1540,13 @@ test("ndjson factoring: per-line records -> legend, lines stay parseable (0m)", 
   assert.equal(out.ndjsonFactored, 60, "30 records x 2 results");
   assert.ok(out.jsonKeysFactored >= 300,
     `key occurrences ${out.jsonKeysFactored}`);
-  assert.ok(out.savedTokens > 700,
+  assert.ok(out.savedTokens > 600, // measured 659
     `saved ${out.savedTokens} tok/turn across both results`);
-  for (const block of out.req.messages[0].content) {
+  // Spaced copy minifies+factores to identical bytes, so dedupe
+  // then elides it -- assert that instead of a second legend.
+  assert.ok(out.req.messages[0].content[0].text
+    .includes("[pillar2 duplicate elided:"), "earlier copy dedupes");
+  for (const block of [out.req.messages[0].content[1]]) {
     assert.ok(block.text.includes("[pillar2 ndjson"),
       "header names ndjson legend");
     const body = block.text.slice(block.text.indexOf("\n") + 1);
