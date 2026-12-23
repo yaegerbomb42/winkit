@@ -1,5 +1,5 @@
 {
-  "generatedFrom": "main measurement 2026-12-22 keep-alive lane CI: landing gzip ->200942 (merged UI lanes since #582 baseline + keep-alive asset; vs 224KB warn/288KB fail). Debt named.",
+  "generatedFrom": "main measurement 2026-12-22 via PR #649 CI perf-budget (landing baseline regenerated after intentional UI lanes; absolute vs 224KB warn/288KB fail); regenerate: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
   "surfaces": [
     {
       "surface": "app:winkit",
@@ -14,10 +14,10 @@
     {
       "surface": "landing",
       "measured": {
-        "gzipBytes": 200942,
+        "gzipBytes": 202899,
         "largestGzipBytes": 90810,
         "requests": 20,
-        "inlineScriptBytes": 250713
+        "inlineScriptBytes": 251088
       }
     },
     {

@@ -45,8 +45,8 @@
     ],
   ];
   const tabs = {
-    t: ["Trajectory", "activity"], m: ["Models", "spark"], x: ["Contexts", "box"],
-    l: ["Tools · MCP · Skills", "code"], c: ["Connectors", "plug"], g: ["Graph", "git"], f: ["Files", "file"],
+    t: ["Progress", "activity"], m: ["Models", "spark"], x: ["Working memory", "box"],
+    l: ["Tools & skills", "code"], c: ["Connectors", "plug"], g: ["Graph", "git"], f: ["Files", "file"],
     o: ["Output", "box"], a: ["Approvals", "shield"], i: ["Migrate", "globe"], s: ["Settings", "gear"],
   };
   const keys = Object.keys(tabs);
@@ -63,10 +63,11 @@
   const square = (id, title, img) =>
     `<button class="square" type="button" id="${id}" title="${title}" aria-label="${title}">${icon(img)}</button>`;
   root.innerHTML = `<div class="glow" aria-hidden="true"></div>
-<header class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Agent</button><button data-nav="t">Trajectory</button><button data-nav="m">Models</button><button data-nav="c">Connect</button><button data-nav="g">Graph</button></nav><span class="spacer"></span><span id="agent-state" class="not-ready"><i></i>One agent · connect a model</span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>History</span></button>${square("preferences", "Settings (S)", "gear")}</header>
+<header class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Agent</button><button data-nav="t">Progress</button><button data-nav="m">Models</button><button data-nav="c">Connect</button><button data-nav="g">Graph</button></nav><span class="spacer"></span><span id="agent-state" class="not-ready"><i></i>One agent · connect a model</span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>History</span></button>${square("preferences", "Settings (S)", "gear")}</header>
 <main id="landing">
-<aside class="rail" id="home-mission-left" aria-label="Models and contexts"><p class="rail-k">THE BRAIN</p><h3>Many models.<br>One agent.</h3><div id="home-models" class="mini">Connect models. Winkit picks the right one for each step.</div><button class="rail-btn" data-nav="m">Models</button><hr><h3>Contexts</h3><div id="home-contexts" class="mini">Self-managed. Small. Compacted often.</div><button class="rail-btn" data-nav="x">Contexts</button><hr><h3>History</h3><button id="home-history" class="rail-btn" type="button">Saved runs</button></aside>
+<aside class="rail" id="home-mission-left" aria-label="Your models"><p class="rail-k">YOUR MODELS</p><h3>Many models.<br>One agent.</h3><div id="home-models" class="mini">Connect models. Winkit picks the right one for each step.</div><button class="rail-btn" data-nav="m">Models</button><hr><h3>Working memory</h3><div id="home-contexts" class="mini">Kept small and tidy for you, so runs stay cheap.</div><button class="rail-btn" data-nav="x">Working memory</button><hr><h3>History</h3><button id="home-history" class="rail-btn" type="button">Saved runs</button></aside>
 <section id="task-col"><p class="eyebrow">YOUR MODELS, ONE AGENT</p><h1>Get work done <em>without staying to watch.</em></h1><p id="tagline">Type the job, pick how long it can run, and walk away. Winkit uses your connected models, saves its progress as it goes, and comes back with proof — or tells you honestly if it could not finish.</p>
+<p id="sequence" role="status">Step 1: connect a model (free or local). Step 2: type your task and press Start.</p>
 <form id="compose" novalidate><textarea id="prompt" rows="3" placeholder="What should get done? e.g. research a topic and write a report, or paste a GitHub link…" aria-label="Task" required></textarea><div id="attachments"></div>
 <div id="tools">${square("attach", "Attach files", "clip")}<input type="file" id="upload" multiple hidden>${square("repo", "Attach GitHub repository", "git")}<span class="sep"></span>
 <label class="chip" title="Run for">${icon("clock")}<span id="length-label"></span>${icon("down")}<select id="length-choice" aria-label="Run for">${options}</select></label>
@@ -77,7 +78,7 @@
 <section id="trajectory-card" aria-label="Progress and checkpoints"><div class="card-head"><strong>Progress</strong><span id="home-telemetry">Nothing running yet. Your progress will show here.</span></div><ol id="home-plan"><li><b>Plan</b><span>Waiting for your task</span></li><li><b>Work</b><span>Every step, shown live</span></li><li><b>Checkpoint</b><span>Saved as it goes</span></li><li><b>Proof</b><span>Verified — or UNCERTAIN</span></li></ol><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">No runs yet — start one and its checkpoint journal lands here.</span></div></section>
 <div id="landing-choices" aria-label="Control your agent options"></div>
 <details id="advanced"><summary>More ways to start</summary><button class="pill" id="choices-summary" type="button"></button></details></section>
-<aside class="rail" id="home-mission-right" aria-label="Tools connectors and approvals"><p class="rail-k">THE HANDS</p><h3>Connects to<br>your things.</h3><div class="mini">Tools, MCP servers, connectors and skills — self-managed. It asks before scary stuff.</div><button class="rail-btn" data-nav="l">Tools · MCP · Skills</button><button class="rail-btn" data-nav="c">Connectors</button><hr><h3>Approvals</h3><div id="home-approvals" class="mini">None pending.</div><h3>Output</h3><div id="home-artifacts" class="mini">No artifacts yet.</div></aside>
+<aside class="rail" id="home-mission-right" aria-label="Your tools and approvals"><p class="rail-k">YOUR TOOLS</p><h3>Connects to<br>your things.</h3><div class="mini">Tools, connections and skills — managed for you. It asks before anything risky.</div><button class="rail-btn" data-nav="l">Tools &amp; skills</button><button class="rail-btn" data-nav="c">Connectors</button><hr><h3>Approvals</h3><div id="home-approvals" class="mini">None pending.</div><h3>Output</h3><div id="home-artifacts" class="mini">No artifacts yet.</div></aside>
 </main>
 <div id="deck" hidden><div class="row" id="statusline"><span class="mission-kicker">ONE AGENT</span><span id="readout" role="status"></span><span id="outcome" class="outcome"></span><span class="keepalive-badge" id="studio-keepalive-badge" role="status" hidden></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
 <div id="mission-shell"><aside id="mission-left"><h3>Objective</h3><p id="mission-objective">No task yet.</p><h3>Trajectory</h3><ol id="mission-plan"><li>Waiting</li></ol><h3>History</h3><button id="mission-history" type="button">Saved runs</button></aside><section id="mission-center"><form id="direct-form"><input id="direct-input" placeholder="Queue the next instruction…" aria-label="Direct instruction"><button>Queue next</button></form>
@@ -206,11 +207,11 @@
     const sugg = window.WinkitMigration ? WinkitMigration.suggestions(migration) : [];
     put("first-run",
       `<div class="card-head"><strong>Start in 60 seconds</strong>` +
-      `<span>${sum.total ? sum.total + " things imported from " + text(sum.sources.join(", ")) : "Nothing leaves this browser. Secrets are stripped on import."}</span>` +
+      `<span>${sum.total ? sum.total + " things imported from " + text(sum.sources.join(", ")) : "Keys and tasks stay in this browser. When you run, your prompt goes to the model provider you chose. Imports are read here; secrets are stripped."}</span>` +
       `<button type="button" id="first-run-dismiss" aria-label="Dismiss first run">×</button></div>` +
       `<ol id="first-run-steps">${steps.map((x) => `<li class="${x.done ? "done" : ""}"><b>${x.done ? "✓ " : ""}${text(x.label)}</b><span>${text(x.hint)}</span></li>`).join("")}</ol>` +
-      `<div class="row"><button type="button" id="first-run-model" class="go">Connect a model — free or local</button>` +
-      `<button type="button" id="first-run-import">Import from ChatGPT, Claude, or Cursor</button></div>` +
+      `<div class="row"><button type="button" id="first-run-model" class="go">Connect a model — free or local</button></div>` +
+      `<details id="first-run-import-wrap"><summary>Bring history from another AI (optional)</summary><button type="button" id="first-run-import">Import from ChatGPT, Claude, or Cursor</button></details>` +
       (sugg.length ? `<div class="row">${sugg.map((x) => `<button type="button" class="sugg" data-sugg="${text(x)}">${text(x)}</button>`).join("")}</div>` : ""));
     listen("first-run-dismiss", () => { storage.set("firstRunDismissed", true); renderFirstRun(); });
     listen("first-run-import", () => pane("i", true));
@@ -371,8 +372,8 @@
      explains / routes to connect — it just stops looking ready. */
   function startReadiness(o) {
     if (o.running) return { state: "running", label: "Start", ariaDisabled: true, title: "A run is already going" };
-    if (!String(o.task || "").trim()) return { state: "no-task", label: "Start", ariaDisabled: true, title: "Type a task first" };
-    if (!o.usable && !o.pairedAgent) return { state: "no-model", label: "Connect a model", ariaDisabled: true, title: "Connect a free key or local Ollama, then Start" };
+    if (!o.usable && !o.pairedAgent) return { state: "no-model", label: "Connect a model", ariaDisabled: true, title: "Step 1: connect a free key or local Ollama. Step 2: type your task and press Start" };
+    if (!String(o.task || "").trim()) return { state: "no-task", label: "Start", ariaDisabled: true, title: "Model connected — type your task, then press Start" };
     return { state: "ready", label: "Start", ariaDisabled: false, title: "Start (\u2318 / Ctrl + Enter)" };
   }
   function connectedModelCount() {
@@ -392,6 +393,12 @@
     const ready = usable || pairedAgent;
     agent.classList.toggle("not-ready", !ready);
     agent.innerHTML = "<i></i>" + (ready ? "One agent \u00b7 ready" : "One agent \u00b7 connect a model");
+    root.classList.toggle("needs-model", !ready);
+    const seq = $("sequence");
+    if (seq) seq.textContent = !ready
+      ? "Step 1: connect a model (free or local). Step 2: type your task and press Start. Typing now saves a draft."
+      : r.state === "ready" ? "Ready — press Start, then walk away."
+      : "Model connected. Type your task, then press Start.";
     return r;
   }
   /* Task draft: the no-model path promises "your task is saved here",
@@ -1793,6 +1800,22 @@
   window.addEventListener("winkit:provider-changed", () => { layout(); renderFirstRun(); });
   const restoredDraft = taskDraftToRestore(storage.get("taskDraft", ""));
   if (restoredDraft && !$("prompt").value) setPrompt(restoredDraft);
+  /* Example-gallery copy buttons: this binding previously sat as
+     inline text inside the src=studio.js tag, which browsers ignore,
+     so all 20 buttons were dead. Clipboard may be unavailable
+     (permissions/insecure context): say so instead of faking Copied. */
+  document.querySelectorAll(".copy-task").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const original = b.textContent;
+      try {
+        await navigator.clipboard.writeText(b.dataset.copy || "");
+        b.textContent = "Copied";
+      } catch {
+        b.textContent = "Copy failed — select the task text";
+      }
+      setTimeout(() => { b.textContent = original; }, 1500);
+    });
+  });
   layout();
   renderFirstRun();
 })();

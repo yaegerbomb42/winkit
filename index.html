@@ -229,6 +229,20 @@
   #output-body p{margin:.6em 0}
   #output-body pre{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px;overflow:auto;font-size:14px}
   #output-body code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}
+
+  .receipt{border:1.5px solid var(--line);border-radius:14px;padding:18px;margin:18px 0;background:var(--surface)}
+  .receipt h2{font-size:20px;margin:0 0 6px;letter-spacing:-.01em}
+  .receipt h3{font-size:14px;margin:16px 0 6px}
+  .receipt ul{margin:0;padding-left:18px;line-height:1.55}
+  .receipt-state{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;border:1px solid var(--line);border-radius:999px;padding:3px 10px;vertical-align:middle}
+  .receipt-verified .receipt-state{color:var(--green);border-color:var(--green)}
+  .receipt-uncertain .receipt-state,.receipt-unverified .receipt-state{color:var(--amber,#b45309)}
+  .receipt-failed .receipt-state{color:var(--red,#dc2626)}
+  .receipt-next{color:var(--muted);margin:0 0 12px;line-height:1.55}
+  .receipt-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:0}
+  .receipt-grid dt{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+  .receipt-grid dd{margin:2px 0 0;line-height:1.45;word-break:break-word}
+  .receipt-empty{color:var(--muted);margin:0}
   .output-meta{color:var(--muted);font-size:13.5px;margin-top:26px;border-top:1px solid var(--line);padding-top:14px;white-space:pre-wrap}
   .output-checkpoint{color:var(--muted);font-size:13px;margin:8px 0 0;white-space:pre-wrap}
   .output-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
@@ -451,7 +465,7 @@
         <details><summary>Does it keep running when my laptop closes?</summary><p>Not today. Browser and local runs need your machine awake. Pro continuity ($12/mo test price) is planned but not yet available; the waitlist above is the only signup today and joining it charges nothing.</p></details>
       </section>
       </details>
-<section id="examples" aria-labelledby="examples-title" style="margin-top:40px"><h2 id="examples-title">Example tasks</h2><p class="quiet">Copy one, replace the [brackets], press Start. Expected output is what a good run returns — verified, or UNCERTAIN where it cannot check.</p><ol class="example-gallery"><li><b>Research brief</b><p><code>Research [topic] from primary sources. Deliver a 1-page brief with citations for every claim; mark anything you cannot verify UNCERTAIN.</code></p><p class="quiet">Expected: Cited brief, unverified claims flagged, not invented.</p><button type="button" class="ghost copy-task" data-copy="Research [topic] from primary sources. Deliver a 1-page brief with citations for every claim; mark anything you cannot verify UNCERTAIN.">Copy task</button></li><li><b>Repo analysis</b><p><code>Analyze this GitHub repo: [URL]. Explain what it does, how to run it, and the 5 riskiest files, with file paths as evidence.</code></p><p class="quiet">Expected: Architecture summary + run steps + risk list.</p><button type="button" class="ghost copy-task" data-copy="Analyze this GitHub repo: [URL]. Explain what it does, how to run it, and the 5 riskiest files, with file paths as evidence.">Copy task</button></li><li><b>Notes to plan</b><p><code>Turn these notes into a project plan with owners, dates, and open questions: [paste notes].</code></p><p class="quiet">Expected: Dated plan; unknowns listed as questions, not assumed.</p><button type="button" class="ghost copy-task" data-copy="Turn these notes into a project plan with owners, dates, and open questions: [paste notes].">Copy task</button></li><li><b>Bug hunt</b><p><code>Review [file/repo] for bugs. For each finding give file:line, a failure scenario, and a failing test. No style nits.</code></p><p class="quiet">Expected: Ranked findings with citations.</p><button type="button" class="ghost copy-task" data-copy="Review [file/repo] for bugs. For each finding give file:line, a failure scenario, and a failing test. No style nits.">Copy task</button></li><li><b>Explain a paper</b><p><code>Summarize [paper/link] for a smart non-specialist. Separate what the authors proved from what they claim.</code></p><p class="quiet">Expected: Plain summary with proof/claim split.</p><button type="button" class="ghost copy-task" data-copy="Summarize [paper/link] for a smart non-specialist. Separate what the authors proved from what they claim.">Copy task</button></li><li><b>Compare options</b><p><code>Compare [A] vs [B] for [use case] on cost, limits, and failure modes. Cite sources; say UNCERTAIN where pricing is unclear.</code></p><p class="quiet">Expected: Comparison table with honest unknowns.</p><button type="button" class="ghost copy-task" data-copy="Compare [A] vs [B] for [use case] on cost, limits, and failure modes. Cite sources; say UNCERTAIN where pricing is unclear.">Copy task</button></li><li><b>Draft an email</b><p><code>Draft a short email to [person] about [goal]. Tone: direct, no fluff. Give 2 variants.</code></p><p class="quiet">Expected: Two sendable drafts.</p><button type="button" class="ghost copy-task" data-copy="Draft a short email to [person] about [goal]. Tone: direct, no fluff. Give 2 variants.">Copy task</button></li><li><b>Meeting prep</b><p><code>Prepare me for a meeting about [topic]: likely questions, my strongest points, and what to concede.</code></p><p class="quiet">Expected: Prep sheet.</p><button type="button" class="ghost copy-task" data-copy="Prepare me for a meeting about [topic]: likely questions, my strongest points, and what to concede.">Copy task</button></li><li><b>Data cleanup</b><p><code>Clean this CSV: dedupe, normalize dates, flag rows you cannot fix instead of guessing. [paste/attach]</code></p><p class="quiet">Expected: Cleaned data + flagged rows.</p><button type="button" class="ghost copy-task" data-copy="Clean this CSV: dedupe, normalize dates, flag rows you cannot fix instead of guessing. [paste/attach]">Copy task</button></li><li><b>Write tests</b><p><code>Write failing-first tests for [function/file] covering edge cases. Run them if you can; report results honestly.</code></p><p class="quiet">Expected: Test file + pass/fail report.</p><button type="button" class="ghost copy-task" data-copy="Write failing-first tests for [function/file] covering edge cases. Run them if you can; report results honestly.">Copy task</button></li><li><b>Migrate code</b><p><code>Migrate [code] from [old] to [new]. Keep behavior identical; list every behavior change you could not avoid.</code></p><p class="quiet">Expected: Migrated code + change list.</p><button type="button" class="ghost copy-task" data-copy="Migrate [code] from [old] to [new]. Keep behavior identical; list every behavior change you could not avoid.">Copy task</button></li><li><b>Security review</b><p><code>Review [code/config] for auth, injection, SSRF, and secret leakage. Cite file:line for each finding.</code></p><p class="quiet">Expected: Findings with evidence chains.</p><button type="button" class="ghost copy-task" data-copy="Review [code/config] for auth, injection, SSRF, and secret leakage. Cite file:line for each finding.">Copy task</button></li><li><b>Summarize thread</b><p><code>Summarize this long thread into decisions, action items with owners, and unresolved disagreements: [paste].</code></p><p class="quiet">Expected: Decisions/actions/open items.</p><button type="button" class="ghost copy-task" data-copy="Summarize this long thread into decisions, action items with owners, and unresolved disagreements: [paste].">Copy task</button></li><li><b>Learn a topic</b><p><code>Teach me [topic] in 20 minutes of reading: core ideas, one worked example, 5 questions to test myself.</code></p><p class="quiet">Expected: Lesson + self-test.</p><button type="button" class="ghost copy-task" data-copy="Teach me [topic] in 20 minutes of reading: core ideas, one worked example, 5 questions to test myself.">Copy task</button></li><li><b>Plan a trip</b><p><code>Plan a [N]-day trip to [place] under [budget]. Verify opening hours/prices where possible; mark unverified items UNCERTAIN.</code></p><p class="quiet">Expected: Itinerary with verified/unverified split.</p><button type="button" class="ghost copy-task" data-copy="Plan a [N]-day trip to [place] under [budget]. Verify opening hours/prices where possible; mark unverified items UNCERTAIN.">Copy task</button></li><li><b>Product spec</b><p><code>Turn this idea into a spec: problem, users, smallest useful version, explicit non-goals, success metric. [idea]</code></p><p class="quiet">Expected: One-page spec.</p><button type="button" class="ghost copy-task" data-copy="Turn this idea into a spec: problem, users, smallest useful version, explicit non-goals, success metric. [idea]">Copy task</button></li><li><b>Refactor plan</b><p><code>Propose a refactor of [module] in safe steps, each independently mergeable, with tests per step.</code></p><p class="quiet">Expected: Step plan, no big-bang rewrite.</p><button type="button" class="ghost copy-task" data-copy="Propose a refactor of [module] in safe steps, each independently mergeable, with tests per step.">Copy task</button></li><li><b>Fact-check</b><p><code>Fact-check these claims one by one with sources. Verdict each: verified, false, or UNCERTAIN. [claims]</code></p><p class="quiet">Expected: Per-claim verdicts with citations.</p><button type="button" class="ghost copy-task" data-copy="Fact-check these claims one by one with sources. Verdict each: verified, false, or UNCERTAIN. [claims]">Copy task</button></li><li><b>Weekly review</b><p><code>From these notes/tasks, write my weekly review: shipped, slipped, learned, next week's top 3. [paste]</code></p><p class="quiet">Expected: Review draft.</p><button type="button" class="ghost copy-task" data-copy="From these notes/tasks, write my weekly review: shipped, slipped, learned, next week's top 3. [paste]">Copy task</button></li><li><b>Second task</b><p><code>Take the output of my last task and improve it: find its weakest claim, verify or fix it, and show the diff.</code></p><p class="quiet">Expected: Improved output + what changed and why.</p><button type="button" class="ghost copy-task" data-copy="Take the output of my last task and improve it: find its weakest claim, verify or fix it, and show the diff.">Copy task</button></li></ol></section>
+<section id="examples" aria-labelledby="examples-title" style="margin-top:40px"><h2 id="examples-title">Example tasks</h2><p class="quiet">Copy, fill [brackets], Start. Verified — or UNCERTAIN.</p><ol class="example-gallery"><li><b>Research brief</b><p><code>Research [topic] from primary sources. Deliver a 1-page brief with citations for every claim; mark anything you cannot verify UNCERTAIN.</code></p><p class="quiet">→ Cited brief, unverified claims flagged, not invented.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Repo analysis</b><p><code>Analyze this GitHub repo: [URL]. Explain what it does, how to run it, and the 5 riskiest files, with file paths as evidence.</code></p><p class="quiet">→ Architecture summary + run steps + risk list.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Notes to plan</b><p><code>Turn these notes into a project plan with owners, dates, and open questions: [paste notes].</code></p><p class="quiet">→ Dated plan; unknowns listed as questions, not assumed.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Bug hunt</b><p><code>Review [file/repo] for bugs. For each finding give file:line, a failure scenario, and a failing test. No style nits.</code></p><p class="quiet">→ Ranked findings with citations.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Explain a paper</b><p><code>Summarize [paper/link] for a smart non-specialist. Separate what the authors proved from what they claim.</code></p><p class="quiet">→ Plain summary with proof/claim split.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Compare options</b><p><code>Compare [A] vs [B] for [use case] on cost, limits, and failure modes. Cite sources; say UNCERTAIN where pricing is unclear.</code></p><p class="quiet">→ Comparison table with honest unknowns.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Draft an email</b><p><code>Draft a short email to [person] about [goal]. Tone: direct, no fluff. Give 2 variants.</code></p><p class="quiet">→ Two sendable drafts.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Meeting prep</b><p><code>Prepare me for a meeting about [topic]: likely questions, my strongest points, and what to concede.</code></p><p class="quiet">→ Prep sheet.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Data cleanup</b><p><code>Clean this CSV: dedupe, normalize dates, flag rows you cannot fix instead of guessing. [paste/attach]</code></p><p class="quiet">→ Cleaned data + flagged rows.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Write tests</b><p><code>Write failing-first tests for [function/file] covering edge cases. Run them if you can; report results honestly.</code></p><p class="quiet">→ Test file + pass/fail report.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Migrate code</b><p><code>Migrate [code] from [old] to [new]. Keep behavior identical; list every behavior change you could not avoid.</code></p><p class="quiet">→ Migrated code + change list.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Security review</b><p><code>Review [code/config] for auth, injection, SSRF, and secret leakage. Cite file:line for each finding.</code></p><p class="quiet">→ Findings with evidence chains.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Summarize thread</b><p><code>Summarize this long thread into decisions, action items with owners, and unresolved disagreements: [paste].</code></p><p class="quiet">→ Decisions/actions/open items.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Learn a topic</b><p><code>Teach me [topic] in 20 minutes of reading: core ideas, one worked example, 5 questions to test myself.</code></p><p class="quiet">→ Lesson + self-test.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Plan a trip</b><p><code>Plan a [N]-day trip to [place] under [budget]. Verify opening hours/prices where possible; mark unverified items UNCERTAIN.</code></p><p class="quiet">→ Itinerary with verified/unverified split.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Product spec</b><p><code>Turn this idea into a spec: problem, users, smallest useful version, explicit non-goals, success metric. [idea]</code></p><p class="quiet">→ One-page spec.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Refactor plan</b><p><code>Propose a refactor of [module] in safe steps, each independently mergeable, with tests per step.</code></p><p class="quiet">→ Step plan, no big-bang rewrite.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Fact-check</b><p><code>Fact-check these claims one by one with sources. Verdict each: verified, false, or UNCERTAIN. [claims]</code></p><p class="quiet">→ Per-claim verdicts with citations.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Weekly review</b><p><code>From these notes/tasks, write my weekly review: shipped, slipped, learned, next week's top 3. [paste]</code></p><p class="quiet">→ Review draft.</p><button type="button" class="ghost copy-task">Copy task</button></li><li><b>Second task</b><p><code>Take the output of my last task and improve it: find its weakest claim, verify or fix it, and show the diff.</code></p><p class="quiet">→ Improved output + what changed and why.</p><button type="button" class="ghost copy-task">Copy task</button></li></ol></section>
     </section>
 
     <section id="view-setup" hidden>
@@ -543,6 +557,7 @@
     <section id="view-output" hidden>
       <p class="shared-banner" id="shared-banner" hidden></p>
       <p class="output-label view-title" data-focus>Output<span class="tag unverified" id="output-verification">unverified</span></p>
+      <div id="delivery-receipt"></div>
       <div id="output-body"></div>
       <div class="traj-hud" id="output-hud" aria-label="Trajectory metrics"></div><p class="output-meta" id="output-meta"></p>
       <p class="output-checkpoint" id="output-checkpoint" hidden></p>
@@ -556,6 +571,8 @@
         <button class="ghost" id="output-export-json" type="button">Export JSON</button>
         <button class="ghost" id="output-export-md" type="button">Export Markdown</button>
         <button class="ghost" id="output-share" type="button">Share replay link</button>
+        <button class="ghost" id="output-receipt-copy" type="button">Copy receipt</button>
+        <button class="ghost" id="output-receipt-download" type="button">Download receipt</button>
         <button class="ghost" id="output-import" type="button" hidden>Save to my runs</button>
         <button class="ghost" id="output-past" type="button">Past runs</button>
       </div>
@@ -2724,6 +2741,21 @@ function showOutput(run) {
   $("output-import").hidden = !run.shared;
   $("output-star").hidden = !starCtaVisible(run, starCtaSeen());
   $("output-resume").hidden = !resumableCheckpoint(run);
+  const receiptEl = $("delivery-receipt");
+  if (receiptEl) {
+    const paintReceipt = () => {
+      let receiptUrl = "";
+      try { receiptUrl = replayUrl(run); } catch (err) { void err; }
+      receiptEl.innerHTML = WinkitReceipt.renderReceiptHtml(WinkitReceipt.buildReceipt(run, { replayUrl: receiptUrl }));
+    };
+    if (window.WinkitReceipt) paintReceipt();
+    else {
+      const s = document.createElement("script");
+      s.src = "./assets/delivery-receipt.js";
+      s.onload = paintReceipt;
+      document.head.appendChild(s);
+    }
+  }
   $("output-body").innerHTML = renderMarkdown(run.output || "(no output was produced)");
   const vTag = $("output-verification");
   vTag.textContent = runVerification(run);
@@ -4910,6 +4942,27 @@ $("output-share").addEventListener("click", async () => {
 });
 $("output-export-json").addEventListener("click", () => { if (shownRun) downloadTrajectoryExport(shownRun, "json"); });
 $("output-export-md").addEventListener("click", () => { if (shownRun) downloadTrajectoryExport(shownRun, "md"); });
+function currentReceiptMarkdown() {
+  if (!shownRun || !window.WinkitReceipt) return "";
+  let receiptUrl = "";
+  try { receiptUrl = replayUrl(shownRun); } catch (err) { void err; }
+  return WinkitReceipt.receiptMarkdown(WinkitReceipt.buildReceipt(shownRun, { replayUrl: receiptUrl }));
+}
+$("output-receipt-copy").addEventListener("click", async () => {
+  const btn = $("output-receipt-copy");
+  try { await navigator.clipboard.writeText(currentReceiptMarkdown()); btn.textContent = "Receipt copied"; }
+  catch { btn.textContent = "Copy unavailable"; }
+  setTimeout(() => { btn.textContent = "Copy receipt"; }, 2500);
+});
+$("output-receipt-download").addEventListener("click", () => {
+  if (!shownRun) return;
+  const blob = new Blob([currentReceiptMarkdown()], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "winkit-receipt-" + String(shownRun.id || "run") + ".md";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
 $("output-import").addEventListener("click", () => {
   if (!shownRun || !shownRun.shared) return;
   const run = Object.assign({}, shownRun, { id: "run-" + Date.now().toString(36) + "-imported", shared: false, imported: true });
@@ -5131,7 +5184,6 @@ if ("serviceWorker" in navigator) {
 <script src="./assets/memory-vault.js"></script>
 <script src="./assets/wink-splash.js"></script>
 <script src="./assets/keep-alive.js"></script>
-<script src="./assets/studio.js">document.querySelectorAll(".copy-task").forEach(function(b){b.addEventListener("click",function(){if(navigator.clipboard)navigator.clipboard.writeText(b.dataset.copy);b.textContent="Copied";setTimeout(function(){b.textContent="Copy task"},1500)})});
-</script>
+<script src="./assets/studio.js"></script>
 </body>
 </html>
