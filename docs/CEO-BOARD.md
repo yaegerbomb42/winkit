@@ -222,3 +222,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - 2026-12-22 22:28 CEO1 CLAIM lane/execution-mode-honesty: #629 P0 execution-mode truth beside Start (This Browser/Paired Daemon/Local Computer, tab/laptop consequences, paired modes unlock only when paired, selection honored never silently switched). Territory index.html selector+startRun + sw.js bump + tests/execution-mode.test.mjs. #627/#628 UI lanes, #629 spec, #585/#360/#365 untouched; strangers gated.
 
 - 2026-12-22 22:23 first-task CLAIM lane/first-task-visible: first-task suggestions visible on first paint
+
+- 2026-12-22 delivery-receipt CLAIM lane/delivery-receipt: signature delivery receipt per spec PR #629 (final state, deliverables, checks+evidence, sources, model/tokens/cost/duration, checkpoints, uncertain items, replay link, redacted copy/download) in output view; territory assets/delivery-receipt.js + index.html output + sw + tests/delivery-receipt.test.mjs; parallel lanes untouched, strangers gated
