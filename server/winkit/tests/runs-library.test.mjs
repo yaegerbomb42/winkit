@@ -79,7 +79,7 @@ test("library lists fixture journals: title, status, duration, model, context; n
   assert.equal(old.inputTokens, 100);
   assert.equal(old.outputTokens, 50);
   assert.equal(old.cacheTokens, 0);
-  assert.equal(old.lastSeq, 6);
+  assert.equal(old.lastSeq, 7); // 6 fixture frames + durable run:finished anchor
   // Allowlist: host internals never reach the library view.
   const raw = JSON.stringify(all);
   assert.ok(!raw.includes("4242") && !raw.includes("/home/owner") && !raw.includes("fp-secret-shape"));

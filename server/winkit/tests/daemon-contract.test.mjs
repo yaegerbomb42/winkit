@@ -13,9 +13,9 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (657 names: foundation ledger lifecycle + build info + run preflight)", () => {
+test("export surface characterized (660 names: foundation ledger lifecycle + build info + run preflight)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 657);
+  assert.equal(names.length, 660);
   for (const k of ["buildSha", "normalizeBuildSha"]) assert.ok(k in daemon, k);
   for (const k of ["ensureDaemonLedger", "shutdownDaemonLedger", "daemonLedgerConfigured"])
     assert.ok(k in daemon, k);

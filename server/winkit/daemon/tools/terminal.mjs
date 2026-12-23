@@ -441,7 +441,7 @@ export class TerminalSandbox {
     this.ensureStore();
     const rt = this.runtimeDir;
     fs.mkdirSync(rt, { recursive: true, mode: 0o700 });
-    for (const d of ["bin", "usr", "lib", "lib64", "sbin", "dev", "proc", "tmp", "workspace", "opt", "exec-daemon"]) {
+    for (const d of ["bin", "usr", "lib", "lib64", "lib32", "sbin", "dev", "proc", "tmp", "workspace", "opt", "exec-daemon"]) {
       fs.mkdirSync(path.join(rt, d), { recursive: true });
     }
     fs.mkdirSync(path.join(rt, "workspace"), { recursive: true });

@@ -240,10 +240,25 @@ test("pairDaemon requires a code, falls back only on 404, and never stores a cod
   });
   assert.equal(called, 0, "blank codes are rejected before spending a pairing attempt");
 
-  // Pre-Phase-A daemon has no /auth/pair route: the pasted value is the operator token.
-  const legacy = await withFetch(async () => new Response("not found", { status: 404 }), () =>
-    pairClient.pairDaemon("http://127.0.0.1:7777", "  fixture-legacy-operator-token  "));
+  // Pre-Phase-A daemon has no /auth/pair route: the pasted value is the
+  // operator token, but only after the address proves it is a Winkit
+  // daemon (health shape) and the value authenticates on /state.
+  const legacy = await withFetch(async (url) => {
+    const u = String(url);
+    if (u.endsWith("/auth/pair")) return new Response("not found", { status: 404 });
+    if (u.endsWith("/health")) return jsonRes(200, { ok: true, version: "0.3.0", mode: "runner", vmAttach: false });
+    if (u.endsWith("/state")) return jsonRes(200, { ok: true });
+    return new Response("not found", { status: 404 });
+  }, () => pairClient.pairDaemon("http://127.0.0.1:7777", "  fixture-legacy-operator-token  "));
   assert.equal(legacy, "fixture-legacy-operator-token");
+
+  // A 404 from something that is not a Winkit daemon never stores the code.
+  await withFetch(async () => new Response("not found", { status: 404 }), async () => {
+    await assert.rejects(
+      () => pairClient.pairDaemon("http://127.0.0.1:7777", "fixture-not-a-daemon-code"),
+      /not a Winkit daemon/,
+    );
+  });
 
   // Unreachable is an error, not a silent legacy fallback that saves the code as a token.
   await withFetch(async () => { throw new TypeError("fetch failed"); }, async () => {

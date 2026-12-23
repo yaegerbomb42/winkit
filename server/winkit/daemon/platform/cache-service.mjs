@@ -513,7 +513,9 @@ export class CacheService {
             err.code = "timeout";
             reject(err);
           }, this.loaderTimeoutMs);
-          timer.unref?.();
+          // No unref: a caller awaiting getOrLoad must observe the
+          // timeout even if the hung loader holds no handles; the
+          // finally below clears the timer on settle.
         }),
       ]).finally(() => clearTimeout(timer));
     } catch (err) {

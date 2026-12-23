@@ -154,6 +154,8 @@ export function buildReplaySteps(frames) {
       if (Number.isFinite(Number(f.num_turns))) bits.push(f.num_turns + " turns");
       if (f.total_cost_usd != null && Number.isFinite(Number(f.total_cost_usd))) bits.push("$" + Number(f.total_cost_usd).toFixed(4));
       push(f.is_error ? "error" : "result", f.is_error ? "Run failed" : "Run finished", [bits.join(" · "), str(f.result) || ""].filter(Boolean).join("\n"));
+    } else if (f.type === "winkit" && f.event === "run:finished") {
+      continue; // durable terminal anchor for recovery, not a replay step (result frame already renders it)
     } else if (f.type === "winkit") {
       push("event", str(f.event) || "event", str(f.text) || str(f.message) || "");
     } else if (f.type === "stream_event") {

@@ -150,6 +150,16 @@ export function buildSha(env = process.env, readGitHead = gitHead) {
   if (fromEnv) return fromEnv;
   try { return normalizeBuildSha(readGitHead()); } catch { return null; }
 }
+// Batch-1 (builder-35): logging-only helper for previously silent catches. Expected-missing
+// files (ENOENT/ENOTDIR) are routine first-run states, not errors, so they stay quiet;
+// every other failure is reported WITHOUT secret values (messages are redacted, values never logged).
+function logCatch(tag, err, extra = "") {
+  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return;
+  const raw = String((err && err.message) || err || "").slice(0, 300);
+  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
+  console.error(`[winkit:${tag}]${extra ? " " + extra : ""} ${err && err.code ? err.code + " " : ""}${msg}`);
+}
+
 const PORT = Number(process.env.WINKIT_PORT || 7777);
 const HOST = process.env.WINKIT_HOST || "127.0.0.1";
 const APP = (process.argv[2] && !process.argv[2].startsWith("-") ? process.argv[2] : process.env.WINKIT_APP) || "http://localhost:3000";

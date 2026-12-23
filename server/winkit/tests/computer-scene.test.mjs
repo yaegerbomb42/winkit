@@ -180,6 +180,19 @@ test("scene: OCR cache is bounded LRU keyed by frame/roi/language/geometry", () 
 
 // --- Python controller (fake capture; no X display, no tesseract required) ---
 
+// Python controller tests need Pillow (vm/winkit_daemon.py capture/OCR).
+// CI installs python3-pil so they gate there; dev machines without it skip
+// honestly instead of failing on an environment gap.
+const pilSkip = (() => {
+  try {
+    execFileSync("python3", ["-c", "import PIL"], { stdio: "ignore", timeout: 15000 });
+    return false;
+  } catch {
+    return "python3 Pillow (PIL) unavailable on this machine";
+  }
+})();
+
+
 function runPython(script, env = {}) {
   return execFileSync("python3", ["-c", script], {
     cwd: path.resolve(import.meta.dirname, ".."),
@@ -188,7 +201,7 @@ function runPython(script, env = {}) {
   }).trim();
 }
 
-test("python: observe(scene) returns sources; include_image=false is zero image bytes", () => {
+test("python: observe(scene) returns sources; include_image=false is zero image bytes", { skip: pilSkip }, () => {
   const out = runPython(`
 import json, sys
 sys.path.insert(0, "vm")
@@ -205,7 +218,7 @@ print(json.dumps({"keys": sorted(r.keys()), "epoch": r["desktopEpoch"],
   assert.ok(["ok", "unavailable", "timeout"].includes(r.ax));
 });
 
-test("python: no automated observation during human takeover", () => {
+test("python: no automated observation during human takeover", { skip: pilSkip }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-scene-"));
   const lock = path.join(dir, "hitl.lock");
   fs.writeFileSync(lock, JSON.stringify({ ts: Date.now(), pid: process.pid }));
@@ -227,7 +240,7 @@ print(json.dumps(c.scene_sources(img, {"ocr": True})))
   }
 });
 
-test("python: OCR TSV parsing, missing tesseract, and timeout are honest statuses", () => {
+test("python: OCR TSV parsing, missing tesseract, and timeout are honest statuses", { skip: pilSkip }, () => {
   const out = runPython(`
 import json, subprocess, sys
 sys.path.insert(0, "vm")
@@ -255,7 +268,7 @@ print(json.dumps({"els": els, "missing": missing[0], "timed": timed[0]}))
   assert.equal(r.timed, "timeout");
 });
 
-test("python: desktop epoch advances on resize and takeover transitions", () => {
+test("python: desktop epoch advances on resize and takeover transitions", { skip: pilSkip }, () => {
   const out = runPython(`
 import json, sys
 sys.path.insert(0, "vm")
