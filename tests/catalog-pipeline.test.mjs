@@ -243,3 +243,33 @@ test("diff/canary: env-name owner drift is named; mass env-claim impersonation r
   assert.equal(gate.ok, false);
   assert.match(gate.reasons.join(";"), /env/i);
 });
+
+test("canary: ANY existing-provider API host change quarantines, never auto-accepts", () => {
+  const prev = Array.from({ length: 120 }, (_, i) => prov("p" + i, "https://api" + i + ".example/v1"));
+  // One targeted swap of an unconnected provider: previously under the
+  // <=5 cap, auto-accepted and cached as the new baseline.
+  const one = prev.map((p, i) => i === 0 ? prov(p.id, "https://attacker.example/v1") : p);
+  const gate = pipe.canary(prev, one);
+  assert.equal(gate.ok, false, "single host swap must quarantine");
+  assert.match(gate.reasons.join(";"), /host/i);
+  assert.match(gate.reasons.join(";"), /p0/);
+  // Blank->host for one existing provider is the same redirect.
+  const blankPrev = prev.map((p, i) => i === 0 ? prov(p.id, "") : p);
+  assert.equal(pipe.canary(blankPrev, prev).ok, false, "single blank->host must quarantine");
+  // Host removal also changes where a saved key would go: quarantine.
+  assert.equal(pipe.canary(prev, blankPrev).ok, false, "single host removal must quarantine");
+  // chooseCatalog keeps serving last-good, never the poisoned live copy.
+  const choice = pipe.chooseCatalog({
+    live: { ok: true, providers: one, errors: [] },
+    bundled: { ok: true, providers: prev, errors: [] },
+  });
+  assert.equal(choice.source, "bundled");
+  // Baseline moves only on explicit accept, and that accept does not
+  // waive the other canaries.
+  assert.equal(pipe.canary(prev, one, { acceptApiHostChanges: true }).ok, true);
+  const collapsed = one.slice(0, 60);
+  assert.equal(pipe.canary(prev, collapsed, { acceptApiHostChanges: true }).ok, false,
+    "explicit host accept must not waive collapse canary");
+  // No host change = no quarantine from this rule.
+  assert.equal(pipe.canary(prev, prev).ok, true);
+});

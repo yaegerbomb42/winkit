@@ -9,6 +9,9 @@
      node ops/scripts/catalog-refresh.mjs [--check] [--report <file.md>]
      node ops/scripts/catalog-refresh.mjs --write [--report <file.md>]
      node ops/scripts/catalog-refresh.mjs --from <api.json|snapshot.json> --write
+     node ops/scripts/catalog-refresh.mjs --write --accept-host-changes
+       (explicit operator accept after diff review: the ONLY way an API-host
+       change moves the bundled baseline; waives no other canary)
    Exit: 0 ok/no-change, 1 fetch-or-schema failure, 2 canary rejection. */
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -22,6 +25,7 @@ const snapshotPath = join(root, "assets", "providers-catalog.json");
 const args = process.argv.slice(2);
 const write = args.includes("--write");
 const forceRollback = args.includes("--force-rollback"); // operator rollback: bypass canary only, schema still enforced
+const acceptHostChanges = args.includes("--accept-host-changes"); // explicit accept: host changes only
 const fromIdx = args.indexOf("--from");
 const reportIdx = args.indexOf("--report");
 const fromFile = fromIdx >= 0 ? args[fromIdx + 1] : null;
@@ -68,7 +72,7 @@ if (!live.ok) {
   process.exit(1);
 }
 
-const gate = pipe.canary(bundled.providers, live.providers);
+const gate = pipe.canary(bundled.providers, live.providers, { acceptApiHostChanges: acceptHostChanges });
 const d = gate.diff;
 const lines = [
   "# Catalog refresh diff (models.dev, MIT)",
@@ -94,11 +98,13 @@ const lines = [
 ];
 if (!gate.ok && !forceRollback) {
   lines.push("", "**Canary REJECTED — bundled last-good kept.**", ...gate.reasons.map((r) => "- " + r),
-    "Operator rollback of a bad snapshot: re-run with --from <prior> --write --force-rollback.");
+    "API-host changes move the baseline only on explicit accept: review the diff above, then re-run with --accept-host-changes. Operator rollback of a bad snapshot: re-run with --from <prior> --write --force-rollback.");
   report(lines);
   process.exit(2);
 }
-lines.push("", gate.ok ? "Canary passed." : "**Canary bypassed via --force-rollback (operator rollback).** " + gate.reasons.join("; "));
+lines.push("", gate.ok
+  ? "Canary passed." + (acceptHostChanges && d.apiHostChanges.length ? " API-host changes explicitly accepted by operator (--accept-host-changes)." : "")
+  : "**Canary bypassed via --force-rollback (operator rollback).** " + gate.reasons.join("; "));
 const unchanged = d.providersAdded.length === 0 && d.providersRemoved.length === 0 &&
   d.modelsAdded === 0 && d.modelsRemoved === 0 && d.priceChanges === 0 &&
   d.apiHostChanges.length === 0 && d.apiPathChanges.length === 0 && d.fieldChanges === 0 &&

@@ -24,7 +24,11 @@
     // Canary vs last-good: legitimate churn is a few providers/hosts a week.
     maxProviderShrinkRatio: 0.2,
     maxModelShrinkRatio: 0.2,
-    maxApiHostChanges: 5,
+    maxApiHostChanges: 0,     // ANY existing-provider host change quarantines:
+                              // a swapped host receives the user's key on probe,
+                              // so even one targeted swap never auto-accepts and
+                              // never becomes the baseline (explicit accept only)
+    maxApiPathChanges: 5,
     maxDocHostChanges: 5,     // get-key doc links: mass swap = phishing
     maxEnvOwnerChanges: 5,    // env-name owner drift: mass claim = key-routing poison
     // Mass-change canary: legit weekly churn is small; beyond these ratios
@@ -244,7 +248,10 @@
 
   /* Canary: is `next` safe to auto-accept over last-good `prev`?
      Returns {ok, reasons[], diff}. Rejection = keep last-good (rollback). */
-  function canary(prev, next) {
+  /* opts.acceptApiHostChanges is the explicit-accept escape hatch for an
+     operator-reviewed snapshot refresh only; the picker/chooseCatalog path
+     never sets it, so a live refresh can never move the host baseline. */
+  function canary(prev, next, opts) {
     const diff = diffCatalogs(prev, next);
     const reasons = [];
     if (prev.length && next.length < prev.length * (1 - LIMITS.maxProviderShrinkRatio)) {
@@ -253,11 +260,12 @@
     if (diff.modelsBefore && diff.modelsAfter < diff.modelsBefore * (1 - LIMITS.maxModelShrinkRatio)) {
       reasons.push("model count shrinks " + diff.modelsBefore + " -> " + diff.modelsAfter + " (>20%)");
     }
-    if (diff.apiHostChanges.length > LIMITS.maxApiHostChanges) {
-      reasons.push(diff.apiHostChanges.length + " API host changes (cap " + LIMITS.maxApiHostChanges + "): mass host swap would redirect user keys; needs human diff review");
+    if (diff.apiHostChanges.length > LIMITS.maxApiHostChanges && !(opts && opts.acceptApiHostChanges)) {
+      const named = diff.apiHostChanges.slice(0, 5).map((c) => c.id + " " + c.from + " -> " + c.to).join("; ");
+      reasons.push(diff.apiHostChanges.length + " API host change(s) (" + named + "): any host change would redirect user keys and poison the baseline; quarantined until explicit operator accept");
     }
-    if (diff.apiPathChanges.length > LIMITS.maxApiHostChanges) {
-      reasons.push(diff.apiPathChanges.length + " API path changes on same host (cap " + LIMITS.maxApiHostChanges + "): mass endpoint move needs human diff review");
+    if (diff.apiPathChanges.length > LIMITS.maxApiPathChanges) {
+      reasons.push(diff.apiPathChanges.length + " API path changes on same host (cap " + LIMITS.maxApiPathChanges + "): mass endpoint move needs human diff review");
     }
     if (diff.docHostChanges.length > LIMITS.maxDocHostChanges) {
       reasons.push(diff.docHostChanges.length + " doc host changes (cap " + LIMITS.maxDocHostChanges + "): mass get-key link swap is a phishing signal; needs human diff review");
