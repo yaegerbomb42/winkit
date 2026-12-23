@@ -247,10 +247,15 @@ export class MultiContextManager {
           this.summaryMemo.set(page.hash, summaryText);
         }
         const before = page.tokens;
-        plug.os.alloc({ kind: "summary", text: summaryText,
-          key: page.key ? `${page.key}:summary` : null,
-          source: `summary:${page.id}`, parentId: page.id,
-          value: page.value, memory: "history" });
+        const existingSummary = [...plug.os.pages.values()].find((p) =>
+          p.kind === "summary" && (p.parentId === page.id ||
+            (page.key && p.key === `${page.key}:summary`)));
+        if (!existingSummary) {
+          plug.os.alloc({ kind: "summary", text: summaryText,
+            key: page.key ? `${page.key}:summary` : null,
+            source: `summary:${page.id}`, parentId: page.id,
+            value: page.value, memory: "history" });
+        }
         try { plug.os.pageOut(page.id); } catch { /* raced pinned: keep */ }
         pages++; saved += Math.max(0, before - estimateTokens(summaryText));
       }
