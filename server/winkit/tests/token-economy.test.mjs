@@ -607,3 +607,90 @@ test("repeat collapse safeguards: protected/fence/JSON/short/small untouched", (
     { repeatCollapseMinSavedTokens: 999999 }).repeatCollapsed, 0, "opt-out");
   assert.ok(sliceRequestToolResults(big, {}).repeatCollapsed >= 79);
 });
+
+test("path prefix factored: grep/find/stack results, lossless header", () => {
+  // Measured 2026-12-23: grep -rn fixture 3,068 tok and find fixture
+  // 2,138 tok resent every turn, steps 0a-4 saved 0; the shared
+  // absolute directory prefix alone is ~1,170-1,250 tok of each.
+  const prefix = "/home/user/projects/winkit/server/winkit/daemon/runs/";
+  let grep = "$ grep -rn computeThing server\n";
+  for (let i = 0; i < 100; i++)
+    grep += `${prefix}module-${i % 20}.mjs:${40 + i}:  const value${i} = computeThing(argument${i}, options);\n`;
+  grep += `${prefix}broken.mjs:9: error_code: EEXIST index: 1024\n`;
+  grep += "exit_code: 0\n";
+  let find = "";
+  for (let i = 0; i < 120; i++)
+    find += `${prefix}sub-${i % 12}/file-${i}.mjs\n`;
+  let stack = "TypeError: cannot read properties of undefined\n";
+  for (let i = 0; i < 60; i++)
+    stack += `    at processItem${i} (${prefix}stage-${i % 9}.mjs:${100 + i}:${10 + (i % 30)})\n`;
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: grep },
+    { type: "tool_result", toolUseId: "t2", text: find },
+    { type: "tool_result", toolUseId: "t3", text: stack },
+  ] }] };
+  const rawTok = [grep, find, stack]
+    .reduce((s, t) => s + estimateTokens(t), 0);
+  const out = sliceRequestToolResults(req, {});
+  assert.equal(out.pathPrefixFactored, 280, "100 grep + 120 find + 60 stack lines");
+  assert.ok(out.savedTokens > 2500,
+    `saved ${out.savedTokens} of ${rawTok} tok/turn`);
+  const [g, f, s] = out.req.messages[0].content.map((x) => x.text);
+  for (const t of [g, f, s])
+    assert.ok(t.startsWith(
+      `[pillar2 path prefix factored: `) && t.includes(prefix),
+      "header names the factored prefix");
+  assert.ok(g.includes("./module-19.mjs:139:  const value99"));
+  assert.ok(f.includes("./sub-11/file-119.mjs"));
+  assert.ok(s.includes("at processItem59 (./stage-5.mjs:159:"));
+  // Lossless: drop header, expand ./ at line starts / after stack "(",
+  // and the original bytes return (protected line was never factored).
+  const expand = (t) => t.split("\n").slice(1).join("\n")
+    .replaceAll("(./", `(${prefix}`).replace(/^\.\//gm, prefix);
+  assert.equal(expand(g), grep);
+  assert.equal(expand(f), find);
+  assert.equal(expand(s), stack);
+  assert.ok(g.includes(`${prefix}broken.mjs:9: error_code: EEXIST index: 1024`),
+    "protected line verbatim, full path kept");
+  assert.equal(req.messages[0].content[0].text, grep, "caller not mutated");
+  // Byte-stable + idempotent (cache-stable prefix).
+  assert.equal(sliceRequestToolResults(req, { query: "other" })
+    .req.messages[0].content[0].text, g);
+  assert.equal(sliceRequestToolResults(out.req, {}).pathPrefixFactored, 0);
+});
+
+test("path prefix safeguards: few/distinct/relative/fenced/JSON untouched", () => {
+  const prefix = "/home/user/projects/winkit/server/winkit/daemon/runs/";
+  const few = Array.from({ length: 5 }, (_, i) =>
+    `${prefix}module-${i}.mjs:${i}: const x${i} = computeThing(${i});`).join("\n");
+  const distinct = Array.from({ length: 40 }, (_, i) =>
+    `/srv/volume-${i}/data/file-${i}.mjs:${i}: const x${i} = computeThing(${i});`).join("\n");
+  const relative = Array.from({ length: 60 }, (_, i) =>
+    `server/winkit/daemon/runs/module-${i % 9}.mjs:${i}: const x${i} = computeThing(${i});`).join("\n");
+  const fenced = "```text\n" + Array.from({ length: 60 }, (_, i) =>
+    `${prefix}module-${i % 9}.mjs:${i}: const x${i} = computeThing(${i});`).join("\n") + "\n```";
+  const urls = Array.from({ length: 60 }, (_, i) =>
+    `https://example.com/some/long/path/segment/page-${i} status 200`).join("\n");
+  for (const text of [few, distinct, relative, fenced, urls]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    const out = sliceRequestToolResults(req, {});
+    assert.equal(out.pathPrefixFactored, 0, text.slice(0, 60));
+    assert.equal(out.req, req, "unchanged request returned as-is");
+  }
+  // Pure JSON: path strings are structure, never factored.
+  const json = JSON.stringify(Array.from({ length: 60 }, (_, i) =>
+    ({ path: `${prefix}module-${i}.mjs`, ok: true })), null, 2);
+  const jreq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: json }] }] };
+  const jout = sliceRequestToolResults(jreq, {});
+  assert.equal(jout.pathPrefixFactored, 0);
+  assert.doesNotThrow(() => JSON.parse(jout.req.messages[0].content[0].text));
+  // Opt-out via min-savings floor.
+  const big = { messages: [{ role: "user", content: [{ type: "tool_result",
+    text: Array.from({ length: 80 }, (_, i) =>
+      `${prefix}module-${i % 9}.mjs:${i}: const x${i} = computeThing(${i});`).join("\n") }] }] };
+  assert.equal(sliceRequestToolResults(big,
+    { pathPrefixMinSavedTokens: 999999 }).pathPrefixFactored, 0, "opt-out");
+  assert.ok(sliceRequestToolResults(big, {}).pathPrefixFactored >= 80);
+});
