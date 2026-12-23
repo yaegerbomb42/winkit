@@ -13,10 +13,11 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (676 names: + loadOperatorToken malformed-token regeneration)", () => {
+test("export surface characterized (679 names: + famous-job wire resolveFamousJobDir/runFamousJobRoute/famousJobBusy)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 676);
+  assert.equal(names.length, 679);
   assert.ok("loadOperatorToken" in daemon, "loadOperatorToken");
+  for (const k of ["resolveFamousJobDir", "runFamousJobRoute", "famousJobBusy"]) assert.ok(k in daemon, k);
   assert.ok("capOutputForTpm" in daemon, "capOutputForTpm");
   assert.ok("hydrateLtm" in daemon, "hydrateLtm");
   for (const k of ["buildSha", "normalizeBuildSha"]) assert.ok(k in daemon, k);

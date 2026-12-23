@@ -588,3 +588,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [x] 2026-12-23 15:04 CST CEO1 lane/persistent-apps-1452 MERGED #857 aca849c5 live-verified, winkit-source d2828d7f (see board). Admin unseeded (James tap); #585 do-not-merge, #360/#365 held; strangers gated.
 
 - [ ] 2026-12-23 15:15 CST CEO1 CLAIM lane/proactive-apps-1515: apps proactive/watchers + jobs parity — UI calls /proactive* /watchers* /jobs* /runner*, apps daemon has no routes/layer and drops proactive store fields (see board; main 82f8ead8). #856/#585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
+- [ ] 2026-12-23 14:52 CST CEO1 CLAIM lane/famous-job-wire-1452: famous-job orphan wire (see board; main e14a7a71). #853/failopen-1452 untouched; #585 do-not-merge, #360/#365 held; admin unseeded (James tap); strangers gated.
