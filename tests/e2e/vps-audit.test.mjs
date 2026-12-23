@@ -3,26 +3,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { auditVps, evaluateContainers, evaluateListeners } from "../../ops/scripts/lib/vps-audit-core.mjs";
+import { auditVps, evaluateContainers, evaluateImagesVolumes, evaluateListeners, evaluateProxyConfs } from "../../ops/scripts/lib/vps-audit-core.mjs";
 import { VERDICT } from "../../ops/scripts/lib/proof-core.mjs";
 
 const CLEAN = {
-  containers: "winkit-runner\ntraffic-controller",
+  containers: "winkit-runner\ntraffic-controller\nlitellm-pool",
   listeners: "0.0.0.0:22\n0.0.0.0:80\n0.0.0.0:443\n172.17.0.1:7777\n127.0.0.1:81",
   cron: "17 4 * * 0 ~/services/backup.sh\n17 3 * * * certbot renew",
-  proxyConfs: "55.conf\n60.conf\n61.conf",
+  proxyConfs: "55.conf\n60.conf\n61.conf\n62.conf",
   diskPct: "27%",
-  images: "winkit-runner\njc21/nginx-proxy-manager",
+  images: "winkit-runner\njc21/nginx-proxy-manager\nghcr.io/berriai/litellm",
   volumes: "winkit-data",
 };
 
-test("clean Winkit-only VPS passes", () => {
+test("clean sanctioned VPS (incl. LiteLLM pool) passes", () => {
   const r = auditVps(CLEAN);
   assert.equal(r.verdict, VERDICT.PASS, JSON.stringify(r.checks));
 });
 
 test("extra container or public NPM admin fails, never silently passes", () => {
-  assert.equal(evaluateContainers("winkit-runner\ntraffic-controller\nold-game").verdict, VERDICT.FAIL);
+  assert.equal(evaluateContainers("winkit-runner\ntraffic-controller\nlitellm-pool\nold-game").verdict, VERDICT.FAIL);
   assert.equal(evaluateContainers("winkit-runner").verdict, VERDICT.FAIL);
   assert.equal(evaluateListeners("0.0.0.0:81").verdict, VERDICT.FAIL);
   assert.equal(evaluateListeners("0.0.0.0:7777").verdict, VERDICT.FAIL);
@@ -56,4 +56,14 @@ test("vps.mjs pins host key when VPS_SSH_KNOWN_HOSTS is set", () => {
 test("listeners: 127.0.0.53/54 loopback stubs pass, public :81 still fails", () => {
   assert.equal(evaluateListeners("127.0.0.53%lo:53\n127.0.0.54:53\n0.0.0.0:443").verdict, VERDICT.PASS);
   assert.equal(evaluateListeners("127.0.0.53:53\n0.0.0.0:81").verdict, VERDICT.FAIL);
+});
+
+test("LiteLLM pool is required sanctioned infra; unknown extras still flagged", () => {
+  // Pool container/conf missing = FAIL (dead default test endpoint must turn
+  // deploy red, not rot silently); unknown extras stay UNCERTAIN/FAIL.
+  assert.equal(evaluateContainers("winkit-runner\ntraffic-controller").verdict, VERDICT.FAIL);
+  assert.equal(evaluateProxyConfs("55.conf\n60.conf\n61.conf").verdict, VERDICT.FAIL);
+  assert.equal(evaluateProxyConfs("55.conf\n60.conf\n61.conf\n62.conf\n99.conf").verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateImagesVolumes({ images: "ghcr.io/berriai/litellm", volumes: "winkit-data" }).verdict, VERDICT.PASS);
+  assert.equal(evaluateImagesVolumes({ images: "some-random/miner", volumes: "" }).verdict, VERDICT.UNCERTAIN);
 });
