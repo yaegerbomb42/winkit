@@ -329,7 +329,7 @@ console.log("growth-assets: funnel consent gate ok");
    hosted vmAttach:false limit next to the paired-Mac claim. */
 for (const fact of [/get work done without staying to watch/, /One agent\. Many models/, /No VM\./,
                     /winkit-source\/scripts\/install\.sh/,
-                    /vmAttach:true/, /vmAttach:false/, /3,158/])
+                    /vmAttach:true/, /vmAttach:false/, /3,158/, /92 input \/ 54 output/])
   assert.match(readme, fact, `README stranger surface: ${fact}`);
 console.log("growth-assets: stranger README ok");
 
