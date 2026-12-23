@@ -13817,7 +13817,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     const onClose = () => { try { r.body?.cancel()?.catch?.((e) => logCatch("gateway:stream-cancel", e)); } catch (e) { logCatch("gateway:stream-cancel", e); } };
     res.on("close", onClose);
     const idle = armStreamIdle(onClose);
-    try { for await (const c of r.body) { idle.reset(); if (!await writeChunk(c)) { try { await r.body?.cancel?.(); } catch {} break; } idle.reset(); } } catch (e) { logCatch("b1:modelRejected", e); }
+    try { for await (const c of r.body) { idle.reset(); if (!await writeChunk(c)) { try { await r.body?.cancel?.(); } catch (e) { logCatch("gateway:stream-cancel", e); } break; } idle.reset(); } } catch (e) { logCatch("b1:modelRejected", e); }
     idle.clear();
     res.removeListener?.("close", onClose);
     return res.end();
@@ -13834,7 +13834,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   const parser = adapter.parser();
   const write = async (events) => { for (const e of events) { if (!await writeChunk("event: " + e.event + "\ndata: " + JSON.stringify(e.data) + "\n\n")) return false; } return true; };
   const reader = r.body.getReader();
-  const gwRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(gwRec); try { reader.cancel().catch(() => {}); } catch {} } };
+  const gwRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(gwRec); try { reader.cancel().catch((e) => logCatch("gateway:stream-cancel", e)); } catch (e) { logCatch("gateway:stream-cancel", e); } } };
   liveSseResponses.add(gwRec);
   res.once("finish", () => liveSseResponses.delete(gwRec));
   let stalled = false;
