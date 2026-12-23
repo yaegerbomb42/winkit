@@ -6,10 +6,14 @@
 // a default-deny filter file generated here. Sessions get http(s)_proxy
 // env pointing at it. Apps that ignore proxy env simply have no route
 // out — that is the point. Hosts not on the allowlist get 403 from the
-// proxy; DNS is resolved by the proxy, so DNS-rebinding to private IPs
-// is additionally blocked by FilterURLs + the private-range deny rules
-// below (tinyproxy checks the resolved address against deny entries when
-// FilterDefaultDeny is on and the filter lists IP ranges).
+// proxy. HONEST LIMIT: DNS is resolved by tinyproxy and the filter
+// below matches hostnames/URLs only — tinyproxyFilter emits NO
+// private-range deny rules (with FilterDefaultDeny the filter file is
+// an allowlist, so IP-range lines would allow, not deny), so an
+// allowlisted name rebinding to a private/metadata IP is NOT blocked
+// on this path. Closing it needs the sidecar's egress firewalled from
+// private ranges or a pinned-resolver proxy (the terminal sandbox
+// proxy does pin; see daemon/tools/terminal.mjs). Queued on CEO-BOARD.
 export const DEFAULT_ALLOWLIST = Object.freeze([
   "github.com", "api.github.com", "raw.githubusercontent.com",
   "registry.npmjs.org", "pypi.org", "files.pythonhosted.org",
