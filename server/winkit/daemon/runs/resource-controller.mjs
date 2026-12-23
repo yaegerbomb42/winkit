@@ -76,16 +76,16 @@ export function compileTrajectory({ deadlineMs = null, effort = "balanced", quot
   };
 }
 
-/** Prompt block that binds the envelope to agent behaviour. */
+/** Prompt block that binds the envelope to agent behaviour (token-compact). */
 export function trajectoryPrompt(plan) {
   const bits = [];
-  if (plan.deadlineMs) bits.push(`hard deadline ${Math.round(plan.deadlineMs / 1000)}s, of which the final ${Math.round(plan.verifyReserveMs / 1000)}s is a protected verification reserve — finish implementation before it and use it only to verify and report`);
-  else bits.push("no fixed deadline; still verify before reporting done");
-  if (plan.quotas.tokens) bits.push(`token quota ${plan.quotas.tokens} (${plan.verifyReserveTokens} reserved for verification)`);
-  if (plan.quotas.costUsd) bits.push(`cost quota $${plan.quotas.costUsd}`);
-  if (plan.quotas.toolCalls) bits.push(`tool-call quota ${plan.quotas.toolCalls}`);
-  bits.push(`a stall of ${Math.round(plan.stallMs / 1000)}s with no progress triggers recovery (max ${plan.maxRecoveries})`);
-  return `Winkit trajectory plan [${plan.digest}]: ${bits.join("; ")}. Pace yourself to the envelope; a partial verified result beats an unverified larger one.`;
+  if (plan.deadlineMs) bits.push(`deadline ${Math.round(plan.deadlineMs / 1000)}s, final ${Math.round(plan.verifyReserveMs / 1000)}s protected verification reserve (verify/report only)`);
+  else bits.push("no fixed deadline; verify before reporting done");
+  if (plan.quotas.tokens) bits.push(`tokens<=${plan.quotas.tokens} (${plan.verifyReserveTokens} verify)`);
+  if (plan.quotas.costUsd) bits.push(`cost<=$${plan.quotas.costUsd}`);
+  if (plan.quotas.toolCalls) bits.push(`tools<=${plan.quotas.toolCalls}`);
+  bits.push(`stall ${Math.round(plan.stallMs / 1000)}s triggers recovery (max ${plan.maxRecoveries})`);
+  return `Winkit trajectory [${plan.digest}]: ${bits.join("; ")}. Partial verified beats larger unverified.`;
 }
 
 const PROGRESS = new Set(["session", "message", "thinking", "tool", "command", "file", "tool-result", "result"]);
