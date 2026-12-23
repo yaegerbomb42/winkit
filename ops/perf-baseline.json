@@ -1,5 +1,5 @@
 {
-  "generatedFrom": "main 07f3606a + PR#653 task-contract measurement 2026-12-22; landing growth = exec-mode/first-task/human-usability lanes since #582 baseline + task contract panel/module; regenerate when a surface intentionally changes size: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here + formless role lanes 2026-12-22 (~1.3k gzip itemized) + env-import #621 rebase 2026-12-22 (landing 201826->218274: main lanes +9703 within allowance, multi-key .env import picker/css +6745 gzip itemized)",
+  "generatedFrom": "main 07f3606a + PR#653 task-contract measurement 2026-12-22; landing growth = exec-mode/first-task/human-usability lanes since #582 baseline + task contract panel/module; regenerate when a surface intentionally changes size: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here + formless role lanes 2026-12-22 (~1.3k gzip itemized) + env-import #621 rebase 2026-12-22 (landing 201826->218274: main lanes +9703 within allowance, multi-key .env import picker/css +6745 gzip itemized) + premium-ui16 2026-12-23 (landing 218274->229604: main lanes since 07f3606a within 45B of allowance + slice-16 interaction CSS ~461 gzip itemized; regenerate: node ops/scripts/perf-budget.mjs --json)",
   "surfaces": [
     {
       "surface": "app:winkit",
@@ -14,10 +14,10 @@
     {
       "surface": "landing",
       "measured": {
-        "gzipBytes": 218274,
-        "largestGzipBytes": 92256,
+        "gzipBytes": 229604,
+        "largestGzipBytes": 96282,
         "requests": 22,
-        "inlineScriptBytes": 254218
+        "inlineScriptBytes": 266867
       }
     },
     {

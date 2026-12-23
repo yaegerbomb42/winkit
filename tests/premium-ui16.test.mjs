@@ -44,14 +44,14 @@ test("tables: row tracking, scroll-edge affordance, keyboard ring", () => {
     "row holding keyboard focus tracks too");
   assert.match(layer, /\.md-table\)\{[^}]*background-attachment:local,local,scroll,scroll/,
     "scroll shadows appear only while more table is off-edge");
-  assert.match(layer, /\.md-table\):focus-visible\{[^}]*outline:2px solid #ffc43d/,
+  assert.match(layer, /\.md-table\):focus-visible[^{]*\{[^}]*outline:2px solid #ffc43d/,
     "keyboard-scrolled table shows the amber ring");
 });
 
 test("links/figures/tasks: press state, visible focus, row hover", () => {
   assert.match(layer, /a:not\(\[class\]\)\):active\{[^}]*text-decoration-color:#ffc43d/,
     "bare output link press state is the amber wink");
-  assert.match(layer, /\.md-figure-link\):focus-visible\{[^}]*outline:2px solid #ffc43d/,
+  assert.match(layer, /\.md-figure-link\):focus-visible[^{]*\{[^}]*outline:2px solid #ffc43d/,
     "figure link keyboard landing is visible");
   assert.match(layer, /\.md-task\):hover\{[^}]*background:color-mix/,
     "task row hover tracks the checklist");
