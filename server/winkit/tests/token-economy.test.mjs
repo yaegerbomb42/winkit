@@ -1065,9 +1065,21 @@ test("whitespace collapse: table/ls/trailing-ws padding, values verbatim", () =>
       "header explains the collapse");
   // Field order/values identical: whitespace-split tokens unchanged
   // (header line excluded), protected line + leading indent verbatim.
-  const fields = (text) => text.split("\n")
-    .filter((line) => !line.startsWith("[pillar2 "))
-    .map((line) => line.trim().split(/\s+/).join(" ")).join("\n");
+  const fields = (text) => {
+    // 0w ls factoring also renames the ls head/date via legend;
+    // expand refs first so field comparison stays about ws.
+    const legend = {};
+    for (const line of text.split("\n"))
+      if (line.startsWith("[pillar2 "))
+        for (const m of line
+          .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\.)*?"|\S+?)(?=[ \]])/g))
+          legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+    return text.split("\n")
+      .filter((line) => !line.startsWith("[pillar2 "))
+      .map((line) => line.replace(/\$[a-z]?\d+/g,
+        (ref) => legend[ref] ?? ref))
+      .map((line) => line.trim().split(/\s+/).join(" ")).join("\n");
+  };
   assert.equal(fields(t), fields(table));
   assert.equal(fields(l), fields(ls));
   assert.ok(t.includes("error_code:    EEXIST    index: 1024"),
@@ -2510,5 +2522,104 @@ test("systemd safeguards: few/fenced/$u/prose/JSON/failed-only verbatim (0v)", (
     "good fixture factors");
   assert.equal(sliceRequestToolResults(req,
     { systemdMinSavedTokens: 999999 }).systemdFactored || 0, 0,
+    "opt-out floor");
+});
+
+test("ls factoring: perms/links/owner/group + date -> legend (0w)", () => {
+  // Measured 2026-12-23: ls -la 40 rows = 660 tok resent verbatim
+  // every turn; steps 0a-0v saved 0 (varied sizes/dates/names
+  // defeat template 0g, perms/owner infix is line-initial but
+  // not a shared prefix once perms vary, date is an infix).
+  // go-test40 555/0 and kubectl40 499/0 probed; ls is the most
+  // common agent listing and the clean honest win.
+  const words = ["auth", "billing", "session", "cache", "queue",
+    "search", "profile", "notify", "upload", "export", "gateway",
+    "worker", "api", "web", "db", "redis", "metrics", "audit",
+    "cron", "proxy"];
+  const row = (i) => {
+    const kind = i % 10 === 9 ? "drwxr-xr-x 2"
+      : i % 10 === 8 ? "-rwxr-xr-x 1"
+      : i % 10 === 7 ? "lrwxr-xr-x 1" : "-rw-r--r-- 1";
+    const size = String(1200 + i * 137).padStart(7);
+    const when = i % 8 === 7 ? "Nov 30  2025"
+      : `Dec 23 14:${String(i % 60).padStart(2, "0")}`;
+    const name = `${words[i % 20]}-${i}-handler.mjs`
+      + (i % 10 === 7 ? ` -> ../shared/${words[i % 20]}.mjs` : "");
+    return `${kind} yaeger staff ${size} ${when} ${name}`;
+  };
+  const rows = Array.from({ length: 40 }, (_, i) => row(i));
+  rows[3] = rows[3].replace(/\S+$/, "error-handler.mjs");
+  const listing = "total 184\n" + rows.join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: listing }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.lsFactored >= 35, `ls occurrences ${out.lsFactored}`);
+  assert.ok(out.savedTokens > 150, `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 ls factored:"),
+    "header names ls legend");
+  const expand = (text) => {
+    const lines = text.split("\n");
+    const legend = {};
+    let bodyAt = 0;
+    while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+      for (const m of lines[bodyAt]
+        .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+        legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+      bodyAt++;
+    }
+    assert.ok(Object.keys(legend).length >= 3, "legend entries");
+    let expanded = lines.slice(bodyAt).join("\n");
+    for (let pass = 0; pass < 4; pass++)
+      expanded = expanded
+        .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
+    return expanded;
+  };
+  // ws-collapse (earlier step) may single-space size alignment;
+  // ls factoring expands byte-exact to that post-ws text.
+  const collapsed = listing.split("\n")
+    .map((l) => l.replace(/ {2,}/g, " ")).join("\n");
+  assert.ok([listing, collapsed].includes(expand(block.text)),
+    "expand = raw or post-ws exact bytes");
+  assert.ok(block.text.includes("error-handler.mjs"),
+    "error-named file verbatim (lossless, diff-prefix exempt)");
+  assert.equal(req.messages[0].content[0].text, listing,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).lsFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+  // With ws-collapse floored off, raw aligned listing factors and
+  // expands byte-exact to the original.
+  const raw = sliceRequestToolResults(req,
+    { wsCollapseMinSavedTokens: 999999 });
+  assert.ok(raw.lsFactored >= 35, "raw aligned rows factor");
+  assert.equal(expand(raw.req.messages[0].content[0].text), listing,
+    "raw expand = exact bytes");
+});
+
+test("ls safeguards: few/fenced/$l/prose/JSON verbatim (0w)", () => {
+  const row = (i) => `-rw-r--r-- 1 yaeger staff ${1200 + i * 137} `
+    + `Dec 23 14:${String(i % 60).padStart(2, "0")} module-${i}.mjs`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const good = Array.from({ length: 40 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $l1 already here";
+  const prose = Array.from({ length: 40 }, (_, i) =>
+    `the file number ${i} is readable and writable today`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 40 }, (_, i) =>
+    ({ name: `module-${i}.mjs`, mode: "-rw-r--r--", owner: "yaeger" })));
+  for (const text of [few, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).lsFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).lsFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { lsMinSavedTokens: 999999 }).lsFactored || 0, 0,
     "opt-out floor");
 });
