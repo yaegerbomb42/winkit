@@ -108,6 +108,59 @@ export function emitMetric(
   }).catch((e) => console.warn("[winkit:metrics] emit failed (best-effort)", e instanceof Error ? e.message : e));
 }
 
+export type PublicMetricEventType = "visit" | "connect" | "first_run" | "second_task" | "landing_vote" | "waitlist";
+
+/** Anonymous funnel emit for pre-connect traffic (visit/vote). No auth
+ * headers, no credentials; daemon only accepts it when the operator opted
+ * into WINKIT_METRICS_PUBLIC=1, otherwise it 404s and is dropped. */
+export function emitPublicMetric(
+  s: Settings,
+  type: PublicMetricEventType,
+  extra: { experiment?: string; variant?: string } = {},
+): void {
+  if (!metricsConsentOn()) return;
+  if (typeof navigator !== "undefined" && navigator.doNotTrack === "1") return;
+  const event = { type, anonId: metricsAnonId(), ts: Date.now(), ...captureUtm(), ...extra };
+  fetch(`${daemonBase(s)}/metrics/public/events`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ events: [event] }),
+    keepalive: true,
+  }).catch((e) => console.warn("[winkit:metrics] public emit failed (best-effort)", e instanceof Error ? e.message : e));
+}
+
+const TASK_START_KEY = "winkit-metrics-task-starts";
+const TASK_FIRST_START_KEY = "winkit-metrics-first-task-start-ts";
+export const ST7_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Returns first_run for the first dispatched task and second_task only
+ * when the second dispatch is within the ST7 7-day window of the first
+ * (docs/distribution/metrics-st7.md). A second dispatch after the window
+ * — or with an unknown first-start time (counter predates this fix) —
+ * emits nothing: an unqualified run-start must not inflate ST7/north-star.
+ * Still a dispatch proxy: success/distinctness are not proven here, so
+ * ST7 stays unquotable publicly until emission is success-qualified.
+ * Local counter only; the event itself carries no task content. */
+export function nextTaskStartMetric(now: number = Date.now()): "first_run" | "second_task" | null {
+  try {
+    const next = (Number(localStorage.getItem(TASK_START_KEY)) || 0) + 1;
+    localStorage.setItem(TASK_START_KEY, String(next));
+    if (next === 1) {
+      localStorage.setItem(TASK_FIRST_START_KEY, String(now));
+      return "first_run";
+    }
+    if (next === 2) {
+      const first = Number(localStorage.getItem(TASK_FIRST_START_KEY));
+      return Number.isFinite(first) && first > 0 && now > first && now <= first + ST7_WINDOW_MS
+        ? "second_task"
+        : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchMetricsSummary(s: Settings): Promise<MetricsSummary> {
   const r = await fetch(`${daemonBase(s)}/metrics/summary`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
   if (!r.ok) throw new Error(`metrics summary failed (${r.status})`);

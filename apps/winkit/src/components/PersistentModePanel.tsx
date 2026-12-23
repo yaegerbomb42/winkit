@@ -37,7 +37,7 @@ export type PersistentModePanelProps = {
   report?: PersistentReport | null;
   busy?: boolean;
   error?: string | null;
-  onEnable?: (budget: PersistentBudget, objective: string) => void;
+  onEnable?: (budget: PersistentBudget, objective: string, alwaysOn?: boolean) => void;
   onPause?: () => void;
   onResume?: () => void;
   onKill?: () => void;
@@ -207,6 +207,7 @@ export function PersistentModePanel({ supply, measured, run, report, busy, error
   const [costCeiling, setCostCeiling] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [objective, setObjective] = useState("");
+  const [alwaysOn, setAlwaysOn] = useState(false);
 
   const ceilings = useMemo(() => parseCeilings(tokenCeiling, costCeiling), [tokenCeiling, costCeiling]);
   const budget: PersistentBudget = useMemo(() => {
@@ -286,6 +287,14 @@ export function PersistentModePanel({ supply, measured, run, report, busy, error
             )}
           </div>
           {ceilings.error && <p className="mt-1.5 text-[11px] text-red-200/90">{ceilings.error}</p>}
+          <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-2">
+            <input type="checkbox" checked={alwaysOn} onChange={(e) => { setAlwaysOn(e.target.checked); setConfirming(false); }} className="mt-0.5" />
+            <span className="text-[11.5px] leading-snug text-white/70">
+              <span className="font-medium text-white/90">Always-on 24/7</span> — when verified done, it writes itself the next
+              highest-value improvement prompt and keeps working (memory carries across chains/restarts) until budget ends,
+              you stop it, or it pauses itself for no new value.
+            </span>
+          </label>
 
           {!confirming ? (
             <button
@@ -311,7 +320,7 @@ export function PersistentModePanel({ supply, measured, run, report, busy, error
                     type="button"
                     className="seg !h-7 !px-3 text-[11.5px]"
                     disabled={busy || !!ceilings.error}
-                    onClick={() => { onEnable(budget, objective.trim()); setConfirming(false); }}
+                    onClick={() => { onEnable(budget, objective.trim(), alwaysOn); setConfirming(false); }}
                   >
                     I understand — start {budgetLabel(budget)}
                   </button>

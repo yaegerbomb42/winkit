@@ -180,7 +180,7 @@ export function Onboarding(props: OnboardingProps) {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFunnel(dismissFunnel(funnel)); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [funnel, signals]);
+  }, [funnel, signals, explicitSetup]);
 
   const detected = useMemo(() => detectByoKeys(paste, { endpoint }), [paste, endpoint]);
   const parsed = detected.candidates;
