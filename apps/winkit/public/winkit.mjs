@@ -10419,7 +10419,12 @@ export function hitlResume(w, note = "") {
 export function listApprovals(w) {
   let files = [];
   try { files = fs.readdirSync(approvalsDir(w)).filter((f) => /^[0-9a-f]{16}\.json$/.test(f)); } catch { return []; }
-  return files.map((f) => readJsonFile(path.join(approvalsDir(w), f))).filter(Boolean).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  // inputFull is daemon-only grant-minting material: the UI gets the capped
+  // summary plus truncated/inputBytes/inputSha256 disclosure, never the
+  // full payload dump.
+  return files.map((f) => readJsonFile(path.join(approvalsDir(w), f))).filter(Boolean)
+    .map(({ inputFull, ...rec }) => rec)
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
 }
 
 export function resolveApproval(w, id, decision, note = "") {
@@ -10431,7 +10436,8 @@ export function resolveApproval(w, id, decision, note = "") {
   if (rec.status !== "pending") throw new HttpError(409, "approval already " + rec.status);
   const next = { ...rec, status: decision === "approve" ? "approved" : "denied", resolvedAt: new Date().toISOString(), note: String(note || "").slice(0, 1000) };
   atomicWrite(file, JSON.stringify(next));
-  return next;
+  const { inputFull, ...publicNext } = next;
+  return publicNext;
 }
 
 /** Writes Claude Code hook config into the per-workspace home so PreToolUse runs the safety hook. */
