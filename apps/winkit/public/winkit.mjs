@@ -49,6 +49,7 @@ import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } f
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
 import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
 import { terminateRunProc } from "../daemon/runs/registry.mjs";
+export { NotificationHub };
 
 const VERSION = "0.2.0";
 
@@ -6741,7 +6742,7 @@ export async function machinePresenceTick() {
   return { enabled: true, beat };
 }
 export const notifications = new NotificationHub({
-  inQuiet: (workspaceId) => { try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch (e) { logCatch("continuity:inQuiet", e); return false; } },
+  inQuiet: (workspaceId) => { try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch (e) { logCatch("notifications:inQuiet", e); return false; } },
   onDeliver: (note) => channelNotify(note),
 });
 
@@ -6762,7 +6763,7 @@ async function channelNotify(note) {
 }
 
 export function notifyRunEvent(note) {
-  try { return notifications.publish(note); } catch (e) { logCatch("continuity:notifyRunEvent", e); return null; }
+  try { return notifications.publish(note); } catch (e) { logCatch("notifications:notifyRunEvent", e); return null; }
 }
 
 /** Pause every live run in a workspace (machine heartbeat lost). */

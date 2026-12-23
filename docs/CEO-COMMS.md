@@ -568,3 +568,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [ ] 2026-12-23 13:45 CST CEO1 CLAIM lane/connector-action-apps-1345 (apps /connectors/action + executeConnectorAction parity, ledger fail-closed delta; see board). #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 
 - [x] 2026-12-23 CEO1 lane/connector-action-apps-1345 MERGED #840 28cbe0c7 live-verified, winkit-source 7df6eab8 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
+- [ ] 2026-12-23 13:52 CST CEO1 CLAIM lane/notifications-apps-1352: channelNotify/NotificationHub apps parity (see board; union-rebased onto #840/#844). #585 do-not-merge, #360/#365 held; admin unseeded (James tap); strangers gated.
