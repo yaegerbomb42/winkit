@@ -36,7 +36,8 @@ import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, R
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { armGatewayStreamIdle, writeGatewayChunk, readProviderBodyCapped, safeFailure, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES } from "../shared/provider-health.mjs";
-import { webFetch, webSearch, normalizeWebSecrets, classifyWebHost } from "../shared/web-tools.mjs";
+import { classifyWebHost } from "../shared/web-tools.mjs";
+import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mjs";
 import { pinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
 import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
 import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
@@ -5301,7 +5302,7 @@ async function googleFetch(bundle, url, { fetchImpl = fetch, method = "GET", bod
     redirect: "manual",
     signal: AbortSignal.timeout(30_000),
   });
-  const j = await res.json().catch(() => null);
+  const j = await res.json().catch((e) => { logCatch("connectors:googleJson", e); return null; });
   if (!res.ok) {
     const code = res.status === 401 ? "unauthorized" : res.status === 403 ? "forbidden" : res.status === 402 ? "payment_required" : res.status === 429 ? "rate_limited" : "request_failed";
     const detail = j && j.error && j.error.message ? String(j.error.message).slice(0, 200) : res.statusText || "";
