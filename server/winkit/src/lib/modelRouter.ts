@@ -1363,7 +1363,8 @@ export type RoleModelChoice = {
 
 /**
  * Scores every active model for one agent role and explains the pick.
- * Components are bounded [0,1]: quality = capability/100, cost =
+ * Components are bounded [0,1]: quality = capability/100 saturated
+ * above the tier floor (excess counts 0.25x), cost =
  * 1/(1+expectedCostPerSuccess/$0.01) (free = 1, unknown price = 0 +
  * disclosed), latency = 1/(1+measuredMs/1000) (unmeasured = 0 + disclosed).
  * Cooling, context-misfit, below-floor and (verifier) producer-excluded
@@ -1399,8 +1400,14 @@ export function selectRoleModel(
     const rawLatency = settings.health?.[routeKey(ref)]?.latencyMs;
     const latencyMs = typeof rawLatency === "number" && Number.isFinite(rawLatency) && rawLatency >= 0 ? rawLatency : null;
     const costKnown = Number.isFinite(est.expected);
+    // Quality saturates above the tier floor: capability beyond adequate is
+    // worth a quarter as much, so an overkill frontier model cannot outscore
+    // an adequate mid-tier lane on quality alone and silently spend 5x on
+    // standard work (routing cost drift: 66% of all-pro, target <60%).
+    const capScore = saneNum(est.score, 0, 0, 100);
+    const floor = FLOOR[tier];
     const components: RoleWeights = {
-      quality: saneNum(est.score, 0, 0, 100) / 100,
+      quality: (capScore <= floor ? capScore : floor + (capScore - floor) * 0.25) / 100,
       cost: costKnown ? 1 / (1 + est.expected / 0.01) : 0,
       latency: latencyMs === null ? 0 : 1 / (1 + latencyMs / 1000),
     };
