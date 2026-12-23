@@ -626,3 +626,20 @@ console.log("growth-assets: served bundle one-offer ok");
                "index.html names the legacy anon key for adoption");
   console.log("growth-assets: anon-id unification ok");
 }
+
+/* ST7 quotable-rate honesty (growth lane 2026-12-23): the dashboard SQL in
+   metrics-st7.md still counted raw second_task after second_task_qualified
+   became the quotable ST7 — anyone running it would overstate retention.
+   SQL + funnel companion must name the qualified event. */
+{
+  const st7doc = read("docs/distribution/metrics-st7.md");
+  assert.match(st7doc, /WHERE e\.type = 'second_task_qualified'/,
+               "ST7 dashboard SQL counts qualified second tasks");
+  assert.doesNotMatch(st7doc, /WHERE e\.type = 'second_task'\n/,
+               "ST7 dashboard SQL must not count raw second_task as ST7");
+  assert.match(st7doc, /qualified_second_task_7d_users/,
+               "ST7 SQL names the qualified numerator");
+  const meta = read("docs/repo-meta.md");
+  assert.match(meta, /Verified 2026-12-23/, "repo-meta verification date is current");
+  console.log("growth-assets: ST7 qualified SQL ok");
+}
