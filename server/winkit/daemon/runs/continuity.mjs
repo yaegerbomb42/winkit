@@ -212,7 +212,38 @@ export class NotificationHub {
  * reconnect/restore contract — trajectory position (lastSeq/head), pending
  * approvals, last checkpoint, completed tool calls (never re-run blindly).
  */
-export function deriveResumeState(meta = {}, frames = []) {
+/**
+ * Slim a full journal scan to the frames resume derivation actually reads,
+ * so a 24h run (tens of thousands of frames) derives from its whole
+ * trajectory instead of a blind cap. Assistant/user frames are kept as
+ * markers (a turn after a result frame resets resultRecorded) with only
+ * tool_use/tool_result blocks retained; payload bulk is dropped.
+ */
+export function resumeFrames(frames = []) {
+  const out = [];
+  for (const f of frames) {
+    if (!f || !Number.isFinite(f.seq)) continue;
+    if (f.type === "assistant" || f.type === "user") {
+      const want = f.type === "assistant" ? "tool_use" : "tool_result";
+      const blocks = (Array.isArray(f.message?.content) ? f.message.content : [])
+        .filter((b) => b && b.type === want)
+        .map((b) => want === "tool_use"
+          ? { type: want, id: b.id ?? null, name: b.name ?? "tool" }
+          : { type: want, tool_use_id: b.tool_use_id ?? null });
+      out.push({ type: f.type, seq: f.seq, t: f.t, journalHash: f.journalHash, message: { content: blocks } });
+    } else if (f.type === "result" || f.type === "tool_result") {
+      out.push({ type: f.type, seq: f.seq, t: f.t, journalHash: f.journalHash,
+        result: typeof f.result === "string" ? f.result.slice(0, 2000) : undefined,
+        toolUseId: f.toolUseId, tool_use_id: f.tool_use_id });
+    } else if (f.type === "winkit" && ["approval:pending", "approval:resolved", "checkpoint",
+        "journal-gap", "run:paused", "run:resumed", "run:finished"].includes(f.event)) {
+      out.push(f);
+    }
+  }
+  return out;
+}
+
+export function deriveResumeState(meta = {}, frames = [], { gaps = [] } = {}) {
   // Idempotent reconstruct: a replayed/duplicated frame (same seq) must not
   // double-count tools or approvals. First frame per seq wins, in seq order,
   // regardless of the order frames were delivered in.
@@ -301,6 +332,16 @@ export function deriveResumeState(meta = {}, frames = []) {
     const at = ordered.length ? ordered[ordered.length - 1].seq : Number(meta.lastSeq) || 0;
     journalGaps.push({ from: at, to: at });
   }
+  // Scan-level gaps (compaction prefix drop, chain break) are not frames:
+  // the caller passes them so dropped-prefix side effects stay UNCERTAIN
+  // instead of invisible to resume derivation.
+  for (const g of Array.isArray(gaps) ? gaps : []) {
+    if (g && Number.isFinite(g.from) && Number.isFinite(g.to) &&
+        !journalGaps.some((x) => x.from <= g.from && g.to <= x.to)) {
+      journalGaps.push({ from: g.from, to: g.to });
+    }
+  }
+  journalGaps.sort((a, b) => a.from - b.from);
   const completedTools = toolCalls.filter((c) => c.resolved).map((c) => c.name);
   const uncertainTools = toolCalls.filter((c) => !c.resolved)
     .map((c) => ({ id: c.id, name: c.name, seq: c.seq }));
@@ -369,6 +410,9 @@ export function resumePlan(state, { liveProc = false } = {}) {
     return { action: "await-approval", approvalIds: state.pendingApprovals.map((a) => a.approvalId) };
   }
   if (state.status === "paused" && liveProc) return { action: "resume-live", runId: state.runId, afterSeq: state.lastSeq };
+  // A live original is already acting on the task: redispatching beside it
+  // (e.g. via caller worktree isolation) double-acts external steps.
+  if (state.status === "running" && liveProc) return { action: "none", reason: "already-running", runId: state.runId };
   if (state.status === "paused" || state.status === "running") {
     const tools = state.completedTools.length ? state.completedTools.join(", ") : "none recorded";
     const reconcile = reconcileClause(state);

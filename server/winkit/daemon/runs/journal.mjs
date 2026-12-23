@@ -444,6 +444,63 @@ export class RunJournal {
     return persisted;
   }
   /**
+   * Exactly-once supersede of a recovered (writer-less) paused journal by
+   * its continuation run. finish() rightly refuses probes (double-finish
+   * at the same seq), but resume used to call it anyway and ignore the
+   * false: meta stayed "paused" forever and every later resume re-acted
+   * the whole task. This is the validated takeover: under an exclusive
+   * lockfile, re-scan disk and require the verified chain head/lastSeq to
+   * still match this probe, then append the run:finished frame chained
+   * onto that head and persist terminal meta. Any mismatch (chain break,
+   * another writer advanced the journal, already superseded) returns
+   * false with the journal untouched, so the caller can abort the
+   * continuation instead of double-acting. A durable frame with a failed
+   * meta write still counts: recovery derives terminal from the frame.
+   */
+  supersedeRecovered(supersededBy) {
+    if (this.writer || this.meta.status !== "paused") return false;
+    if (typeof supersededBy !== "string" || !supersededBy) return false;
+    const lockFile = path.join(this.dir, this.runId + ".supersede.lock");
+    let lockFd;
+    try {
+      lockFd = fs.openSync(lockFile, "wx", 0o600);
+    } catch (e) {
+      if (e.code !== "EEXIST") return false;
+      // Stale lock from a crashed supersede: steal only when old enough
+      // that no live supersede (one scan + one append) can still hold it.
+      try {
+        if (Date.now() - fs.statSync(lockFile).mtimeMs < 30_000) return false;
+        fs.unlinkSync(lockFile);
+        lockFd = fs.openSync(lockFile, "wx", 0o600);
+      } catch { return false; }
+    }
+    try {
+      const disk = this.readDiskDetailed(0);
+      if (disk.invalidAt != null || disk.lastSeq !== this.seq) return false;
+      const head = disk.chained ? disk.head : (this.meta.head || genesis);
+      if (disk.chained && this.meta.head && disk.head !== this.meta.head) return false;
+      const frame = {
+        type: "winkit", event: "run:finished", runId: this.runId, status: "stopped",
+        supersededBy: supersededBy.slice(0, 80), note: "resumed as continuation run",
+        seq: this.seq + 1, t: this.now(), journalPrev: head,
+      };
+      frame.journalHash = hashFrame(this.runId, frame);
+      freezeFrame(frame);
+      try { appendSynced(this.file, frame, this.maxBytes || MAX_BYTES); }
+      catch { return false; } // nothing durable: journal untouched, retryable
+      this.seq = frame.seq;
+      this.meta = { ...this.meta, status: "stopped", supersededBy: frame.supersededBy,
+        note: frame.note, endedAt: new Date(this.now()).toISOString(),
+        lastSeq: this.seq, head: frame.journalHash, chainVersion: 1 };
+      if (!this.writeMeta()) this.writeMeta();
+      this.notify(null);
+      return true;
+    } finally {
+      try { fs.closeSync(lockFd); } catch {}
+      try { fs.unlinkSync(lockFile); } catch {}
+    }
+  }
+  /**
    * Bounded incremental disk scan: 64KiB chunks, never whole-file. An incomplete
    * terminal fragment (crash mid-append) is ignored and reported, not fatal.
    * Returns frames seq>after plus gap ranges and the last complete seq on disk.
