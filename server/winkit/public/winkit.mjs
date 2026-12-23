@@ -529,6 +529,41 @@ export class RateLimiter {
 }
 
 /**
+ * Client address for daemon rate limiters. Behind the production Nginx
+ * proxy every TCP peer is the proxy (172.17.0.1), so keying limiters on
+ * req.socket.remoteAddress made the waitlist 5/hour + 20/day for ALL
+ * users combined. Mirrors src/lib/server/http.ts clientIp: forwarded
+ * headers are consulted only when the peer is a configured trusted proxy
+ * (WINKIT_TRUSTED_PROXIES, comma-separated; singular alias accepted), and
+ * the XFF chain is walked from the nearest hop so a client cannot rotate
+ * the spoofable left-most entry for a fresh bucket. X-Real-IP is only
+ * consulted with no XFF chain. Runner mode defaults the docker-bridge
+ * proxy peer so the live VPS is fixed without an env change; setting the
+ * variable explicitly (even empty) overrides the default.
+ */
+export function clientAddressForRateLimit(req, env = process.env) {
+  const norm = (v) => String(v || "").trim().toLowerCase().replace(/^::ffff:/, "");
+  const peer = norm(req?.socket?.remoteAddress);
+  if (!peer) return "unknown";
+  const e = env && typeof env === "object" ? env : {};
+  let configured = e.WINKIT_TRUSTED_PROXIES ?? e.WINKIT_TRUSTED_PROXY;
+  if (configured === undefined
+      && (e.WINKIT_RUNNER === "1" || String(e.WINKIT_COMPUTE_MODE || "").toLowerCase() === "runner")) {
+    configured = "172.17.0.1";
+  }
+  const trustedList = new Set(String(configured || "").split(",").map(norm).filter(Boolean));
+  const trusted = (ip) => trustedList.has("all") || trustedList.has(ip);
+  if (!trusted(peer)) return peer;
+  const headers = req?.headers || {};
+  const xff = String(headers["x-forwarded-for"] || "").split(",").map(norm).filter(Boolean);
+  const chain = xff.length ? xff
+    : String(headers["x-real-ip"] || "").split(",").map(norm).filter(Boolean);
+  if (!chain.length) return peer;
+  for (let i = chain.length - 1; i >= 0; i--) if (!trusted(chain[i])) return chain[i];
+  return chain[0];
+}
+
+/**
  * One-time pairing codes: 2 minute TTL, single use, revoked after 5 failed attempts.
  * Only a digest of the active code is kept.
  */
@@ -676,6 +711,25 @@ export function namespaceAllows(namespace, id) {
  */
 export function isHostOperator(auth) {
   return !!auth && !auth.namespace;
+}
+
+/**
+ * Effective namespace for ownership checks. A bound session uses its own
+ * namespace. The hosted proxy forwards the operator token (namespace null)
+ * plus the account-scoped workspace header — without deriving the namespace
+ * from that header, run ownership checks were no-ops for proxied tenants.
+ * A bare/local workspace header keeps the operator unbound (admin/local).
+ */
+export function effectiveNamespace(auth, headers = {}) {
+  if (auth && auth.namespace) return auth.namespace;
+  const userId = platformUserId(auth, headers);
+  return userId && userId !== "operator" ? userId + "*" : null;
+}
+
+/** Provider-profile owner for a run in this workspace. */
+export function callerOwnerForWorkspace(workspaceId) {
+  const userId = platformUserForWorkspace(workspaceId);
+  return userId === "operator" ? "local" : userId;
 }
 
 /** Brain-state snapshot visible to a session namespace (operator: all). */
@@ -6807,14 +6861,14 @@ export function runProviderPreflight(provider, opts = {}) {
       try {
         const fn = typeof opts.routingCandidates === "function"
           ? opts.routingCandidates
-          : (routing) => { const plan = resolveRoutingPlan(routing, {}); return plan ? plan.candidates : null; };
+          : (routing) => { const plan = resolveRoutingPlan(routing, { callerOwner: opts.callerOwner }); return plan ? plan.candidates : null; };
         const candidates = fn(p.routing);
         routed = Array.isArray(candidates) && candidates.length > 0;
       } catch { routed = false; }
     }
     return routed;
   };
-  const profileFor = (id) => { try { return resolveProfile(id); } catch { return null; } };
+  const profileFor = (id) => { try { return resolveProfile(id, { callerOwner: opts.callerOwner }); } catch { return null; } };
 
   if (p.profileId || p.useActiveProfile) {
     const up = profileFor(p.profileId || null);
@@ -6857,7 +6911,7 @@ async function startRun(w, req, res, body, opts = {}) {
   // Doomed-run preflight before reserve/journal/202: a config that cannot
   // reach any model fails here with what+next-step, not in-stream later.
   const plan = sanitizeRuntimePlan(body.runtimePlan);
-  const preflight = runProviderPreflight(body.provider, { tier: plan && plan.tier ? plan.tier.model : undefined });
+  const preflight = runProviderPreflight(body.provider, { tier: plan && plan.tier ? plan.tier.model : undefined, callerOwner: callerOwnerForWorkspace(w.id) });
   if (preflight) return json(res, preflight.status, { error: preflight.error, code: preflight.code });
   // Reserve synchronously in the run registry so concurrent requests cannot
   // both pass the checks below (load-bearing invariant, generalized: a
@@ -7006,7 +7060,7 @@ async function startRun(w, req, res, body, opts = {}) {
     // Profile-based providers: credentials are resolved from the host vault and never sent by the browser.
     let profileUpstream = null;
     if (p.profileId || p.useActiveProfile) {
-      profileUpstream = resolveProfileUpstream(p.profileId || null);
+      profileUpstream = resolveProfileUpstream(p.profileId || null, { callerOwner: callerOwnerForWorkspace(w.id) });
       if (!profileUpstream) send({ type: "winkit", event: "stderr", text: "provider profile not found in host vault" });
     }
     const connectors = {};
@@ -7067,7 +7121,7 @@ async function startRun(w, req, res, body, opts = {}) {
       secrets.anthropic = p.apiKey || "";
       if (!secrets.anthropic) {
         // Fall back to a vault profile for the default owner when the browser holds no key.
-        const active = resolveProfileUpstream(null);
+        const active = resolveProfileUpstream(null, { callerOwner: callerOwnerForWorkspace(w.id) });
         if (active && active.protocol === "anthropic" && active.apiKey && isAnthropicHost(active.baseUrl)) secrets.anthropic = active.apiKey;
         else if (active && active.apiKey) secrets.translator = { ...active, model: p.model || active.model, maxTokens: Number(p.maxTokens) || MAX_TOKENS, sampling };
       }
@@ -7079,7 +7133,7 @@ async function startRun(w, req, res, body, opts = {}) {
     // Multi-strategy routing: resolve the browser's ranking/fallback chain against the host vault.
     if (secrets.translator && p.routing && typeof p.routing === "object") {
       try {
-        const routingPlan = resolveRoutingPlan(p.routing, { tier: plan && plan.tier ? plan.tier.model : undefined, role: ["architect", "worker", "compactor"].includes(p.routing.role) ? p.routing.role : undefined });
+        const routingPlan = resolveRoutingPlan(p.routing, { callerOwner: callerOwnerForWorkspace(w.id), tier: plan && plan.tier ? plan.tier.model : undefined, role: ["architect", "worker", "compactor"].includes(p.routing.role) ? p.routing.role : undefined });
         if (routingPlan) secrets.translator.routing = routingPlan;
       } catch (e) {
         send({ type: "winkit", event: "stderr", text: "routing config ignored: " + String(e && e.message ? e.message : e) });
@@ -16465,8 +16519,15 @@ export function vaultMasterKey(home = HOME, create = true) {
   if (!create) return Buffer.alloc(0);
   const k = crypto.randomBytes(32);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, k, { mode: 0o600 });
-  return k;
+  try {
+    fs.writeFileSync(file, k, { mode: 0o600, flag: "wx" });
+    return k;
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+    const winner = fs.readFileSync(file);
+    if (winner.length !== 32) throw new Error("vault.key is corrupt");
+    return winner;
+  }
 }
 
 export function readVault(home = HOME) {
@@ -16578,11 +16639,15 @@ export async function configureFreeProvider({ providerId, apiKey = "", model = "
  * interleave inside that pass, so one read is byte-equivalent to re-reading per
  * candidate while cutting providers.json + vault decrypts from N+1/N to 1/1.
  */
-export function resolveProfileUpstream(profileId, { owner, data = null, secrets } = {}) {
+export function resolveProfileUpstream(profileId, { owner, callerOwner, data = null, secrets } = {}) {
   const snap = data || readProfilesFile();
+  // Caller-owner binding: a tenant caller may only resolve its own profiles.
+  // "local" is the host operator and keeps legitimate access to local profiles.
+  const boundOwner = callerOwner && callerOwner !== "local" ? String(callerOwner) : null;
   let p = profileId ? snap.profiles[profileId] : null;
+  if (p && boundOwner && p.owner !== boundOwner) return null;
   if (!p && !profileId) {
-    const owners = owner ? [owner, "local"] : ["local", ...Object.keys(snap.active)];
+    const owners = boundOwner ? [boundOwner] : owner ? [owner, "local"] : ["local", ...Object.keys(snap.active)];
     for (const o of owners) {
       const id = snap.active[o];
       const cand = id ? snap.profiles[id] : Object.values(snap.profiles).find((x) => x.owner === o);
@@ -16882,10 +16947,12 @@ export function recordRouteOutcome(health, key, outcome) {
  * profiles file. Keys stay in the vault; only descriptors are returned.
  */
 export function resolveRoutingPlan(routing, opts = {}) {
-  const data = readProfilesFile();
+  const data = opts.data || readProfilesFile();
+  const boundOwner = opts.callerOwner && opts.callerOwner !== "local" ? String(opts.callerOwner) : null;
   const active = [];
   for (const p of Object.values(data.profiles)) {
     if (p.enabled === false) continue;
+    if (boundOwner && p.owner !== boundOwner) continue;
     const models = (Array.isArray(p.models) && p.models.length ? p.models : p.model ? [p.model] : []).filter((m) => !(p.modelStates && p.modelStates[m] === false));
     for (const m of models) active.push({ profileId: p.id, model: m });
   }
@@ -16913,11 +16980,11 @@ export function resolveRoutingPlan(routing, opts = {}) {
   });
   // One synchronous snapshot for the whole plan: profiles + vault are read once
   // (was: providers.json once + a full vault decrypt per ordered candidate).
-  let secrets;
-  try { secrets = readVault().secrets; } catch { secrets = {}; }
+  let secrets = opts.secrets;
+  if (!secrets) { try { secrets = readVault().secrets; } catch { secrets = {}; } }
   const candidates = [];
   for (const ref of order) {
-    const up = resolveProfileUpstream(ref.profileId, { data, secrets });
+    const up = resolveProfileUpstream(ref.profileId, { data, secrets, callerOwner: opts.callerOwner });
     if (up) candidates.push({ ...up, model: ref.model || up.model });
   }
   return {
@@ -16999,6 +17066,8 @@ export function applyModelCommand(w) {
       const data = readProfilesFile();
       const p = data.profiles[cmd.profileId];
       if (!p) return { ok: false, error: "unknown profile " + cmd.profileId };
+      const callerOwner = callerOwnerForWorkspace(w.id);
+      if (callerOwner !== "local" && p.owner !== callerOwner) return { ok: false, error: "profile belongs to another owner" };
       const model = typeof cmd.model === "string" && cmd.model ? cmd.model : p.model;
       routing.agentOverride = { profileId: p.id, model };
       return { ok: true, action: "switch", profileId: p.id, model };
@@ -17006,11 +17075,13 @@ export function applyModelCommand(w) {
     if (cmd.action === "set_key" && typeof cmd.apiKey === "string" && cmd.apiKey.trim().length >= 8 && cmd.apiKey.length <= 4000) {
       const data = readProfilesFile();
       let p = cmd.profileId ? data.profiles[cmd.profileId] : null;
+      const callerOwner = callerOwnerForWorkspace(w.id);
+      if (p && callerOwner !== "local" && p.owner !== callerOwner) return { ok: false, error: "profile belongs to another owner" };
       const now = new Date().toISOString();
       if (!p) {
         const baseUrl = safeProviderBaseUrl(cmd.baseUrl || "");
         if (!baseUrl) return { ok: false, error: "set_key needs an existing profileId or a valid http(s) baseUrl" };
-        const owner = "local";
+        const owner = callerOwner;
         const id = "prof_" + crypto.randomBytes(8).toString("hex");
         p = {
           id, owner, label: String(cmd.label || cmd.providerId || "Provider").slice(0, 80),
@@ -18341,10 +18412,19 @@ export function tokenPreflightCompact(req, { budget = DEFAULT_MAX_CONTEXT_TOKENS
   const isProofAsk = (t) => t.length > 0 && t.length <= 500
     && /\b(proof|smoke test|health ?check|ping)\b/i.test(t)
     && /\b(reply|say|respond|answer|ok)\b/i.test(t);
-  const ask = [...userTexts].reverse().find(isProofAsk) || "";
+  // startRun appends Winkit's own "  [runner] ... [isolation] ..." suffix
+  // to the task text, so the ask block arrives over the 500-char cap
+  // (measured 631 chars for a 36-char ask, 2026-12-22): proof-minimal
+  // never fired and ~22k harness tokens hit Groq free tier's 8k TPM,
+  // dying in an api_retry 429 storm. The suffix is Winkit-authored, not
+  // user content, so strip it before the ask check; a long real task
+  // stays over the cap and is untouched.
+  const stripWinkitSuffix = (t) => t.split(/\s*\[(?:runner|isolation)\]\s/)[0].trim();
+  const askBlock = [...userTexts].reverse().find((t) => isProofAsk(stripWinkitSuffix(t))) || "";
+  const ask = askBlock ? stripWinkitSuffix(askBlock) : "";
   const hasToolBlocks = messages.some((m) => (m.content || []).some((b) => b.type === "tool_use" || b.type === "tool_result" || b.type === "image"));
   const otherTexts = messages.flatMap((m) => (m.content || []).filter((b) => b.type === "text").map((b) => String(b.text || "")))
-    .filter((t) => t !== ask);
+    .filter((t) => t !== ask && t !== askBlock);
   const askOnly = otherTexts.every((t) => !t.trim() || t.includes("<system-reminder>"));
   const proofRun = messages.length <= 2 && !hasToolBlocks && ask.length > 0;
   if (proofRun && before > 1_000) {
@@ -18530,7 +18610,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       // The agent may have switched to a model outside the plan or just added a provider key:
       // re-resolve candidates from the host profiles before ordering this request.
       try {
-        const refreshed = resolveRoutingPlan({ strategy: routing.strategy, priority: routing.priority, fallback: routing.fallback, agentOverride: routing.agentOverride, health: routing.health, tiers: routing.tiers, role: routing.role, maxAttempts: routing.maxAttempts }, { tier: routing.tier, role: routing.role });
+        const refreshed = resolveRoutingPlan({ strategy: routing.strategy, priority: routing.priority, fallback: routing.fallback, agentOverride: routing.agentOverride, health: routing.health, tiers: routing.tiers, role: routing.role, maxAttempts: routing.maxAttempts }, { tier: routing.tier, role: routing.role, callerOwner: callerOwnerForWorkspace(w.id) });
         if (refreshed) { routing.candidates = refreshed.candidates; routing.role = refreshed.role; routing.tiers = refreshed.tiers; routing.maxAttempts = refreshed.maxAttempts; }
       } catch {}
     }
@@ -18971,7 +19051,7 @@ function requestIsSecure(req) {
 }
 
 async function handlePair(req, res) {
-  const ip = req.socket.remoteAddress || "unknown";
+  const ip = clientAddressForRateLimit(req);
   const rl = pairLimiter.hit(ip);
   if (!rl.ok) return json(res, 429, { error: "too many pairing attempts" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
   const body = safeJson(await readBody(req, 16 * 1024)) || {};
@@ -19680,7 +19760,7 @@ const server = http.createServer(async (req, res) => {
     // in daemon/runs/library.mjs. Uniform 404 for unknown/expired/revoked.
     const sharedMatch = p.match(/^\/shared\/([^/]+)$/);
     if (sharedMatch && req.method === "GET") {
-      const rl = shareLimiter.hit(req.socket.remoteAddress || "unknown");
+      const rl = shareLimiter.hit(clientAddressForRateLimit(req));
       if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
       const grant = shareStore.resolve(decodeURIComponent(sharedMatch[1]));
       const journal = grant ? journalFor(grant.runId) : null;
@@ -19730,7 +19810,7 @@ const server = http.createServer(async (req, res) => {
       const body = (req.method === "POST" || req.method === "DELETE")
         ? safeJson(await readBody(req, cap)) || {} : {};
       const r = await opsRoute(req.method, p, body,
-        { ...req.headers, "x-winkit-remote": req.socket.remoteAddress || "unknown" });
+        { ...req.headers, "x-winkit-remote": clientAddressForRateLimit(req) });
       if (r) return json(res, r.status, r.body, r.headers || {});
     }
     // Public anonymous funnel ingestion (visit/connect/first_run/second_task/
@@ -19739,7 +19819,7 @@ const server = http.createServer(async (req, res) => {
     // is never stored. Host/Origin policy above still applies.
     if (p === "/metrics/public/events" && req.method === "POST") {
       if (!metricsPublicEnabled()) return json(res, 404, { error: "public metrics disabled", enabled: false });
-      const rl = publicMetricsLimiter.hit(req.socket.remoteAddress || "unknown");
+      const rl = publicMetricsLimiter.hit(clientAddressForRateLimit(req));
       if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
       const body = safeJson(await readBody(req, 16 * 1024)) || {};
       // Pass the whole body: batch-level consent/optOut must reach the sanitizer.
@@ -19750,7 +19830,7 @@ const server = http.createServer(async (req, res) => {
     // flags — turning collection off must not block erasure or resurrect
     // rows on re-enable. Deletion only; reserved shared bucket 400s.
     if (p === "/metrics/public/events" && req.method === "DELETE") {
-      const rl = publicMetricsLimiter.hit(req.socket.remoteAddress || "unknown");
+      const rl = publicMetricsLimiter.hit(clientAddressForRateLimit(req));
       if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
       const body = safeJson(await readBody(req, 16 * 1024)) || {};
       return json(res, 200, { enabled: metricsPublicEnabled(), ...deleteMetricsForAnon(body?.anonId, { publicOnly: true }) });
@@ -19762,7 +19842,7 @@ const server = http.createServer(async (req, res) => {
     // redacted + read-only (daemon/platform/shares.mjs). Host/Origin policy
     // above still applies, and unknown/expired/revoked tokens are uniform 404.
     if (p.startsWith("/platform/shared/")) {
-      const rl = shareLimiter.hit(req.socket.remoteAddress || "unknown");
+      const rl = shareLimiter.hit(clientAddressForRateLimit(req));
       if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
       const r = await platformRoutes.handlePublic({ method: req.method, pathname: p });
       if (r) return json(res, r.status, r.body, r.headers || {});
@@ -20014,15 +20094,15 @@ const server = http.createServer(async (req, res) => {
       const target = w || workspaceFrom(req, url, body, auth);
       return await startRun(target, req, res, body, { detached: true });
     }
-    if (sub === "/runs" && req.method === "GET") return json(res, 200, { runs: listRuns(50, auth.namespace) });
+    if (sub === "/runs" && req.method === "GET") return json(res, 200, { runs: listRuns(50, effectiveNamespace(auth, req.headers)) });
     // Saved-work library (lane 6): past runs with title/status/duration/model/context.
     if (sub === "/runs/library" && req.method === "GET") {
       const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit")) || 100));
-      return json(res, 200, { runs: listRunLibrary({ dir: RUNS_DIR, limit, allow: (wsId) => namespaceAllows(auth.namespace, wsId) }) });
+      return json(res, 200, { runs: listRunLibrary({ dir: RUNS_DIR, limit, allow: (wsId) => namespaceAllows(effectiveNamespace(auth, req.headers), wsId) }) });
     }
     const shareRevoke = sub.match(/^\/runs\/([^/]+)\/share\/([^/]+)$/);
     if (shareRevoke && req.method === "DELETE") {
-      if (!namespaceAllows(auth.namespace, runWorkspaceId(shareRevoke[1]))) return json(res, 404, { error: "run not found" });
+      if (!namespaceAllows(effectiveNamespace(auth, req.headers), runWorkspaceId(shareRevoke[1]))) return json(res, 404, { error: "run not found" });
       return shareStore.revoke(decodeURIComponent(shareRevoke[2]), shareRevoke[1])
         ? json(res, 200, { ok: true, revoked: shareRevoke[2] })
         : json(res, 404, { error: "share not found" });
@@ -20032,7 +20112,7 @@ const server = http.createServer(async (req, res) => {
       const runId = rm[1];
       const action = rm[2] || "status";
       // Runs are workspace-owned: a bound session cannot see or control another workspace's runs.
-      if (!namespaceAllows(auth.namespace, runWorkspaceId(runId))) return json(res, 404, { error: "run not found" });
+      if (!namespaceAllows(effectiveNamespace(auth, req.headers), runWorkspaceId(runId))) return json(res, 404, { error: "run not found" });
       if (action === "stream" && req.method === "GET") return streamRun(req, res, runId, url);
       if (action === "status" && req.method === "GET") {
         const st = runStatus(runId);

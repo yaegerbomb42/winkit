@@ -168,8 +168,16 @@ export class SecretVault {
     if (existing) return existing;
     if (!create) return Buffer.alloc(0);
     const k = crypto.randomBytes(32);
-    writePrivateFile(this.keyFile, k);
-    return k;
+    ensurePrivateDir(path.dirname(this.keyFile));
+    try {
+      fs.writeFileSync(this.keyFile, k, { mode: 0o600, flag: "wx" });
+      return k;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      const winner = this.readKeyFile(this.keyFile);
+      if (!winner) throw new Error("vault.key is corrupt");
+      return winner;
+    }
   }
 
   private previousKey(): Buffer | null {
