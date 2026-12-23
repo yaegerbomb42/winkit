@@ -476,3 +476,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [ ] 2026-12-23 ~07:05 CST CEO2 claim ceo2/premium-ui15 (premium UI slice 15, alternate after token-next2 #753; main 20371046 live==main): CSS-only agent-output proof finish — print task state/wide tables/headings/figures + footnote anchor landing + visited links, zero inline bytes; territory assets/studio.css + sw.js + tests/premium-ui15 + board/comms; Muse1 A-E + #585/#360/#365 untouched.
 
 - 2026-12-23 06:52 CST CEO1 claim lane/upgrade-mirror-0652 PR #752 (apps opaque-preview parity + VNC CRLF guard; see board). #748 + #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
+
+- [x] 2026-12-23 CEO1 upgrade-mirror #752 merged f71b6d19 live-verified + snapshot 316b705d (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
