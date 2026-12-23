@@ -7,7 +7,7 @@ import { useAutoCompute } from "@/lib/autoCompute";
 import { pairDaemon, post, startVm, useDaemon, type DaemonState, type Link } from "@/lib/daemon";
 import { getSettings, updateSettings, useSettings } from "@/lib/settings";
 import { migrateLegacyConnectorSecrets, refreshConnectors } from "@/lib/connectorsClient";
-import { emitMetric, nextTaskStartMetric } from "@/lib/metricsClient";
+import { emitMetric, nextTaskStartMetric, recordTaskCompleted } from "@/lib/metricsClient";
 import { classifyError, linkErrorInfo } from "@/lib/errorInfo";
 import {
   DEFAULT_LAYOUT,
@@ -628,7 +628,12 @@ export default function Workspace() {
     if (!wasRunning.current) return;
     wasRunning.current = false;
     const lastKind = [...entriesRef.current].reverse().find((e) => e.kind === "assistant" || e.kind === "error")?.kind;
-    emitMetric(getSettings(), link, "run_finished", { outcome: lastKind === "error" ? "error" : "success" });
+    const outcome = lastKind === "error" ? "error" : "success";
+    emitMetric(getSettings(), link, "run_finished", { outcome });
+    // Local-only counter behind FeedbackPanel's post-second-task interview
+    // prompt; success uses the same proxy as run_finished above. Without
+    // this call secondTaskDone() could never become true.
+    if (outcome === "success") recordTaskCompleted();
     if (!loadSpokenSummaryPref(window.localStorage)) return;
     // Brief settle so the final assistant entry lands before we pick the text.
     const t = setTimeout(() => {

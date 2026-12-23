@@ -21,16 +21,10 @@
 // trees. Port: pump/claim/finish/release/prune/normalize/read-write/
 // enqueue shapes byte-identical from server into apps.
 // ADAPTATIONS (documented in apps code comments too):
-//  (a) apps startRun has no runner executor yet (it is VM-gated:
-//      ensureAwake + inspectContainer, 409 "vm is not running"), so
-//      the apps pump inspect-gates EVERY candidate instead of only
-//      non-runner ones — a runner job defers honestly with retryAt
-//      and burns no attempt instead of claiming and terminally
-//      erroring. Body forwarding (compute.mode/tier/caps/trigger/
-//      isolation) is already in place, so the queued startRun
-//      runner-executor lane only touches startRun. One condition +
-//      comment differ from server; the slice test transforms
-//      exactly that.
+//  (a) RETIRED 2026-12-23 lane/startrun-runner-apps-1615: apps
+//      startRun gained the runner executor, so the pump no longer
+//      inspect-gates runner candidates — pumpWorkspaceQueue is now
+//      byte-identical to server (see startrun-runner-apps-mirror).
 //  (b) apps finishQueueItem's terminal schedule-sync (cancel sets
 //      stopped/cancelled without touching the schedule) is kept
 //      and mirrored INTO server so finishQueueItem is byte-
@@ -66,7 +60,7 @@ function sliceBetween(text, startMarker, endMarker) {
   return text.slice(start, end);
 }
 
-test("apps scheduler store/pump layer byte-identical to server (pump inspect adaptation only)", (t) => {
+test("apps scheduler store/pump layer byte-identical to server", (t) => {
   if (!fs.existsSync(appsRoot)) { t.skip("apps tree absent (standalone daemon checkout)"); return; }
   const apps = readApps();
   const server = readServer();
@@ -86,17 +80,9 @@ test("apps scheduler store/pump layer byte-identical to server (pump inspect ada
     assert.ok(!/catch \{\}/.test(block), `${label} carries no noop catch (apps catchgate)`);
     assert.ok(!/\.catch\(\(\) => \{\}\)/.test(block), `${label} carries no noop promise catch (apps catchgate)`);
   }
-  // Pump: byte-identical except the documented inspect-all adaptation.
+  // Pump: byte-identical (inspect-all adaptation retired, see header).
   const pump = sliceBetween(server, "/**\n * Starts one due run", "export function schedulerTick");
-  const adapted = pump.replace(
-    "      if (jobMode !== \"runner\") {",
-    "      // Adaptation (a): apps startRun has no runner executor yet (VM-gated),\n"
-    + "      // so inspect-gate every candidate — runner work defers honestly\n"
-    + "      // with retryAt and burns no attempt until that lane lands.\n"
-    + "      if (jobMode !== \"runner\" || !APPS_RUNNER_EXECUTOR) {",
-  );
-  assert.notEqual(adapted, pump, "pump adaptation transform applies");
-  assert.ok(apps.includes(adapted), "apps pumpWorkspaceQueue = server pump + inspect-all adaptation");
+  assert.ok(apps.includes(pump), "apps pumpWorkspaceQueue byte-identical to server");
   assert.ok(apps.includes("export const DAEMON_BOOT_ID"), "apps exports DAEMON_BOOT_ID");
   assert.match(String(daemon.DAEMON_BOOT_ID), /^boot-[0-9a-f]{16}$/);
 });
@@ -184,7 +170,7 @@ test("apps release: attempt cap gives up honestly", () => {
   assert.equal(requeued.bootId, null);
 });
 
-test("apps pump: candidates defer without burning attempts, then runner job forwards tier/caps", async () => {
+test("apps pump: VM job defers without burning attempts, runner job claims headless and forwards tier/caps", async () => {
   const vmJob = daemon.enqueueManualRun("default", { prompt: "vm job", mode: "vm", priority: 9 });
   const runJob = daemon.enqueueManualRun("default", {
     prompt: "runner job", mode: "runner", priority: 1, repeatSafe: true,
@@ -195,23 +181,8 @@ test("apps pump: candidates defer without burning attempts, then runner job forw
   assert.equal(runJob.tier, "standard");
   const w = { id: "default", name: "winkit-vm-default", run: null };
   const config = { enabled: true, maxConcurrentJobs: 1, dailyTokenCap: 0, dailySpendCapUsd: 0, budgetTimezone: null };
-  // Container down: every candidate defers, nothing claims or burns.
-  let started = 0;
-  const deferred = await daemon.pumpWorkspaceQueue(w, {
-    gate: new AdmissionGate(1), config,
-    inspect: async () => ({ exists: false, running: false }),
-    start: async () => { started++; },
-  });
-  assert.equal(deferred, null);
-  assert.equal(started, 0);
-  let store = daemon.normalizeSchedulerStore(JSON.parse(fs.readFileSync(daemon.SCHEDULER_FILE, "utf8")));
-  for (const id of [vmJob.id, runJob.id]) {
-    const q = store.queue.find((x) => x.id === id);
-    assert.equal(q.status, "queued", `${id} survives container-down`);
-    assert.equal(q.attempts, 0, `${id} burns no attempt`);
-    assert.ok(q.retryAt > Date.now() - 1000, `${id} deferred with retryAt`);
-  }
   // pausedAll blocks the pump entirely.
+  let started = 0;
   daemon.setQueuePausedAll(true);
   assert.equal(await daemon.pumpWorkspaceQueue(w, {
     gate: new AdmissionGate(1), config,
@@ -220,17 +191,14 @@ test("apps pump: candidates defer without burning attempts, then runner job forw
   }), null);
   assert.equal(started, 0, "pausedAll blocks claims");
   daemon.setQueuePausedAll(false);
-  // Container up, VM job cancelled: runner job claims and forwards body.
-  daemon.cancelQueuedRun(w, vmJob.id);
-  // Clear the defer retryAt so the job is due now.
-  store = JSON.parse(fs.readFileSync(daemon.SCHEDULER_FILE, "utf8"));
-  store.queue.find((x) => x.id === runJob.id).retryAt = null;
-  fs.writeFileSync(daemon.SCHEDULER_FILE, JSON.stringify(store));
+  // Container down: the VM job defers without burning an attempt and
+  // does not starve the runner job, which claims headless (startRun
+  // runner executor, lane/startrun-runner-apps-1615) and forwards body.
   const gate = new AdmissionGate(1);
   let body = null;
   const result = await daemon.pumpWorkspaceQueue(w, {
     gate, config,
-    inspect: async () => ({ exists: true, running: true }),
+    inspect: async () => ({ exists: false, running: false }),
     start: async (ws, req, res, b, opts) => { body = b; opts.onReserved("run-test-1"); },
   });
   assert.equal(result, "error", "no journal in test env -> mapped error, but it ran");
@@ -240,7 +208,11 @@ test("apps pump: candidates defer without burning attempts, then runner job forw
   assert.equal(body.trigger, "manual");
   assert.deepEqual(body.isolation, { kind: "worktree", cwd: "/workspace/lane-a", label: "a" });
   assert.equal(gate.size, 0, "gate released on terminal path");
-  store = daemon.normalizeSchedulerStore(JSON.parse(fs.readFileSync(daemon.SCHEDULER_FILE, "utf8")));
+  let store = daemon.normalizeSchedulerStore(JSON.parse(fs.readFileSync(daemon.SCHEDULER_FILE, "utf8")));
+  const vmQ = store.queue.find((x) => x.id === vmJob.id);
+  assert.equal(vmQ.status, "queued", "VM job survives container-down");
+  assert.equal(vmQ.attempts, 0, "VM job burns no attempt");
+  assert.ok(vmQ.retryAt > Date.now() - 1000, "VM job deferred with retryAt");
   const ran = store.queue.find((x) => x.id === runJob.id);
   assert.equal(ran.runId, "run-test-1", "reservation bound to queue item");
   assert.equal(ran.attempts, 1);

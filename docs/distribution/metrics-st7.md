@@ -71,3 +71,4 @@ interventions · local vs paid-inference tasks · cloud variable cost ·
 cost per successful task · paid-feature requests · MRR.
 Targets/kill: ST7 ≥30% target, <15% mature cohort = reconsider wedge;
 separate-session return ≥20%, <10% trigger.
+2026-12-23: BusinessPanel renders ST7 (qualified quotable + plain, eligible/immature, null = n/a never 0%) — previously only `make funnel` printed it. Workspace records completed tasks (local counter, same success proxy as run_finished) so FeedbackPanel's post-second-task interview prompt can trigger; the counter was previously never incremented. Apps surface still emits no `second_task_qualified`: its success proxy is too weak to feed the quotable rate, which stays root-emitted only.

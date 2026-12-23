@@ -2945,3 +2945,114 @@ test("netstat safeguards: few/fenced/$z/prose/JSON verbatim (0z)", () => {
     { netstatMinSavedTokens: 999999 }).netstatFactored || 0, 0,
     "opt-out floor");
 });
+
+test("lsof factoring: command/user/type+tcp-host+foreign -> legend (0aa)", () => {
+  // Measured 2026-12-23: lsof -i 40 varied rows = 1,190 tok
+  // resent verbatim every turn; steps 0a-0z saved 0
+  // (ESTABLISHED rows protected via the errno pattern, so
+  // ws-collapse skips them; command/user/type, the
+  // size-off/TCP/local-host span and the foreign/state tail
+  // repeat as infixes; apt-list 875/0, git-branch-avv 641/0,
+  // gradle-deps 620/0, git-diff-stat 544/0 probed).
+  const cmds = ["node", "nginx", "postgres", "redis-server",
+    "sshd", "dockerd"];
+  const users = ["yaeger", "root", "www-data", "postgres"];
+  const rows = Array.from({ length: 40 }, (_, i) => {
+    const listen = i % 6 === 5;
+    const name = listen
+      ? `TCP *:${8000 + i * 3} (LISTEN)`
+      : `TCP 192.168.1.10:${40000 + i * 137}`
+        + `->${["93.184.216.34", "140.82.112.3", "151.101.1.69",
+          "172.217.14.206"][i % 4]}:${i % 3 ? 443 : 80} `
+        + `(${i % 5 === 4 ? "CLOSE_WAIT" : "ESTABLISHED"})`;
+    return `${cmds[i % 6].padEnd(13)} `
+      + `${String(1000 + i * 137).padStart(6)} `
+      + `${users[i % 4].padEnd(9)} ${String(10 + i % 60).padStart(3)}u  `
+      + `${i % 7 === 6 ? "IPv6" : "IPv4"} `
+      + `${String(100000 + i * 7919).padStart(9)}      0t0  ${name}`;
+  });
+  rows[1] = rows[1].replace(/^nginx/, "error-handler");
+  const listing = "COMMAND    PID     USER   FD   TYPE   DEVICE "
+    + "SIZE/OFF NODE NAME\n" + rows.join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: listing }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.lsofFactored >= 60,
+    `lsof occurrences ${out.lsofFactored}`);
+  assert.ok(out.savedTokens > 64, `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 lsof factored:"),
+    "header names lsof legend");
+  const expand = (text) => {
+    const lines = text.split("\n");
+    const legend = {};
+    let bodyAt = 0;
+    while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+      for (const m of lines[bodyAt]
+        .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+        legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+      bodyAt++;
+    }
+    assert.ok(Object.keys(legend).length >= 5, "legend entries");
+    let expanded = lines.slice(bodyAt).join("\n");
+    for (let pass = 0; pass < 4; pass++)
+      expanded = expanded
+        .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
+    return expanded;
+  };
+  // ws-collapse (earlier step) may single-space alignment on
+  // unprotected (LISTEN/CLOSE_WAIT) rows; lsof factoring
+  // expands byte-exact to that post-ws text. ESTABLISHED rows
+  // are protected only via the errno pattern, so ws-collapse
+  // keeps them aligned; the error row too.
+  const collapsed = listing.split("\n")
+    .map((l) => isProtectedLine(l) ? l : l.replace(/ {2,}/g, " "))
+    .join("\n");
+  assert.ok([listing, collapsed].includes(expand(block.text)),
+    "expand = raw or post-ws exact bytes");
+  assert.ok(block.text.includes(rows[1]),
+    "protected error row verbatim");
+  assert.equal(req.messages[0].content[0].text, listing,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).lsofFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+  // With ws-collapse floored off, raw aligned listing factors and
+  // expands byte-exact to the original.
+  const raw = sliceRequestToolResults(req,
+    { wsCollapseMinSavedTokens: 999999 });
+  assert.ok(raw.lsofFactored >= 60, "raw aligned rows factor");
+  assert.equal(expand(raw.req.messages[0].content[0].text), listing,
+    "raw expand = exact bytes");
+});
+
+test("lsof safeguards: few/fenced/$a/prose/JSON verbatim (0aa)", () => {
+  const row = (i) => `${["node", "nginx", "sshd"][i % 3].padEnd(13)} `
+    + `${String(1000 + i * 137).padStart(6)} yaeger     `
+    + `${String(10 + i % 60).padStart(3)}u  IPv4 `
+    + `${String(100000 + i * 7919).padStart(9)}      0t0  `
+    + `TCP 192.168.1.10:${40000 + i * 137}`
+    + `->93.184.216.34:443 (ESTABLISHED)`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const good = Array.from({ length: 40 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $a1 already here";
+  const prose = Array.from({ length: 40 }, (_, i) =>
+    `the connection number ${i} is established and healthy`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 40 }, (_, i) =>
+    ({ command: "node", pid: 1000 + i, state: "ESTABLISHED" })));
+  for (const text of [few, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).lsofFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).lsofFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { lsofMinSavedTokens: 999999 }).lsofFactored || 0, 0,
+    "opt-out floor");
+});

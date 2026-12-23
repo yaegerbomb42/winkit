@@ -2482,6 +2482,36 @@ async function startSecretProxy(w) {
   w.proxyServer = server;
 }
 
+/**
+ * Runner secret proxy: same handler/auth as the VM bridge, on a loopback TCP
+ * port the headless agent process can reach. Raw keys stay host-side; the
+ * runner agent only ever holds w.proxyToken, exactly like the VM agent.
+ */
+export async function startRunnerProxy(w) {
+  if (w.runnerProxyServer) return w.runnerProxyPort;
+  if (w.runnerProxyStartPromise) return w.runnerProxyStartPromise;
+  w.runnerProxyStartPromise = startRunnerProxyInner(w).catch((e) => {
+    w.runnerProxyServer = null;
+    w.runnerProxyPort = 0;
+    throw e;
+  }).finally(() => { w.runnerProxyStartPromise = null; });
+  return w.runnerProxyStartPromise;
+}
+
+async function startRunnerProxyInner(w) {
+  const server = http.createServer((req, res) => {
+    secretHandlerFor(w)(req, res).catch(() => { if (!res.headersSent) res.writeHead(500); res.end(); });
+  });
+  server.on("clientError", (_e, socket) => socket.destroy());
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  w.runnerProxyServer = server;
+  w.runnerProxyPort = server.address().port;
+  return w.runnerProxyPort;
+}
+
 /** Persists the live TCP proxy port for the in-VM bridge (read per request, 0400 for the VM user). */
 /**
  * Writes a 0400 runtime file atomically: the new content goes to a temp file in the same directory,
@@ -6071,11 +6101,16 @@ async function startRun(w, req, res, body, opts = {}) {
   const plan = sanitizeRuntimePlan(body && body.runtimePlan);
   const preflight = runProviderPreflight(body && body.provider, { tier: plan && plan.tier ? plan.tier.model : undefined });
   if (preflight) return json(res, preflight.status, { error: preflight.error, code: preflight.code });
+  const mode = computeModeFor(body);
+  if (mode === "runner") {
+    const engine = enginePreflight();
+    if (engine) return json(res, engine.status, { error: engine.error, code: engine.code });
+  }
   if (w.run) return json(res, 409, { error: "an agent is already running" });
   // Reserve the run slot synchronously so concurrent requests cannot both pass the checks below.
   const turnId = body.turnId && /^[\w-]{1,64}$/.test(String(body.turnId)) ? String(body.turnId) : "turn-" + Date.now().toString(36) + "-" + (++turnSeq);
   const runId = crypto.randomUUID();
-  w.run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false };
+  w.run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false, mode };
   resetRunScopedState(w);
   // Reservation hook (server parity): resumeRunById supersedes the original
   // journal here, after reserve but before spawn/journal, so a failed
@@ -6089,7 +6124,7 @@ async function startRun(w, req, res, body, opts = {}) {
   }
   let journal;
   try {
-    journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid } });
+    journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, mode, fingerprint: plan ? plan.fingerprint : null, pid: process.pid } });
   } catch (e) {
     // Setup throw must not brick the workspace: release the reservation or
     // every later start 409s "already running" until daemon restart.
@@ -6118,24 +6153,37 @@ async function startRun(w, req, res, body, opts = {}) {
     return json(res, 500, { error: "run setup failed", runId });
   };
 
-  let st;
-  try {
-    await ensureAwake(w);
-    st = await inspectContainer(w.name);
-  } catch (e) { return failSetup(e); }
-  if (!(st.exists && st.running)) {
-    w.run = null;
-    journal.append({ type: "winkit", event: "error", text: "vm is not running" });
-    journal.finish("error");
-    releaseFinishedJournals();
-    resetRunScopedState(w);
-    return json(res, 409, { error: "vm is not running", runId });
+  let st = null;
+  let runnerProxyPort = 0;
+  if (mode === "runner") {
+    // Headless: no Docker desktop. Only the runner transport is started —
+    // never the VM secret proxy. (Apps adaptation: no desktop broker, so
+    // computerUse/liveView stay honestly false in runner mode.)
+    try {
+      ensurePrivateDir(w.work);
+      ensurePrivateDir(path.join(w.work, "uploads"));
+      ensurePrivateDir(w.homeDir);
+      runnerProxyPort = await startRunnerProxy(w);
+    } catch (e) { return failSetup(e); }
+  } else {
+    try {
+      await ensureAwake(w);
+      st = await inspectContainer(w.name);
+    } catch (e) { return failSetup(e); }
+    if (!(st.exists && st.running)) {
+      w.run = null;
+      journal.append({ type: "winkit", event: "error", text: "vm is not running" });
+      journal.finish("error");
+      releaseFinishedJournals();
+      resetRunScopedState(w);
+      return json(res, 409, { error: "vm is not running", runId });
+    }
+    // The proxy lives in daemon memory: after a daemon restart with the VM still running it must be
+    // re-created here, or the in-VM bridge keeps using a stale secret-proxy.port and gets ECONNREFUSED.
+    try {
+      await startSecretProxy(w);
+    } catch (e) { return failSetup(e); }
   }
-  // The proxy lives in daemon memory: after a daemon restart with the VM still running it must be
-  // re-created here, or the in-VM bridge keeps using a stale secret-proxy.port and gets ECONNREFUSED.
-  try {
-    await startSecretProxy(w);
-  } catch (e) { return failSetup(e); }
 
   state.running = true;
   touch(w);
@@ -6145,7 +6193,7 @@ async function startRun(w, req, res, body, opts = {}) {
   } else {
     json(res, 202, { runId, turnId, stream: "/runs/" + runId + "/stream" });
   }
-  send({ type: "winkit", event: "run:started", runId, turnId, detached: !!opts.detached });
+  send({ type: "winkit", event: "run:started", runId, turnId, detached: !!opts.detached, mode, capabilities: runnerCapabilities(mode, { vmAttached: mode !== "runner" ? !!(st && st.running) : false, computerTransport: mode !== "runner" ? !!(st && st.running) : false }) });
 
   let pre = null;
   let envFile = null;
@@ -6206,6 +6254,14 @@ async function startRun(w, req, res, body, opts = {}) {
       ANTHROPIC_BASE_URL: "http://127.0.0.1:" + SECRET_BRIDGE_PORT + "/anthropic",
       ANTHROPIC_API_KEY: w.proxyToken,
     };
+    if (mode === "runner") {
+      env.HOME = w.homeDir;
+      delete env.DISPLAY;
+      env.ANTHROPIC_BASE_URL = "http://127.0.0.1:" + runnerProxyPort + "/anthropic";
+      env.WINKIT_RUNNER = "1";
+      env.WINKIT_WORKSPACE = w.work;
+      env.WINKIT_RUN_DIR = w.runDir;
+    }
     const sampling = samplingFromPlan(plan);
 
     let model = p.model;
@@ -6278,7 +6334,7 @@ async function startRun(w, req, res, body, opts = {}) {
     // Deferred MCP tool loading: Claude Code searches/loads connector tool schemas on demand.
     env.ENABLE_TOOL_SEARCH = toolSearchSetting();
 
-    installClaudeHooks(w);
+    installClaudeHooks(w, { runner: mode === "runner" });
     const mcpServers = {
       computer: { command: "node", args: ["/opt/winkit/computer-mcp.cjs"], env: { DISPLAY: ":1" } },
       // Primary free browser automation: Playwright MCP attached to the visible VM Chromium over CDP.
@@ -6322,14 +6378,20 @@ async function startRun(w, req, res, body, opts = {}) {
     }
     // No raw credential may survive in --mcp-config; only ${NAME} references are allowed.
     const safeMcpServers = redactMcpSecrets(jitFiltered.servers, agentSecretEnv);
+    const effectiveMcpServers = mode === "runner"
+      ? runnerMcpServers(safeMcpServers, { workspaceDir: w.work, proxyPort: runnerProxyPort, vmDir: VM_DIR })
+      : safeMcpServers;
 
     let prompt = String(body.prompt || "");
+    if (mode === "runner") {
+      prompt += "\n\n[runner] You are running headless on a daemon runner (no desktop VM attached): shell and file tools plus browser-via-proxy connectors are available; computer-use/GUI automation is not. Service APIs are reachable through the host secret proxy URLs in your connector index.";
+    }
     const humanDelta = readJsonFile(path.join(w.runDir, "hitl.delta.json"));
     if (humanDelta && humanDelta.type === "human_takeover_completed" && !humanDelta.delivered) {
       prompt += "\n\n[human_takeover_completed] The user took over the desktop" + (humanDelta.startedAt ? " at " + humanDelta.startedAt : "") + " and resumed the agent at " + humanDelta.endedAt + "." + (humanDelta.note ? " User note: " + humanDelta.note : "") + " Re-observe the screen before acting; the desktop may have changed.";
       atomicWrite(path.join(w.runDir, "hitl.delta.json"), JSON.stringify({ ...humanDelta, delivered: true }));
     }
-    if (names.length) prompt += "\n\nAttached files:\n" + names.map((n) => "- /workspace/uploads/" + n).join("\n");
+    if (names.length) prompt += "\n\nAttached files:\n" + names.map((n) => "- " + (mode === "runner" ? path.join(w.uploads, n) : "/workspace/uploads/" + n)).join("\n");
     if ((body.repos || []).length) prompt += "\n\nRepositories (clone into /workspace if needed):\n" + body.repos.map((r) => "- " + r).join("\n");
 
     // Workspace contexts are indexed for the winkit-contexts MCP; only a compact summary goes in the prompt.
@@ -6359,7 +6421,7 @@ async function startRun(w, req, res, body, opts = {}) {
     // Runtime policy and brain context are appended at the tail to preserve prompt-cache prefixes.
     const systemPrompt = assembleSystemPrompt({
       textOnlyModel: secrets.translator && !isVisionModel(model || secrets.translator.model || "") ? (model || secrets.translator.model || "text-only") : "",
-      safeMcpServers,
+      safeMcpServers: effectiveMcpServers,
       purposes: connectorActivation.purposes,
       services: Object.keys(serviceSecrets).filter((svc) => serviceSecrets[svc]),
       contextsIndex,
@@ -6393,15 +6455,15 @@ async function startRun(w, req, res, body, opts = {}) {
       envFile = writeSecretEnvFile(path.join(HOME, "agent-env"), Object.fromEntries(secretNames.map((k) => [k, agentSecretEnv[k]])), w.id + "-" + runId + ".env");
       secretValues = readEnvFile(envFile);
     }
-    args.push(
-      w.name, "claude", "-p",
+    const claudeArgs = [
+      "claude", "-p",
       "--output-format", "stream-json", "--verbose",
       "--dangerously-skip-permissions",
-      "--mcp-config", JSON.stringify({ mcpServers: safeMcpServers }),
+      "--mcp-config", JSON.stringify({ mcpServers: effectiveMcpServers }),
       "--append-system-prompt", systemPrompt,
-    );
-    if (plan) args.push("--max-turns", String(plan.limits.maxTurns));
-    if (body.sessionId) args.push("--resume", String(body.sessionId));
+    ];
+    if (plan) claudeArgs.push("--max-turns", String(plan.limits.maxTurns));
+    if (body.sessionId) claudeArgs.push("--resume", String(body.sessionId));
 
     if ((w.run && w.run.stopRequested) || (attached && clientGone)) {
       // Cancelled/disconnected during setup: never spawn. The finally block
@@ -6410,7 +6472,22 @@ async function startRun(w, req, res, body, opts = {}) {
       stoppedErr.winkitStoppedBeforeSpawn = true;
       throw stoppedErr;
     }
-    const proc = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: childEnvAllowlist(process.env, secretValues) });
+    let proc;
+    if (mode === "runner") {
+      // Headless host process. Env carries only the proxy token + allowlisted
+      // connector vars + custom-MCP secretEnv (documented residual); service
+      // tokens were stripped above and resolve through the secret proxy.
+      const hostCwd = runnerHostCwd(w, null);
+      fs.mkdirSync(hostCwd, { recursive: true });
+      proc = spawn(runnerConfig().claudeBin, claudeArgs.slice(1), {
+        cwd: hostCwd,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: childEnvAllowlist(process.env, { ...env, ...secretValues }),
+      });
+    } else {
+      args.push(w.name, ...claudeArgs);
+      proc = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: childEnvAllowlist(process.env, secretValues) });
+    }
     if (w.run) w.run.proc = proc;
     let buf = "";
     let bufDiscarding = false;
@@ -10866,8 +10943,8 @@ async function maybeAutoVerify(w, { pre, post, body, exitCode, stopped, runId, r
 }
 
 /* Runner config/capabilities ported from server (pure; proactive
- * caps + runnerStatusSnapshot depend on them). Apps pump/startRun
- * runner-mode execution is a queued lane — see proactive-apps-mirror test. */
+ * caps + runnerStatusSnapshot depend on them). startRun runner
+ * executor landed lane/startrun-runner-apps-1615. */
 export function runnerConfig(env = process.env) {
   const e = env && typeof env === "object" ? env : {};
   const enabled = e.WINKIT_RUNNER === "1" || String(e.WINKIT_COMPUTE_MODE || "").toLowerCase() === "runner";
@@ -10884,6 +10961,36 @@ export function runnerConfig(env = process.env) {
     dailySpendCapUsd: num(e.WINKIT_RUNNER_DAILY_SPEND_CAP_USD, 0, 0, 1e6),
     budgetTimezone: String(e.WINKIT_BUDGET_TIMEZONE || "").trim() || null,
   };
+}
+
+/**
+ * Engine preflight: runner mode spawns the agent binary (claudeBin). A missing
+ * binary used to surface as in-stream "spawn claude ENOENT" after the run was
+ * created and journaled. Check executability before reserve so the caller gets
+ * a structured 503 with the install next-step and no doomed run exists.
+ */
+export function enginePreflight(env = process.env) {
+  const bin = runnerConfig(env).claudeBin;
+  const candidates = bin.includes("/")
+    ? [bin]
+    : String((env && env.PATH) || "").split(path.delimiter).filter(Boolean).map((d) => path.join(d, bin));
+  for (const c of candidates) {
+    try { fs.accessSync(c, fs.constants.X_OK); return null; } catch (e) { logCatch("enginePreflight:access", e); }
+  }
+  return {
+    status: 503,
+    code: "engine_missing",
+    error: `agent engine "${bin}" not found or not executable. Install it (npm install -g @anthropic-ai/claude-code) or set WINKIT_CLAUDE_BIN to its path, then retry.`,
+  };
+}
+
+/** Compute mode for one run: explicit body request wins, then daemon default. */
+export function computeModeFor(body = {}, env = process.env) {
+  const b = body && typeof body === "object" ? body : {};
+  const requested = String((b.compute && b.compute.mode) || b.computeMode || "").toLowerCase();
+  if (requested === "runner" || b.runner === true) return "runner";
+  if (requested === "vm" || b.runner === false) return "vm";
+  return runnerConfig(env).enabled ? "runner" : "vm";
 }
 
 /**
@@ -10911,6 +11018,58 @@ export function runnerCapabilities(mode, opts = false) {
     liveView: vmAttached,
     vmAttached,
   };
+}
+
+/** Maps an in-VM cwd (/workspace/...) to the host path a runner executes in. */
+export function runnerHostCwd(w, isolation) {
+  const cwd = isolation && isolation.cwd ? String(isolation.cwd) : "/workspace";
+  if (cwd === "/workspace") return w.work;
+  if (cwd.startsWith("/workspace/")) {
+    const abs = path.resolve(w.work, cwd.slice("/workspace/".length));
+    return abs === w.work || abs.startsWith(w.work + path.sep) ? abs : w.work;
+  }
+  return w.work;
+}
+
+const RUNNER_DROPPED_MCP = new Set(["computer", "playwright", "browser-local"]);
+
+/**
+ * Rewrites the VM MCP set for a headless runner: computer-use servers are
+ * dropped (cleanly unavailable, never half-wired), built-in winkit servers
+ * run from the repo vm/ dir against the host workspace, and proxy HTTP
+ * servers point at the runner's loopback secret-proxy port.
+ */
+export function runnerMcpServers(mcpServers = {}, { workspaceDir, proxyPort, vmDir } = {}) {
+  const out = {};
+  for (const [name, cfg] of Object.entries(mcpServers || {})) {
+    if (RUNNER_DROPPED_MCP.has(name)) continue;
+    if (!cfg || typeof cfg !== "object") continue;
+    const next = JSON.parse(JSON.stringify(cfg));
+    if (Array.isArray(next.args)) {
+      next.args = next.args.map((a) => (typeof a === "string" && a.startsWith("/opt/winkit/") && vmDir ? path.join(vmDir, path.basename(a)) : a));
+    }
+    if (name === "winkit-connectors") {
+      // Runner mode has no VM secret-bridge to inject the proxy token, so
+      // connectors-mcp must present it itself or every call 401s. Reference
+      // the agent-held proxy token (ANTHROPIC_API_KEY) by name: Claude Code
+      // expands it from the agent env, --mcp-config never carries the raw value,
+      // and the agent already holds this credential for its model calls.
+      next.env = { ...(next.env && typeof next.env === "object" ? next.env : {}), WINKIT_PROXY_TOKEN: "${ANTHROPIC_API_KEY}" };
+    }
+    if (next.env && typeof next.env === "object") {
+      if (next.env.WINKIT_WORKSPACE === "/workspace" && workspaceDir) next.env.WINKIT_WORKSPACE = workspaceDir;
+      if (typeof next.env.WINKIT_PROXY_BASE === "string" && proxyPort) next.env.WINKIT_PROXY_BASE = next.env.WINKIT_PROXY_BASE.replace("http://127.0.0.1:" + SECRET_BRIDGE_PORT, "http://127.0.0.1:" + proxyPort);
+      delete next.env.DISPLAY;
+    }
+    // Never register an MCP server whose script is absent on this host:
+    // Claude Code then reports it "failed" every run (paired-proof noise).
+    if (Array.isArray(next.args) && next.args.some((a) => typeof a === "string" && path.isAbsolute(a) && /\.(cjs|mjs|py)$/.test(a) && !fs.existsSync(a))) continue;
+    if (typeof next.url === "string" && proxyPort) {
+      next.url = next.url.replace("http://127.0.0.1:" + SECRET_BRIDGE_PORT, "http://127.0.0.1:" + proxyPort);
+    }
+    out[name] = next;
+  }
+  return out;
 }
 
 /* ───────────────────────── run scheduler & queue ─────────────────────────
@@ -12553,9 +12712,6 @@ export function jobAdmissionGate(cap = runnerConfig().maxConcurrentJobs) {
   return schedulerRuntime.gate;
 }
 
-/** Adaptation (a): flip when apps startRun gains the runner executor. */
-const APPS_RUNNER_EXECUTOR = false;
-
 /**
  * Starts one due run from the queue when the workspace is idle. Candidates are
  * considered in claim order (priority/FIFO/ID); readiness is checked for the
@@ -12581,10 +12737,7 @@ export async function pumpWorkspaceQueue(w, { now = Date.now(), inspect = inspec
     const candidates = queueCandidates(store0, w.id, now, { eligible: (q) => !jobCapsExceeded(store0, q, now) });
     for (const candidate of candidates) {
       const jobMode = candidate.mode || (cfg.enabled ? "runner" : "vm");
-      // Adaptation (a): apps startRun has no runner executor yet (VM-gated),
-      // so inspect-gate every candidate — runner work defers honestly
-      // with retryAt and burns no attempt until that lane lands.
-      if (jobMode !== "runner" || !APPS_RUNNER_EXECUTOR) {
+      if (jobMode !== "runner") {
         const ins = await inspect(w.name);
         if (w.run) return null; // a user run won the race while we inspected the VM
         // Paused (quota/idle) reads running=true in Docker: claiming here
@@ -14048,13 +14201,16 @@ export function consumeApprovalGrant(w, action, now = Date.now(), env = process.
 }
 
 /** Writes Claude Code hook config into the per-workspace home so PreToolUse runs the safety hook. */
-function installClaudeHooks(w) {
+function installClaudeHooks(w, { runner = false } = {}) {
   try {
     const dir = path.join(w.homeDir, ".claude");
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, "settings.json");
     const cur = readJsonFile(file) || {};
-    cur.hooks = { ...(cur.hooks || {}), PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node /opt/winkit/pretool-hook.cjs", timeout: 960 }] }] };
+    const command = runner
+      ? "WINKIT_RUN_DIR=" + JSON.stringify(w.runDir) + " node " + JSON.stringify(path.join(VM_DIR, "pretool-hook.cjs"))
+      : "node /opt/winkit/pretool-hook.cjs";
+    cur.hooks = { ...(cur.hooks || {}), PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command, timeout: 960 }] }] };
     atomicWrite(file, JSON.stringify(cur, null, 2));
   } catch (e) { logCatch("b2:installClaudeHooks", e); }
 }
