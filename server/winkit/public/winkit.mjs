@@ -11782,7 +11782,7 @@ function persistPersistentSnapshot(workspaceId, checkpoint, runBody, spec) {
       ...(spec !== undefined ? { spec } : {}),
     });
     atomicWrite(PERSISTENT_FILE, JSON.stringify(store, null, 2));
-  } catch {}
+  } catch (e) { logCatch("persistent:snapshot", e); }
 }
 
 export function persistentStatus(w) {
@@ -11864,8 +11864,8 @@ function launchPersistent(w, { spec, runBody, restored = null, persistentId = nu
       // false-escalate). 30m x (2 replans + escalation) before pausing.
       stall: { windowMs: 30 * 60_000, maxStalls: 2 },
       cwd: w.work || null,
-      journal: (ev) => { try { journal?.append({ ...ev, persistentId: id }); } catch {} },
-      onCheckpoint: () => { try { persistPersistentSnapshot(w.id, engine.snapshot()); } catch {} },
+      journal: (ev) => { try { journal?.append({ ...ev, persistentId: id }); } catch (e) { logCatch("persistent:governorJournal", e); } },
+      onCheckpoint: () => { try { persistPersistentSnapshot(w.id, engine.snapshot()); } catch (e) { logCatch("persistent:governorCheckpoint", e); } },
     });
   } catch { governor = null; }
   const engine = new PersistentRunEngine({
@@ -11877,7 +11877,7 @@ function launchPersistent(w, { spec, runBody, restored = null, persistentId = nu
     governor,
     stallDetector: learningStoreFor(w)?.hydratePillar1({ stallDetector: new StallDetector() }).stallDetector ?? new StallDetector(),
     barrierGovernor: learningStoreFor(w)?.hydratePillar1({ barrierGovernor: new BarrierGovernor() }).barrierGovernor ?? new BarrierGovernor(),
-    onLearningOutcome: (ev) => { try { learningStoreFor(w)?.recordOutcome({ provenance: "MEASURED", ...ev }); } catch {} },
+    onLearningOutcome: (ev) => { try { learningStoreFor(w)?.recordOutcome({ provenance: "MEASURED", ...ev }); } catch (e) { logCatch("persistent:learningOutcome", e); } },
     activeClock: pillarEnabled(1) ? new ActiveClock({
       maxGapMs: Math.max(1000, (spec.budget.heartbeatMs || 5000) * 3),
       elapsedMs: restored?.usage?.elapsedMs || 0, now: Date.now }) : null,
@@ -11888,7 +11888,7 @@ function launchPersistent(w, { spec, runBody, restored = null, persistentId = nu
   persistentEngines.set(w.id, engine);
   persistPersistentSnapshot(w.id, engine.snapshot(), runBody, spec);
   touch(w);
-  engine.start().catch(() => {});
+  engine.start().catch((e) => { logCatch("persistent:engineStart", e); });
   return engine;
 }
 
@@ -11897,7 +11897,7 @@ export async function startPersistent(w, body = {}) {
   if (body && body.enabled === false) return stopPersistent(w);
   const existing = persistentEngines.get(w.id);
   if (existing && existing.active && !existing.stopRequested) return existing.statusView();
-  if (existing && existing.loopPromise && existing.stopRequested) await existing.loopPromise.catch(() => {});
+  if (existing && existing.loopPromise && existing.stopRequested) await existing.loopPromise.catch((e) => { logCatch("persistent:loopSettle", e); });
   if (autonomousActiveFor(w.id)) throw new HttpError(409, "24/7 autonomous mode is active in this workspace; stop it before starting persistent mode");
   const norm = normalizePersistentSpec({
     objective: body.objective || body.prompt || "",
@@ -11944,7 +11944,7 @@ export async function resumePersistent(w) {
     const j = journalFor(saved.checkpoint.persistentId);
     const reduced = j ? reducePersistentEvents(j.readDisk(0)) : null;
     if (reduced && (reduced.usage.chains >= (saved.checkpoint.usage?.chains || 0))) restored = reduced;
-  } catch {}
+  } catch (e) { logCatch("persistent:resumeJournal", e); }
   const norm = normalizePersistentSpec(saved.spec || { objective: restored.objective, budget: restored.budget, contextRefs: restored.contextRefs });
   if (!norm.ok) throw new HttpError(400, "saved persistent spec is invalid: " + norm.errors.join("; "));
   const runBody = sanitizeAutonomousRunBody(saved.runBody || {});
@@ -11969,7 +11969,7 @@ export function persistentBoot() {
         restored: cp,
         persistentId: cp.persistentId,
       });
-    } catch {}
+    } catch (e) { logCatch("persistent:boot", e); }
   }
 }
 
