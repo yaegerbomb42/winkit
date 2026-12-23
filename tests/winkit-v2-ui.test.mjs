@@ -546,7 +546,7 @@ assert.ok(studioJs.includes('id="trajectory-card"') && studioJs.includes('id="la
 assert.ok(studioJs.includes('storage.get("mode", "auto")'), "auto default, no setup to start");
 assert.ok(studioJs.includes("nothing is faked"), "honest empty states");
 assert.ok(studioCss.includes("grid-template-columns:250px minmax(0,1fr) 270px"), "brain | agent | hands grid");
-assert.ok(studioJs.includes('m: ["Models"') && studioJs.includes('x: ["Contexts"') && studioJs.includes('l: ["Tools · MCP · Skills"') && studioJs.includes('c: ["Connectors"'), "models/contexts/tools/connectors panes");
+assert.ok(studioJs.includes('m: ["Models"') && studioJs.includes('x: ["Working memory"') && studioJs.includes('l: ["Tools & skills"') && studioJs.includes('c: ["Connectors"'), "models/contexts/tools/connectors panes");
 assert.ok(studioJs.includes('id="mission-shell"') && studioJs.includes("live steering is not available yet"), "run shell + honest queue-next");
 console.log("one-agent first-paint checks passed");
 

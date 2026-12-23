@@ -407,3 +407,13 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 #studio .keepalive-warning{font-size:13px;line-height:1.5;border:1px solid #ffc43d66;background:#ffc43d14;border-radius:12px;padding:10px 12px;margin-top:10px}
 #studio .keepalive-badge{font-size:12px;border:1px solid #ffffff1c;border-radius:999px;padding:3px 10px;margin-left:8px}
 #studio .keepalive-badge.on{color:#34d399}
+
+/* First-paint density: one path until connected; panels return after. */
+#studio #sequence{margin:18px 0 0;font-size:15px;font-weight:600;color:var(--wk-amber,#ffc43d)}
+#studio.needs-model #landing{grid-template-columns:minmax(0,880px);justify-content:center}
+#studio.needs-model .rail,#studio.needs-model #trajectory-card{display:none}
+#studio.needs-model #compose{opacity:.78}
+#studio.needs-model #compose:focus-within{opacity:1}
+#studio #first-run-import-wrap{margin-top:12px;color:var(--wk-muted,#aaa4c4);font-size:14px}
+#studio #first-run-import-wrap summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
+#studio #first-run-import-wrap button{margin-top:8px}

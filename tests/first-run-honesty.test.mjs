@@ -36,8 +36,13 @@ const startReadiness = eval("(" + extract(studio, "startReadiness")
   .replace(/^function startReadiness/, "function") + ")");
 
 let r = startReadiness({ task: "", usable: false, pairedAgent: false, running: false });
+assert.equal(r.state, "no-model", "connect is step 1 even before a task is typed");
+assert.equal(r.ariaDisabled, true, "no model: Start not presented as ready");
+assert.match(r.label, /connect a model/i);
+assert.match(r.title, /step 1/i);
+r = startReadiness({ task: "", usable: true, pairedAgent: false, running: false });
 assert.equal(r.state, "no-task");
-assert.equal(r.ariaDisabled, true, "no task: Start not presented as ready");
+assert.equal(r.ariaDisabled, true, "model but no task: Start not presented as ready");
 assert.match(r.title, /task/i);
 
 r = startReadiness({ task: "ship it", usable: false, pairedAgent: false, running: false });
