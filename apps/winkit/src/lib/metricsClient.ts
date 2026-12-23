@@ -9,7 +9,7 @@
 import { daemonBase, daemonHeaders, type Link } from "./daemon";
 import type { Settings } from "./settings";
 
-export type MetricEventType = "visit" | "connect" | "first_run" | "second_task" | "run_finished" | "waitlist" | "paid" | "landing_vote" | "feedback";
+export type MetricEventType = "visit" | "connect" | "first_run" | "second_task" | "second_task_qualified" | "run_finished" | "waitlist" | "paid" | "landing_vote" | "feedback";
 
 export type MetricsSummary = {
   enabled: boolean;
@@ -19,7 +19,7 @@ export type MetricsSummary = {
   eventCount: number;
   uniqueUsers: number;
   northStar: { metric: string; users: number; rateFromFirstRun: number | null; rateFromVisit: number | null };
-  st7?: { eligibleFirstTaskUsers: number; secondTask7dUsers: number; immatureFirstTaskUsers: number; rate: number | null };
+  st7?: { eligibleFirstTaskUsers: number; secondTask7dUsers: number; qualifiedSecondTask7dUsers?: number; immatureFirstTaskUsers: number; rate: number | null; qualifiedRate?: number | null };
   funnel: { stage: string; users: number; conversionFromVisit: number | null }[];
   channels: ({ source: string; secondTaskRate: number | null } & Record<string, number | string | null>)[];
   cohorts: {
@@ -108,7 +108,7 @@ export function emitMetric(
   }).catch((e) => console.warn("[winkit:metrics] emit failed (best-effort)", e instanceof Error ? e.message : e));
 }
 
-export type PublicMetricEventType = "visit" | "connect" | "first_run" | "second_task" | "landing_vote" | "waitlist";
+export type PublicMetricEventType = "visit" | "connect" | "first_run" | "second_task" | "second_task_qualified" | "landing_vote" | "waitlist";
 
 /** Anonymous funnel emit for pre-connect traffic (visit/vote). No auth
  * headers, no credentials; daemon only accepts it when the operator opted
