@@ -86,8 +86,9 @@ test("normalizeSchedulerStore drops corrupt entries and recovers orphaned runs",
   assert.equal(store.schedules.length, 1);
   assert.equal(store.queue.length, 4);
   const orphan = store.queue.find((q) => q.id === "q-111111");
-  assert.equal(orphan.status, "error");
-  assert.match(orphan.error, /daemon restart/);
+  // Crash resume: interrupted jobs requeue instead of erroring (attempts < 3).
+  assert.equal(orphan.status, "queued");
+  assert.match(orphan.error, /resumed after daemon restart/);
   assert.equal(store.queue.find((q) => q.id === "q-222222").status, "running");
   assert.equal(store.queue.find((q) => q.id === "q-444444").status, "cancelled");
 });

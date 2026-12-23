@@ -18,7 +18,7 @@ import path from "node:path";
 // could survive a restart even if written.
 process.env.WINKIT_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-cancel-queued-home-"));
 const daemon = await import("../../../apps/winkit/public/winkit.mjs");
-const { cancelQueuedRun, normalizeSchedulerStore, SCHEDULER_FILE } = daemon;
+const { cancelQueuedRun, normalizeSchedulerStore, SCHEDULER_FILE, DAEMON_BOOT_ID } = daemon;
 
 function seed(item) {
   fs.mkdirSync(path.dirname(SCHEDULER_FILE), { recursive: true });
@@ -28,7 +28,7 @@ function seed(item) {
     queue: [{
       id: "q-aaaaaa", workspaceId: "default", scheduleId: null, trigger: "manual",
       prompt: "queued work", profileId: null, model: "", priority: 0,
-      status: "running", runId: null, pid: process.pid, bootId: "boot-test1",
+      status: "running", runId: null, pid: process.pid, bootId: DAEMON_BOOT_ID,
       attempts: 1, retryAt: null, error: null,
       enqueuedAt: 1000, startedAt: 2000, finishedAt: null,
       ...item,

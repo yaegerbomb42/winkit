@@ -12615,7 +12615,7 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
     const interrupted = status === "running" && (q.bootId ? q.bootId !== bootId : Number(q.pid) !== pid);
     if (interrupted) {
       let journal = null;
-      try { journal = journalStatus && q.runId ? journalStatus(q.runId) : null; } catch {}
+      try { journal = journalStatus && q.runId ? journalStatus(q.runId) : null; } catch (e) { logCatch("scheduler:journalStatus", e); }
       const rec = reconcileInterrupted({ ...q, attempts, error }, journal);
       interruptedRows?.push({ id: q.id, runId: q.runId, status: rec.status });
       const recovered = { status };
@@ -13107,6 +13107,16 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
   // usageRecorded flag, status/finishedAt untouched — instead of discarding
   // it, or daily caps/ledger silently undercount every cancelled run.
   if (QUEUE_FINAL_STATUS.includes(item.status)) {
+    // Terminal stays absorbing, but schedule bookkeeping still syncs:
+    // cancelQueuedRun sets stopped/cancelled without touching the
+    // schedule, so without this it forever claims the previous run.
+    const schedule = item.scheduleId ? store.schedules.find((s) => s.id === item.scheduleId) : null;
+    if (schedule && schedule.lastRunId !== item.runId
+      && (!schedule.lastRunAt || (item.finishedAt && item.finishedAt >= schedule.lastRunAt))) {
+      schedule.lastRunAt = item.finishedAt || now;
+      schedule.lastRunId = item.runId;
+      schedule.lastStatus = item.status;
+    }
     const hasAccounting = tokensUsed != null || costUsd != null || cacheTokens != null || costKnown != null;
     if (!item.accountingPending || item.usageRecorded || !hasAccounting) return item;
     item.runId = runId || item.runId;
@@ -13993,7 +14003,7 @@ export async function pumpWorkspaceQueue(w, { now = Date.now(), inspect = inspec
   } finally {
     if (gateToken) admission.release(gateToken);
     schedulerRuntime.pumping.delete(w.id);
-    if (started) setImmediate(() => { void pumpWorkspaceQueue(w).catch(() => {}); });
+    if (started) setImmediate(() => { void pumpWorkspaceQueue(w).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); }); });
   }
 }
 
@@ -14032,7 +14042,7 @@ export function schedulerTick({ now = Date.now() } = {}) {
     ...store.schedules.filter((s) => s.enabled).map((s) => s.workspaceId),
     ...store.queue.filter((q) => q.status === "queued").map((q) => q.workspaceId),
   ]);
-  for (const id of ids) void pumpWorkspaceQueue(ws(id)).catch(() => {});
+  for (const id of ids) void pumpWorkspaceQueue(ws(id)).catch((e) => { logCatch("b1:schedulerTick", e); });
   return store;
 }
 
@@ -14041,7 +14051,7 @@ export function schedulerBoot({ tickMs = SCHEDULER_TICK_MS } = {}) {
   if (process.env.WINKIT_DISABLE_SCHEDULER === "1") return null;
   if (schedulerRuntime.timer) return schedulerRuntime.timer;
   const tick = () => {
-    try { schedulerTick(); } catch {}
+    try { schedulerTick(); } catch (e) { logCatch("b2:tick", e); }
   };
   tick();
   schedulerRuntime.timer = setInterval(tick, Math.max(1000, Number(tickMs) || SCHEDULER_TICK_MS));
