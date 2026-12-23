@@ -49,7 +49,6 @@ import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } f
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
 import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
 import { terminateRunProc } from "../daemon/runs/registry.mjs";
-export { NotificationHub };
 
 const VERSION = "0.2.0";
 
