@@ -15073,7 +15073,7 @@ export function appendJsonlCapped(file, text, { maxBytes = 1024 * 1024, keepLine
     if (fs.statSync(file).size <= maxBytes) return false;
     const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
     atomicWrite(file, lines.slice(-keepLines).join("\n") + "\n");
-    try { fs.chmodSync(file, 0o600); } catch {}
+    try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("appendJsonlCapped:chmod", e); }
     return true;
   } catch { return false; }
 }
