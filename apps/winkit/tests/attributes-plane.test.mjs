@@ -273,7 +273,7 @@ test("secret proxy injects compiled sampling into direct Anthropic requests end 
 
 test("startRun forwards max turns, thinking budget and the role-card policy to Claude Code", () => {
   const src = fs.readFileSync(new URL("../public/winkit.mjs", import.meta.url), "utf8");
-  assert.match(src, /args\.push\("--max-turns", String\(plan\.limits\.maxTurns\)\)/);
+  assert.match(src, /claudeArgs\.push\("--max-turns", String\(plan\.limits\.maxTurns\)\)/);
   assert.match(src, /env\.MAX_THINKING_TOKENS = String\(plan\.reasoning\.budgetTokens\)/);
   assert.match(src, /systemPrompt \+= "\\n\\n" \+ plan\.runtimePolicy/);
   assert.match(src, /secrets\.sampling = secrets\.translator \? null : sampling/);

@@ -607,3 +607,7 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [x] 2026-12-23 16:05 CST CEO1 lane/runner-pump-apps-1545 CI note: merged #864 (ee88f4dd) union clean, gates 88/88; server-tests then failed on pre-existing wall-clock quiet-hours time bomb (22:00-07:00 local defers run-finished; notifications + continuity mirror tests) — fixed in-branch by disabling quiet hours for test workspaces; ui-smoke Chrome CDP infra flake on that head, UI untouched.
 - 2026-12-23 ~16:27 CST CEO2 premium-ui32: ui-smoke red only on merged head, green both parents, local browser repro 25/25 — flake, retrigger via board note (see board).
 - [ ] 2026-12-23 ~16:35 CST CEO2 CLAIM ceo2/token-next19: token step 0aa lsof legend factoring (see board; main afbdd7b8 live==main). Muse1 A-E + #867 untouched; #360/#365 held, #585 do-not-merge; strangers gated.
+
+- [ ] 2026-12-23 16:15 CST CEO1 CLAIM lane/startrun-runner-apps-1615: apps startRun runner executor + APPS_RUNNER_EXECUTOR flip (see board; main 4830ce9e live==main). #866 CEO2 + #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
+
+- [x] 2026-12-23 16:15 CST CEO1 lane/startrun-runner-apps-1615 DONE (this PR): apps startRun runner executor, pump byte-identical, HTTP proof runner 200/exit 0 + VM 409 + engine-missing 503 (see board). Re-snapshot owed after merge (server logCatch line). Admin unseeded (James tap); #866/#585/#360/#365 untouched; strangers gated.
