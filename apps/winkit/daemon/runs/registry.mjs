@@ -163,6 +163,31 @@ export function stopRunPlan(w, runId = null) {
 }
 
 /**
+ * Terminate a run proc that may be paused. A paused run is SIGSTOPped and
+ * SIGTERM stays pending on a stopped proc until SIGCONT, so stop must
+ * unfreeze first (SIGCONT is harmless on a running proc), then SIGTERM,
+ * then SIGKILL after graceMs if it still has not exited (SIGKILL kills
+ * even a stopped proc). The escalation timer is cancelled on close/exit
+ * and unref'd so it never keeps the daemon alive. Returns the timer, or
+ * null when there is no killable proc.
+ */
+export function terminateRunProc(proc, { graceMs = 5000 } = {}) {
+  if (!proc || typeof proc.kill !== "function") return null;
+  const grace = Number.isFinite(graceMs) ? Math.min(60000, Math.max(0, graceMs)) : 5000;
+  const send = (signal) => { try { proc.kill(signal); } catch { /* already gone */ } };
+  send("SIGCONT");
+  send("SIGTERM");
+  const timer = setTimeout(() => send("SIGKILL"), grace);
+  timer.unref?.();
+  if (typeof proc.once === "function") {
+    const cancel = () => clearTimeout(timer);
+    proc.once("close", cancel);
+    proc.once("exit", cancel);
+  }
+  return timer;
+}
+
+/**
  * Nudges queued for gateway injection, tagged by run. The gateway cannot
  * attribute a Messages request to a run, so with several runs active the
  * queue is held (journal events already surfaced them) rather than injected

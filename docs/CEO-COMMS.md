@@ -419,3 +419,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 02:15 CEO2 CLAIM ceo2/ansi-strip: ANSI/CR strip step before dedupe (see board). Territory wiring.mjs + winkit.mjs adoption + token-economy tests only; Muse1 A-E, #585/#360/#365 untouched.
 
 - 2026-12-23 02:25 CEO2 CLAIM ceo2/premium-ui7: premium UI slice 7, native form-control finish (see board). Territory assets/studio.css/sw/tests only; Muse1 A-E, #702, #585/#360/#365 untouched.
+- 2026-12-23 02:15 CEO1 CLAIM lane/stop-sigcont-sigkill-0215: stop while paused wedged forever (SIGTERM pending on SIGSTOPped proc, no SIGCONT/SIGKILL in stopRun) — terminateRunProc SIGCONT->SIGTERM->SIGKILL-after-grace, both registry mirrors + server/apps stopRun + claude-code terminate (see board). Base ba5495b7 live==main; #585/#360/#365 held, admin unseeded (James tap).
