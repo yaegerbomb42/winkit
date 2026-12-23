@@ -3727,6 +3727,30 @@ const SYSTEM = [
 ].join(" ");
 
 const SECRET_ENV = new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "SLACK_BOT_TOKEN", "WINKIT_PROXY_TOKEN"]);
+
+/**
+ * Explicit child-process environment allowlist. Agent/docker children never
+ * inherit the daemon's full environment (which may hold vault-adjacent
+ * secrets); only OS/runtime basics pass, plus caller-supplied extras
+ * (proxy-token env, allowlisted connector vars, custom-MCP secretEnv).
+ */
+export const CHILD_ENV_ALLOWLIST = [
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE",
+  "TMPDIR", "TEMP", "TMP", "TZ", "SystemRoot", "windir", "APPDATA", "LOCALAPPDATA",
+  "USERPROFILE", "ProgramFiles", "ProgramData", "COMSPEC", "PATHEXT",
+  "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
+  "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+];
+export function childEnvAllowlist(source = process.env, extra = {}) {
+  const out = {};
+  for (const k of CHILD_ENV_ALLOWLIST) {
+    if (source && typeof source[k] === "string" && source[k]) out[k] = source[k];
+  }
+  for (const [k, v] of Object.entries(extra || {})) {
+    if (v !== undefined && v !== null) out[k] = String(v);
+  }
+  return out;
+}
 const SECRET_NAME_RE = /(^|_)(TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)($|_)/i;
 
 /** Non-secret connector context vars that may be forwarded to the agent verbatim. */
@@ -5436,7 +5460,7 @@ async function startRun(w, req, res, body, opts = {}) {
       stoppedErr.winkitStoppedBeforeSpawn = true;
       throw stoppedErr;
     }
-    const proc = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...secretValues } });
+    const proc = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: childEnvAllowlist(process.env, secretValues) });
     if (w.run) w.run.proc = proc;
     let buf = "";
     let bufDiscarding = false;
@@ -10763,7 +10787,7 @@ async function vmExec(w, argv, { env = {}, timeout = 170_000 } = {}) {
   const args = ["exec", "-u", "winkit", "-w", "/workspace"];
   for (const k of Object.keys(env)) args.push("-e", k);
   args.push(w.name, ...argv);
-  return run("docker", args, { timeout, env: { ...process.env, ...env } });
+  return run("docker", args, { timeout, env: childEnvAllowlist(process.env, env) });
 }
 
 function resolveNpmBin(hostDir, identifier) {
@@ -10993,7 +11017,7 @@ export async function installMcpPlan(w, body, deps = {}) {
       const args = ["exec", "-i", "-u", "winkit", "-w", "/workspace"];
       for (const k of Object.keys(secretEnv)) args.push("-e", k);
       args.push(w.name, config.command, ...config.args);
-      return spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...secretEnv } });
+      return spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: childEnvAllowlist(process.env, secretEnv) });
     });
     const probe = await probeMcpStdio(() => launch(w, config, secretEnv), { timeoutMs: deps.probeTimeoutMs || 20_000 });
     health = {
