@@ -1948,7 +1948,7 @@ test("py-repr factoring: dict keys/literals -> legend, expand exact (0r)", () =>
   const nl = block.text.indexOf("\n");
   const legend = {};
   for (const m of block.text.slice(0, nl)
-    .matchAll(/(\\$p\\d+)=(\"(?:[^\"\\\\]|\\\\.)*\")/g))
+    .matchAll(/(\$p\d+)=("(?:[^"\\]|\\.)*")/g))
     legend[m[1]] = JSON.parse(m[2]);
   assert.ok(Object.keys(legend).length >= 8, "legend entries");
   const expanded = block.text.slice(nl + 1)
@@ -2008,7 +2008,7 @@ test("py-repr safeguards: few/distinct/fenced/$p/prose/JSON verbatim (0r)", () =
     const nl = block.text.indexOf("\n");
     const legend = {};
     for (const m of block.text.slice(0, nl)
-      .matchAll(/(\\$p\\d+)=(\"(?:[^\"\\\\]|\\\\.)*\")/g))
+      .matchAll(/(\$p\d+)=("(?:[^"\\]|\\.)*")/g))
       legend[m[1]] = JSON.parse(m[2]);
     const expanded = block.text.slice(nl + 1)
       .replace(/\$p\d+/g, (ref) => legend[ref] ?? ref);

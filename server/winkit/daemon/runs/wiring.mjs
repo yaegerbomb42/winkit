@@ -152,6 +152,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   sqlMinSavedTokens =
     Number(process.env.WINKIT_SQL_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_SQL_MIN_SAVED_TOKENS) : 64,
+  pyReprMinSavedTokens =
+    Number(process.env.WINKIT_PY_REPR_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_PY_REPR_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -163,7 +166,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       templateFactored: 0, wsCollapsed: 0, jsonKeysFactored: 0,
       jsonValuesFactored: 0, hexdumpFactored: 0, lineNumbersFactored: 0,
       ndjsonFactored: 0, csvFactored: 0, markupFactored: 0, formFactored: 0,
-      sqlFactored: 0,
+      sqlFactored: 0, pyReprFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
@@ -171,7 +174,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     templateFactored = 0, wsCollapsed = 0, jsonKeysFactored = 0,
     jsonValuesFactored = 0, hexdumpFactored = 0, lineNumbersFactored = 0,
     ndjsonFactored = 0, csvFactored = 0, markupFactored = 0, formFactored = 0,
-    sqlFactored = 0,
+    sqlFactored = 0, pyReprFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -1770,6 +1773,142 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+  // 0r. Python dict-repr key/literal legend factoring. Measured
+  // 2026-12-23: 40 dict-repr lines (print/log of records) = 1,443
+  // tok resent verbatim every turn; steps 0a-0q saved 0 (varied
+  // ids/emails defeat template 0g, fragments defeat dict 0f,
+  // single-quoted keys are not JSON/CSV/markup/form/SQL; CSS and
+  // list-of-dicts already factor in earlier steps). The 'key':
+  // tokens and categorical literals ('active', False, None)
+  // repeat per line even when row values vary: rename both to
+  // $p1..$pn under one legend header -- lossless, each $pn
+  // expands to its exact bytes; varied values and all other
+  // lines verbatim. The scanner consumes whole string literals,
+  // so key-shaped text inside a value is never factored. >=8
+  // repr lines, protected/fenced/pure-JSON lines verbatim,
+  // existing $pn refs refuse (no collisions). Runs last of the
+  // 0x steps so earlier steps keep their wins, before dedupe.
+  // Deterministic (gain order, value tie-break; cache-stable
+  // prefix), provider-bound copy only; under the min-savings
+  // floor the result rides verbatim.
+  const parsePyLine = (line) => {
+    const tokens = [];
+    let keys = 0, i = 0;
+    while (i < line.length) {
+      const ch = line[i];
+      if (ch === "'" || ch === '"') {
+        let j = i + 1;
+        while (j < line.length && line[j] !== ch)
+          j += line[j] === "\\" ? 2 : 1;
+        if (j >= line.length) break; // unterminated: stop scanning
+        const literal = line.slice(i, j + 1);
+        const after = line.slice(j + 1);
+        const prev = line.slice(0, i).trimEnd().at(-1) || "";
+        if (ch === "'" && literal.length <= 42
+            && after.startsWith(": ")
+            && (prev === "{" || prev === "," || prev === "")) {
+          tokens.push({ start: i, end: j + 2, value: literal + ":" });
+          keys++;
+        } else if (literal.length >= 5
+            && (prev === ":" || prev === "[" || prev === ","
+              || prev === "(" || prev === "{")
+            && (after === "" || /^[,\]}):]/.test(after))) {
+          tokens.push({ start: i, end: j + 1, value: literal });
+        }
+        i = j + 1;
+        continue;
+      }
+      const bare = /^(?:True|False|None)(?=[,\]}):]|$)/.exec(line.slice(i));
+      if (bare) {
+        const prev = line.slice(0, i).trimEnd().at(-1) || "";
+        if (prev === ":" || prev === "[" || prev === ","
+            || prev === "(" || prev === "{")
+          tokens.push({ start: i, end: i + bare[0].length,
+            value: bare[0] });
+        i += bare[0].length;
+        continue;
+      }
+      i++;
+    }
+    return { tokens, keys };
+  };
+  const factorPyRepr = (text) => {
+    if (/\$p\d/.test(text)) return null; // $pn refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const parsed = new Array(lines.length).fill(null);
+    let inFence = false, reprLines = 0, keyTokens = 0;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || isProtectedLine(line)
+          || line.startsWith("[pillar2 ")) return;
+      const p = parsePyLine(line);
+      if (!p.keys) return;
+      parsed[idx] = p; reprLines++; keyTokens += p.keys;
+    });
+    if (reprLines < 8 || keyTokens < 16) return null;
+    const counts = new Map();
+    for (const p of parsed) if (p)
+      for (const t of p.tokens)
+        counts.set(t.value, (counts.get(t.value) || 0) + 1);
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$p${k + 1}`; });
+    const byValue = new Map(entries.map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const p = parsed[idx];
+      if (!p) return line;
+      let result = line;
+      for (const t of [...p.tokens].reverse()) {
+        const ref = byValue.get(t.value);
+        if (!ref) continue;
+        factored++;
+        result = result.slice(0, t.start) + ref
+          + result.slice(t.end);
+      }
+      return result;
+    });
+    if (!factored) return null;
+    const header = `[pillar2 py-repr factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 each $pn expands to its exact bytes; `
+      + `other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorPyRepr(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < pyReprMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      pyReprFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -1941,7 +2080,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
     jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
     ndjsonFactored, csvFactored, markupFactored, formFactored, sqlFactored,
-    savedTokens };
+    pyReprFactored, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
