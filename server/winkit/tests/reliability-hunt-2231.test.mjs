@@ -88,3 +88,42 @@ test("slack: fetch reset after send is UNCERTAIN", async () => {
     (e) => e.code === "UNCERTAIN",
   );
 });
+
+// 4. Recovered journal probes are writer-less snapshots: resume/finish/append
+//    through two probes must not double-append at the same seq (exactly-once
+//    resume). Redispatch creates a new run; probes never write.
+import { RunJournal, journalFor, pruneRunJournals, runJournals } from "../daemon/runs/journal.mjs";
+
+test("journal: writer-less probes cannot resume/finish/append", () => {
+  const dir = tmp();
+  const j = new RunJournal("run-probe", { dir });
+  j.append({ type: "a" });
+  j.pause({ reason: "sleep" });
+  runJournals.delete("run-probe"); // simulate daemon restart
+  const p1 = journalFor("run-probe", dir);
+  const p2 = journalFor("run-probe", dir);
+  assert.equal(p1.meta.status, "paused");
+  assert.equal(p1.resume(), false);
+  assert.equal(p2.resume(), false);
+  assert.equal(p1.finish("completed"), false);
+  assert.throws(() => p1.append({ type: "x" }), /writer|recovered|read-only/i);
+  const frames = p1.readDisk(0);
+  assert.equal(frames.filter((f) => f.event === "run:resumed").length, 0);
+  assert.equal(frames.filter((f) => f.event === "run:finished").length, 0);
+});
+
+// 5. Prune must not immediately delete a fresh journal whose meta is
+//    corrupt-shaped ({}) or dateless: retention is judged from last write,
+//    never from epoch 0.
+test("journal: prune keeps fresh corrupt-shaped / dateless meta", () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, "run-corrupt.meta.json"), "{}");
+  fs.writeFileSync(path.join(dir, "run-corrupt.ndjson"), '{"type":"x","seq":1,"t":1}\n');
+  fs.writeFileSync(path.join(dir, "run-dateless.meta.json"), JSON.stringify({ runId: "run-dateless", status: "completed" }));
+  fs.writeFileSync(path.join(dir, "run-dateless.ndjson"), '{"type":"x","seq":1,"t":1}\n');
+  pruneRunJournals({ dir, now: Date.now() });
+  assert.ok(fs.existsSync(path.join(dir, "run-corrupt.meta.json")), "corrupt-shaped meta kept while fresh");
+  assert.ok(fs.existsSync(path.join(dir, "run-corrupt.ndjson")));
+  assert.ok(fs.existsSync(path.join(dir, "run-dateless.meta.json")), "dateless meta kept while fresh");
+  assert.ok(fs.existsSync(path.join(dir, "run-dateless.ndjson")));
+});
