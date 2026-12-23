@@ -1,11 +1,14 @@
 // VPS Winkit-only audit grading. Pure functions, no SSH: vps.mjs collects
 // read-only evidence, this grades it. Report-first: nothing here deletes,
 // stops, or edits anything on the VPS. Unknown evidence is UNCERTAIN/WARN,
-// never a silent pass.
+// never a silent pass. Sanctioned personal infra (2026-12-22 personal-first
+// pivot): litellm-pool container + ghcr.io/berriai/litellm image + 62.conf
+// (litellm.winkit.live) are intentional; pool missing = FAIL by design so a
+// dead default test endpoint turns deploy red instead of rotting silently.
 import { VERDICT } from "./proof-core.mjs";
 
-export const ALLOWED_CONTAINERS = ["winkit-runner", "traffic-controller"];
-export const ALLOWED_PROXY_CONFS = ["55.conf", "60.conf", "61.conf"];
+export const ALLOWED_CONTAINERS = ["winkit-runner", "traffic-controller", "litellm-pool"];
+export const ALLOWED_PROXY_CONFS = ["55.conf", "60.conf", "61.conf", "62.conf"];
 export const ALLOWED_PUBLIC_PORTS = [22, 80, 443];
 const CRON_ALLOW = [/backup\.sh/, /certbot/, /letsencrypt/, /winkit/i, /sslip/i];
 
@@ -54,7 +57,7 @@ export function evaluateProxyConfs(names) {
   const missing = ALLOWED_PROXY_CONFS.filter((n) => !got.includes(n));
   if (missing.length) return check("proxy", VERDICT.FAIL, `expected proxy confs missing: ${missing.join(", ")} (never recreate 55.conf in NPM UI)`);
   if (extra.length) return check("proxy", VERDICT.WARN ?? VERDICT.UNCERTAIN, `extra proxy confs to review: ${extra.join(", ")}`);
-  return check("proxy", VERDICT.PASS, "55.conf (sslip, hand-written) + 60/61.conf (winkit.live) only");
+  return check("proxy", VERDICT.PASS, "55.conf (sslip, hand-written) + 60/61.conf (winkit.live) + 62.conf (litellm.winkit.live pool) only");
 }
 
 export function evaluateDisk(pct) {
@@ -68,7 +71,7 @@ export function evaluateDisk(pct) {
 export function evaluateImagesVolumes({ images = [], volumes = [] } = {}) {
   const imgs = lines(images); const vols = lines(volumes);
   if (!imgs.length && !vols.length) return check("images-volumes", VERDICT.UNCERTAIN, "no image/volume evidence");
-  const known = /(winkit|traffic|nginx|npm|node|certbot|letsencrypt)/i;
+  const known = /(winkit|traffic|nginx|npm|node|certbot|letsencrypt|litellm|berriai)/i;
   const stray = [...imgs, ...vols].filter((n) => !known.test(n));
   if (stray.length) return check("images-volumes", VERDICT.WARN ?? VERDICT.UNCERTAIN, `${stray.length} unrecognized image/volume names (report only): ${stray.slice(0, 5).join(", ")}`);
   return check("images-volumes", VERDICT.PASS, `${imgs.length} images, ${vols.length} volumes, all Winkit/proxy-shaped`);
