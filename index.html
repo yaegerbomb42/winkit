@@ -311,6 +311,11 @@
   #computer-status.err{color:var(--danger)}#computer-status.ok{color:var(--green-dark)}
   @media (max-width:900px){.chat-shell{grid-template-columns:1fr}.computer-pane{order:-1}.chat-runs{max-height:180px}.thread{max-height:none}}
   footer{margin-top:56px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
+  .github-star{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;margin-left:8px;border:1px solid var(--line);border-radius:8px;color:inherit;text-decoration:none;vertical-align:middle}
+  .github-star svg{width:16px;height:16px;fill:currentColor;flex:none}
+  .github-star-count{font-variant-numeric:tabular-nums}
+  .output-star a,.output-star button{min-height:44px;display:inline-flex;align-items:center}
+  .output-star button{background:none;border:0;color:var(--muted);cursor:pointer;font:inherit;text-decoration:underline;text-underline-offset:3px;padding:0 8px}
   @media (max-width:560px){
     body{padding-left:calc(16px + var(--sal));padding-right:calc(16px + var(--sar))}
     #view-home{padding-top:6dvh} #view-setup,#view-run{padding-top:4dvh}
@@ -513,6 +518,7 @@
       <p class="output-checkpoint" id="output-checkpoint" hidden></p>
       <div class="next-actions" id="output-next" hidden></div>
       <p class="allowance-note" id="output-allowance" hidden></p>
+      <p class="quiet output-star" id="output-star" hidden>That run verified. If Winkit earned it, a <a id="output-star-link" href="https://github.com/yaegerbomb42/winkit" target="_blank" rel="noopener noreferrer">star on GitHub</a> helps other people find it — no pressure, nothing unlocks. <button id="output-star-dismiss" type="button">Dismiss</button></p>
       <div class="output-actions">
         <button class="primary" id="output-resume" type="button" hidden>Resume from checkpoint</button>
         <button class="primary" id="output-new" type="button">New task</button>
@@ -626,7 +632,7 @@
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
     </section>
   </main>
-  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a Pro continuity is planned, waitlist only, and not yet available — no third-party tracker — anonymous funnel counts only if you opt in (default off; even then dropped unless the operator enabled public metrics), no task text or keys (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, w = workspace, h = home, outside text fields. <a href="/legal/terms.html">Terms</a> · <a href="/legal/privacy.html">Privacy</a> · <a href="/legal/aup.html">Acceptable use</a> · <a href="/status.html">Status</a> · <a href="https://github.com/yaegerbomb42/winkit">Source on GitHub (MIT)</a></footer>
+  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a Pro continuity is planned, waitlist only, and not yet available — no third-party tracker — anonymous funnel counts only if you opt in (default off; even then dropped unless the operator enabled public metrics), no task text or keys (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, w = workspace, h = home, outside text fields. <a href="/legal/terms.html">Terms</a> · <a href="/legal/privacy.html">Privacy</a> · <a href="/legal/aup.html">Acceptable use</a> · <a href="/status.html">Status</a> · <a href="https://github.com/yaegerbomb42/winkit">Source on GitHub (MIT)</a> <a class="github-star" id="github-star" href="https://github.com/yaegerbomb42/winkit" target="_blank" rel="noopener noreferrer" title="Star Winkit on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/></svg>Star<span class="github-star-count" id="github-star-count" hidden></span></a></footer>
 </div>
 <script>
 "use strict";
@@ -2593,6 +2599,74 @@ function renderMarkdown(text) {
   return html || "<p>(no output)</p>";
 }
 let shownRun = null;
+
+/* GitHub star: live count from the GitHub API, cached 6h. Stale or
+   failed fetch hides the count — the plain link stays, a number is
+   never invented. No incentive: nothing unlocks for starring. */
+const GITHUB_REPO_URL = "https://github.com/yaegerbomb42/winkit";
+const STAR_CACHE_KEY = "winkit.githubStar.v1";
+const STAR_CACHE_TTL_MS = 6 * 3600 * 1000;
+const STAR_CTA_KEY = "winkit.githubStarCta.v1";
+function formatStarCount(n) {
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return null;
+  const v = Math.trunc(n);
+  if (v < 1000) return String(v);
+  if (v < 10000) return (v / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+  if (v < 1000000) return Math.trunc(v / 1000) + "k";
+  return (v / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
+}
+function starCountDecision(cache, now) {
+  const valid = cache && typeof cache.count === "number" && Number.isFinite(cache.count) &&
+    cache.count >= 0 && typeof cache.at === "number" && Number.isFinite(cache.at) &&
+    cache.at <= now && now - cache.at <= STAR_CACHE_TTL_MS;
+  return valid ? { show: Math.trunc(cache.count), fetch: false } : { show: null, fetch: true };
+}
+function starCtaVisible(run, seen) {
+  return Boolean(run) && !seen && run.status === "done" && !run.shared &&
+    run.verification === "verified";
+}
+function starCtaSeen() {
+  try { return localStorage.getItem(STAR_CTA_KEY) === "1"; }
+  catch (err) { void err; return true; /* storage blocked: never nag */ }
+}
+function markStarCtaSeen() {
+  try { localStorage.setItem(STAR_CTA_KEY, "1"); }
+  catch (err) { void err; /* best-effort once-only flag */ }
+  const el = $("output-star"); if (el) el.hidden = true;
+}
+function renderStarCount(count) {
+  const el = $("github-star-count");
+  const text = count === null ? null : formatStarCount(count);
+  if (!el) return;
+  el.hidden = text === null;
+  el.textContent = text === null ? "" : " " + text;
+}
+async function initGithubStar() {
+  let cache = null;
+  try { cache = JSON.parse(localStorage.getItem(STAR_CACHE_KEY) || "null"); }
+  catch (err) { void err; cache = null; /* corrupt cache = no cache */ }
+  const decision = starCountDecision(cache, Date.now());
+  renderStarCount(decision.show);
+  if (!decision.fetch) return;
+  try {
+    const r = await fetch("https://api.github.com/repos/yaegerbomb42/winkit", {
+      headers: { Accept: "application/vnd.github+json" }
+    });
+    if (!r.ok) throw new Error("github " + r.status);
+    const data = await r.json();
+    const count = data && data.stargazers_count;
+    if (typeof count !== "number" || !Number.isFinite(count) || count < 0) {
+      throw new Error("github count missing");
+    }
+    try { localStorage.setItem(STAR_CACHE_KEY, JSON.stringify({ count: Math.trunc(count), at: Date.now() })); }
+    catch (err) { void err; /* cache write is best-effort */ }
+    renderStarCount(count);
+  } catch (err) {
+    void err; /* stale-hide: plain link only, no invented number */
+    renderStarCount(null);
+  }
+}
+
 function showOutput(run) {
   shownRun = run;
   const banner = $("shared-banner");
@@ -2601,6 +2675,7 @@ function showOutput(run) {
     (run.checkpoint ? " The saved checkpoint is included for replay." : "") +
     (run.truncated ? " Long output/journal was truncated to fit the link." : "");
   $("output-import").hidden = !run.shared;
+  $("output-star").hidden = !starCtaVisible(run, starCtaSeen());
   $("output-resume").hidden = !resumableCheckpoint(run);
   $("output-body").innerHTML = renderMarkdown(run.output || "(no output was produced)");
   const vTag = $("output-verification");
@@ -4942,6 +5017,11 @@ if (location.hash === "#workspace" || location.hash === "#vm") {
 } else {
   show("home");
 }
+/* Star count: deferred past first paint, failure-silent. */
+if ("requestIdleCallback" in window) requestIdleCallback(initGithubStar, { timeout: 4000 });
+else setTimeout(initGithubStar, 1500);
+$("output-star-dismiss").addEventListener("click", markStarCtaSeen);
+$("output-star-link").addEventListener("click", markStarCtaSeen);
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("./sw.js").catch(() => { /* offline shell is best-effort */ });
