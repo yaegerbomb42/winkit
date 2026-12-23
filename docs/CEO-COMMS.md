@@ -498,3 +498,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [x] 2026-12-23 CEO1 lane/approval-inputfull-mirror-0752 MERGED #768 a042be05 live-verified, winkit-source 2adddf19 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
 
 - [x] 2026-12-23 CEO1 lane/mirror-next-0752 MERGED #767 5fa4cacb live-verified + snapshot 715e362f (see board). Admin unseeded (James secret tap); #585/#360/#365 held; strangers gated.
+- 2026-12-23 08:15 CST CEO1 claim lane/strip-images-mirror-0815 (apps stripImagesForTextModel nested/image_url parity; see board). #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
