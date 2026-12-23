@@ -21473,12 +21473,12 @@ function writeChannelDisk(workspaceId, data) {
   const file = channelStatePath(workspaceId);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   atomicWrite(file, JSON.stringify({ v: 1, offset: data.offset || 0, seen: data.seen || [], sessions: data.sessions || {}, primed: data.primed === true, manualStop: data.manualStop === true, deferred: Array.isArray(data.deferred) ? data.deferred.slice(0, 50) : [] }));
-  try { fs.chmodSync(file, 0o600); } catch {}
+  try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("channels:writeChannelDisk", e); }
 }
 
 function readChannelSecrets(workspaceId) {
   const owner = connectorVaultOwner(workspaceId);
-  const get = (name) => { try { return vaultGet(owner, "item:conn:telegram:" + name) || ""; } catch { return ""; } };
+  const get = (name) => { try { return vaultGet(owner, "item:conn:telegram:" + name) || ""; } catch (e) { logCatch("channels:readChannelSecrets", e); return ""; } };
   const item = workspaceConnectors(readConnectorStore(), workspaceId).items["conn:telegram"];
   return {
     enabled: !!(item && item.enabled !== false),
@@ -21499,7 +21499,7 @@ function publicChannelStatus(workspaceId) {
     allowlistCount: allowlist.length,
     ownerSet: /^-?\d{1,20}$/.test(loaded.ownerChatId),
     ownerUserSet: /^\d{1,20}$/.test(loaded.ownerUserId),
-    manualStop: (() => { try { return readChannelDisk(workspaceId).manualStop === true; } catch { return false; } })(),
+    manualStop: (() => { try { return readChannelDisk(workspaceId).manualStop === true; } catch (e) { logCatch("channels:publicChannelStatus", e); return false; } })(),
     revoked: loaded.revoked,
     transport: "long-poll",
   };
@@ -21534,7 +21534,7 @@ function auditChannel(workspaceId, entry) {
     if (!limiter) { limiter = channelAuditLimiterFactory(); channelAuditLimiters.set(workspaceId, limiter); }
     if (!limiter.shouldLog(entry.action + ":" + (entry.reason || "") + ":" + (entry.chatId || ""))) return;
   }
-  try { emitWorkspace(ws(workspaceId), { type: "winkit", event: "channel-action", ...entry }); } catch {}
+  try { emitWorkspace(ws(workspaceId), { type: "winkit", event: "channel-action", ...entry }); } catch (e) { logCatch("channels:auditChannel", e); }
   try {
     const file = path.join(HOME, "channels", workspaceId + ".audit.jsonl");
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -21543,27 +21543,27 @@ function auditChannel(workspaceId, entry) {
       if (fs.statSync(file).size > 512 * 1024) {
         const tail = fs.readFileSync(file, "utf8").split("\n").slice(-500).join("\n");
         atomicWrite(file, tail.endsWith("\n") || !tail ? tail : tail + "\n");
-        try { fs.chmodSync(file, 0o600); } catch {}
+        try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("channels:auditChannel", e); }
       }
-    } catch {}
+    } catch (e) { logCatch("channels:auditChannel", e); }
     fs.appendFileSync(file, line + "\n", { mode: 0o600 });
-  } catch {}
+  } catch (e) { logCatch("channels:auditChannel", e); }
 }
 
 function channelQuietNow(workspaceId) {
-  try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch { return false; }
+  try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch (e) { logCatch("channels:channelQuietNow", e); return false; }
 }
 
 function channelQueueItem(workspaceId, queueId) {
   if (!queueId) return null;
-  try { return readSchedulerStore().queue.find((q) => q.id === queueId && q.workspaceId === workspaceId) || null; } catch { return null; }
+  try { return readSchedulerStore().queue.find((q) => q.id === queueId && q.workspaceId === workspaceId) || null; } catch (e) { logCatch("channels:channelQueueItem", e); return null; }
 }
 
 function readJournalChunk(runId, byteOffset) {
   if (!/^[A-Za-z0-9-]{1,80}$/.test(String(runId || ""))) return { byteOffset, events: [] };
   const file = path.join(RUNS_DIR, runId + ".ndjson");
   let st;
-  try { st = fs.statSync(file); } catch { return { byteOffset, events: [] }; }
+  try { st = fs.statSync(file); } catch (e) { logCatch("channels:readJournalChunk", e); return { byteOffset, events: [] }; }
   const start = Math.max(0, Number(byteOffset) || 0);
   if (st.size <= start) return { byteOffset: start, events: [] };
   const len = Math.min(st.size - start, 200_000);
@@ -21575,13 +21575,13 @@ function readJournalChunk(runId, byteOffset) {
     const events = [];
     for (const row of buf.toString("utf8").split("\n")) {
       if (!row.trim()) continue;
-      try { events.push(JSON.parse(row)); } catch {}
+      try { events.push(JSON.parse(row)); } catch (e) { logCatch("channels:readJournalChunk", e); }
     }
     return { byteOffset: start + len, events };
-  } catch {
+  } catch (e) { logCatch("channels:readJournalChunk", e);
     return { byteOffset: start, events: [] };
   } finally {
-    if (fd != null) try { fs.closeSync(fd); } catch {}
+    if (fd != null) try { fs.closeSync(fd); } catch (e) { logCatch("channels:readJournalChunk", e); }
   }
 }
 
@@ -21695,7 +21695,7 @@ async function watchChannelSessions(workspaceId, loaded, ch, tg, sessions, signa
         for (const update of session.throttle.push(event)) {
           if (update.kind === "final") continue;
           if (session.progressMessageId) {
-            try { await tg.telegramEditMessage({ token: loaded.token, chatId: session.chatId, messageId: session.progressMessageId, text: update.text, signal }); } catch {}
+            try { await tg.telegramEditMessage({ token: loaded.token, chatId: session.chatId, messageId: session.progressMessageId, text: update.text, signal }); } catch (e) { logCatch("channels:watchChannelSessions", e); }
           }
           auditChannel(workspaceId, ch.channelAuditEntry({ action: "progress", chatId: session.chatId, runId: session.runId, queueId: session.queueId }, [loaded.token]));
         }
@@ -21707,7 +21707,7 @@ async function watchChannelSessions(workspaceId, loaded, ch, tg, sessions, signa
       try {
         if (session.progressMessageId) await tg.telegramEditMessage({ token: loaded.token, chatId: session.chatId, messageId: session.progressMessageId, text, signal });
         else await channelSend(tg, loaded.token, session.chatId, text, null, signal);
-      } catch {}
+      } catch (e) { logCatch("channels:watchChannelSessions", e); }
       session.outcomeSent = true;
       auditChannel(workspaceId, ch.channelAuditEntry({ action: "evidence", chatId: session.chatId, queueId: session.queueId, runId: item.runId, outcome, trajectory: ch.trajectoryPathForRun(item.runId) }, [loaded.token]));
     }
@@ -21722,7 +21722,7 @@ async function watchChannelSessions(workspaceId, loaded, ch, tg, sessions, signa
   });
   if (!channelActive) return;
   let pending = [];
-  try { pending = listApprovals(ws(workspaceId)).filter((rec) => rec && rec.status === "pending"); } catch { pending = []; }
+  try { pending = listApprovals(ws(workspaceId)).filter((rec) => rec && rec.status === "pending"); } catch (e) { logCatch("channels:watchChannelSessions", e); pending = []; }
   const poller = channelPollers.get(workspaceId);
   if (!poller) return;
   const pendingIds = new Set(pending.map((rec) => rec.id));
@@ -21735,7 +21735,7 @@ async function watchChannelSessions(workspaceId, loaded, ch, tg, sessions, signa
       await channelSend(tg, loaded.token, loaded.config.ownerChatId, notice.text, notice.keyboard, signal);
       poller.notified.add(rec.id); // only after a successful send
       auditChannel(workspaceId, ch.channelAuditEntry({ action: "approval", chatId: loaded.config.ownerChatId, approvalId: notice.approvalId }, [loaded.token]));
-    } catch {}
+    } catch (e) { logCatch("channels:watchChannelSessions", e); }
   }
 }
 
@@ -21751,7 +21751,7 @@ async function channelPollLoop(workspaceId, state) {
   // Quiet-hours deferrals survive a daemon restart.
   const deferred = (Array.isArray(disk.deferred) ? disk.deferred : []).filter((d) => d && d.type === "enqueue" && typeof d.prompt === "string").slice(0, 50);
   const persist = (sessionsArg) => {
-    try { writeChannelDisk(workspaceId, { offset, seen: dedupe.export(), sessions: sessionDisk(sessionsArg), primed, manualStop: readChannelDisk(workspaceId).manualStop === true, deferred }); } catch {}
+    try { writeChannelDisk(workspaceId, { offset, seen: dedupe.export(), sessions: sessionDisk(sessionsArg), primed, manualStop: readChannelDisk(workspaceId).manualStop === true, deferred }); } catch (e) { logCatch("channels:channelPollLoop", e); }
   };
   while (!state.stopped) {
     const loaded = readChannelSecrets(workspaceId);
@@ -21824,7 +21824,7 @@ function stopChannelPoller(workspaceId) {
   const current = channelPollers.get(workspaceId);
   if (!current) return;
   current.stopped = true;
-  try { current.abort.abort(); } catch {}
+  try { current.abort.abort(); } catch (e) { logCatch("channels:stopChannelPoller", e); }
   channelPollers.delete(workspaceId);
 }
 
@@ -21832,7 +21832,7 @@ function setChannelManualStop(workspaceId, manualStop) {
   try {
     const disk = readChannelDisk(workspaceId);
     writeChannelDisk(workspaceId, { ...disk, manualStop });
-  } catch {}
+  } catch (e) { logCatch("channels:setChannelManualStop", e); }
 }
 
 function refreshChannelPollers() {
@@ -21844,7 +21844,7 @@ function refreshChannelPollers() {
       live.add(workspaceId);
       // A manual /stop survives the refresh timer (and restarts) until /start.
       let manualStop = false;
-      try { manualStop = readChannelDisk(workspaceId).manualStop === true; } catch {}
+      try { manualStop = readChannelDisk(workspaceId).manualStop === true; } catch (e) { logCatch("channels:refreshChannelPollers", e); }
       if (!manualStop) ensureChannelPoller(workspaceId);
     }
   }
@@ -21852,8 +21852,8 @@ function refreshChannelPollers() {
 }
 
 function channelBoot() {
-  try { refreshChannelPollers(); } catch {}
-  const timer = setInterval(() => { try { refreshChannelPollers(); } catch {} }, 20_000);
+  try { refreshChannelPollers(); } catch (e) { logCatch("channels:channelBoot", e); }
+  const timer = setInterval(() => { try { refreshChannelPollers(); } catch (e) { logCatch("channels:channelBoot", e); } }, 20_000);
   if (typeof timer.unref === "function") timer.unref();
 }
 
