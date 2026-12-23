@@ -2737,3 +2737,103 @@ test("ps safeguards: few/fenced/$x/prose/JSON verbatim (0x)", () => {
     { psMinSavedTokens: 999999 }).psFactored || 0, 0,
     "opt-out floor");
 });
+
+test("top factoring: user+PR+NI + command -> legend (0y)", () => {
+  // Measured 2026-12-23: top -b 40 rows = 756 tok resent
+  // verbatim every turn; steps 0a-0x saved 0 (varied pid/virt/
+  // res/cpu/mem/time defeat template 0g, user+PR+NI and the
+  // command repeat as infixes; tsc-varied 933/0 and
+  // eslint-varied 897/0 probed but protected error evidence,
+  // ls-R 775/0, git-log 563/0, mount 493/0).
+  const users = ["root", "yaeger", "www-data", "postgres"];
+  const cmds = ["node", "postgres", "nginx", "redis-server",
+    "dockerd", "systemd"];
+  const rows = Array.from({ length: 40 }, (_, i) =>
+    `${String(1000 + i * 137).padStart(5)} `
+    + `${users[i % 4].padEnd(9)} ${i % 4 === 3 ? 0 : 20}   0 `
+    + `${180000 + i * 7311} ${42000 + i * 1739}  ${6000 + i * 317} `
+    + `${"SRD"[i % 3]}  ${(i * 7 % 97) / 10}   ${(i * 3 % 41) / 10}   `
+    + `${i % 17}:${String(i * 11 % 60).padStart(2, "0")}.`
+    + `${String(i * 7 % 100).padStart(2, "0")} ${cmds[i % 6]}`);
+  rows[2] = rows[2].replace(/nginx$/, "error-handler");
+  const listing = "  PID USER      PR  NI    VIRT    RES    SHR S  "
+    + "%CPU  %MEM     TIME+ COMMAND\n" + rows.join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: listing }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.topFactored >= 60, `top occurrences ${out.topFactored}`);
+  assert.ok(out.savedTokens > 64, `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 top factored:"),
+    "header names top legend");
+  const expand = (text) => {
+    const lines = text.split("\n");
+    const legend = {};
+    let bodyAt = 0;
+    while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+      for (const m of lines[bodyAt]
+        .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+        legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+      bodyAt++;
+    }
+    assert.ok(Object.keys(legend).length >= 5, "legend entries");
+    let expanded = lines.slice(bodyAt).join("\n");
+    for (let pass = 0; pass < 4; pass++)
+      expanded = expanded
+        .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
+    return expanded;
+  };
+  // ws-collapse (earlier step) may single-space alignment;
+  // top factoring expands byte-exact to that post-ws text.
+  const collapsed = listing.split("\n")
+    .map((l) => isProtectedLine(l) ? l : l.replace(/ {2,}/g, " "))
+    .join("\n");
+  assert.ok([listing, collapsed].includes(expand(block.text)),
+    "expand = raw or post-ws exact bytes");
+  assert.ok(block.text.includes(rows[2]),
+    "protected error row verbatim");
+  assert.equal(req.messages[0].content[0].text, listing,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).topFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+  // With ws-collapse floored off, raw aligned listing factors and
+  // expands byte-exact to the original.
+  const raw = sliceRequestToolResults(req,
+    { wsCollapseMinSavedTokens: 999999 });
+  assert.ok(raw.topFactored >= 60, "raw aligned rows factor");
+  assert.equal(expand(raw.req.messages[0].content[0].text), listing,
+    "raw expand = exact bytes");
+});
+
+test("top safeguards: few/fenced/$y/prose/JSON verbatim (0y)", () => {
+  const row = (i) => `${String(1000 + i * 137).padStart(5)} `
+    + `${["root", "yaeger", "www-data"][i % 3].padEnd(9)} 20   0 `
+    + `${180000 + i * 7311} ${42000 + i * 1739}  ${6000 + i * 317} `
+    + `S  ${(i * 7 % 97) / 10}   ${(i * 3 % 41) / 10}   `
+    + `${i % 17}:${String(i * 11 % 60).padStart(2, "0")}.`
+    + `${String(i * 7 % 100).padStart(2, "0")} `
+    + `${["node", "postgres", "nginx"][i % 3]}`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const good = Array.from({ length: 40 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $y1 already here";
+  const prose = Array.from({ length: 40 }, (_, i) =>
+    `the process number ${i} is running and healthy today`).join("\n");
+  const json = JSON.stringify(Array.from({ length: 40 }, (_, i) =>
+    ({ user: "yaeger", pid: 1000 + i, cmd: "node" })));
+  for (const text of [few, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).topFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).topFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { topMinSavedTokens: 999999 }).topFactored || 0, 0,
+    "opt-out floor");
+});
