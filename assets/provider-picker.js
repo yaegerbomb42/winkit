@@ -11,6 +11,14 @@
     "google-gemini-cli": "Sign in with Google, then paste the token.",
     "anthropic": "Use a Claude Console API key, or sign in there to create one."
   };
+  /* Hand-built stroke icons (same 24 grid as studio.js icon set). */
+  const ppIconPaths = {
+    close: "M6 6l12 12M6 18 18 6",
+    back: "M20 12H4m6-6-6 6 6 6",
+    external: "M14 4h6v6m0-6L11 13M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5",
+  };
+  const ppIcon = (name) =>
+    `<svg class="wk-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="${ppIconPaths[name]}"/></svg>`;
   let catalog = null, filter = "all", query = "", selected = null;
   /* Orphan-probe guard: every navigation (list/detail/close) bumps this;
      a probe that finishes after the user moved on is stale and must not
@@ -679,7 +687,7 @@
     dlg.id = "provider-picker";
     dlg.innerHTML = `<div class="pp-head"><div><h2>Add a provider</h2>
       <p>Paste a key and you're done. Keys never leave this browser except to that provider.</p></div>
-      <button type="button" id="pp-close" aria-label="Close">✕</button></div>
+      <button type="button" id="pp-close" aria-label="Close">${ppIcon("close")}</button></div>
       <div class="pp-paste"><input id="pp-paste" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go"
         placeholder="Paste an API key, GROQ_API_KEY=…, a base URL, or a provider name" aria-label="Paste API key or provider">
       <button type="button" id="pp-paste-go" class="go">Connect</button></div>
@@ -785,11 +793,11 @@
     const base = (prefill && prefill.base) || saved.base || p.api ||
       (PROVIDERS[p.id] && PROVIDERS[p.id].base) || "";
     const models = p.models.slice(0, 500);
-    body.innerHTML = `<button type="button" id="pp-back">← All providers</button>
+    body.innerHTML = `<button type="button" id="pp-back">${ppIcon("back")} All providers</button>
       <h3>${esc(p.name)} <em class="pp-tag ${custom ? "on" : kind(p)}">${custom ? "custom" : kind(p)}</em></h3>
       ${(prefill && prefill.detected) ? `<p class="pp-note">Looks like ${esc(prefill.detected)} — testing it now. Wrong provider? <button type="button" id="pp-detected-back">Pick another</button></p>` : ""}
       ${OAUTH[p.id] ? `<p class="pp-note">${esc(OAUTH[p.id])}</p>` : ""}
-      ${p.doc ? `<p><a href="${esc(p.doc)}" target="_blank" rel="noopener">Sign in / get a key at ${esc(p.name)} ↗</a></p>` : ""}
+      ${p.doc ? `<p><a href="${esc(p.doc)}" target="_blank" rel="noopener">Sign in / get a key at ${esc(p.name)} ${ppIcon("external")}</a></p>` : ""}
       ${custom ? `<label>Name <input id="pp-name" value="Custom endpoint" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>` : ""}
       <label>API key ${isLocal(p) ? "(not needed for local)" : custom ? "(not needed for a loopback/LAN base)" : ""}<span class="pp-keyrow">
         <input id="pp-key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="${esc((p.env && p.env[0]) || "Paste key")}" value="${esc((prefill && prefill.key) || settings.keys[p.id] || "")}">

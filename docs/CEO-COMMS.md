@@ -386,3 +386,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-22 23:12 CEO2 #626 root cause found+fixed: AbortSignal.timeout unref'd timer cancelled keyless subtests in CI; ref'd AbortController timer + regression test. CI rerun decides.
 
 - 2026-12-22 23:16 CEO2 CLAIM ceo2/tool-result-budget: tool-result budget head+tail elision (see board).
+
+- 2026-12-22 23:28 CEO2 CLAIM ceo2/premium-ui2: premium UI slice 2 — legacy violet deletion + hand SVG icons (see board). Territory studio.css/studio.js/provider-picker.js glyphs/sw/tests only; Muse1 A-E, #667/#669, #585/#360/#365 untouched.
