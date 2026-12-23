@@ -1371,7 +1371,7 @@
             .reverse()
             .map(
               (a) =>
-                `<details ${a.status === "pending" ? "open" : ""}><summary>${text(a.tool)} · ${text(a.status)}</summary><pre>${text(JSON.stringify(a, null, 2))}</pre>${a.status === "pending" ? empty("Risk: " + (a.risk || "not reported") + " · Cost: " + (a.cost ?? "not reported")) + row(["Approve", "Reject", "Request changes"].map((label) => `<button data-id="${text(a.id)}" data-resolve="${label}">${label}</button>`).join("")) : ""}</details>`,
+                `<details ${a.status === "pending" ? "open" : ""}><summary>${text(a.tool)} · ${text(a.status)}${a.truncated ? " · payload truncated for display" : ""}</summary>${a.truncated ? empty("Truncated summary of " + (a.inputBytes ?? "?") + " bytes (sha256 " + String(a.inputSha256 || "").slice(0, 12) + "…). Approval binds the full payload.") : ""}<pre>${text(JSON.stringify(a, null, 2))}</pre>${a.status === "pending" ? empty("Risk: " + (a.risk || "not reported") + " · Cost: " + (a.cost ?? "not reported")) + row(["Approve", "Reject", "Request changes"].map((label) => `<button data-id="${text(a.id)}" data-resolve="${label}">${label}</button>`).join("")) : ""}</details>`,
             )
             .join("") || empty(missing("a") || "No approvals reported.")),
       );
