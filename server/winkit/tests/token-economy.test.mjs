@@ -1920,3 +1920,100 @@ test("sql safeguards: few/distinct/fenced/$s/prose/JSON verbatim (0q)", () => {
     { sqlMinSavedTokens: 999999 }).sqlFactored || 0, 0,
     "opt-out floor");
 });
+
+test("py-repr factoring: dict keys/literals -> legend, expand exact (0r)", () => {
+  // Measured 2026-12-23: 40 Python dict-repr lines (print/log of
+  // records) = 1,443 tok resent verbatim every turn; steps 0a-0q
+  // saved 0 (varied ids/emails defeat template 0g, fragments defeat
+  // dict 0f, single quotes are not JSON/CSV/markup/form/SQL). The
+  // 'key': tokens and categorical literals ('active', False, None)
+  // repeat per line even when row values vary.
+  const py = Array.from({ length: 40 }, (_, i) =>
+    `{'id': ${1000 + i}, 'name': 'user_${i}', `
+    + `'email': 'user${i}@example.com', `
+    + `'status': '${i % 3 ? "active" : "pending"}', `
+    + `'plan': '${i % 2 ? "pro" : "free"}', `
+    + `'score': ${(i * 7) % 100}.5, 'admin': False, 'notes': None}`)
+    .join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: py }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.pyReprFactored >= 200,
+    `py-repr occurrences ${out.pyReprFactored}`);
+  assert.ok(out.savedTokens > 300,
+    `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 py-repr factored:"),
+    "header names py-repr legend");
+  const nl = block.text.indexOf("\n");
+  const legend = {};
+  for (const m of block.text.slice(0, nl)
+    .matchAll(/(\$p\d+)=("(?:[^"\\]|\\.)*")/g))
+    legend[m[1]] = JSON.parse(m[2]);
+  assert.ok(Object.keys(legend).length >= 8, "legend entries");
+  const expanded = block.text.slice(nl + 1)
+    .replace(/\$p\d+/g, (ref) => legend[ref] ?? ref);
+  assert.equal(expanded, py, "expand = exact bytes");
+  assert.ok(block.text.includes("1000,"), "varied values verbatim");
+  assert.ok(block.text.includes("'user_0'"), "varied values verbatim");
+  assert.equal(req.messages[0].content[0].text, py,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).pyReprFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+});
+
+test("py-repr safeguards: few/distinct/fenced/$p/prose/JSON verbatim (0r)", () => {
+  const row = (i) => `{'id': ${1000 + i}, 'name': 'user_${i}', `
+    + `'status': 'active', 'plan': 'pro', 'admin': False, `
+    + `'notes': None, 'score': ${i}.5, 'email': 'u${i}@x.io'}`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const distinct = Array.from({ length: 30 }, (_, i) =>
+    `{'alpha${i}': ${i}, 'bravo${i}': 'v${i}', 'charlie${i}': True}`)
+    .join("\n");
+  const good = Array.from({ length: 30 }, (_, i) => row(i)).join("\n");
+  const fenced = "```python\n" + good + "\n```";
+  const collision = good + "\nnote $p1 already here";
+  const prose = Array.from({ length: 30 }, (_, i) =>
+    `the status is 'active' and plan is 'pro' note ${i} here`)
+    .join("\n");
+  const json = JSON.stringify(Array.from({ length: 30 }, (_, i) =>
+    ({ id: 1000 + i, status: "active", plan: "pro" })));
+  // Hostile: key-shaped text inside a string value must not factor
+  // (scanner consumes whole string literals), and a value holding
+  // an escaped quote stays byte-exact under expansion.
+  const hostile = Array.from({ length: 30 }, (_, i) =>
+    `{'id': ${1000 + i}, 'status': 'active', 'plan': 'pro', `
+    + `'notes': "it's 'status': fake ${i}", 'admin': False}`)
+    .join("\n");
+  for (const text of [few, distinct, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).pyReprFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).pyReprFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { pyReprMinSavedTokens: 999999 }).pyReprFactored || 0, 0,
+    "opt-out floor");
+  const hReq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: hostile }] }] };
+  const hOut = sliceRequestToolResults(hReq, {});
+  if (hOut.pyReprFactored) {
+    const block = hOut.req.messages[0].content[0];
+    const nl = block.text.indexOf("\n");
+    const legend = {};
+    for (const m of block.text.slice(0, nl)
+      .matchAll(/(\$p\d+)=("(?:[^"\\]|\\.)*")/g))
+      legend[m[1]] = JSON.parse(m[2]);
+    const expanded = block.text.slice(nl + 1)
+      .replace(/\$p\d+/g, (ref) => legend[ref] ?? ref);
+    assert.equal(expanded, hostile, "hostile expand = exact bytes");
+    assert.ok(block.text.includes(`"it's 'status': fake 0"`),
+      "string contents untouched");
+  }
+});
