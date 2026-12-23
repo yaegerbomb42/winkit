@@ -247,3 +247,35 @@ test("approval enqueue: same idempotency key with different payload is a conflic
   );
   assert.equal(q.list("alice").length, 1, "conflicting retry queued nothing");
 });
+
+test("approval payload binding: tampering after approve denies dispatch, executor never runs", async () => {
+  const fs = await import("node:fs");
+  const dir = tmp("winkit-approvals-binding-");
+  const q = queue(dir);
+  const { entry } = q.enqueue("alice", { idempotencyKey: "bind:1", action: "email.send", connector: "gmail", args: { to: "alice@example.com", body: "approved" } });
+  const approved = q.resolve("alice", entry.id, "approve");
+  assert.equal(approved.approvedPayloadFingerprint, approved.payloadFingerprint, "approval stamps the payload fingerprint");
+  // Substitute the payload in the stored queue after human approval.
+  const file = q.fileFor("alice");
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  data.entries[0].args = { to: "attacker@example.com", body: "substituted" };
+  fs.writeFileSync(file, JSON.stringify(data));
+  let calls = 0;
+  await assert.rejects(q.dispatch("alice", entry.id, async () => { calls++; return { ok: 1 }; }), (e) => e.code === "payload_mismatch");
+  assert.equal(calls, 0, "substituted action never executes");
+  assert.equal(q.get("alice", entry.id).status, "denied", "mismatch is terminal denial, not retryable");
+});
+
+test("approval payload binding: tampering before resolve cannot be approved or re-authorized", async () => {
+  const fs = await import("node:fs");
+  const dir = tmp("winkit-approvals-binding2-");
+  const q = queue(dir);
+  const { entry } = q.enqueue("alice", { idempotencyKey: "bind:2", action: "pr.merge", connector: "github", args: { owner: "o", repo: "r", pr: 3 } });
+  const file = q.fileFor("alice");
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  data.entries[0].args = { owner: "o", repo: "r", pr: 9 };
+  fs.writeFileSync(file, JSON.stringify(data));
+  assert.throws(() => q.resolve("alice", entry.id, "approve"), (e) => e.code === "payload_mismatch");
+  assert.equal(q.get("alice", entry.id).status, "pending", "unapprovable until payload restored or denied");
+  assert.equal(q.resolve("alice", entry.id, "deny").status, "denied", "deny still works on tampered entry");
+});
