@@ -1092,3 +1092,23 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 :is(#studio,.wrap,#provider-picker) select:not(.chip select) option::checkmark{color:HighlightText}
 }
 }
+
+/* Premium custom UI slice 24: orphan-class finish. Three classes
+   studio.js renders had zero rules: .sr-only (the aria-live stage
+   announcer showed as a raw paragraph), .sep (composer toolbar
+   divider collapsed to 0x0), .sugg (first-run suggestion buttons
+   fell through to the borderless button reset). Warm hairlines,
+   pill geometry, amber hairline wink on hover only. */
+#studio .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+#studio #tools .sep{width:1px;align-self:stretch;margin:4px 2px;background:var(--wk-hairline-strong,#f5f1e82e);border-radius:1px}
+#studio .sugg{display:inline-flex;align-items:center;min-height:40px;padding:8px 14px;border:1px solid var(--wk-hairline-strong,#f5f1e82e);border-radius:999px;background:#f5f1e806;color:var(--wk-ink,#f5f1e8);font-size:14px;text-align:left;transition:border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),background-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),transform var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+#studio .sugg:hover{border-color:color-mix(in srgb,#ffc43d 55%,transparent);background:#f5f1e80d}
+#studio .sugg:active{transform:translateY(1px)}
+@media(prefers-reduced-motion:reduce){
+#studio .sugg{transition:none}
+#studio .sugg:active{transform:none}
+}
+@media(forced-colors:active){
+#studio #tools .sep{background:ButtonText}
+#studio .sugg{border-color:ButtonText}
+}
