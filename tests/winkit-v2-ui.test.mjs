@@ -568,7 +568,7 @@ console.log("replay-fresh + empty-start checks passed");
 assert.ok(studioJs.includes('<form id="compose" novalidate>'), "compose form novalidate so empty-Start note is reachable (native required bubble must not intercept)");
 console.log("empty-start novalidate check passed");
 
-assert.ok(studioJs.includes("Idle — no run yet, nothing counted."), "honest idle telemetry");
+assert.ok(studioJs.includes("Nothing running yet. Your progress will show here."), "honest idle telemetry");
 console.log("one-agent checks passed");
 
 /* Provider picker: models.dev catalog, no demo provider. */

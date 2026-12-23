@@ -77,4 +77,4 @@ console.log("migration tests pass");
 const index = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../assets/studio.js", import.meta.url), "utf8");
 assert.ok(index.indexOf("migration.js") > 0 && index.indexOf("migration.js") < index.indexOf("assets/studio.js"));
-assert.ok(studio.includes('"Migrate"') && studio.includes("first-run") && studio.includes("Bring your life over"));
+assert.ok(studio.includes('"Migrate"') && studio.includes("first-run") && studio.includes("Start in 60 seconds"));
