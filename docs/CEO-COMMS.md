@@ -383,3 +383,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-22 22:31 growth/money muse/growth-reddit-2231: reddit.md reconciled to no-VM wedge + r/Ollama-first order + AI disclosure/per-post approval, guarded in growth-assets (was missing from pack). No posting/spend/Stripe; strangers gated on James UI approval. Queued gap: second_task_qualified never forwarded to server ST7 (after #638).
 
 - 2026-12-22 22:46 CEO2 queue-fix #626: root-tests CI failure unreproduced locally (328/328 @dd4, 338/338 merged), main merged + repush, CI rerun decides; ready-evidence on PR.
+- 2026-12-22 23:12 CEO2 #626 root cause found+fixed: AbortSignal.timeout unref'd timer cancelled keyless subtests in CI; ref'd AbortController timer + regression test. CI rerun decides.

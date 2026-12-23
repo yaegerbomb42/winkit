@@ -47,6 +47,12 @@ export async function callKeylessModel({
   }
   const started = Date.now();
   let res;
+  // AbortController + ref'd timer, not AbortSignal.timeout: that timer is
+  // unref'd on newer Node, so a hanging fetch with no other handles lets
+  // the process exit before the timeout fires (CI root-tests cancelled
+  // this file's remaining subtests, cancelledByParent).
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
   try {
     res = await fetchImpl(KEYLESS_ENDPOINT, {
       method: "POST",
@@ -56,7 +62,7 @@ export async function callKeylessModel({
         messages: [{ role: "user", content: text }],
         max_tokens: 200,
       }),
-      signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+      signal: controller.signal,
     });
   } catch (e) {
     const timedOut = e?.name === "TimeoutError" || e?.name === "AbortError";
@@ -66,6 +72,8 @@ export async function callKeylessModel({
       detail: `${timedOut ? "timed out" : "unreachable"} after ${Date.now() - started}ms: ${e?.message || e}`,
       ms: Date.now() - started,
     };
+  } finally {
+    clearTimeout(timer);
   }
   const bodyText = await res.text();
   return parseKeylessResponse({ res, bodyText, text, model, ms: Date.now() - started });

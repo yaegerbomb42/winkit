@@ -95,3 +95,17 @@ test("worstVerdict: FAIL beats UNCERTAIN beats PASS, empty is PASS", () => {
   assert.equal(worstVerdict([{ verdict: "PASS" }, { verdict: "UNCERTAIN" }]), "UNCERTAIN");
   assert.equal(worstVerdict([{ verdict: "UNCERTAIN" }, { verdict: "FAIL" }]), "FAIL");
 });
+
+test("adapter: timeout fires in a bare child process (no other handles)", async () => {
+  // Regression: AbortSignal.timeout's unref'd timer let CI Node exit the
+  // test-file process mid-run (cancelledByParent) when fetch hung.
+  const { spawnSync } = await import("node:child_process");
+  const lib = new URL("../ops/scripts/lib/keyless-proof.mjs", import.meta.url).href;
+  const script = `import { callKeylessModel } from ${JSON.stringify(lib)};
+    const r = await callKeylessModel({ prompt: "hi", timeoutMs: 20,
+      fetchImpl: (u, i) => new Promise((_, rej) => i.signal.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), { name: "AbortError" })))) });
+    console.log("RESULT", r.error);`;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 15_000 });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /RESULT timeout/);
+});
