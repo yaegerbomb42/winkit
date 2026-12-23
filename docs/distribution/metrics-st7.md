@@ -23,6 +23,11 @@ aggregated as `qualifiedSecondTask7dUsers` / `qualifiedRate` — that is the
 quotable ST7, since `second_task` alone does not prove success/distinctness.
 Both rates stay null until a first-task user is eligible; counts remain zero
 until James enables metrics flags and users opt in.
+2026-12-23: consent-gated `client_error` events (category only:
+script_error/unhandled_rejection/resource_error) are aggregated as
+`clientErrors` {total, users, categories, rateFromVisit} in the summary,
+BusinessPanel, and `make funnel` readout — previously stored but invisible,
+so landing breakage could not be measured against visits.
 
 ## Dashboard query (SQL over exported events table)
 Assume export table `metric_events(anon_id, type, ts_ms, utm_source, outcome)`.
