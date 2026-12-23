@@ -16,9 +16,13 @@ source/medium/campaign. No task text, prompts, keys, emails, IPs.
 Aggregation is pure/deterministic; empty input = honest zeros (`empty:true`).
 Implemented 2026-12-20: `aggregateMetrics` returns `st7`
 {eligibleFirstTaskUsers, secondTask7dUsers, immatureFirstTaskUsers, rate}
-(rate null until someone is eligible); `make funnel` prints it. Remaining
-gap: the `second_task` event does not itself prove success/distinctness —
-emission audit still owed before quoting ST7 publicly.
+(rate null until someone is eligible); `make funnel` prints it.
+2026-12-23: the client-computed `second_task_qualified` event (2nd qualified
+task within 7d) is forwarded through the same default-off consent gate and
+aggregated as `qualifiedSecondTask7dUsers` / `qualifiedRate` — that is the
+quotable ST7, since `second_task` alone does not prove success/distinctness.
+Both rates stay null until a first-task user is eligible; counts remain zero
+until James enables metrics flags and users opt in.
 
 ## Dashboard query (SQL over exported events table)
 Assume export table `metric_events(anon_id, type, ts_ms, utm_source, outcome)`.
