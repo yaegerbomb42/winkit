@@ -70,6 +70,9 @@ jobs:
           VPS_SSH_TARGET: ubuntu@${{ secrets.VPS_HOST }}
           VPS_SSH_KEY: /home/runner/.ssh/deploy_key
           VPS_SSH_KNOWN_HOSTS: /home/runner/.ssh/known_hosts
+          WINKIT_ADMIN_EMAIL: ${{ secrets.WINKIT_ADMIN_EMAIL }}
+          WINKIT_ADMIN_PASSWORD_HASH: ${{ secrets.WINKIT_ADMIN_PASSWORD_HASH }}
+          WINKIT_ADMIN_SETUP_TOKEN: ${{ secrets.WINKIT_ADMIN_SETUP_TOKEN }}
         run: node ops/scripts/vps.mjs release --mode repo --auto-rollback --expect-commit "$GITHUB_SHA"
       - name: Verify live == this SHA
         if: steps.preflight.outputs.configured == 'true'

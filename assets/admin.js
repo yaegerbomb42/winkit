@@ -1,0 +1,148 @@
+"use strict";
+const API = /^(localhost|127\.)/.test(location.hostname) ? "http://127.0.0.1:7777" : "/winkit";
+const $ = (id) => document.getElementById(id);
+let providers = [];
+let setupMode = false;
+
+async function call(path, opts = {}) {
+  const r = await fetch(API + path, {
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  return data;
+}
+function msg(id, text, ok) {
+  const el = $(id);
+  el.textContent = text || "";
+  el.className = "msg " + (ok ? "ok" : text ? "err" : "");
+}
+
+async function refreshStatus() {
+  const s = await call("/admin/status");
+  setupMode = !s.configured && s.setupAvailable;
+  $("login-title").textContent = setupMode ? "Create your admin account" : "Log in";
+  $("login-submit").textContent = setupMode ? "Create admin + log in" : "Log in";
+  $("setup-token-wrap").hidden = !setupMode;
+  $("login-note").textContent = s.configured
+    ? "Admin account configured. Log in to manage providers and runs."
+    : s.setupAvailable
+      ? "First run: enter the seeded admin email, choose a password, and paste the setup token."
+      : "Admin is not seeded yet. Set WINKIT_ADMIN_EMAIL plus WINKIT_ADMIN_PASSWORD_HASH (or WINKIT_ADMIN_SETUP_TOKEN) on the daemon, then reload.";
+  if (s.authenticated) await enterApp();
+}
+
+async function enterApp() {
+  $("admin-login").hidden = true;
+  $("admin-app").hidden = false;
+  $("admin-logout").hidden = false;
+  await loadProviders();
+  await refreshRuns();
+  await refreshPersistent();
+}
+
+async function loadProviders() {
+  const data = await call("/admin/providers");
+  providers = data.providers;
+  const opts = providers.map((p) => `<option value="${p.id}"${p.configured ? "" : " disabled"}>${p.label}${p.configured ? "" : " (no key yet)"}</option>`).join("");
+  $("task-provider").innerHTML = opts;
+  $("persistent-provider").innerHTML = opts;
+  $("provider-list").innerHTML = providers.map((p) => `
+    <div class="provider" data-provider="${p.id}">
+      <h3>${p.label}<span class="badge ${p.configured ? "ok" : ""}">${p.configured ? "key saved · " + (p.fingerprint || "") : "no key"}</span></h3>
+      <p class="note">${p.note || ""}</p>
+      <div class="row">
+        <div><label>API key</label><input type="password" autocomplete="off" data-field="apiKey" placeholder="${p.configured ? "paste to replace" : "paste key once"}"></div>
+        <div><label>Model</label><input data-field="model" value="${p.configuredModel || p.defaultModel}"></div>
+      </div>
+      <div class="row">
+        <div><label>Base URL</label><input data-field="baseUrl" value="${p.configuredBaseUrl || p.baseUrl}"></div>
+        ${p.requiresAccountId ? '<div><label>Account id</label><input data-field="accountId" autocomplete="off"></div>' : "<div></div>"}
+      </div>
+      <button data-configure="${p.id}">Save key to vault</button>
+    </div>`).join("");
+  for (const btn of document.querySelectorAll("[data-configure]")) {
+    btn.addEventListener("click", async () => {
+      const wrap = btn.closest(".provider");
+      const get = (f) => wrap.querySelector(`[data-field="${f}"]`)?.value.trim() || "";
+      btn.disabled = true;
+      try {
+        const r = await call("/admin/providers/configure", {
+          method: "POST",
+          body: { providerId: btn.dataset.configure, apiKey: get("apiKey"), model: get("model"), baseUrl: get("baseUrl"), accountId: get("accountId") },
+        });
+        msg("provider-msg", r.profile.label + " saved. " + (r.validation?.note || ""), true);
+        await loadProviders();
+      } catch (e) {
+        msg("provider-msg", String(e.message || e));
+      } finally { btn.disabled = false; }
+    });
+  }
+}
+
+async function refreshRuns() {
+  try {
+    const data = await call("/runs");
+    $("runs-list").textContent = (data.runs || []).slice(0, 20)
+      .map((r) => [r.runId, r.status || r.state || "", r.model || "", r.prompt || r.label || ""].join("  "))
+      .join("\n") || "No runs yet.";
+  } catch (e) { $("runs-list").textContent = String(e.message || e); }
+}
+
+async function refreshPersistent() {
+  try {
+    const s = await call("/admin/persistent");
+    $("persistent-status").textContent = JSON.stringify(s, null, 2);
+  } catch (e) { $("persistent-status").textContent = String(e.message || e); }
+}
+
+$("login-submit").addEventListener("click", async () => {
+  try {
+    await call(setupMode ? "/admin/setup" : "/admin/login", {
+      method: "POST",
+      body: { email: $("login-email").value, password: $("login-password").value, setupToken: $("setup-token").value },
+    });
+    msg("login-msg", "", true);
+    await enterApp();
+  } catch (e) { msg("login-msg", String(e.message || e)); }
+});
+$("admin-logout").addEventListener("click", async () => {
+  await call("/admin/logout", { method: "POST", body: {} }).catch(() => {});
+  location.reload();
+});
+$("task-start").addEventListener("click", async () => {
+  try {
+    const r = await call("/admin/runs", {
+      method: "POST",
+      body: { prompt: $("task-prompt").value, providerId: $("task-provider").value, model: $("task-model").value || undefined },
+    });
+    msg("task-msg", "Run started: " + r.runId + " — trajectory at " + API + r.stream, true);
+    await refreshRuns();
+  } catch (e) { msg("task-msg", String(e.message || e)); }
+});
+$("runs-refresh").addEventListener("click", refreshRuns);
+$("persistent-start").addEventListener("click", async () => {
+  const v = $("persistent-budget").value;
+  const budget = v === "until-done" ? { untilDone: true, maxChains: 200 } : { durationMs: Number(v) };
+  try {
+    const s = await call("/admin/persistent/start", {
+      method: "POST",
+      body: { objective: $("persistent-objective").value, providerId: $("persistent-provider").value, budget, alwaysOn: $("persistent-always").checked },
+    });
+    msg("persistent-msg", "Persistent run: " + (s.state || "started"), true);
+    await refreshPersistent();
+  } catch (e) { msg("persistent-msg", String(e.message || e)); }
+});
+for (const action of ["pause", "resume", "stop"]) {
+  $("persistent-" + action).addEventListener("click", async () => {
+    try {
+      await call("/admin/persistent/" + action, { method: "POST", body: {} });
+      await refreshPersistent();
+    } catch (e) { msg("persistent-msg", String(e.message || e)); }
+  });
+}
+refreshStatus().catch((e) => msg("login-msg", "Daemon unreachable: " + String(e.message || e)));
+setInterval(() => { if (!$("admin-app").hidden) { refreshRuns(); refreshPersistent(); } }, 15000);

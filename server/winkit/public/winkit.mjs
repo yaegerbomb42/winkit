@@ -59,6 +59,7 @@ import { openDaemonLedger, closeDaemonLedger, defaultLedgerDir } from "../daemon
 import { dispatchThroughLedger, extractUsage, LedgerAdmissionError } from "../daemon/core/gateway-ledger.mjs";
 import { persistCalibrationRecord } from "../daemon/runs/intelligence/calibration-store.mjs";
 import { freeProvider, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
+import { AdminAuthError, adminProviderCatalog, adminStatus, adminUserById, authenticateAdmin, buildAdminProviderProfile, seedAdminFromEnv, setupAdmin, validateAdminProviderKey } from "../daemon/admin-auth.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
@@ -657,10 +658,10 @@ export class SessionStore {
       console.error("winkit: could not persist sessions (pairings will not survive restart):", e.message || e);
     }
   }
-  create({ scope = "workspace", label = "", namespace = null } = {}) {
+  create({ scope = "workspace", label = "", namespace = null, userId = null } = {}) {
     const token = randomToken(32);
     const now = this.now();
-    this.sessions.set(sha256(token), { scope, label, namespace, createdAt: now, expiresAt: now + this.ttlMs });
+    this.sessions.set(sha256(token), { scope, label, namespace, userId, createdAt: now, expiresAt: now + this.ttlMs });
     this.save();
     return { token, expiresAt: now + this.ttlMs, scope };
   }
@@ -2503,6 +2504,13 @@ const pairing = new PairingCodes();
 const sessions = new SessionStore({ file: path.join(HOME, "sessions.json") });
 const tickets = new TicketStore();
 const pairLimiter = new RateLimiter({ limit: 10, windowMs: MINUTE });
+const adminLimiter = new RateLimiter({ limit: 10, windowMs: 15 * MINUTE });
+// Personal admin seed (env only; email never committed, never logged).
+try {
+  const seeded = seedAdminFromEnv({ home: HOME });
+  if (seeded.seeded && seeded.action !== "unchanged") console.log("winkit: admin account " + seeded.action + " from env seed");
+  else if (!seeded.seeded && process.env.WINKIT_ADMIN_EMAIL) console.error("winkit: admin seed skipped: " + seeded.reason);
+} catch (e) { console.error("winkit: admin seed failed: " + String(e?.message || e)); }
 // Read-only share links (lane 6): token-scoped to one run, stored hashed,
 // expiring + revocable; the public route below is rate-limited per client.
 const shareStore = new ShareStore({ dir: RUNS_DIR });
@@ -16694,6 +16702,36 @@ export async function configureFreeProvider({ providerId, apiKey = "", model = "
 }
 
 /**
+ * Configure one verified admin provider (daemon/admin-auth.mjs defaults,
+ * LiteLLM pool first) as a daemon profile. Same storage contract as
+ * configureFreeProvider: profile in providers.json (no secret), key only
+ * in the encrypted vault. Admin-session gated at the route.
+ */
+async function configureAdminProvider({ providerId, apiKey = "", model = "", baseUrl = "", accountId = "", validate = true } = {}, deps = {}) {
+  const home = deps.home || HOME;
+  const key = String(apiKey || "").trim();
+  let profile;
+  try { profile = buildAdminProviderProfile(providerId, { model, baseUrl, accountId }); }
+  catch (e) { throw new HttpError(e?.status || 400, String(e?.message || e)); }
+  if (!key) throw new HttpError(400, profile.label + " needs an API key");
+  let validation = null;
+  if (validate) {
+    validation = await validateAdminProviderKey(providerId, key, { ...deps, accountId, baseUrl, model });
+    if (!validation.ok) throw new HttpError(422, validation.error || profile.label + " key validation failed");
+    if (validation.models.length) profile.models = [...new Set([profile.model, ...validation.models])].slice(0, 1000);
+  }
+  const data = readProfilesFile(home);
+  data.profiles[profile.id] = profile;
+  data.active[profile.owner] = profile.id;
+  writeProfilesFile(data, home);
+  vaultSet(profile.owner, "profile:" + profile.id, key, home);
+  return {
+    profile: { id: profile.id, label: profile.label, providerId: profile.providerId, protocol: profile.protocol, baseUrl: profile.baseUrl, model: profile.model, models: profile.models },
+    validation: validation ? { ok: validation.ok, status: validation.status, models: validation.models.slice(0, 50), note: validation.note } : null,
+  };
+}
+
+/**
  * Resolves a stored profile into an upstream descriptor for the gateway.
  * `data`/`secrets` are optional in-memory snapshots for callers that resolve many
  * profiles in one synchronous pass (resolveRoutingPlan): the event loop cannot
@@ -19080,14 +19118,14 @@ function authenticate(req) {
   const token = bearer(req);
   if (token) {
     const s = sessions.verify(token);
-    if (s) return { kind: "session", scope: s.scope, digest: s.digest, namespace: s.namespace || null };
+    if (s) return { kind: "session", scope: s.scope, digest: s.digest, namespace: s.namespace || null, userId: s.userId || null, label: s.label || "" };
     if (safeEqual(token, TOKEN)) return { kind: "operator", scope: "workspace", digest: sha256("operator:" + TOKEN), namespace: null };
     return null;
   }
   const cookie = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   if (cookie) {
     const s = sessions.verify(cookie);
-    if (s) return { kind: "cookie", scope: s.scope, digest: s.digest, namespace: s.namespace || null };
+    if (s) return { kind: "cookie", scope: s.scope, digest: s.digest, namespace: s.namespace || null, userId: s.userId || null, label: s.label || "" };
   }
   return null;
 }
@@ -19896,6 +19934,31 @@ const server = http.createServer(async (req, res) => {
       const body = safeJson(await readBody(req, 16 * 1024)) || {};
       return json(res, 200, { enabled: metricsPublicEnabled(), ...deleteMetricsForAnon(body?.anonId, { publicOnly: true }) });
     }
+    // Personal admin account: status/setup/login are public (rate-limited,
+    // setup token gated); everything else under /admin needs admin session.
+    if (p === "/admin/status" && req.method === "GET") {
+      const preAuth = authenticate(req);
+      return json(res, 200, { ...adminStatus({ home: HOME }), authenticated: !!(preAuth && (preAuth.scope === "admin" || preAuth.kind === "operator")) });
+    }
+    if ((p === "/admin/setup" || p === "/admin/login") && req.method === "POST") {
+      const rl = adminLimiter.hit(clientAddressForRateLimit(req));
+      if (!rl.ok) return json(res, 429, { error: "too many admin attempts, try again later" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+      const body = safeJson(await readBody(req, 16 * 1024)) || {};
+      try {
+        const user = p === "/admin/setup"
+          ? setupAdmin({ home: HOME, email: body.email, password: body.password, setupToken: body.setupToken })
+          : authenticateAdmin({ home: HOME, email: body.email, password: body.password });
+        if (!user) return json(res, 401, { error: "invalid email or password" });
+        const s = sessions.create({ scope: "admin", label: "admin", namespace: null, userId: user.id });
+        const secure = requestIsSecure(req);
+        const origin = req.headers.origin ? originOf(req.headers.origin) : null;
+        const crossSite = !!origin && origin.replace(/^https?:\/\//, "") !== req.headers.host;
+        res.setHeader("set-cookie", sessionCookie(s.token, { secure, crossSite }));
+        return json(res, p === "/admin/setup" ? 201 : 200, { user, expiresAt: s.expiresAt });
+      } catch (e) {
+        return json(res, e instanceof AdminAuthError ? e.status : 500, { error: String(e?.message || e) });
+      }
+    }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
 
@@ -19943,6 +20006,71 @@ const server = http.createServer(async (req, res) => {
 
     const auth = authenticate(req);
     if (!auth) return json(res, 401, { error: "unauthorized" });
+
+    if (p === "/admin" || p.startsWith("/admin/")) {
+      if (!(auth.scope === "admin" || auth.kind === "operator")) return json(res, 403, { error: "admin session required" });
+      const adminUser = auth.userId ? adminUserById({ home: HOME, id: auth.userId }) : null;
+      if (p === "/admin/me" && req.method === "GET") return json(res, 200, { user: adminUser, operator: auth.kind === "operator" });
+      if (p === "/admin/logout" && req.method === "POST") {
+        const t = bearer(req) || parseCookies(req.headers.cookie)[SESSION_COOKIE];
+        sessions.revoke(t);
+        res.setHeader("set-cookie", SESSION_COOKIE + "=; Path=/; HttpOnly; Max-Age=0; SameSite=Strict");
+        return json(res, 200, { ok: true });
+      }
+      if (p === "/admin/providers" && req.method === "GET") {
+        return json(res, 200, { providers: adminProviderCatalog(listDaemonProfiles()) });
+      }
+      if (p === "/admin/providers/configure" && req.method === "POST") {
+        const body = safeJson(await readBody(req, 64 * 1024)) || {};
+        try {
+          const result = await configureAdminProvider({
+            providerId: body.providerId, apiKey: body.apiKey, model: body.model,
+            baseUrl: body.baseUrl, accountId: body.accountId, validate: body.validate !== false,
+          });
+          return json(res, 200, { ok: true, ...result });
+        } catch (e) {
+          return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+        }
+      }
+      if (p === "/admin/runs" && req.method === "POST") {
+        const body = safeJson(await readBody(req)) || {};
+        const target = workspaceFrom(req, url, { workspaceId: body.workspaceId || "admin" }, auth);
+        const profileId = body.profileId || ("admin-" + String(body.providerId || "litellm-pool").toLowerCase());
+        return await startRun(target, req, res, {
+          prompt: body.prompt || body.task || "",
+          provider: { profileId, model: body.model || undefined },
+          compute: { mode: "runner" },
+          runtimePlan: body.runtimePlan,
+          maxBudgetUsd: body.maxBudgetUsd,
+        }, { detached: true });
+      }
+      if (p === "/admin/persistent" && req.method === "GET") {
+        const target = workspaceFrom(req, url, { workspaceId: url.searchParams.get("workspace") || "admin" }, auth);
+        return json(res, 200, persistentStatus(target));
+      }
+      const persistentAction = p.match(/^\/admin\/persistent\/(start|stop|pause|resume)$/);
+      if (persistentAction && req.method === "POST") {
+        const body = safeJson(await readBody(req, 64 * 1024)) || {};
+        const target = workspaceFrom(req, url, { workspaceId: body.workspaceId || "admin" }, auth);
+        try {
+          if (persistentAction[1] === "start") {
+            const profileId = body.profileId || ("admin-" + String(body.providerId || "litellm-pool").toLowerCase());
+            return json(res, 200, await startPersistent(target, {
+              objective: body.objective || body.prompt || "",
+              budget: body.budget || {},
+              alwaysOn: body.alwaysOn === true,
+              runBody: { provider: { profileId, model: body.model || undefined }, compute: { mode: "runner" }, maxBudgetUsd: body.maxBudgetUsd },
+            }));
+          }
+          if (persistentAction[1] === "stop") return json(res, 200, stopPersistent(target));
+          if (persistentAction[1] === "pause") return json(res, 200, pausePersistent(target));
+          return json(res, 200, await resumePersistent(target));
+        } catch (e) {
+          return json(res, e instanceof HttpError ? e.status : 500, { error: String(e?.message || e) });
+        }
+      }
+      return json(res, 404, { error: "unknown admin route" });
+    }
 
     if (computerRoutes && (p === "/computer" || p.startsWith("/computer/"))) {
       const body = req.method === "POST" ? (safeJson(await readBody(req)) || {}) : {};
