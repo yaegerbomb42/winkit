@@ -23,9 +23,9 @@
     shield: "m12 2 9 4q0 12-9 16Q3 18 3 6zM8 12l3 3 5-6",
     close: "M6 6l12 12M6 18 18 6",
     check: "m4.5 12.5 5 5 10-11",
-    download: "M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5M4 19h16",
+    download: "M12 3v12m4-4-4 4-4-4M4 19h16",
     back: "M20 12H4m6-6-6 6 6 6",
-    external: "M14 4h6v6m0-6L11 13M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5",
+    external: "M14 4h6v6m0-6L11 13M19 13v6H5V5h6",
     box: "m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10",
   };
   const icon = (name) =>
