@@ -53,7 +53,7 @@ export const PROVIDER_DEFAULTS = [
   { id: "zai", label: "Z.AI", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.z.ai/api/paas/v4", model: "glm-4.7-flash", models: ["glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash"] },
   { id: "cloudflare", label: "Cloudflare Workers AI", protocol: "openai-chat", authScheme: "bearer", baseUrl: CLOUDFLARE_BASE_TEMPLATE, model: "@cf/openai/gpt-oss-120b", models: ["@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b", "@cf/zai-org/glm-4.7-flash", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], requiresAccountId: true },
   { id: "cerebras", label: "Cerebras", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cerebras.ai/v1", model: "gpt-oss-120b", models: ["gpt-oss-120b", "qwen-3.8-27b"], keyHint: "csk-…" },
-  { id: "nvidia", label: "NVIDIA NIM", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://integrate.api.nvidia.com/v1", model: "meta/llama-3.3-70b-instruct", models: ["meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-r1"], keyHint: "nvapi-…" },
+  { id: "nvidia", label: "NVIDIA NIM", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://integrate.api.nvidia.com/v1", model: "nvidia/nemotron-3-ultra-550b-a55b", models: ["nvidia/nemotron-3-ultra-550b-a55b"], keyHint: "nvapi-…" },
   { id: "mistral", label: "Mistral", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.mistral.ai/v1", model: "mistral-large-latest", models: ["mistral-large-latest", "codestral-latest", "mistral-medium-latest"] },
   { id: "together", label: "Together", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.together.xyz/v1", model: "openai/gpt-oss-120b", models: ["openai/gpt-oss-120b", "deepseek-ai/DeepSeek-R1"] },
   { id: "fireworks", label: "Fireworks", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.fireworks.ai/inference/v1", model: "accounts/fireworks/models/llama-v3p3-70b-instruct", models: ["accounts/fireworks/models/llama-v3p3-70b-instruct", "accounts/fireworks/models/deepseek-r1"], keyHint: "fw_…" },
@@ -123,7 +123,7 @@ export const FREE_TIER = {
   },
   nvidia: {
     status: "free", cardRequired: false, paceMs: 2000,
-    freeModels: ["meta/llama-3.3-70b-instruct"],
+    freeModels: ["nvidia/nemotron-3-ultra-550b-a55b"],
     note: "Free Endpoints at up to ~40 requests/min, no card — but NVIDIA's Trial Terms limit use to internal testing/evaluation, not production, and submitted content may be used to improve NVIDIA products. Kept out of the default first-run paths for that reason.",
   },
   siliconflow: {
@@ -158,6 +158,9 @@ export const RETIRED_MODELS = {
   cerebras: ["llama-3.3-70b", "qwen-3-32b", "llama3.1-8b", "llama-3.1-8b"],
   groq: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b"],
   together: ["meta-llama/Llama-3.3-70B-Instruct-Turbo"],
+  // Live-probed 2026-12-23: llama-3.3-70b-instruct EOL 2026-08-26 (HTTP 410),
+  // deepseek-r1 HTTP 404 on integrate.api.nvidia.com; nemotron-3-ultra verified ok.
+  nvidia: ["meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-r1"],
 };
 
 /**
