@@ -1220,3 +1220,24 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
    .thread min-height is intentional and untouched. */
 .wrap :is(.choices,.timeline,.traj-hud,.providers,.chips,.view-toggles,.dash-tabs,.dash-panel):empty{display:none}
 .wrap :is(.pane-rows,.past-list,.chat-runs,#onboard-steps):empty{margin:0}
+
+/* Premium custom UI slice 30: touch-chrome finish. Slice 4 gave
+   coarse pointers 44px targets, but the tap itself still leaked
+   UA chrome: the viewport keeps pinch zoom (no maximum-scale),
+   so iOS auto-zooms on focus of the 8 sub-16px fields (5 contract
+   textareas at inline 14px; schedule/waitlist/computer selects
+   at 14/15/14px), tap-highlight stopped at button/a/summary
+   (input/select/textarea/label/[tabindex] flashed UA grey), and
+   -webkit-touch-callout had 0 rules (long-press on buttons,
+   summaries, labels raised the UA callout). Coarse pointers now
+   floor field type at 16px — targeted rules for the measured 8,
+   a zero-specificity max() guard for unstyled fields, designed
+   17-19px composers untouched — tap-highlight completes, and app
+   chrome raises no callout; prose links keep their preview. */
+@media(pointer:coarse){
+:where(#studio,.wrap,#provider-picker) :where(input:not([type="checkbox"],[type="radio"],[type="range"],[type="file"],[type="hidden"]),select,textarea){font-size:max(16px,1em)}
+.wrap :is(.sched-row select,.waitlist-row select,.computer-controls select){font-size:16px}
+#contract-panel textarea{font-size:16px!important}
+}
+:where(#studio,.wrap,#provider-picker) :where(input,select,textarea,label,[tabindex]){-webkit-tap-highlight-color:transparent}
+:where(#studio,.wrap,#provider-picker) :where(button,summary,label){-webkit-touch-callout:none}
