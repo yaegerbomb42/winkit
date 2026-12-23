@@ -1,5 +1,5 @@
 {
-  "generatedFrom": "main 07f3606a + PR#653 task-contract measurement 2026-12-22; landing growth = exec-mode/first-task/human-usability lanes since #582 baseline + task contract panel/module; regenerate when a surface intentionally changes size: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
+  "generatedFrom": "main 07f3606a + PR#653 task-contract measurement 2026-12-22; landing growth = exec-mode/first-task/human-usability lanes since #582 baseline + task contract panel/module; regenerate when a surface intentionally changes size: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here + formless role lanes 2026-12-22 (~1.3k gzip itemized)",
   "surfaces": [
     {
       "surface": "app:winkit",
@@ -14,7 +14,7 @@
     {
       "surface": "landing",
       "measured": {
-        "gzipBytes": 200426,
+        "gzipBytes": 201826,
         "largestGzipBytes": 89455,
         "requests": 20,
         "inlineScriptBytes": 252458

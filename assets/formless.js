@@ -3,6 +3,12 @@
 (function (global) {
   "use strict";
   const WORKERS = [
+    { id:"browser-operator", persona:"Browser operator", re:/\b(browser|website|web ?site|click|screenshot|navigate|form|checkout pages?|log ?in to)\b/i,
+      contexts:["task","web","tools"], tools:["browser","screenshot","approvals"], skills:["web operation","grounding"],
+      route:"vision-capable model", verify:"screenshot + state check", budget:"balanced" },
+    { id:"validator", persona:"Independent validator", re:/\b(validate|verify|audit the output|test every claim|fact[- ]?check)\b/i,
+      contexts:["task","output"], tools:["tests","files"], skills:["verification"],
+      route:"strongest reasoning model", verify:"independent-context check", budget:"balanced" },
     { id:"coder", persona:"Senior software engineer", re:/\b(code|bug|fix|build|app|api|repo|github|refactor|test|deploy|script|function|website)\b/i,
       contexts:["task","repo","docs"], tools:["shell","files","git","tests"], skills:["coding","debugging"],
       route:"strongest coding model", verify:"tests + diff review", budget:"balanced" },
@@ -122,6 +128,27 @@
         typeof m.route !== "string" || typeof m.verify !== "string" || typeof m.approvals !== "string") return "";
     return `Formless → ${m.persona} · contexts ${m.contexts.join("+")} · tools ${m.tools.join(", ")} · route ${m.route} · verify ${m.verify} · approvals ${m.approvals}`;
   }
+  /* Morph transition: checkpointed, reversible, approval-gated on
+     external/destructive/spend escalation. Enforcement stays with the
+     approval gate, never the label. */
+  function morphTransition(fromTask, toTask, opts) {
+    const from = morph(fromTask, opts), to = morph(toTask, opts);
+    return { from: from.worker, to: to.worker, fromPersona: from.persona, toPersona: to.persona,
+      checkpoint: true, reversible: true, approvalRequired: RISKY.test(String(toTask || "")),
+      toolsAdded: to.tools.filter((x) => !from.tools.includes(x)),
+      toolsRemoved: from.tools.filter((x) => !to.tools.includes(x)),
+      contexts: [...to.contexts], skills: [...to.skills], route: to.route, verify: to.verify, roles: to.roles };
+  }
+  /* Role lanes for telemetry from checkpointed role state. */
+  function formLanes(task, state, opts) {
+    const plan = rolePlan(task, opts);
+    const completed = new Set(state && Array.isArray(state.completed) ? state.completed : []);
+    const active = nextRole(plan, state || {});
+    return plan.roles.map((r) => ({ id: r.id, label: r.label, routeTier: r.routeTier,
+      checkpoint: true, independent: r.independent === true,
+      state: completed.has(r.id) && !(r.id === "engineers" && !(state && state.engineerDone === true))
+        ? "done" : active && active.id === r.id ? "active" : "wait" }));
+  }
   // Brand tools (pure math/text, honest estimates labeled as such)
   const estTokens = (s) => Math.ceil(String(s || "").length / 4);
   function tokenCost({ inputTokens=0, outputTokens=0, inputPerM=0, outputPerM=0 }) {
@@ -169,7 +196,7 @@
       "Gather context, dedupe, compact", "Execute in checkpointed steps",
       `Verify: ${m.verify}`, "Deliver result + replay link"];
   }
-  const api = { WORKERS, ROLES, REVIEW_ROLES, rolePlan, nextRole, rolePrompt, roleLine, morph, morphLine, estTokens, tokenCost, compact, improvePrompt, planTask };
+  const api = { WORKERS, ROLES, REVIEW_ROLES, rolePlan, nextRole, rolePrompt, roleLine, morph, morphLine, morphTransition, formLanes, estTokens, tokenCost, compact, improvePrompt, planTask };
   global.WinkitFormless = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);
