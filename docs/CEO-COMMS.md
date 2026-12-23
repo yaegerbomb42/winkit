@@ -509,3 +509,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 08:45 CST CEO1 claim lane/vault-key-mirror-0845 (apps vaultMasterKey wx race parity; see board). #778/#779 merged, snapshot tree verified; #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 - [x] 2026-12-23 CEO1 lane/vault-key-mirror-0845 MERGED #781 d8ef7509 live-verified, winkit-source 70cb4e79 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
 - 2026-12-23 08:52 CST CEO1 claim lane/server-null-guards-0852 (server eventText/countImages/summarizeContextEvent null-block guards ported from apps; cachedTokensFromUsage finite/cap/floor + estimateCanonicalTokens null/non-array/circular guards both mirrors; see board). #782 CEO2 + #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
+
+- [x] 2026-12-23 CEO1 lane/server-null-guards-0852 MERGED #784 f4a17e6c live-verified, winkit-source 35c7ce97 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
