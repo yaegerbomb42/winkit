@@ -2445,12 +2445,11 @@ test("systemd unit factoring: type/load/active/sub -> legend (0v)", () => {
       .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
   // ws-collapse (earlier step) already single-spaced alignment;
   // systemd factoring expands byte-exact to that post-ws text.
-  const collapsed = [head, ...rows, failed]
-    .map((l) => l.replace(/ {2,}/g, " ")).join("\n");
+  // Failed row is protected, so ws-collapse leaves it padded.
+  const collapsed = [head, ...rows]
+    .map((l) => l.replace(/ {2,}/g, " ")).join("\n") + "\n" + failed;
   assert.equal(expanded, collapsed, "expand = post-ws exact bytes");
-  assert.ok(expanded.includes(
-    "broken-thing.service loaded failed failed Broken thing daemon"),
-    "failed row verbatim");
+  assert.ok(expanded.includes(failed), "failed row byte-verbatim");
   assert.equal(req.messages[0].content[0].text, units,
     "caller not mutated");
   assert.equal(sliceRequestToolResults(out.req, {}).systemdFactored || 0,
@@ -2480,9 +2479,12 @@ test("systemd unit factoring: type/load/active/sub -> legend (0v)", () => {
 
 test("systemd safeguards: few/fenced/$u/prose/JSON/failed-only verbatim (0v)", () => {
   const pad = (s, n) => s.padEnd(n);
+  const names = ["auth", "billing", "cache", "queue", "search",
+    "profile", "notify", "upload", "export", "gateway"];
   const row = (i, active = "active", sub = "running") =>
-    pad(`svc-${i}.service`, 42) + pad("loaded", 9)
-    + pad(active, 10) + pad(sub, 10) + `service daemon number ${i}`;
+    pad(`${names[i % 10]}-${i}.service`, 42) + pad("loaded", 9)
+    + pad(active, 10) + pad(sub, 10)
+    + `${names[i % 10]} daemon for ${names[(i + 3) % 10]} workloads ${i}`;
   const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
   const good = Array.from({ length: 40 }, (_, i) => row(i)).join("\n");
   const failedOnly = Array.from({ length: 40 },
