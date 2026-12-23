@@ -429,6 +429,13 @@ if (SELFTEST_BROKEN) {
     });
     const seed = await api(base, "/schedules", token, "POST", { prompt: "drainreg-sentinel", dailyAt: "03:00", enabled: false });
     assert.equal(seed.status, 201, `seed schedule must be created: ${seed.status}`);
+    // Proactive briefs (ported to apps daemon) legitimately write brief-slot
+    // marks into scheduler.json on boot ticks outside quiet hours; disable
+    // briefs so this test isolates the drain invariant (no state corruption
+    // across signals) from proactive state evolution, which is covered by
+    // proactive-apps-mirror.test.mjs.
+    const noBriefs = await api(base, "/proactive/settings", token, "PATCH", { briefsEnabled: false });
+    assert.equal(noBriefs.status, 200, `proactive settings seed must succeed: ${noBriefs.status}`);
     const schedBefore = fs.readFileSync(path.join(home, "scheduler.json"));
     const sessBefore = fs.readFileSync(path.join(home, "sessions.json"));
 
