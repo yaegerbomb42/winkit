@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Winkit Admin — your agent, your compute</title>
+<style>
+:root{--bg:#07080d;--panel:#10101a;--line:#ffffff1c;--text:#f4f2ff;--muted:#b9b4d0;--accent:#ffc43d;--ok:#34d399;--err:#fda4af}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:980px;margin:0 auto;padding:32px 18px 80px}
+h1{font-size:34px;margin:0 0 6px}h2{font-size:20px;margin:0 0 12px}.sub{color:var(--muted);margin:0 0 24px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;margin:0 0 18px}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+input,textarea,select{width:100%;background:#0b0b14;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:11px 12px;font:inherit}
+textarea{min-height:110px}button{background:var(--accent);color:#171106;border:0;border-radius:10px;padding:11px 18px;font:inherit;font-weight:650;cursor:pointer;margin-top:14px}
+button.secondary{background:transparent;color:var(--text);border:1px solid var(--line)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:700px){.row{grid-template-columns:1fr}}
+.provider{border-top:1px solid var(--line);padding:16px 0}.provider:first-of-type{border-top:0}
+.provider h3{margin:0;font-size:16px}.note{color:var(--muted);font-size:13px;margin:2px 0 8px}
+.badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 9px;font-size:12px;color:var(--muted);margin-left:8px}
+.badge.ok{color:var(--ok);border-color:var(--ok)}.msg{white-space:pre-wrap;font-size:14px;margin-top:12px}.msg.err{color:var(--err)}.msg.ok{color:var(--ok)}
+pre{background:#0b0b14;border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;font-size:13px;max-height:340px}
+[hidden]{display:none!important}.top{display:flex;justify-content:space-between;align-items:start;gap:12px}
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div>
+      <h1>Winkit Admin</h1>
+      <p class="sub">Your agent, your compute, your keys. Start the work, walk away, come back to proof — or UNCERTAIN.</p>
+    </div>
+    <button id="admin-logout" class="secondary" hidden>Log out</button>
+  </div>
+
+  <section class="card" id="admin-login">
+    <h2 id="login-title">Log in</h2>
+    <p class="note" id="login-note">Checking admin status…</p>
+    <label for="login-email">Email</label>
+    <input id="login-email" type="email" autocomplete="username" placeholder="you@example.com">
+    <label for="login-password">Password</label>
+    <input id="login-password" type="password" autocomplete="current-password">
+    <div id="setup-token-wrap" hidden>
+      <label for="setup-token">Setup token</label>
+      <input id="setup-token" type="password" autocomplete="off" placeholder="from WINKIT_ADMIN_SETUP_TOKEN">
+    </div>
+    <button id="login-submit">Log in</button>
+    <div class="msg" id="login-msg" role="status"></div>
+  </section>
+
+  <div id="admin-app" hidden>
+    <section class="card" id="admin-providers">
+      <h2>Providers</h2>
+      <p class="note">Paste each key once. Keys go to the daemon's encrypted vault, never back to this page. LiteLLM Pool is the default route.</p>
+      <div id="provider-list"></div>
+      <div class="msg" id="provider-msg" role="status"></div>
+    </section>
+
+    <section class="card" id="admin-task">
+      <h2>Run a task</h2>
+      <label for="task-prompt">Task</label>
+      <textarea id="task-prompt" placeholder="What should get done?"></textarea>
+      <div class="row">
+        <div><label for="task-provider">Provider</label><select id="task-provider"></select></div>
+        <div><label for="task-model">Model (blank = provider default)</label><input id="task-model"></div>
+      </div>
+      <button id="task-start">Start detached run</button>
+      <div class="msg" id="task-msg" role="status"></div>
+      <h2 style="margin-top:22px">Recent runs</h2>
+      <pre id="runs-list">—</pre>
+      <button id="runs-refresh" class="secondary">Refresh runs</button>
+    </section>
+
+    <section class="card" id="admin-persistent">
+      <h2>24/7 persistent run</h2>
+      <p class="note">Chained trajectories on the runner with checkpoints. Closing this tab changes nothing; daemon restart resumes from the journal.</p>
+      <label for="persistent-objective">Objective</label>
+      <textarea id="persistent-objective" placeholder="Objective for the long run"></textarea>
+      <div class="row">
+        <div><label for="persistent-provider">Provider</label><select id="persistent-provider"></select></div>
+        <div><label for="persistent-budget">Budget</label>
+          <select id="persistent-budget">
+            <option value="3600000">1 hour</option>
+            <option value="14400000">4 hours</option>
+            <option value="28800000">8 hours</option>
+            <option value="86400000" selected>24 hours</option>
+            <option value="until-done">Until done (bounded chains)</option>
+          </select>
+        </div>
+      </div>
+      <label><input type="checkbox" id="persistent-always" style="width:auto"> Always-on: after verified done, pick the next highest-value improvement</label>
+      <div>
+        <button id="persistent-start">Start persistent</button>
+        <button id="persistent-pause" class="secondary">Pause</button>
+        <button id="persistent-resume" class="secondary">Resume</button>
+        <button id="persistent-stop" class="secondary">Stop</button>
+      </div>
+      <div class="msg" id="persistent-msg" role="status"></div>
+      <pre id="persistent-status">—</pre>
+    </section>
+  </div>
+</main>
+<script src="/assets/admin.js" defer></script>
+</body>
+</html>

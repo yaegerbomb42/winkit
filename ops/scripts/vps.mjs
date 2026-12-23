@@ -169,7 +169,7 @@ async function verifyRelease({ expectedCommit, token, daemonUrl = daemonBase(), 
 const SITE_PATHS = [
   "index.html", "404.html", "status.html", ".nojekyll", ".well-known",
   "apps", "assets", "legal", "mission-workspace", "seo", "sitemaps", "tools",
-  "privacy", "terms", "security", "docs", "why",
+  "privacy", "terms", "security", "docs", "why", "admin",
   "apple-touch-icon.png", "favicon.ico", "favicon.svg", "humans.txt",
   "icon-192.png", "icon-512.png", "icon.svg", "manifest.webmanifest",
   "llms.txt", "og.png", "robots.txt", "sitemap.xml", "sw.js",
@@ -180,7 +180,7 @@ const SITE_PUBLIC_PATHS = [
   "llms.txt", "robots.txt", "sitemap.xml", "status.html",
   "legal/privacy.html", "legal/terms.html", "legal/aup.html",
   "privacy/index.html", "terms/index.html", "security/index.html", "docs/index.html", "why/index.html",
-  "assets/og-card.png", "og.png", "manifest.webmanifest", ".well-known/security.txt",
+  "assets/og-card.png", "og.png", "manifest.webmanifest", ".well-known/security.txt", "admin/index.html", "assets/admin.js",
 ];
 const SITE_STAGE = "~/winkit-site";
 const SITE_WEB_ROOT = "~/puck-battle-arena/npm-data/site";
@@ -448,6 +448,23 @@ function deployOne(id, opts) {
         if (head.status !== 0 || !/^[0-9a-f]{7,64}$/.test(sha)) return { status: 0, stdout: "skipped (not a git checkout) — health commit may be stale" };
         const f = "~/winkit-runner-src/deploy/runner/.env";
         return ssh(`f=${f}; touch $f; if grep -q '^WINKIT_BUILD_SHA=' $f; then sed -i 's/^WINKIT_BUILD_SHA=.*/WINKIT_BUILD_SHA=${sha}/' $f; else echo 'WINKIT_BUILD_SHA=${sha}' >> $f; fi; grep '^WINKIT_BUILD_SHA=' $f`);
+      });
+      // Personal admin seed env: values come from the deploy environment
+      // (GitHub production secrets), are base64-carried over SSH, written to
+      // the VPS-only runner .env (mode 600), and never printed. Absent
+      // values leave the existing VPS .env untouched.
+      step("pin admin seed env (if provided)", () => {
+        const names = ["WINKIT_ADMIN_EMAIL", "WINKIT_ADMIN_PASSWORD_HASH", "WINKIT_ADMIN_SETUP_TOKEN"];
+        const present = names.filter((n) => process.env[n]);
+        if (!present.length) return { status: 0, stdout: "skipped (no admin seed env in deploy environment)" };
+        const f = "~/winkit-runner-src/deploy/runner/.env";
+        const cmds = ["f=" + f, "touch $f", "chmod 600 $f"];
+        for (const n of present) {
+          const b64 = Buffer.from(String(process.env[n]), "utf8").toString("base64");
+          cmds.push(`v=$(printf %s ${b64} | base64 -d); if grep -q '^${n}=' $f; then grep -v '^${n}=' $f > $f.tmp && mv $f.tmp $f; fi; printf '%s=%s\n' '${n}' "$v" >> $f`);
+        }
+        cmds.push("chmod 600 $f", "echo admin-seed-env-pinned:" + present.join(","));
+        return ssh(cmds.join("; "));
       });
       step("compose up --build winkit-runner", () => ssh("cd ~/winkit-runner-src/deploy/runner && docker compose up -d --build"));
     } else {
