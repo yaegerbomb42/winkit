@@ -147,12 +147,24 @@ export function upsertProfile(owner: string, input: ProfileInput): PublicProfile
   if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) throw new Error("baseUrl must be an http(s) URL");
   // baseUrl is echoed back in PublicProfile; credentials embedded in it would
   // leak to the client and bypass the vault. Keys belong in the vault only.
+  let parsed: URL;
   try {
-    const parsed = new URL(baseUrl);
+    parsed = new URL(baseUrl);
     if (parsed.username || parsed.password) throw new Error("baseUrl must not contain credentials; save the key separately");
   } catch (e) {
     if (e instanceof Error && e.message.includes("credentials")) throw e;
     throw new Error("baseUrl must be a valid http(s) URL");
+  }
+  // A vaulted secret is bound to the origin it was saved for. Changing
+  // scheme/host/port without a fresh key would silently re-aim that secret
+  // at a new host on the next request; refuse and make the user re-enter
+  // the key for the new origin. Same-origin path changes keep the key.
+  if (existing && !(typeof input.apiKey === "string" && input.apiKey.trim())) {
+    let existingOrigin = "";
+    try { existingOrigin = new URL(existing.baseUrl).origin; } catch { existingOrigin = ""; }
+    if (existingOrigin && existingOrigin !== parsed.origin && getVault().get(owner, vaultName(existing.id))) {
+      throw new Error("baseUrl origin changed; re-enter a fresh api key for the new host (the saved key stays bound to " + existingOrigin + ")");
+    }
   }
   const id = existing?.id ?? "prof_" + crypto.randomBytes(8).toString("hex");
   const models = Array.isArray(input.models) ? input.models.filter((m): m is string => typeof m === "string").slice(0, 500) : existing?.models ?? [];
