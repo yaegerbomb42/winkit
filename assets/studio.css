@@ -1263,3 +1263,32 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 :where(.wrap,#provider-picker) :where(button,summary){transition:none}
 :where(.wrap,#provider-picker) :where(button,summary):active{transform:none}
 }
+
+/* Premium custom UI slice 32: modal-scroll finish. Three
+   showModal dialogs ship (picker + diagnostics on body,
+   #popup in #studio) with slice-19 entry motion and dialog
+   overscroll contain, but :has(dialog appeared nowhere:
+   neither background scroller (html for .wrap, #studio
+   fixed overflow:auto) locked behind an open modal, so
+   wheel/touch over the backdrop scrolled the page behind
+   it; scrollbar-gutter was 0 on both scrollers, so locking
+   would shift centred layout as the bar vanishes; and only
+   the picker capped dialog height — tall popup/diagnostics
+   content clipped inside the top layer on short viewports.
+   Both scrollers now lock while any dialog is open behind
+   a stable both-edges gutter, every dialog caps to the
+   safe viewport and scrolls itself with the warm pill bar,
+   print unlocks and uncaps. */
+html{scrollbar-gutter:stable both-edges}
+#studio{scrollbar-gutter:stable both-edges}
+html:has(dialog[open]){overflow:hidden}
+body:has(dialog[open]) #studio{overflow:hidden}
+:where(dialog){max-height:calc(100dvh - 32px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));overflow-y:auto;scrollbar-width:thin;scrollbar-color:#3a352a transparent}
+@media(forced-colors:active){
+:where(dialog){scrollbar-color:ButtonText transparent}
+}
+@media print{
+html:has(dialog[open]){overflow:visible}
+body:has(dialog[open]) #studio{overflow:visible}
+:where(dialog){max-height:none;overflow:visible}
+}

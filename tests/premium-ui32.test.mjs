@@ -74,19 +74,13 @@ test("background scrollers lock while a dialog is open, gutter holds layout", ()
 
 test("every dialog caps to the safe viewport and scrolls itself", () => {
   assert.match(layer,
-    /:where\(dialog\)\{max-height:calc\(100dvh - 32px - env\(safe-area-inset-top,0px\) - env\(safe-area-inset-bottom,0px\)\);overflow-y:auto;scrollbar-width:thin\}/,
-    "zero-specificity cap: picker keeps its own tighter dvh rule");
-  assert.match(layer,
-    /:where\(dialog\)::-webkit-scrollbar\{width:10px;height:10px\}/,
-    "dialog scrollbar sized like studio's");
-  assert.match(layer,
-    /:where\(dialog\)::-webkit-scrollbar-thumb\{background:#3a352a;border-radius:999px\}/,
-    "warm pill thumb, no UA bar inside the modal");
+    /:where\(dialog\)\{max-height:calc\(100dvh - 32px - env\(safe-area-inset-top,0px\) - env\(safe-area-inset-bottom,0px\)\);overflow-y:auto;scrollbar-width:thin;scrollbar-color:#3a352a transparent\}/,
+    "zero-specificity cap: picker keeps its own tighter dvh rule, thin warm bar");
   assert.match(layer, /@media\(forced-colors:active\)\{/,
     "forced-colors block present");
   assert.match(layer,
-    /:where\(dialog\)::-webkit-scrollbar-thumb\{background:ButtonText\}/,
-    "forced-colors thumb follows the system");
+    /:where\(dialog\)\{scrollbar-color:ButtonText transparent\}/,
+    "forced-colors bar follows the system");
 });
 
 test("print unlocks and uncaps: paper never clips behind a modal", () => {
