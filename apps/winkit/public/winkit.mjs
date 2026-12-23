@@ -35,6 +35,7 @@ import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, R
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
+import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
 
 const VERSION = "0.2.0";
 
@@ -5001,11 +5002,14 @@ export function filterJitMcpServers(mcpServers, planContext) {
  * (mounted servers + proxy services only), workspace-context summary, compiled
  * brain context, then the runtime policy (which carries the JIT skill block).
  */
-export function assembleSystemPrompt({ safeMcpServers = {}, purposes = {}, services = [], contextsIndex = null, maxContextTokens = DEFAULT_MAX_CONTEXT_TOKENS, plan = null, brainContext = null, ltm = "", textOnlyModel = "" } = {}) {
+export function assembleSystemPrompt({ safeMcpServers = {}, purposes = {}, services = [], contextsIndex = null, maxContextTokens = DEFAULT_MAX_CONTEXT_TOKENS, plan = null, brainContext = null, standingMemory = "", ltm = "", textOnlyModel = "" } = {}) {
   let systemPrompt = SYSTEM;
   if (textOnlyModel) systemPrompt += "\n\n" + TEXT_ONLY_VISION_GUIDANCE;
   systemPrompt += "\n\n" + connectorsPromptIndex(safeMcpServers, purposes, services);
   systemPrompt += "\n\n" + contextsPromptSummary(contextsIndex || { maxContextTokens, contexts: [] });
+  // Standing memory ($WINKIT_HOME/memory/*.md, bounded/redacted); empty
+  // appends nothing, prompt byte-identical to no-memory runs.
+  if (standingMemory) systemPrompt += "\n\n" + standingMemory;
   if (ltm) systemPrompt += "\n\n" + ltm;
   const brain = brainContextPromptBlock(brainContext);
   if (brain) systemPrompt += "\n\n" + brain;
@@ -5364,9 +5368,15 @@ async function startRun(w, req, res, body, opts = {}) {
     if (brainContext) {
       send({ type: "winkit", event: "run:brain_context", budget: brainContext.budget, used: brainContext.used, memories: brainContext.memories, dedupedFiles: brainContext.dedupedFiles });
     }
-    // Workspace long-term memory (WINKIT_MEMORY.md) hydrates into every run's
-    // system prompt within the plan LTM budget; "" when absent/disabled.
+    // Standing memory files ($WINKIT_HOME/memory/*.md): bounded, redacted,
+    // symlink-refusing; loader never throws, absent/empty/opt-out = no block.
+    const standingMemory = loadStandingMemory({ home: HOME });
+    // Workspace long-term memory (WINKIT_MEMORY.md) hydrates within the plan
+    // LTM budget, alongside home standing memory; "" when absent/disabled.
     const ltm = await hydrateLtm(w, plan);
+    if (standingMemory.files.length || standingMemory.skipped.length) {
+      send({ type: "winkit", event: "run:memory_prompts", files: standingMemory.files.length, bytes: standingMemory.totalBytes, names: standingMemory.files.map((f) => f.name), skipped: standingMemory.skipped });
+    }
     // Runtime policy and brain context are appended at the tail to preserve prompt-cache prefixes.
     const systemPrompt = assembleSystemPrompt({
       textOnlyModel: secrets.translator && !isVisionModel(model || secrets.translator.model || "") ? (model || secrets.translator.model || "text-only") : "",
@@ -5377,6 +5387,7 @@ async function startRun(w, req, res, body, opts = {}) {
       maxContextTokens,
       plan,
       brainContext,
+      standingMemory: standingMemory.block,
       ltm,
     });
     if (plan) {
