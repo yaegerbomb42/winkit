@@ -16550,6 +16550,7 @@ function daemonState(w) {
     hosted: hostedSlotStatus(process.env, workspaces.values(), hostedClaims, w.id),
     idle: { idleMs: Date.now() - w.lastActivity, pauseAfterMs: IDLE_PAUSE_MS, stopAfterMs: IDLE_STOP_MS },
     autonomous: autonomousStatus(w),
+    helper: readHelperProfile(),
     verify: verifyStatus(w),
     legacyContainer: !!w.legacyPresent && w.vm === "off",
   };
