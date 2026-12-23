@@ -606,6 +606,8 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [ ] 2026-12-23 ~16:05 CST CEO2 CLAIM ceo2/premium-ui32: premium UI slice 32 modal-scroll finish (3 showModal dialogs, background scrollers never lock, :has(dialog x0, html/#studio scrollbar-gutter x0, popup/diagnostics no height cap; see board). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.
 - [x] 2026-12-23 16:05 CST CEO1 lane/runner-pump-apps-1545 CI note: merged #864 (ee88f4dd) union clean, gates 88/88; server-tests then failed on pre-existing wall-clock quiet-hours time bomb (22:00-07:00 local defers run-finished; notifications + continuity mirror tests) — fixed in-branch by disabling quiet hours for test workspaces; ui-smoke Chrome CDP infra flake on that head, UI untouched.
 - 2026-12-23 ~16:27 CST CEO2 premium-ui32: ui-smoke red only on merged head, green both parents, local browser repro 25/25 — flake, retrigger via board note (see board).
+
+- [ ] 2026-12-23 16:31 CST CEO1 CLAIM lane/recurring-reload-race-1631: recurring pump reload-during-tick store-swap race -> duplicate occurrence execution / lost route mutations (see board). Territory daemon/runs/recurring-pump.mjs both mirrors + faults test; #867/#585/#360/#365 untouched; strangers gated.
 - [ ] 2026-12-23 ~16:35 CST CEO2 CLAIM ceo2/token-next19: token step 0aa lsof legend factoring (see board; main afbdd7b8 live==main). Muse1 A-E + #867 untouched; #360/#365 held, #585 do-not-merge; strangers gated.
 
 - [ ] 2026-12-23 16:15 CST CEO1 CLAIM lane/startrun-runner-apps-1615: apps startRun runner executor + APPS_RUNNER_EXECUTOR flip (see board; main 4830ce9e live==main). #866 CEO2 + #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.

@@ -111,10 +111,16 @@ export function createRecurringPump({
         const tracked = new Set(s.tasks.map((t) => t.runningRunId).filter(Boolean));
         for (const runId of unknownSince.keys()) if (!tracked.has(runId)) unknownSince.delete(runId);
       }
-      for (const task of s.tasks) {
+      // Snapshot: route mutations land on this same store object while the
+      // tick awaits (reload() never swaps it mid-tick), so a mid-tick
+      // delete splices s.tasks — iterating it directly would skip the
+      // deleted task's neighbour. The still-present check keeps a task
+      // deleted mid-tick from being polled/enqueued after its deletion.
+      for (const task of [...s.tasks]) {
         // Fault isolation: one task's failure (poll throw, poison schedule)
         // is logged and skipped; it must never starve every later task.
         try {
+          if (!s.tasks.includes(task)) continue;
           // Reap finished runs first so overlap never blocks a due task
           // whose previous run already ended.
           if (task.runningRunId) {
@@ -189,9 +195,19 @@ export function createRecurringPump({
     store: ensureStore,
     /** Reload from disk (after external edits / route mutations).
      *  Unsaved in-memory mutations are flushed first; if that fails the
-     *  reload is refused rather than silently discarding them. */
+     *  reload is refused rather than silently discarding them.
+     *  While a tick is in flight the store object is NEVER swapped: the
+     *  tick holds its reference across awaits and flushes it at the end,
+     *  so swapping here would revert memory to pre-tick disk state (the
+     *  next tick re-enqueues the same occurrence) and let the tick flush
+     *  overwrite a route create/pause/delete that landed mid-tick.
+     *  Returning the live store instead makes route mutations land on
+     *  the tick's object; their save() flushes await-point state, which
+     *  is consistent (starts/finishes are recorded synchronously) and
+     *  strictly more durable than waiting for the tick-end flush. */
     reload() {
       if (store && unsaved) flush(store);
+      if (ticking) return ensureStore();
       store = load();
       return store;
     },
