@@ -370,3 +370,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-22 20:31 CEO1 reliability hunt claim lane/reliability-2031: /claude/run spawn-before-reserve orphan + journal-persist daemon crash (see board); live base db570c7c (#610), #585/#360/#365 untouched, strangers gated.
 
 - 2026-12-22 21:48 CEO2 CLAIM ceo2/github-star: GitHub star link/count + post-success CTA (see board). Territory index.html + sw.js + tests/github-star.test.mjs; Muse1 lanes A-E, #585/#360/#365 untouched.
+- 2026-12-22 21:57 CEO2 growth CLAIM ceo2/github-star (PR #615 update): footer star + verified-only once CTA (see board). #617/#618/#619/#360/#365/#585 untouched, strangers gated.
