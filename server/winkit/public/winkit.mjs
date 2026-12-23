@@ -31,10 +31,11 @@ import crypto from "node:crypto";
 import { promises as dnsPromises } from "node:dns";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { Readable as NodeReadable } from "node:stream";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
 import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
-import { webFetch, webSearch, normalizeWebSecrets, validateWebUrl, isIpLiteralHost, resolvedAddressBlockReason } from "../shared/web-tools.mjs";
-import { pinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
+import { webFetch, webSearch, normalizeWebSecrets, validateWebUrl, classifyWebHost, isIpLiteralHost, resolvedAddressBlockReason } from "../shared/web-tools.mjs";
+import { pinnedFetch, createPinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
 import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, RESERVED_ANON_IDS, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
@@ -57,6 +58,7 @@ import { buildContextReceipt, matchesContextBytes, sanitizeContextReceipt, sha25
 import { ProviderHealth, quotaOverrides, rejectedModel, retryDelay, safeFailure, readProviderBodyCapped, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES, PROVIDER_SSE_LINE_CHARS } from "../shared/provider-health.mjs";
 import { openDaemonLedger, closeDaemonLedger, defaultLedgerDir } from "../daemon/core/daemon-ledger.mjs";
 import { dispatchThroughLedger, extractUsage, LedgerAdmissionError } from "../daemon/core/gateway-ledger.mjs";
+import { resolveProviderQuota } from "../daemon/core/provider-quota-config.mjs";
 import { persistCalibrationRecord } from "../daemon/runs/intelligence/calibration-store.mjs";
 import { freeProvider, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
 import { AdminAuthError, adminProviderCatalog, adminStatus, adminUserById, authenticateAdmin, buildAdminProviderProfile, seedAdminFromEnv, setupAdmin, validateAdminProviderKey } from "../daemon/admin-auth.mjs";
@@ -6858,20 +6860,21 @@ export function normalizeRunBody(body) {
     mistral: { protocol: "openai-chat", baseUrl: "https://api.mistral.ai/v1", envKey: "MISTRAL_API_KEY" },
     xai: { protocol: "openai-chat", baseUrl: "https://api.x.ai/v1", envKey: "XAI_API_KEY" },
     openai: { protocol: "openai-chat", baseUrl: "https://api.openai.com/v1", envKey: "OPENAI_API_KEY" },
+    ollama: { protocol: "openai-chat", baseUrl: "http://127.0.0.1:11434/v1", envKey: null },
   };
   const kind = String(provider.kind || "").toLowerCase();
   const def = KIND_DEFAULTS[kind];
   if (def) {
     if (!provider.protocol) provider.protocol = def.protocol;
     if (!provider.baseUrl) provider.baseUrl = def.baseUrl;
-    if (!provider.apiKey && !provider.profileId && !provider.useActiveProfile && process.env[def.envKey]) {
+    if (!provider.apiKey && !provider.profileId && !provider.useActiveProfile && def.envKey && process.env[def.envKey]) {
       provider.apiKey = process.env[def.envKey];
       // The daemon-env key is the host's credential, not the caller's: pin it to the
       // provider's canonical origin so a client-supplied baseUrl can never receive it.
       // (An explicit client key keeps its custom baseUrl — that key is the caller's own.)
       provider.baseUrl = def.baseUrl;
     }
-    provider.providerId = kind;
+    provider.providerId = provider.providerId || kind;
     provider.kind = "openai";
   }
   return { ...b, prompt, provider, contract: normalizeTaskContract(b.contract) };
@@ -7171,7 +7174,7 @@ async function startRun(w, req, res, body, opts = {}) {
       if (profileUpstream.protocol === "anthropic" && !profileUpstream.apiKey) secrets.translator = null;
     } else if (p.kind === "openai" || (p.protocol && p.protocol !== "anthropic")) {
       const protocol = ["openai-chat", "openai-responses", "gemini-native"].includes(p.protocol) ? p.protocol : "openai-chat";
-      secrets.translator = { protocol, authScheme: p.authScheme || (protocol === "gemini-native" ? "header" : "bearer"), baseUrl: String(p.baseUrl || "").replace(/\/+$/, ""), apiKey: p.apiKey, model: p.model, maxTokens: Number(p.maxTokens) || MAX_TOKENS, sampling };
+      secrets.translator = { protocol, providerId: p.providerId || null, authScheme: p.authScheme || (protocol === "gemini-native" ? "header" : "bearer"), baseUrl: String(p.baseUrl || "").replace(/\/+$/, ""), apiKey: p.apiKey, model: p.model, maxTokens: Number(p.maxTokens) || MAX_TOKENS, sampling };
     } else {
       secrets.anthropic = p.apiKey || "";
       if (!secrets.anthropic) {
@@ -17156,16 +17159,52 @@ export function writeModelsSnapshot(w, routing, health) {
   return snapshot;
 }
 
-/** Validates a provider base URL coming from the VM: http(s) only, no credentials, no metadata/link-local hosts. */
+/**
+ * Validates a provider base URL coming from the VM (agent model-command):
+ * http(s) only, no credentials, no query/fragment (the ?-suffix trick turns
+ * the fixed gateway path into an attacker-chosen query), and no
+ * private/loopback/metadata hosts. The agent never gets to point the host
+ * daemon at internal addresses; operator-configured local providers go
+ * through the picker/profile path + WINKIT_ALLOW_LOCAL_PROVIDERS instead.
+ */
 export function safeProviderBaseUrl(raw) {
   let u;
   try { u = new URL(String(raw)); } catch { return null; }
   if (u.protocol !== "https:" && u.protocol !== "http:") return null;
   if (u.username || u.password) return null;
-  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (["metadata", "metadata.google.internal", "169.254.169.254", "fd00:ec2::254", "100.100.100.200"].includes(host)) return null;
-  if (/^169\.254\./.test(host) || /^fe80:/i.test(host) || host === "::" || /^0\./.test(host)) return null;
+  if (u.search || u.hash) return null;
+  if (!classifyWebHost(u.hostname).ok) return null;
   return u.toString().replace(/\/+$/, "");
+}
+
+const GATEWAY_PRIVATE_OK = new Set(["private-ip", "loopback", "shared-address", "site-local", "localhost", "local-hostname", "single-label"]);
+const GATEWAY_LOCAL_PROVIDER_IDS = new Set(["ollama", "lmstudio", "lm-studio", "llamacpp", "llama.cpp", "local"]);
+const GATEWAY_LOCAL_PORTS = new Set(["11434", "1234", "8080"]);
+const gatewayPinnedPrivateFetch = createPinnedFetch({ allowPrivate: true });
+const NATIVE_FETCH = globalThis.fetch;
+
+/**
+ * SSRF policy for one gateway candidate. Returns { ok, allowPrivate, reason }.
+ * Public hosts: pinned fetch (resolve once, validate all answers, dial the
+ * validated address). Private/loopback: only an operator-configured profile
+ * for a known local provider, only with WINKIT_ALLOW_LOCAL_PROVIDERS=1, and
+ * never in hosted mode. Query/fragment in baseUrl is always refused.
+ */
+export function gatewayUrlPolicy(cand, specUrl, env = process.env) {
+  const baseUrl = String((cand && cand.baseUrl) || "");
+  if (/[?#]/.test(baseUrl)) return { ok: false, allowPrivate: false, reason: "base-url-query-or-fragment" };
+  let u;
+  try { u = new URL(String(specUrl)); } catch { return { ok: false, allowPrivate: false, reason: "invalid-url" }; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return { ok: false, allowPrivate: false, reason: "unsupported-scheme" };
+  if (u.username || u.password) return { ok: false, allowPrivate: false, reason: "credentials-in-url" };
+  const host = classifyWebHost(u.hostname);
+  if (host.ok) return { ok: true, allowPrivate: false, reason: "" };
+  const operatorLocal = env.WINKIT_ALLOW_LOCAL_PROVIDERS === "1"
+    && env.WINKIT_HOSTED !== "1"
+    && (GATEWAY_LOCAL_PROVIDER_IDS.has(String((cand && cand.providerId) || "").toLowerCase())
+      || GATEWAY_LOCAL_PORTS.has(u.port));
+  if (operatorLocal && GATEWAY_PRIVATE_OK.has(host.reason)) return { ok: true, allowPrivate: true, reason: "" };
+  return { ok: false, allowPrivate: false, reason: host.reason };
 }
 
 /**
@@ -18567,6 +18606,112 @@ export function tokenPreflightCompact(req, { budget = DEFAULT_MAX_CONTEXT_TOKENS
     preflight: { mode: "none", cap, savedTokens: 0, overCap: false } };
 }
 
+
+/**
+ * Candidate TPM/context metadata + harness budgeting (2026-12-22).
+ * A full real task sends ~22k harness tokens (system + tool schemas +
+ * reminders); against a documented 8k TPM free tier that 413s into a
+ * retry storm. Before dispatch: estimate, route to a candidate whose
+ * known TPM fits input+reserved output, else slim the harness to fit,
+ * else UNCERTAIN before dispatch. Unknown TPM is never invented into
+ * a rejection.
+ */
+export function candidateTokenLimits(cand = {}, model = "") {
+  const explicit = [cand.tpm, cand.tokensPerMinute, cand.limits?.tpm]
+    .map((v) => Number(v)).find((v) => Number.isSafeInteger(v) && v > 0) || null;
+  let tpm = explicit, tpmSource = explicit ? "candidate" : "unknown";
+  if (!tpm) {
+    try {
+      const q = resolveProviderQuota({ candidate: cand, model: model || cand.model || "", overrides: quotaLimits });
+      if (q.tpm) { tpm = q.tpm; tpmSource = q.sources.join("+") || "catalog"; }
+    } catch {}
+  }
+  const ctxExplicit = [cand.contextTokens, cand.contextWindow, cand.limits?.contextTokens]
+    .map((v) => Number(v)).find((v) => Number.isSafeInteger(v) && v > 0) || null;
+  return { tpm, tpmSource,
+    contextTokens: ctxExplicit || contextWindowForModel(model || cand.model || ""),
+    maxOutputTokens: [cand.maxOutputTokens, cand.limits?.maxOutputTokens]
+      .map((v) => Number(v)).find((v) => Number.isSafeInteger(v) && v > 0) || null };
+}
+
+export function planTpmBudget({ estimatedInputTokens = 0, slimmedInputTokens = null,
+  reservedOutputTokens = 1024, candidates = [] } = {}) {
+  const need = Math.ceil(estimatedInputTokens) + Math.ceil(reservedOutputTokens);
+  const slimNeed = slimmedInputTokens == null ? null
+    : Math.ceil(slimmedInputTokens) + Math.ceil(reservedOutputTokens);
+  const fits = (c, n) => c.tpm == null || n <= c.tpm;
+  const annotated = candidates.map((c) => ({ ...c, fits: fits(c, need),
+    fitsSlimmed: slimNeed != null && fits(c, slimNeed) }));
+  if (!annotated.length) return { action: "uncertain", candidates: annotated,
+    reason: "UNCERTAIN: no connected candidate to budget against" };
+  if (annotated[0].fits) return { action: "dispatch", candidates: annotated,
+    reason: annotated[0].tpm == null ? "TPM unknown for first candidate; not invented"
+      : "fits first candidate TPM " + annotated[0].tpm };
+  const later = annotated.findIndex((c, i) => i > 0 && c.fits);
+  if (later > 0) {
+    const reordered = [annotated[later], ...annotated.filter((_, i) => i !== later)];
+    return { action: "route", candidates: reordered,
+      reason: "estimated " + need + " tokens exceeds first candidate TPM "
+        + annotated[0].tpm + "; routed to candidate with "
+        + (annotated[later].tpm == null ? "unknown TPM" : "TPM " + annotated[later].tpm) };
+  }
+  if (annotated[0].fitsSlimmed) return { action: "slim", candidates: annotated,
+    reason: "estimated " + need + " tokens exceeds TPM " + annotated[0].tpm
+      + "; harness slimmed to " + slimNeed + " to fit" };
+  const laterSlim = annotated.findIndex((c, i) => i > 0 && c.fitsSlimmed);
+  if (laterSlim > 0) {
+    const reordered = [annotated[laterSlim], ...annotated.filter((_, i) => i !== laterSlim)];
+    return { action: "slim", candidates: reordered,
+      reason: "harness slimmed to " + slimNeed + " tokens to fit TPM " + annotated[laterSlim].tpm };
+  }
+  return { action: "uncertain", candidates: annotated,
+    reason: "UNCERTAIN: estimated " + need + " tokens"
+      + (slimNeed != null ? " (" + slimNeed + " slimmed)" : "")
+      + " exceeds every connected candidate's known TPM ("
+      + annotated.map((c) => c.tpm ?? "unknown").join(", ")
+      + "); not dispatched, connect a higher-TPM provider or narrow the task" };
+}
+
+/** Slim harness overhead (system, tool descriptions/schemas, reminder
+ * blocks, old bulk) toward an input budget. Task text and tool names /
+ * schema structure are preserved; only guidance prose is elided, with
+ * an explicit marker so the model knows guidance was trimmed. */
+export function slimHarnessForBudget(req, { inputBudgetTokens = 0 } = {}) {
+  const before = estimateCanonicalTokens(req);
+  const target = Math.max(256, Math.floor(inputBudgetTokens) || 0);
+  if (before <= target) return { req, before, after: before, fits: true, slimmed: false };
+  const stripDescriptions = (v) => {
+    if (Array.isArray(v)) return v.map(stripDescriptions);
+    if (v && typeof v === "object") return Object.fromEntries(
+      Object.entries(v).filter(([k]) => k !== "description")
+        .map(([k, x]) => [k, stripDescriptions(x)]));
+    return v;
+  };
+  let out = { ...req,
+    tools: (req.tools || []).map((t) => ({ ...t, description: "",
+      inputSchema: stripDescriptions(t.inputSchema ?? {}) })),
+    messages: (req.messages || []).map((m) => ({ ...m, content: (m.content || []).map((b) =>
+      b.type === "text" && String(b.text || "").includes("<system-reminder>")
+        ? { ...b, text: "[system-reminder elided to fit provider TPM budget]" } : b) })),
+  };
+  let after = estimateCanonicalTokens(out);
+  if (after > target) {
+    const compacted = compactCanonicalRequest(out, { budget: target, threshold: 1, keepRecent: 2, aggressive: true });
+    out = compacted.req; after = compacted.after;
+  }
+  // Cap system prose last: keep head (identity/rules) + explicit marker.
+  // Token estimate is not exactly chars/4, so iterate to convergence.
+  for (let i = 0; i < 8 && after > target && out.system
+      && String(out.system).length > 400; i++) {
+    const overChars = Math.max(64, (after - target) * 4);
+    const keep = Math.max(400, String(out.system).length - overChars);
+    out = { ...out, system: String(out.system).slice(0, keep)
+      + "\n[harness guidance elided to fit provider TPM budget]" };
+    after = estimateCanonicalTokens(out);
+  }
+  return { req: out, before, after, fits: after <= target, slimmed: true };
+}
+
 /** True when an upstream failure means "prompt too long" (worth compact + one retry). */
 export function isContextLengthError(status, text) {
   if (status !== 400 && status !== 413 && status !== 422) return false;
@@ -18832,6 +18977,37 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     });
   }
 
+  // TPM-aware budgeting: known-TPM candidates must fit input+reserved
+  // output, else route higher-TPM, slim harness, or UNCERTAIN pre-dispatch
+  // (never a 413/429 retry storm). Unknown TPM never blocks.
+  {
+    const estimated = estimateCanonicalTokens(canonicalReq);
+    const reserved = Math.max(256, Math.min(4096,
+      Number(canonicalReq.maxTokens || canonicalReq.max_tokens) || 1024));
+    const annotated = candidates.map((cand) => ({ candidate: cand,
+      ...candidateTokenLimits(cand, cand.model || canonicalReq.model) }));
+    let plan = planTpmBudget({ estimatedInputTokens: estimated,
+      reservedOutputTokens: reserved, candidates: annotated });
+    if (plan.action === "uncertain" && annotated.some((c) => c.tpm != null)) {
+      const bestTpm = Math.max(...annotated.map((c) => c.tpm || 0));
+      const slim = slimHarnessForBudget(canonicalReq, { inputBudgetTokens: bestTpm - reserved });
+      plan = planTpmBudget({ estimatedInputTokens: estimated,
+        slimmedInputTokens: slim.after, reservedOutputTokens: reserved, candidates: annotated });
+      if (plan.action === "slim") {
+        canonicalReq = slim.req;
+        journalCompaction(owner?.runId, { reason: "tpm-budget-slim",
+          before: slim.before, after: slim.after, budget: bestTpm });
+        if (w) recordContextPressure(w, { estimatedTokens: slim.after });
+      }
+    }
+    if (plan.action === "route" || plan.action === "slim")
+      candidates = plan.candidates.map((c) => c.candidate);
+    if (plan.action !== "dispatch") {
+      console.error("tpm budget: " + plan.action + " — " + plan.reason);
+      journalCompaction(owner?.runId, { reason: "tpm-budget", action: plan.action, detail: plan.reason });
+    }
+    if (plan.action === "uncertain") return aerr(422, plan.reason);
+  }
   const gatewayRequestId = "gw_" + crypto.randomBytes(8).toString("hex");
   const adapterStamp = adapterOutcomeStamp(w);
   let accepted = null;
@@ -18891,7 +19067,24 @@ export async function gatewayMessages(req, res, b, upstream, w) {
           estimatedInputTokens: contextTokens,
           maximumOutputTokens: Number(canonical.max_tokens || canonical.maxTokens || MAX_TOKENS) || 0,
           overrides: quotaLimits,
-        }, () => fetch(spec.url, { method: "POST", headers: spec.headers, body: wireBody, redirect: "manual", signal: attemptAc.signal }));
+        }, () => {
+          // SSRF guard on the one fetch path that lacked it: validate the
+          // candidate URL, then dial through pinned fetch (DNS resolved
+          // once, every answer validated, socket pinned). A replaced
+          // globalThis.fetch is a test stub; policy still applies first.
+          const policy = gatewayUrlPolicy(cand, spec.url);
+          if (!policy.ok) throw new Error("gateway refused provider url: " + policy.reason);
+          const init = { method: "POST", headers: spec.headers, body: wireBody, redirect: "manual", signal: attemptAc.signal };
+          if (globalThis.fetch !== NATIVE_FETCH) return globalThis.fetch(spec.url, init);
+          return (policy.allowPrivate ? gatewayPinnedPrivateFetch : pinnedFetch)(spec.url, init).then((r) => {
+            // Pinned fetch body is a Node stream; gateway streaming reads a
+            // web ReadableStream (getReader). Normalize at the boundary.
+            if (r && r.body && typeof r.body.getReader !== "function" && typeof r.body.pipe === "function") {
+              return { ...r, body: NodeReadable.toWeb(r.body) };
+            }
+            return r;
+          });
+        });
         r = ledgerHold.response;
         confirmDispatch();
       } catch (e) {
@@ -20406,6 +20599,37 @@ const server = http.createServer(async (req, res) => {
       // Profiles live in the host vault under the operator owner; a bound
       // tenant session gets none of their metadata or key fingerprints.
       return json(res, 200, { profiles: isHostOperator(auth) ? listDaemonProfiles() : [] });
+    }
+    if (sub === "/diagnostics" && req.method === "GET") {
+      // Redacted support bundle (spec #629 §6): allowlisted fields only,
+      // provider/model identifiers without keys/fingerprints, journal
+      // integrity per run, whole payload re-redacted before it leaves.
+      const cfg = runnerConfig();
+      const runs = listRuns(20, auth.namespace).map((m) => {
+        let journal = { lastSeq: m.lastSeq ?? null, gaps: [], corrupt: null, truncatedTail: null };
+        try {
+          const j = journalFor(m.runId);
+          if (j) { const d = j.readDiskDetailed(0);
+            journal = { lastSeq: d.lastSeq ?? m.lastSeq ?? null, gaps: (d.gaps || []).slice(0, 20),
+              corrupt: d.corrupt ?? null, truncatedTail: !!d.truncatedTail }; }
+        } catch { /* integrity unknown stays null, never invented */ }
+        return { id: m.runId, status: m.status, startedAt: m.startedAt || null,
+          endedAt: m.endedAt || null, model: m.model || null, journal };
+      });
+      const report = sharedRedactValue({
+        kind: "winkit-diagnostics", schema: 1, generatedAt: new Date().toISOString(),
+        winkit: { version: VERSION, commit: buildSha(), mode: cfg.enabled ? "runner" : "vm",
+          runner: cfg.enabled, vmAttach: cfg.vmAttach },
+        providers: isHostOperator(auth)
+          ? listDaemonProfiles().map((p) => ({ id: p.providerId || p.id, model: p.model || null })) : [],
+        runs,
+        note: "Secrets, task text, file contents and outputs excluded; strings shape-redacted.",
+      });
+      if (url.searchParams.get("format") === "text") {
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+        return res.end("Winkit diagnostic report (redacted)\n" + JSON.stringify(report, null, 2) + "\n");
+      }
+      return json(res, 200, report, { "cache-control": "no-store" });
     }
     if (sub === "/providers/free" && req.method === "GET") {
       return json(res, 200, freeProviderCatalog());
