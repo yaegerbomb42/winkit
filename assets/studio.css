@@ -552,3 +552,50 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 @media(prefers-reduced-motion:reduce){
 .wrap *,.wrap *::before,.wrap *::after,#provider-picker *,#provider-picker *::before,#provider-picker *::after{transition:none!important;animation:none!important}
 }
+
+/* Premium custom UI slice 6: disclosure, anchor and print finish.
+   The UA disclosure triangle, unhighlighted deep links landing under
+   the sticky bar, and dark-stage printouts were the last UA defaults
+   leaking into the hand-built stage. Hand-built chevron, scroll
+   padding on the real scrollers, amber-wink :target hairline, and a
+   paper stylesheet. Screen layout is untouched. */
+:is(#studio,.wrap,#provider-picker) summary{list-style:none;position:relative;padding-right:28px}
+:is(#studio,.wrap,#provider-picker) summary::-webkit-details-marker{display:none}
+:is(#studio,.wrap,#provider-picker) summary::marker{content:""}
+:is(#studio,.wrap,#provider-picker) summary::after{content:"";position:absolute;right:6px;top:50%;width:7px;height:7px;margin-top:-6px;border-right:2px solid var(--wk-dim,#8a857c);border-bottom:2px solid var(--wk-dim,#8a857c);border-radius:1px;transform:rotate(45deg);transition:transform var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1));pointer-events:none}
+:is(#studio,.wrap,#provider-picker) summary:hover::after{border-color:var(--wk-muted,#a8a29a)}
+:is(#studio,.wrap,#provider-picker) details[open]>summary::after{transform:rotate(225deg);border-color:var(--wk-amber,#ffc43d);margin-top:-3px}
+:is(#studio,.wrap,#provider-picker) summary:focus-visible{outline:2px solid var(--wk-amber,#ffc43d);outline-offset:2px;border-radius:6px}
+#studio{scroll-padding-top:88px}
+html{scroll-padding-top:16px}
+:is(#studio,.wrap) :is(section,details,main)[id]:target{outline:1px solid #ffc43d8c;outline-offset:6px;border-radius:12px}
+@media(forced-colors:active){
+:is(#studio,.wrap,#provider-picker) summary::after{border-color:CanvasText}
+:is(#studio,.wrap) :is(section,details,main)[id]:target{outline-color:Highlight}
+}
+@media(prefers-reduced-motion:reduce){
+:is(#studio,.wrap,#provider-picker) summary::after{transition:none}
+}
+@media print{
+@page{margin:16mm}
+html,body{background:#fff!important;color:#171512!important}
+body{padding:0!important}
+[hidden]{display:none!important}
+#studio{position:static!important;overflow:visible!important;height:auto!important;background:#fff!important;color:#171512!important}
+#studio *,#studio *::before,#studio *::after,.wrap *,.wrap *::before,.wrap *::after{color:#171512!important;background:transparent!important;box-shadow:none!important;text-shadow:none!important;border-color:#d8d2c4!important;backdrop-filter:none!important;-webkit-text-fill-color:#171512!important}
+#studio .bar,#studio #compose,#studio .glow,#studio .topnav,.wrap>header,.skip-link,#provider-picker{display:none!important}
+#studio button,.wrap button,#studio input,.wrap input,#studio select,.wrap select,#studio textarea,.wrap textarea{display:none!important}
+#studio #landing{display:block;max-width:none;padding:0 6px}
+#studio #deck{max-width:none;padding:0 6px}
+#studio #first-run-steps{grid-template-columns:1fr}
+#studio .rail{position:static!important;height:auto;margin-bottom:12px}
+#studio #home-plan{grid-template-columns:1fr 1fr}
+#studio #trajectory-card,#studio .rail,#studio #home-plan li,#studio details,.wrap details,.wrap .tier{break-inside:avoid}
+#studio pre,.wrap pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#studio a,.wrap a{color:#171512!important;text-decoration:underline}
+#studio a[href^="http"]::after,.wrap a[href^="http"]::after{content:" (" attr(href) ")";font-size:11px;overflow-wrap:anywhere}
+:is(#studio,.wrap) summary::after{border-color:#6b6558!important}
+:is(#studio,.wrap) details[open]>summary::after{border-color:#171512!important}
+.wrap{max-width:none;padding:0 6px}
+.wrap footer{margin-top:24px;border-top:1px solid #d8d2c4;padding-top:12px;font-size:12px}
+}
