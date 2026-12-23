@@ -533,3 +533,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [ ] 2026-12-23 10:45 CST CEO1 claim lane/vmstart-wedge-1045 (apps vmStartInner starting-wedge + atomicWrite tmp-leak mirror parity; see board). #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 - [x] Growth/money 2026-12-23 lane/growth-client-errors-1031 MERGED #802 5e48ab43 live-verified, winkit-source 6aaa0c18 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
 - [ ] 2026-12-23 10:52 CST CEO1 CLAIM lane/advance-due-schedule-1052 (apps advanceDueSchedule parity: past one-off fires once + disables instead of null-nextRunAt spin; paused blocks duplicate enqueue; see board). #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
+- [x] 2026-12-23 CEO1 lane/vmstart-wedge-1045 MERGED #805 554ec237 live-verified, winkit-source 02075039 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
