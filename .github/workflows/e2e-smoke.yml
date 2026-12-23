@@ -17,7 +17,17 @@ jobs:
           node-version: 22
       - run: node --test tests/e2e/
       - name: Root tests (previously unrun in CI)
-        run: node --test tests/*.test.mjs
+        run: |
+          set +e
+          node --test tests/*.test.mjs > root-tests.log 2>&1
+          code=$?
+          cat root-tests.log
+          if [ "$code" -ne 0 ]; then
+            grep -E '^not ok|^# fail|AssertionError|failureType|operator:|expected:|actual:' root-tests.log | head -30 | while IFS= read -r line; do
+              echo "::error title=root-tests::$line"
+            done
+          fi
+          exit "$code"
       - name: Famous-job eval, fast fixtures (heavy installs run locally, results merged with ranAt)
         run: |
           node evals/repositories/run.mjs static-html node-http docs-site

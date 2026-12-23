@@ -2,6 +2,7 @@
 // Winkit live-proof harness — end-to-end evidence against a real daemon.
 //
 //   node ops/scripts/proof.mjs run [--target local|vps|<url>] [options]
+//   node ops/scripts/proof.mjs keyless [--json] [--out DIR]
 //   node ops/scripts/proof.mjs recover [--input FILE | --target ...] [options]
 //   node ops/scripts/proof.mjs quota --headers FILE [--ledger FILE] [options]
 //
@@ -28,6 +29,7 @@ import {
   evaluateReplayEvidence, evaluateTokenBudget, resolveTokenBudgetGrading,
   evaluateResumeExactlyOnce, evaluateFamousJobEvidence,
 } from "./lib/proof-core.mjs";
+import { runKeylessProof } from "./lib/keyless-proof.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
@@ -530,6 +532,40 @@ async function cmdRun(opts) {
   process.exitCode = EXIT[result.verdict] ?? EXIT.UNCERTAIN;
 }
 
+/* ───────────────────────── `keyless` ───────────────────────── */
+
+async function cmdKeyless(opts) {
+  const nonce = `proof-${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}`;
+  const result = await runKeylessProof({ nonce });
+  const artifact = { ...result, generatedAt: new Date().toISOString() };
+  let files = null;
+  const usageLine = artifact.usage
+    ? "input " + artifact.usage.inputTokens + ", output " + artifact.usage.outputTokens + ", reported=" + artifact.usage.reported
+    : "none";
+  // Provider-controlled strings (model/tier/detail) must not forge log lines.
+  const logSafe = (v) => String(v ?? "").replaceAll(/[\r\n\u0000-\u001f\u007f]/g, " ");
+  if (typeof opts.out === "string" && opts.out) {
+    const md = [
+      "# Winkit keyless self-test proof", "",
+      `- Verdict: **${artifact.verdict}** (anonymous free tier, no key — not a real-key proof)`,
+      `- Model: ${artifact.model ?? "none"} (${artifact.tier ?? "anonymous"}), ${artifact.ms ?? "?"}ms`,
+      `- Usage: ${usageLine}`,
+      `- Output: ${JSON.stringify(artifact.output ?? null)}`, "",
+      ...artifact.checks.map((c) => `- ${c.id}: ${c.verdict} — ${c.detail}`), "",
+    ].join("\n");
+    files = writeArtifact(opts.out, `keyless-proof-${timestamp()}`, artifact, md);
+  }
+  if (flag(opts, "json")) console.log(JSON.stringify(artifact, null, 2));
+  else {
+    console.log(`\nWinkit keyless self-test (anonymous tier, no key)\n`);
+    for (const c of artifact.checks) console.log(`  ${c.verdict.padEnd(9)} ${c.id} — ${logSafe(c.detail)}`);
+    console.log(`\nverdict: ${artifact.verdict} · model ${logSafe(artifact.model ?? "none")} · ${artifact.ms ?? "?"}ms`);
+    if (files) console.log(`artifacts: ${files.jsonFile} · ${files.mdFile}`);
+    console.log("");
+  }
+  process.exitCode = EXIT[artifact.verdict] ?? EXIT.UNCERTAIN;
+}
+
 /* ───────────────────────── `recover` ───────────────────────── */
 
 async function collectRecoveryInput(opts, target, tokenState) {
@@ -629,6 +665,10 @@ const USAGE = `Winkit live-proof harness
       [--poll-ms N] [--keep-running] [--json]
       [--out DIR] [--dry-run]
 
+  node ops/scripts/proof.mjs keyless [--json] [--out DIR]
+      Anonymous free-tier tiny proof, no key, no daemon: one real model
+      call graded by the harness. Self-test only — never a real-key proof.
+
   node ops/scripts/proof.mjs recover [--input FILE | --target ... [--token ...]]
       [--limit 20] [--stale-min 30] [--now MS] [--json] [--out DIR]
 
@@ -642,6 +682,7 @@ async function main(argv) {
   const command = opts._[0] || (opts.help ? "help" : "");
   if (!command || command === "help" || opts.help) { console.log(USAGE); process.exitCode = EXIT.PASS; return; }
   if (command === "run") return cmdRun(opts);
+  if (command === "keyless") return cmdKeyless(opts);
   if (command === "recover") return cmdRecover(opts);
   if (command === "quota") return cmdQuota(opts);
   throw new Error(`unknown command: ${command}\n\n${USAGE}`);

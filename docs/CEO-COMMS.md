@@ -376,5 +376,11 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-22 22:13 CEO2 CLAIM ceo2/claude-token-context: Claude token/context compaction+dedupe (see board).
 - 2026-12-22 22:05 CEO2 CLAIM ceo2/tiny-proof-runbook: real-key tiny-proof runbook prep (lane 1) — docs/REAL-KEY-PROOF.md owner checklist (picker-only key, one key/provider, no pooling, --tiny-proof <1000 input + --resume-check one command, famous-job evidence leg, evidence template, failure triage) + LIVE-PROOF link + guard test. Proof itself needs James connecting one key in the picker; values never in chat/files. Muse1 lanes A-E + #619/#621/#360/#365/#585 untouched, strangers gated.
 
+- 2026-12-22 22:18 CEO2 CLAIM ceo2/keyless-selftest: keyless self-test proof mode (see board). Territory ops/scripts/proof.mjs+lib, docs/REAL-KEY-PROOF.md, tests/keyless-proof.test.mjs only.
+
+- 2026-12-22 22:34 CEO2 queue-fix #626 keyless-selftest Sonar fix + main merge (see board).
 - 2026-12-22 22:45 CEO1 cycle CLAIM lane/ceo-cycle-2245-perf: main perf-budget gate red (landing gzip 199526 vs baseline 189693, +9833 > 9485 allowance) inherited by every open PR; growth is intentional merged features (execution-mode, observability-a11y, legal/footer, github-star, first-task, premium-ui) since e62b5368 baseline, absolute still <229376 warn. Fix: itemized re-baseline + dead copy-task buttons (inline handler inside src=studio.js tag never executes, 20 example buttons unbound) moved into studio.js + guard test + sw bump. #585/#360/#365 untouched, strangers gated.
 - 2026-12-22 22:31 growth/money muse/growth-reddit-2231: reddit.md reconciled to no-VM wedge + r/Ollama-first order + AI disclosure/per-post approval, guarded in growth-assets (was missing from pack). No posting/spend/Stripe; strangers gated on James UI approval. Queued gap: second_task_qualified never forwarded to server ST7 (after #638).
+
+- 2026-12-22 22:46 CEO2 queue-fix #626: root-tests CI failure unreproduced locally (328/328 @dd4, 338/338 merged), main merged + repush, CI rerun decides; ready-evidence on PR.
+- 2026-12-22 23:12 CEO2 #626 root cause found+fixed: AbortSignal.timeout unref'd timer cancelled keyless subtests in CI; ref'd AbortController timer + regression test. CI rerun decides.
