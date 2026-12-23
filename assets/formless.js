@@ -128,27 +128,18 @@
         typeof m.route !== "string" || typeof m.verify !== "string" || typeof m.approvals !== "string") return "";
     return `Formless → ${m.persona} · contexts ${m.contexts.join("+")} · tools ${m.tools.join(", ")} · route ${m.route} · verify ${m.verify} · approvals ${m.approvals}`;
   }
-  /* Morph transition record: checkpointed at the boundary, reversible to
-     the prior form, approval-gated when the new form escalates to
-     external/destructive/spend tools or the task itself is risky. The
-     record is what daemon journal + studio lanes render; enforcement of
-     approvalRequired stays with the approval gate, never the label. */
-  const ESCALATING = /^(browser|calendar|connectors|git|shell|approvals)$/;
+  /* Morph transition: checkpointed, reversible, approval-gated on
+     external/destructive/spend escalation. Enforcement stays with the
+     approval gate, never the label. */
   function morphTransition(fromTask, toTask, opts) {
     const from = morph(fromTask, opts), to = morph(toTask, opts);
-    const added = to.tools.filter((x) => !from.tools.includes(x));
-    const removed = from.tools.filter((x) => !to.tools.includes(x));
-    const risky = RISKY.test(String(toTask || ""));
     return { from: from.worker, to: to.worker, fromPersona: from.persona, toPersona: to.persona,
-      checkpoint: true, reversible: true,
-      approvalRequired: risky,
-      toolsAdded: added, toolsRemoved: removed,
-      contexts: [...to.contexts], skills: [...to.skills], route: to.route, verify: to.verify,
-      roles: to.roles };
+      checkpoint: true, reversible: true, approvalRequired: RISKY.test(String(toTask || "")),
+      toolsAdded: to.tools.filter((x) => !from.tools.includes(x)),
+      toolsRemoved: from.tools.filter((x) => !to.tools.includes(x)),
+      contexts: [...to.contexts], skills: [...to.skills], route: to.route, verify: to.verify, roles: to.roles };
   }
-  /* Role lanes for telemetry: one lane per planned role, state derived
-     from checkpointed role state (done/active/wait). Pure + deterministic
-     so browser, daemon, and replay render the same lanes. */
+  /* Role lanes for telemetry from checkpointed role state. */
   function formLanes(task, state, opts) {
     const plan = rolePlan(task, opts);
     const completed = new Set(state && Array.isArray(state.completed) ? state.completed : []);
