@@ -49,8 +49,8 @@ async function call(s: Settings, path: string, body?: unknown): Promise<Persiste
 }
 
 export const fetchPersistentStatus = (s: Settings) => call(s, "/persistent");
-export const startPersistent = (s: Settings, objective: string, budget: PersistentBudget) =>
-  call(s, "/persistent/start", { objective, budget });
+export const startPersistent = (s: Settings, objective: string, budget: PersistentBudget, alwaysOn = false) =>
+  call(s, "/persistent/start", { objective, budget, alwaysOn });
 export const pausePersistent = (s: Settings) => call(s, "/persistent/pause", {});
 export const resumePersistent = (s: Settings) => call(s, "/persistent/resume", {});
 export const stopPersistent = (s: Settings) => call(s, "/persistent/stop", {});

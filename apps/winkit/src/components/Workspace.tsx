@@ -142,7 +142,7 @@ function PersistentPanelWired({ supply, measured, settings }: {
       report={reportFromStatus(status)}
       busy={busy}
       error={error}
-      onEnable={reachable ? (budget: PersistentBudget, objective: string) => void act(() => startPersistent(settings, objective, budget)) : undefined}
+      onEnable={reachable ? (budget: PersistentBudget, objective: string, alwaysOn?: boolean) => void act(() => startPersistent(settings, objective, budget, alwaysOn)) : undefined}
       onPause={() => void act(() => pausePersistent(settings))}
       onResume={() => void act(() => resumePersistent(settings))}
       onKill={() => void act(() => stopPersistent(settings))}
