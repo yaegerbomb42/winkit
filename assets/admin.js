@@ -15,6 +15,12 @@ async function call(path, opts = {}) {
   if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
   return data;
 }
+// Provider fields (model/baseUrl admin-entered + persisted, label/note
+// from catalog data) render into innerHTML text and attributes: escape
+// every interpolation or a stored value executes in the admin origin.
+function esc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
 function msg(id, text, ok) {
   const el = $(id);
   el.textContent = text || "";
@@ -47,22 +53,22 @@ async function enterApp() {
 async function loadProviders() {
   const data = await call("/admin/providers");
   providers = data.providers;
-  const opts = providers.map((p) => `<option value="${p.id}"${p.configured ? "" : " disabled"}>${p.label}${p.configured ? "" : " (no key yet)"}</option>`).join("");
+  const opts = providers.map((p) => `<option value="${esc(p.id)}"${p.configured ? "" : " disabled"}>${esc(p.label)}${p.configured ? "" : " (no key yet)"}</option>`).join("");
   $("task-provider").innerHTML = opts;
   $("persistent-provider").innerHTML = opts;
   $("provider-list").innerHTML = providers.map((p) => `
-    <div class="provider" data-provider="${p.id}">
-      <h3>${p.label}<span class="badge ${p.configured ? "ok" : ""}">${p.configured ? "key saved · " + (p.fingerprint || "") : "no key"}</span></h3>
-      <p class="note">${p.note || ""}</p>
+    <div class="provider" data-provider="${esc(p.id)}">
+      <h3>${esc(p.label)}<span class="badge ${p.configured ? "ok" : ""}">${p.configured ? "key saved · " + esc(p.fingerprint || "") : "no key"}</span></h3>
+      <p class="note">${esc(p.note || "")}</p>
       <div class="row">
         <div><label>API key</label><input type="password" autocomplete="off" data-field="apiKey" placeholder="${p.configured ? "paste to replace" : "paste key once"}"></div>
-        <div><label>Model</label><input data-field="model" value="${p.configuredModel || p.defaultModel}"></div>
+        <div><label>Model</label><input data-field="model" value="${esc(p.configuredModel || p.defaultModel)}"></div>
       </div>
       <div class="row">
-        <div><label>Base URL</label><input data-field="baseUrl" value="${p.configuredBaseUrl || p.baseUrl}"></div>
+        <div><label>Base URL</label><input data-field="baseUrl" value="${esc(p.configuredBaseUrl || p.baseUrl)}"></div>
         ${p.requiresAccountId ? '<div><label>Account id</label><input data-field="accountId" autocomplete="off"></div>' : "<div></div>"}
       </div>
-      <button data-configure="${p.id}">Save key to vault</button>
+      <button data-configure="${esc(p.id)}">Save key to vault</button>
     </div>`).join("");
   for (const btn of document.querySelectorAll("[data-configure]")) {
     btn.addEventListener("click", async () => {

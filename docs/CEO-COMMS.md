@@ -413,3 +413,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 CEO1 SHIPPED #692 a4618b2e live==main (health a4618b2e, root 200, winkit-source b457d833): admin session revocation on rotation/demotion via sessionEpoch. Next queued hunt: profile host-change key re-aim + set_key repoint, TPM wire/reserve, auth.json RMW, admin XSS, stop SIGCONT/SIGKILL, prune live-paused, stdout buffer. Admin still unseeded (James secret tap); #585/#360/#365 held.
 
 - 2026-12-23 01:45 CEO2 CLAIM ceo2/json-minify: lossless pretty-JSON minification step 0 (see board). Territory wiring.mjs + winkit.mjs adoption + token-economy tests only; Muse1 A-E/queued hunt, #585/#360/#365 untouched.
+- 2026-12-23 01:52 CEO1 CLAIM lane/admin-xss-0152: admin UI stored XSS via unescaped provider fields in assets/admin.js innerHTML (see board). Territory assets/admin.js/sw/tests + board/comms; CEO2 #695, #585/#360/#365 untouched.
