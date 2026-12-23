@@ -65,6 +65,9 @@
   .wordmark{font-size:17px;font-weight:700;letter-spacing:-.02em}
   .wordmark .dot{color:var(--green)}
   .quiet{font-size:13px;color:var(--muted)}
+  .keepalive-warning{font-size:13px;line-height:1.5;color:var(--ink);border:1px solid #ffc43d66;background:#ffc43d14;border-radius:12px;padding:10px 12px;margin-top:10px}
+  .keepalive-badge{display:inline-block;font-size:12px;line-height:1.4;border:1px solid var(--line);border-radius:999px;padding:3px 10px;margin:4px 0;color:var(--muted)}
+  .keepalive-badge.on{color:var(--ok,#34d399);border-color:#34d39966}
   button{font:inherit;cursor:pointer}
   .linkish{background:none;border:0;padding:6px 2px;min-height:36px;text-align:left;overflow-wrap:anywhere;color:var(--muted);font-size:13px;text-decoration:underline;text-underline-offset:3px}
   .linkish:hover{color:var(--green-dark)}
@@ -371,6 +374,7 @@
       </fieldset>
       <div class="choices" id="run-choices" aria-label="Run choices"></div>
       <p class="quiet" id="preset-hint" aria-live="polite"></p>
+      <p class="keepalive-warning" id="keepalive-warning" role="note" hidden></p>
       <fieldset class="tpl-row" id="first-task-row"><legend class="tpl-label">Try a first task — fills the box, then press Start</legend></fieldset>
       <details class="advanced" id="advanced"><summary>Advanced — connect, repeat, pricing, questions</summary>
       <div class="tpl-row" id="tpl-row" role="group" aria-label="Task templates"><span class="tpl-label">Templates</span></div>
@@ -508,6 +512,7 @@
       <div class="run-main">
       <p class="run-task view-title" id="run-task" data-focus></p>
       <p class="clock" id="run-clock"></p>
+      <p><span class="keepalive-badge" id="keepalive-badge" role="status" hidden></span></p>
       <div class="step-line"><span class="pulse" id="run-pulse"></span><span id="run-step" aria-live="polite">Starting…</span></div>
       <div class="view-toggles" id="view-toggles" role="group" aria-label="Show or hide views"></div>
       <div class="traj-hud" id="traj-hud" aria-label="Live trajectory metrics"></div>
@@ -1834,6 +1839,7 @@ function renderRunChoices(keepFocusKey) {
   $("preset-hint").textContent = cur.ms == null
     ? "Until done has no time cap: it stops when the model says done, at the step limit, or when you kill it. Free-tier quota still applies."
     : "Runs up to " + cur.spoken + " without oversight; it may finish sooner.";
+  if(typeof renderKeepAliveWarning==="function")renderKeepAliveWarning();
 }
 function renderPresets() { renderRunChoices(); }
 function refreshStart() {
@@ -3499,6 +3505,7 @@ function beginRunView(run) {
 }
 function finishRun(status, output) {
   if (!active) return;
+  void releaseWakeLock();
   const run = active.run;
   if (["done", "time-up", "step-limit"].includes(status)) {
     journal("verification", verificationNote(run) + ".");
@@ -4105,6 +4112,7 @@ async function runInBrowser(task, preset, resume) {
   }
   active = { run, paused: false, killed: false, elapsedMs: resume ? (run.elapsedMs || 0) : 0, lastTick: 0, timer: null, abort: new AbortController(), inFlight: false, daemonBase: null, daemonId: null };
   beginRunView(run);
+  if (keepAliveNeeded(preset)) void acquireWakeLock(); else renderKeepAliveBadge();
   const budget = preset.ms;
   const reserve = budget == null ? 0 : Math.min(Math.max(45000, budget * 0.1), budget / 3);
   if (!resume && model !== settings.model) journal("model", "Saved model " + settings.model + " is a router that can pick a tiny model; using preferred named free model " + model + " instead.");
@@ -5122,6 +5130,7 @@ if ("serviceWorker" in navigator) {
 <script src="./assets/migration.js"></script>
 <script src="./assets/memory-vault.js"></script>
 <script src="./assets/wink-splash.js"></script>
+<script src="./assets/keep-alive.js"></script>
 <script src="./assets/studio.js"></script>
 </body>
 </html>
