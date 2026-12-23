@@ -927,3 +927,26 @@ body{padding:0!important}
 & :where(.md-table):focus-visible,& :where(.md-figure-link):focus-visible{outline-color:Highlight}}
 :where(#provider-picker) ::selection{background:Highlight;color:HighlightText}
 }
+
+/* Premium custom UI slice 17: reading + chrome finish.
+   Output states were designed (10-16) and form states already were
+   (autofill/user-invalid verified); what leaked was the reading
+   surface around them — drag-copy grabbed button chrome, wide-table
+   scroll chained to the page, narrow prose rivered, Firefox bars
+   stayed thick, taps waited on double-tap zoom. :where() zero-
+   specificity, no amber needed here. */
+:where(#studio,.wrap,#provider-picker){
+& :where(button,summary){user-select:none;-webkit-user-select:none}
+& :where(button,summary,a,input,select,textarea,label){touch-action:manipulation}
+& :where(.md-table){overscroll-behavior-x:contain;scrollbar-width:thin}
+& :where(pre,.pane){scrollbar-width:thin}
+& :where(abbr[title]){text-decoration:underline dotted;text-underline-offset:3px;cursor:help}
+& :where(a){text-decoration-skip-ink:auto}
+& :where(p,li,dd,blockquote){hanging-punctuation:first last}
+font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+@media(max-width:560px){
+:where(#studio,.wrap,#provider-picker) :where(p,li,dd){hyphens:auto;-webkit-hyphens:auto}
+}
+@media(forced-colors:active){
+:where(#studio,.wrap,#provider-picker) :where(abbr[title]){text-decoration-color:CanvasText}
+}
