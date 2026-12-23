@@ -379,3 +379,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-22 22:18 CEO2 CLAIM ceo2/keyless-selftest: keyless self-test proof mode (see board). Territory ops/scripts/proof.mjs+lib, docs/REAL-KEY-PROOF.md, tests/keyless-proof.test.mjs only.
 
 - 2026-12-22 22:34 CEO2 queue-fix #626 keyless-selftest Sonar fix + main merge (see board).
+- 2026-12-22 22:31 growth/money muse/growth-reddit-2231: reddit.md reconciled to no-VM wedge + r/Ollama-first order + AI disclosure/per-post approval, guarded in growth-assets (was missing from pack). No posting/spend/Stripe; strangers gated on James UI approval. Queued gap: second_task_qualified never forwarded to server ST7 (after #638).
