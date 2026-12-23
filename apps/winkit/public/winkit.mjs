@@ -12005,18 +12005,22 @@ export function imagePlaceholderText(img, model) {
 /** Replaces every image block (top-level and inside tool_result) with a text placeholder. */
 export function stripImagesForTextModel(req, model) {
   let replaced = 0;
-  const messages = (req.messages || []).map((m) => ({
-    ...m,
-    content: (m.content || []).map((c) => {
-      if (c.type === "image") { replaced++; return { type: "text", text: imagePlaceholderText(c.image, model) }; }
-      if (c.type === "tool_result" && Array.isArray(c.images) && c.images.length) {
-        const notes = c.images.map((img) => imagePlaceholderText(img, model));
-        replaced += c.images.length;
-        return { ...c, images: [], text: [c.text, ...notes].filter(Boolean).join("\n") };
-      }
-      return c;
-    }),
-  }));
+  const stripBlock = (c) => {
+    if (!c || typeof c !== "object") return c;
+    if (c.type === "image") { replaced++; return { type: "text", text: imagePlaceholderText(c.image || c.source, model) }; }
+    if (c.type === "image_url") { replaced++; return { type: "text", text: imagePlaceholderText(null, model) }; }
+    let out = c;
+    if (Array.isArray(c.images) && c.images.length) {
+      const notes = c.images.map((img) => imagePlaceholderText(img, model));
+      replaced += c.images.length;
+      out = { ...out, images: [], text: [c.text, ...notes].filter(Boolean).join("\n") };
+    }
+    // Nested content (tool_result payloads, grouped blocks): recurse so no raw
+    // image survives at any depth; semantic/scene text is preserved verbatim.
+    if (Array.isArray(out.content)) out = { ...out, content: out.content.map(stripBlock) };
+    return out;
+  };
+  const messages = (req.messages || []).map((m) => ({ ...m, content: (m.content || []).map(stripBlock) }));
   return { req: replaced ? { ...req, messages } : req, replaced };
 }
 
