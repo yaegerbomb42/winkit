@@ -113,6 +113,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   repeatCollapseMinSavedTokens =
     Number(process.env.WINKIT_REPEAT_COLLAPSE_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_REPEAT_COLLAPSE_MIN_SAVED_TOKENS) : 64,
+  pathPrefixMinSavedTokens =
+    Number(process.env.WINKIT_PATH_PREFIX_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_PATH_PREFIX_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -120,9 +123,10 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   if (!req || !Array.isArray(req.messages))
     return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
       jsonMinified: 0, ansiStripped: 0, base64Elided: 0, repeatCollapsed: 0,
-      savedTokens: 0 };
+      pathPrefixFactored: 0, savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
+    pathPrefixFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -357,6 +361,87 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     }));
     if (collapsed) req = { ...req, messages: collapsed };
   }
+  // 0d. Shared absolute path-prefix factoring. Measured 2026-12-23:
+  // grep -rn (3,068 tok), find (2,138 tok), and stack-trace tool
+  // results resent verbatim every turn, steps 0a-4 saved 0; the one
+  // shared directory prefix alone is ~1,170-1,250 tok of each (beat
+  // log-prefix ~1,050 and under-threshold HTML ~793, both lossy).
+  // Factor the best shared absolute directory prefix (>=8 eligible
+  // lines, chosen by count x length over every ancestor directory)
+  // to "./" under one header naming the prefix — lossless: drop the
+  // header and expand ./ to recover the exact bytes. Only line-start
+  // paths and stack-frame "(path" qualify; protected lines, fenced
+  // code, pure JSON, relative paths, and URLs ride verbatim. Runs
+  // after repeat-collapse, before dedupe, so factored copies of one
+  // result still dedupe. Deterministic (cache-stable prefix),
+  // provider-bound copy only; under the min-savings floor the result
+  // rides verbatim.
+  const factorPathPrefix = (text) => {
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") return null; // JSON structure
+    const lines = text.split("\n");
+    const eligible = new Array(lines.length).fill(null);
+    let inFence = false;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || isProtectedLine(line)) return;
+      const m = /^(\s*(?:at\s+[^(]*\()?)(\/[\w.@%+=,~-]+(?:\/[\w.@%+=,~-]+)*)(?=$|[\s:)])/
+        .exec(line);
+      if (m) eligible[idx] = { lead: m[1], path: m[2] };
+    });
+    const counts = new Map(); // ancestor dir prefix -> eligible lines
+    for (const e of eligible) {
+      if (!e) continue;
+      for (let at = e.path.indexOf("/", 1); at !== -1;
+        at = e.path.indexOf("/", at + 1)) {
+        const prefix = e.path.slice(0, at + 1);
+        if (prefix.length >= 16)
+          counts.set(prefix, (counts.get(prefix) || 0) + 1);
+      }
+    }
+    let best = null;
+    for (const [prefix, count] of counts) {
+      if (count < 8) continue;
+      const gain = count * (prefix.length - 2); // "./" replaces prefix
+      if (!best || gain > best.gain
+        || (gain === best.gain && (prefix.length > best.prefix.length
+          || (prefix.length === best.prefix.length
+            && prefix < best.prefix))))
+        best = { prefix, count, gain };
+    }
+    if (!best) return null;
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const e = eligible[idx];
+      if (!e || !e.path.startsWith(best.prefix)) return line;
+      factored++;
+      return e.lead + "./" + line.slice(e.lead.length + best.prefix.length);
+    });
+    if (factored < 8) return null;
+    const header = `[pillar2 path prefix factored: ${factored} line(s) `
+      + `shown relative to ${best.prefix} (./ = that prefix); `
+      + `protected/fenced lines verbatim \u2014 prepend the prefix `
+      + `for exact paths]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorPathPrefix(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < pathPrefixMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j], text: r.out };
+      pathPrefixFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -524,7 +609,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   }
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
     inputElided, imagesElided, jsonMinified, ansiStripped,
-    base64Elided, repeatCollapsed, savedTokens };
+    base64Elided, repeatCollapsed, pathPrefixFactored, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
