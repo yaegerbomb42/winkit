@@ -327,7 +327,7 @@ assert.ok(html.includes("home-run-link"), "home offers a way back to a running t
 assert.ok(js.includes('$("home-run-link").hidden = false') && js.includes('$("home-run-link").hidden = true'), "home run-in-progress link shows only during a run");
 assert.ok(js.includes('if (e.key === "h") { show(active ? "run" : "home")'), "h returns to the running task, not the home bar");
 assert.match(html, /\.presets\{[^}]*flex-wrap:wrap/, "presets wrap instead of hiding Until done off-screen");
-assert.ok(html.includes("#task::placeholder{color:#a7b0bf}"), "placeholder contrast meets WCAG AA on dark surface");
+assert.ok(html.includes("#task::placeholder{color:#a8a29a}"), "placeholder contrast meets WCAG AA on dark surface (warm muted, 7.8:1 on #0a0a09; premium-ui3)");
 assert.ok(js.includes('$("past-link").addEventListener("click", renderPast)'), "home Past runs link opens the past view");
 assert.ok(js.includes('$("output-past").addEventListener("click", renderPast)'), "output Past runs button opens the past view");
 assert.ok(js.includes("keepFocusKey === choice.key") && js.includes("b.focus()"), "choice re-render keeps keyboard focus");
