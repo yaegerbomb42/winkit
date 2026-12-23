@@ -2,7 +2,7 @@ import { getAggregatedCatalog } from "@/lib/catalog-cache";
 import { seedOnlySnapshot } from "@/lib/catalog-aggregator";
 import { InstallRequestSchema, isExactVersion, materializeMcpServerConfig } from "@/lib/catalog-schema";
 import { buildInVmInstall, checkRemoteUrl, entryInstallable, redactConfigSecrets, resolvePackageDigest, unsupportedInstallRegistry, validateStdioCommand } from "@/lib/catalog-security";
-import { crossSiteBlocked, jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
+import { crossSiteBlocked, jsonResponse, readJson, resolveOwner, workspaceNamespaceBlocked } from "@/lib/server/http";
 import { getVault } from "@/lib/server/vault";
 import { readBodyCapped } from "@/lib/providers/probe";
 
@@ -26,6 +26,11 @@ export async function POST(req: Request) {
   const parsed = InstallRequestSchema.safeParse(raw ?? {});
   if (!parsed.success) return jsonResponse(400, { error: "invalid install request", issues: parsed.error.issues.map((i) => i.path.join(".") + ": " + i.message) });
   const body = parsed.data;
+  // Tenant boundary: body.workspaceId becomes the vault owner and the daemon
+  // workspace. A signed-in non-admin may only address their own namespace,
+  // else they could overwrite another tenant's vaulted MCP secrets.
+  const blocked = workspaceNamespaceBlocked(owner.user, body.workspaceId);
+  if (blocked) return blocked;
 
   const snapshot = await getAggregatedCatalog().catch(() => seedOnlySnapshot("aggregation failed"));
   const entry = snapshot.entries.find((e) => e.id === body.id || e.name === body.id);
@@ -119,6 +124,8 @@ export async function GET(req: Request) {
   if ("response" in owner) return owner.response;
   const url = new URL(req.url);
   const workspaceId = url.searchParams.get("workspaceId") || "default";
+  const blocked = workspaceNamespaceBlocked(owner.user, workspaceId);
+  if (blocked) return blocked;
   const daemon = daemonTarget(req, url.searchParams.get("daemonUrl") || undefined);
   if (daemon.error) return jsonResponse(400, { error: daemon.error });
   if (!daemon.origin || !daemon.token) return jsonResponse(200, { servers: {} });
@@ -136,6 +143,8 @@ export async function DELETE(req: Request) {
   const id = url.searchParams.get("id") || "";
   const workspaceId = url.searchParams.get("workspaceId") || "default";
   if (!id || id.length > 300) return jsonResponse(400, { error: "id is required" });
+  const blocked = workspaceNamespaceBlocked(owner.user, workspaceId);
+  if (blocked) return blocked;
   const daemon = daemonTarget(req, url.searchParams.get("daemonUrl") || undefined);
   if (daemon.error) return jsonResponse(400, { error: daemon.error });
   if (!daemon.origin || !daemon.token) return jsonResponse(409, { state: "daemon-required", error: "daemon connection required to uninstall" });
