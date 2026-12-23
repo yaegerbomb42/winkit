@@ -42,7 +42,7 @@ import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway } from "../daemon/runs/registry.mjs";
 import { RING_CAPACITY, RING_MAX_BYTES, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, journalFor, RUN_STALE_MS, pruneRunJournals } from "../daemon/runs/journal.mjs";
-import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun } from "../daemon/runs/continuity.mjs";
+import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, resumeFrames, pauseLiveRun, resumeLiveRun } from "../daemon/runs/continuity.mjs";
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore, normalizeTaskContract, amendTaskContract } from "../daemon/runs/library.mjs";
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
@@ -7833,8 +7833,14 @@ export function sessionSnapshot(w, { afterNotification = 0 } = {}) {
   const runs = listRuns(20, w.id).filter((r) => r.workspaceId === w.id).map((r) => {
     const journal = journalFor(r.runId);
     const meta = journal ? journal.meta : r;
-    const frames = journal && journal.seq <= 5000 ? journal.readDisk(0) : [];
-    return { ...r, resume: deriveResumeState(meta, frames) };
+    // Display derivation stays bounded, but a truncated trajectory must
+    // never look clean: past the cap, mark recordingDegraded so the
+    // snapshot carries reconciliationRequired instead of blind confidence.
+    // The resume path itself always derives from the full journal.
+    const truncated = !!journal && journal.seq > 5000;
+    const frames = journal && !truncated ? journal.readDisk(0) : [];
+    return { ...r, resume: deriveResumeState(
+      truncated ? { ...meta, recordingDegraded: true } : meta, frames) };
   });
   return {
     workspaceId: w.id,
@@ -7856,20 +7862,30 @@ export function sessionSnapshot(w, { afterNotification = 0 } = {}) {
  */
 export async function resumeRunById(w, runId, body = {}) {
   const live = activeRuns(w).find((r) => r.runId === runId);
+  if (live && !live.paused) throw new HttpError(409, "run is already running");
   if (live && live.paused) {
     const journal = journals.get(runId);
     if (journal && resumeLiveRun({ run: live, journal }).resumed) {
       notifyRunEvent({ kind: "run-resumed", workspaceId: w.id, runId, title: "Run resumed", body: "" });
       return { ok: true, action: "resume-live", runId, stream: "/runs/" + runId + "/stream" };
     }
+    // Live paused proc could not resume in place: never redispatch beside
+    // it — two agents on one task double-act external steps.
+    throw new HttpError(409, "run is paused live but could not be resumed in place");
   }
   const journal = journalFor(runId);
   if (!journal || journal.meta.workspaceId !== w.id) throw new HttpError(404, "run not found");
-  const state = deriveResumeState(journal.meta, journal.seq <= 5000 ? journal.readDisk(0) : []);
+  // Full-trajectory derivation at any length: a >5000-frame (routine 24h)
+  // journal used to derive from zero frames — no UNCERTAIN tools, no
+  // completed-tools, no result/approval check, blind redispatch. Scan
+  // gaps (compaction prefix, chain break) ride along as UNCERTAIN.
+  const disk = journal.readDiskDetailed(0);
+  const state = deriveResumeState(journal.meta, resumeFrames(disk.frames), { gaps: disk.gaps });
   const plan = resumePlan(state, { liveProc: !!live });
   if (plan.action === "await-approval") throw new HttpError(409, "run is waiting on approval", { approvalIds: plan.approvalIds });
   if (plan.action !== "redispatch-continuation") throw new HttpError(409, "run cannot be resumed (" + plan.reason + ")");
   let newRunId = null;
+  let supersedeFailed = false;
   let rejection = null;
   const stubRes = {
     headersSent: false, writableEnded: false,
@@ -7881,19 +7897,36 @@ export async function resumeRunById(w, runId, body = {}) {
     },
     on() {},
   };
+  // Caller isolation is stripped: a continuation must take the workspace
+  // slot, never reserve beside the original via a worktree lane.
+  const { isolation: _droppedIsolation, ...resumeBody } = body || {};
   const runPromise = startRun(w, null, stubRes,
-    { ...body, prompt: plan.continuationPrompt, sessionId: state.sessionId, attachments: [] },
-    { detached: true, onReserved: (id) => { newRunId = id; } });
+    { ...resumeBody, prompt: plan.continuationPrompt, sessionId: state.sessionId, attachments: [] },
+    { detached: true, onReserved: (id) => {
+      newRunId = id;
+      // Supersede the original exactly once, after preflight+reserve but
+      // before the continuation spawns. A recovered journal is a
+      // writer-less probe: finish() on it no-ops (the old code ignored
+      // that and resume re-acted the task forever), so probes go through
+      // the validated takeover. Failure aborts the continuation via
+      // startRun's setup finalizer; the original stays paused/retryable.
+      if (journal.meta.status === "paused") {
+        const done = journal.writer
+          ? journal.finish("stopped", { supersededBy: id, note: "resumed as continuation run" })
+          : journal.supersedeRecovered(id);
+        if (!done) {
+          supersedeFailed = true;
+          throw new HttpError(409, "original run could not be superseded; continuation aborted");
+        }
+      }
+    } });
   runPromise.catch(() => {});
+  if (supersedeFailed) throw new HttpError(409, "original run could not be superseded; continuation aborted");
   if (!newRunId) {
     // Preflight (422 provider/model/key) or reserve conflict: surface the
     // real reason; the paused journal stays untouched for a corrected retry.
     if (rejection && rejection.error) throw new HttpError(stubRes.status || 409, rejection.error, rejection.code ? { code: rejection.code } : undefined);
     throw new HttpError(409, "continuation could not be reserved");
-  }
-  // The paused journal is superseded exactly once, by the continuation run.
-  if (journal.meta.status === "paused") {
-    try { journal.finish("stopped", { supersededBy: newRunId, note: "resumed as continuation run" }); } catch {}
   }
   notifyRunEvent({ kind: "run-resumed", workspaceId: w.id, runId: newRunId, title: "Run resumed", body: "Continued from journal seq " + state.lastSeq + "." });
   return { ok: true, action: "redispatch-continuation", runId: newRunId, resumedFrom: runId, afterSeq: state.lastSeq, stream: "/runs/" + newRunId + "/stream" };
