@@ -3222,7 +3222,11 @@ test("iptables factoring: target/prot/iface/cidr/tail -> legend (0ac)", () => {
   // unprotected rows; iptables factoring expands byte-exact
   // to that post-ws text.
   const collapsed = listing.split("\n")
-    .map((l) => isProtectedLine(l) ? l : l.replace(/ {2,}/g, " "))
+    .map((l) => {
+      if (isProtectedLine(l)) return l;
+      const lead = /^[ \t]*/.exec(l)[0];
+      return lead + l.slice(lead.length).replace(/ {2,}/g, " ");
+    })
     .join("\n");
   assert.ok([listing, collapsed].includes(expand(block.text)),
     "expand = raw or post-ws exact bytes");
