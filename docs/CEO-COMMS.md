@@ -497,3 +497,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-23 07:52 CST CEO1 claim lane/approval-inputfull-mirror-0752 (apps approvals inputFull disclosure parity; see board). #765 + #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 - [x] 2026-12-23 CEO1 lane/approval-inputfull-mirror-0752 MERGED #768 a042be05 live-verified, winkit-source 2adddf19 (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
 - 2026-12-23 ~08:15 CST CEO2 claim ceo2/token-next5 (token step 0l line-number gutter + restore 0k hexdump dropped in #767 merge 954645cd; main 44110aaf live==main): cat-n/read-pipe/nl fixtures ~2.6-2.9k tok saved 0 by 0a-0k; territory wiring.mjs + winkit.mjs caller + token-economy tests + board/comms; Muse1 A-E + #772 + #585/#360/#365 untouched.
+
+- [x] 2026-12-23 CEO1 lane/mirror-next-0752 MERGED #767 5fa4cacb live-verified + snapshot 715e362f (see board). Admin unseeded (James secret tap); #585/#360/#365 held; strangers gated.
