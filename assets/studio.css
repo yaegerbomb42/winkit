@@ -1112,3 +1112,22 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 #studio #tools .sep{background:ButtonText}
 #studio .sugg{border-color:ButtonText}
 }
+
+/* Premium custom UI slice 25: embedded-output finish. The sandboxed
+   agent-output iframe in #result-view had zero rules — UA 300x150
+   inset-border white box inside the designed result card. Full-width
+   frame, viewport-aware height, warm hairline/radius, warm-paper
+   ground (no white flash before srcdoc paints), amber focus ring
+   for keyboard entry into the sandbox. */
+#studio #result-view iframe{display:block;width:100%;height:min(70vh,640px);min-height:320px;box-sizing:border-box;border:1px solid var(--wk-hairline-strong,#f5f1e82e);border-radius:var(--wk-r-sm,12px);background:#f5f1e8;color-scheme:light;box-shadow:0 18px 48px #00000059;transition:border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+#studio #result-view iframe:hover{border-color:color-mix(in srgb,#ffc43d 35%,transparent)}
+#studio #result-view iframe:focus-visible{outline:2px solid var(--wk-amber,#ffc43d);outline-offset:2px}
+@media(max-width:640px){
+#studio #result-view iframe{height:60vh;min-height:260px}
+}
+@media(prefers-reduced-motion:reduce){
+#studio #result-view iframe{transition:none}
+}
+@media(forced-colors:active){
+#studio #result-view iframe{border-color:ButtonText}
+}
