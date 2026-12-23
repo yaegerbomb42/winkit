@@ -244,7 +244,7 @@ test("config normalization and error classification (daemon + client agree)", ()
   assert.equal(classifyAutonomousError("overloaded_error"), "rate-limit");
   assert.equal(classifyAutonomousError("502 Bad Gateway"), "server");
   assert.equal(classifyAutonomousError("vm is not running"), "vm");
-  assert.equal(classifyAutonomousError("invalid api key"), "error");
+  assert.equal(classifyAutonomousError("invalid api key"), "auth"); // terminal: engines pause, never retry-loop
 
   assert.equal(autonomousBackoffMs(0, { backoffBaseMs: 1000 }, () => 0.5), 1000);
   assert.equal(autonomousBackoffMs(3, { backoffBaseMs: 1000 }, () => 0.5), 8000);
