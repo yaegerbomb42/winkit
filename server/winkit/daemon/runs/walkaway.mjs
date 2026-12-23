@@ -151,11 +151,18 @@ export function deliveryReceipt(result = {}, records = [], trackerStats = {}) {
   const verifyDecision = records.some((r) => r.kind === "resource-decision" && /verify/i.test(String(r.action || "")));
   const evidenceResults = records.filter((r) => r.kind === "tool-result" && r.ok).length;
   const text = String(resultRec?.text || "");
+  // Explicit negation is evidence AGAINST verification: "not verified",
+  // "no tests passed", "verified: false", "could not verify" must never
+  // match the positive claim below. Any negation vetoes the stated claim
+  // and verify-phase evidence alike -- the safe direction is "unverified",
+  // never a false verified receipt. Benign negations elsewhere ("no
+  // regressions; tests passed") do not match these scoped patterns.
+  const negatedVerification = /\b(unverified|not[-\s]+(?:yet[-\s]+|fully[-\s]+|independently[-\s]+)?verified|never verified|(?:is|was|are|were)(?: ?n[o']t| not) verified|no (?:tests?|checks?) (?:pass|passed|green)|(?:tests?|checks?) (?:did ?n[o']t|have ?n[o']t|has ?n[o']t|were not|was not|are not|is not) (?:pass|passed|green)|could ?n[o']t (?:be )?verif\w*|unable to verif\w*|failed to verif\w*|verification (?:failed|incomplete|pending|not (?:performed|done|completed))|no verification|without verification|verified\s*[:=]\s*(?:false|no)\b|(?:tests?|checks?) passed\s*[:=]\s*(?:false|no)\b)/i.test(text);
   const statedVerified = /\b(verified|tests? (pass|passed|green)|checks? (pass|passed|green))\b/i.test(text)
-    && !/\bunverified\b/i.test(text);
+    && !negatedVerification;
   const files = [...new Set(records.map((r) => r.file).filter(Boolean))];
   let delivery;
-  if (outcome === "done" && (verifyDecision || statedVerified)) delivery = "verified";
+  if (outcome === "done" && (verifyDecision || statedVerified) && !negatedVerification) delivery = "verified";
   else if (outcome === "done") delivery = "unverified";
   else if (["failed", "deadline", "quota", "stalled", "stopped", "unavailable"].includes(outcome)) delivery = "failed";
   else delivery = "uncertain";
@@ -164,7 +171,7 @@ export function deliveryReceipt(result = {}, records = [], trackerStats = {}) {
     outcome,
     delivery,
     verified: delivery === "verified",
-    evidence: { verifyPhase: verifyDecision, successfulToolResults: evidenceResults, statedVerified },
+    evidence: { verifyPhase: verifyDecision, successfulToolResults: evidenceResults, statedVerified, negatedVerification },
     filesTouched: files,
     checkins: trackerStats.checkins || 0,
     approvalsFlagged: trackerStats.approvalsFlagged || 0,
