@@ -599,3 +599,55 @@ body{padding:0!important}
 .wrap{max-width:none;padding:0 6px}
 .wrap footer{margin-top:24px;border-top:1px solid #d8d2c4;padding-top:12px;font-size:12px}
 }
+
+/* Premium custom UI slice 7: native form-control finish.
+   Slices 1-6 designed the stage, states, disclosure and print, but
+   the controls themselves were still UA defaults with accent-color
+   paint (slice 5): cold grey checkbox, OS radio, OS slider on the
+   replay scrub, OS select arrow, blue search-clear. Hand-built
+   controls in the same warm language: hairline box/ring, amber wink
+   when checked, spring mark, hairline slider track with ivory thumb,
+   gradient-drawn chevron/clear. Layout and density untouched; the
+   invisible .chip overlay select and borderless .tpl-row fieldset
+   keep their behaviour. */
+:is(#studio,.wrap,#provider-picker) input[type="checkbox"]{appearance:none;-webkit-appearance:none;width:18px;height:18px;flex:none;vertical-align:-3px;display:inline-grid;place-content:center;border:1px solid var(--wk-hairline-strong,#f5f1e859);border-radius:5px;background:#f5f1e80d;cursor:pointer;transition:background var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+:is(#studio,.wrap,#provider-picker) input[type="radio"]{appearance:none;-webkit-appearance:none;width:18px;height:18px;flex:none;vertical-align:-3px;display:inline-grid;place-content:center;border:1px solid var(--wk-hairline-strong,#f5f1e859);border-radius:50%;background:#f5f1e80d;cursor:pointer;transition:border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+:is(#studio,.wrap,#provider-picker) :is(input[type="checkbox"],input[type="radio"]):hover:not(:disabled){border-color:var(--wk-muted,#a8a29a)}
+:is(#studio,.wrap,#provider-picker) input[type="checkbox"]::after{content:"";width:11px;height:9px;background:var(--wk-amber-ink,#171204);clip-path:polygon(14% 44%,0 65%,50% 100%,100% 16%,80% 0%,43% 62%);transform:scale(0);transition:transform var(--wk-dur,180ms) var(--wk-spring,cubic-bezier(.22,1.36,.36,1))}
+:is(#studio,.wrap,#provider-picker) input[type="checkbox"]:checked{background:var(--wk-amber,#ffc43d);border-color:var(--wk-amber,#ffc43d)}
+:is(#studio,.wrap,#provider-picker) input[type="checkbox"]:checked::after{clip-path:polygon(14% 44%,0 65%,50% 100%,100% 16%,80% 0%,43% 62%);transform:scale(1)}
+:is(#studio,.wrap,#provider-picker) input[type="checkbox"]:indeterminate{background:var(--wk-amber,#ffc43d);border-color:var(--wk-amber,#ffc43d)}
+:is(#studio,.wrap,#provider-picker) input[type="checkbox"]:indeterminate::after{clip-path:none;width:10px;height:2px;border-radius:1px;transform:scale(1)}
+:is(#studio,.wrap,#provider-picker) input[type="radio"]::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--wk-amber,#ffc43d);transform:scale(0);transition:transform var(--wk-dur,180ms) var(--wk-spring,cubic-bezier(.22,1.36,.36,1))}
+:is(#studio,.wrap,#provider-picker) input[type="radio"]:checked{border-color:var(--wk-amber,#ffc43d)}
+:is(#studio,.wrap,#provider-picker) input[type="radio"]:checked::after{background:var(--wk-amber,#ffc43d);transform:scale(1)}
+:is(#studio,.wrap,#provider-picker) :is(input[type="checkbox"],input[type="radio"]):focus-visible{outline:2px solid var(--wk-amber,#ffc43d);outline-offset:2px}
+:is(#studio,.wrap,#provider-picker) input[type="range"]{appearance:none;-webkit-appearance:none;height:24px;padding:0;background:transparent;cursor:pointer}
+:is(#studio,.wrap,#provider-picker) input[type="range"]::-webkit-slider-runnable-track{height:4px;border-radius:999px;background:var(--wk-hairline-strong,#f5f1e859)}
+:is(#studio,.wrap,#provider-picker) input[type="range"]::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:18px;height:18px;margin-top:-7px;border-radius:50%;background:var(--wk-ink,#f5f1e8);border:2px solid var(--wk-amber,#ffc43d);box-shadow:0 1px 6px #00000059;transition:transform var(--wk-dur,180ms) var(--wk-spring,cubic-bezier(.22,1.36,.36,1))}
+:is(#studio,.wrap,#provider-picker) input[type="range"]:active::-webkit-slider-thumb{transform:scale(1.15)}
+:is(#studio,.wrap,#provider-picker) input[type="range"]::-moz-range-track{height:4px;border-radius:999px;background:var(--wk-hairline-strong,#f5f1e859)}
+:is(#studio,.wrap,#provider-picker) input[type="range"]::-moz-range-progress{height:4px;border-radius:999px;background:var(--wk-amber,#ffc43d)}
+:is(#studio,.wrap,#provider-picker) input[type="range"]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:var(--wk-ink,#f5f1e8);border:2px solid var(--wk-amber,#ffc43d);box-shadow:0 1px 6px #00000059}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select){appearance:none;-webkit-appearance:none;padding-right:34px;background-image:linear-gradient(45deg,transparent 50%,var(--wk-muted,#a8a29a) 50%),linear-gradient(135deg,var(--wk-muted,#a8a29a) 50%,transparent 50%);background-repeat:no-repeat;background-position:calc(100% - 18px) center,calc(100% - 12px) center;background-size:6px 6px;cursor:pointer}
+:is(#studio,.wrap,#provider-picker) option{background:#171614;color:var(--wk-ink,#f5f1e8)}
+:is(#studio,.wrap,#provider-picker) optgroup{background:#171614;color:var(--wk-muted,#a8a29a)}
+:is(#studio,.wrap,#provider-picker) input[type="search"]::-webkit-search-cancel-button{-webkit-appearance:none;width:14px;height:14px;margin-left:8px;cursor:pointer;opacity:.65;background-image:linear-gradient(45deg,transparent 44%,var(--wk-muted,#a8a29a) 44%,var(--wk-muted,#a8a29a) 56%,transparent 56%),linear-gradient(-45deg,transparent 44%,var(--wk-muted,#a8a29a) 44%,var(--wk-muted,#a8a29a) 56%,transparent 56%);background-repeat:no-repeat;background-position:center;background-size:12px 12px}
+:is(#studio,.wrap,#provider-picker) input[type="search"]::-webkit-search-cancel-button:hover{opacity:1}
+:is(#studio,.wrap,#provider-picker) input[type="file"]::file-selector-button{font:inherit;color:inherit;background:transparent;border:1px solid var(--wk-hairline-strong,#f5f1e859);border-radius:999px;padding:6px 14px;margin-right:10px;cursor:pointer;transition:border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+:is(#studio,.wrap,#provider-picker) input[type="file"]::file-selector-button:hover{border-color:var(--wk-amber,#ffc43d)}
+:is(#studio,.wrap,#provider-picker) fieldset:not(.tpl-row){border:1px solid var(--wk-hairline,#f5f1e83d);border-radius:var(--wk-r,16px);min-inline-size:0}
+:is(#studio,.wrap,#provider-picker) legend:not(.tpl-label){padding:0 6px;color:var(--wk-muted,#a8a29a)}
+@media(pointer:coarse){
+:is(#studio,.wrap,#provider-picker) input[type="checkbox"],:is(#studio,.wrap,#provider-picker) input[type="radio"]{width:22px;height:22px}
+}
+@media(forced-colors:active){
+:is(#studio,.wrap,#provider-picker) :is(input[type="checkbox"],input[type="radio"]){border-color:ButtonText;background:Canvas}
+:is(#studio,.wrap,#provider-picker) :is(input[type="checkbox"],input[type="radio"]):checked{background:Highlight;border-color:Highlight}
+:is(#studio,.wrap,#provider-picker) input[type="checkbox"]:checked::after{background:HighlightText}
+:is(#studio,.wrap,#provider-picker) input[type="radio"]:checked::after{background:HighlightText}
+}
+@media(prefers-reduced-motion:reduce){
+:is(#studio,.wrap,#provider-picker) :is(input[type="checkbox"],input[type="radio"],input[type="file"]::file-selector-button){transition:none}
+:is(#studio,.wrap,#provider-picker) :is(input[type="checkbox"],input[type="radio"])::after{transition:none}
+}

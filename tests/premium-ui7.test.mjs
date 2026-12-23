@@ -9,8 +9,8 @@
    them accent-color only, so every control still renders as a UA
    default (cold grey box, OS slider, OS select arrow) inside the
    warm hand-built stage. Hand-built cascade-last layer in
-   assets/studio.css only: warm tokens, amber wink/CTA only, inline
-   SVG data-URI chevrons (no external assets, no UI libs), layout
+   assets/studio.css only: warm tokens, amber wink/CTA only, gradient-drawn
+   chevron/clear (no assets at all, no UI libs), layout
    and density untouched.
    Run: node --test tests/premium-ui7.test.mjs */
 import { readFileSync } from "node:fs";
@@ -27,9 +27,7 @@ const layer = css.slice(css.indexOf("Premium custom UI slice 7"));
 test("slice-7 layer present, cascade-last, warm-only, no external assets", () => {
   assert.ok(layer.length > 400, "slice-7 layer present at end of studio.css");
   assert.ok(!/https?:\/\/|@import/.test(layer), "no external assets");
-  for (const m of layer.matchAll(/url\(([^)]*)\)/g)) {
-    assert.match(m[1], /^"data:image\/svg\+xml,/, "only inline hand-built SVG data URIs");
-  }
+  assert.ok(!/url\(/.test(layer), "no assets at all: chevron/clear are gradient-drawn");
   for (const m of layer.matchAll(/#([0-9a-fA-F]{6})\b/g)) {
     const r = parseInt(m[1].slice(0, 2), 16), b = parseInt(m[1].slice(4, 6), 16);
     assert.ok(b <= r + 20, `cold hex #${m[1]} in slice-7 layer`);
@@ -78,19 +76,19 @@ test("range (replay scrub) hand-built track + thumb, webkit and moz", () => {
 
 test("select/search/file/fieldset finish, chip overlay untouched", () => {
   assert.match(layer,
-    /select:not\(\.chip select\)\{[^}]*appearance:none[^}]*background-image:url\("data:image\/svg\+xml,/,
+    /select:not\(\.chip select\)\{[^}]*appearance:none[^}]*background-image:linear-gradient\(45deg/,
     "select hand-built chevron replaces OS arrow");
   assert.ok(!/\.chip select\{[^}]*appearance/.test(layer),
     "invisible chip overlay select keeps its hit-area behaviour");
   assert.match(layer, /option,optgroup|option\{[^}]*background:/,
     "dropdown options stay on the warm stage, not OS white");
-  assert.match(layer, /::-webkit-search-cancel-button\{[^}]*-webkit-appearance:none[^}]*background-image:url\("data:image\/svg\+xml,/,
+  assert.match(layer, /::-webkit-search-cancel-button\{[^}]*-webkit-appearance:none[^}]*background-image:linear-gradient\(45deg/,
     "search clear is a hand-built warm x, not UA blue");
   assert.match(layer, /::file-selector-button\{[^}]*border:1px solid[^}]*cursor:pointer/,
     "file button matches ghost-button language");
-  assert.match(layer, /fieldset\{[^}]*border:1px solid[^}]*border-radius:/,
+  assert.match(layer, /fieldset:not\(\.tpl-row\)\{[^}]*border:1px solid[^}]*border-radius:/,
     "fieldset hairline panel, not UA groove");
-  assert.match(layer, /legend\{[^}]*padding:0 /,
+  assert.match(layer, /legend:not\(\.tpl-label\)\{[^}]*padding:0 /,
     "legend sits on the hairline with breathing room");
 });
 
