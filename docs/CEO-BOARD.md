@@ -257,3 +257,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [x] trajectory run-view salvage #660 rebased onto current main, merging (James standing go-ahead)
 
 - 2026-12-22 23:19 CEO1 CLAIM lane/ui-studio-stage: UI studio lower input bar, state-reactive lighting, telemetry meters; assets/studio.{css,js}+tests; #585/#360/#365 held.
+
+- 2026-12-22 23:23 CEO1 CLAIM lane/routing-honesty-fix: routing-honesty.test.mjs failing on clean main, diagnose root cause failing-first, territory modelRouter/agent + routing-honesty test; #585/#360/#365 held.
