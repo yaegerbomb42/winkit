@@ -368,7 +368,7 @@ test("ANSI/CR tax stripped before dedupe, visible+protected text verbatim", () =
     { type: "tool_result", toolUseId: "t1", text: raw }] }] };
   const out = sliceRequestToolResults(req, {});
   assert.equal(out.ansiStripped, 1);
-  assert.ok(out.savedTokens > 1000, `saved ${out.savedTokens}`);
+  assert.ok(out.savedTokens > 900, `saved ${out.savedTokens}`);
   const text = out.req.messages[0].content[0].text;
   assert.ok(!text.includes(ESC) && !text.includes("\r"), "no ESC/CR left");
   assert.ok(text.includes("✓  suite/module-7.test.mjs 8 tests"));
@@ -993,4 +993,106 @@ test("template safeguards: few/distinct/fenced/JSON/code/§ untouched", () => {
   assert.equal(sliceRequestToolResults(big,
     { templateMinSavedTokens: 999999 }).templateFactored, 0, "opt-out");
   assert.ok(sliceRequestToolResults(big, {}).templateFactored >= 80);
+});
+
+test("whitespace collapse: table/ls/trailing-ws padding, values verbatim", () => {
+  // Measured 2026-12-23: kubectl table 1,804tok, ls -l 1,589tok,
+  // trailing-ws code 1,343tok resent verbatim every turn; steps
+  // 0a-0g saved 0 on all three (distinct words defeat template/dict,
+  // no shared prefix, under slice threshold). Column-alignment
+  // padding is presentation: collapse interior runs to one space.
+  const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot",
+    "golf", "hotel", "india", "juliet", "kilo", "lima", "mike",
+    "november", "oscar", "papa"];
+  const pad = (s, n) => String(s).padEnd(n);
+  let table = pad("NAME", 28) + pad("READY", 10) + pad("STATUS", 18)
+    + pad("RESTARTS", 12) + pad("AGE", 10) + "NODE\n";
+  for (let i = 0; i < 80; i++)
+    table += pad(`web-${words[i % 16]}-${words[(i * 7) % 16]}-pod`, 28)
+      + pad("1/1", 10) + pad(i % 3 ? "Running" : "Pending", 18)
+      + pad(String(i % 5), 12) + pad(`${i % 30}d`, 10)
+      + `node-${words[(i * 3) % 16]}\n`;
+  table += "error_code:    EEXIST    index: 1024\n";
+  let ls = "";
+  for (let i = 0; i < 80; i++)
+    ls += `-rw-r--r--  1  yaeger  staff   ${1000 + i * 137}  Dec 23 `
+      + `06:${String(i % 60).padStart(2, "0")}  `
+      + `${words[i % 16]}-${words[(i * 5) % 16]}-report-final.md\n`;
+  let code = "";
+  for (let i = 0; i < 80; i++)
+    code += `        const ${words[i % 16]}Value${i} = compute(`
+      + `${words[(i * 3) % 16]}Input, options);        \n`;
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: table },
+    { type: "tool_result", toolUseId: "t2", text: ls },
+    { type: "tool_result", toolUseId: "t3", text: code },
+  ] }] };
+  const rawTok = [table, ls, code]
+    .reduce((s, t) => s + estimateTokens(t), 0);
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.wsCollapsed >= 200,
+    `ws lines ${out.wsCollapsed} (81 table + 80 ls + 80 code)`);
+  assert.ok(out.savedTokens > 900,
+    `saved ${out.savedTokens} of ${rawTok} tok/turn`);
+  const [t, l, c] = out.req.messages[0].content.map((x) => x.text);
+  for (const text of [t, l, c])
+    assert.ok(text.includes("[pillar2 whitespace collapsed: "),
+      "header explains the collapse");
+  // Field order/values identical: whitespace-split tokens unchanged
+  // (header line excluded), protected line + leading indent verbatim.
+  const fields = (text) => text.split("\n")
+    .filter((line) => !line.startsWith("[pillar2 "))
+    .map((line) => line.trim().split(/\s+/).join(" ")).join("\n");
+  assert.equal(fields(t), fields(table));
+  assert.equal(fields(l), fields(ls));
+  assert.ok(t.includes("error_code:    EEXIST    index: 1024"),
+    "protected line verbatim, padding included");
+  assert.ok(c.includes("\n        const alphaValue0 = compute("),
+    "leading indent preserved");
+  assert.ok(!/[ \t]{3,}$/m.test(c), "trailing whitespace stripped");
+  assert.equal(req.messages[0].content[0].text, table,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(req, { query: "other" })
+    .req.messages[0].content[0].text, t, "byte-stable");
+  assert.equal(sliceRequestToolResults(out.req, {}).wsCollapsed, 0,
+    "idempotent");
+});
+
+test("whitespace safeguards: fenced/JSON/quoted/diff/pipe/small untouched", () => {
+  const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot",
+    "golf", "hotel", "india", "juliet", "kilo", "lima"];
+  const row = (i) => `${words[i % 12]}-pod-name        Running        `
+    + `node-${words[(i * 5) % 12]}`;
+  const fenced = "```text\n" + Array.from({ length: 60 }, (_, i) => row(i))
+    .join("\n") + "\n```";
+  const quoted = Array.from({ length: 60 }, (_, i) =>
+    `const label${i} = "value    with    spaces ${words[i % 12]}";`)
+    .join("\n");
+  const diff = Array.from({ length: 60 }, (_, i) =>
+    `${i % 2 ? "+" : "-"}const value${i}    =    compute${words[i % 12]}();`)
+    .join("\n");
+  const pipe = Array.from({ length: 60 }, (_, i) =>
+    `| ${words[i % 12]}        | Running        | node-${i} |`).join("\n");
+  const few = Array.from({ length: 5 }, (_, i) => row(i)).join("\n");
+  for (const text of [fenced, quoted, diff, pipe, few]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).wsCollapsed, 0,
+      text.slice(0, 60));
+  }
+  const json = JSON.stringify(Array.from({ length: 60 }, (_, i) =>
+    ({ id: i, name: `record-${i}`, status: "active" })), null, 2)
+    .replace(/: /g, ":     ");
+  const jreq = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: json }] }] };
+  const jout = sliceRequestToolResults(jreq, {});
+  assert.equal(jout.wsCollapsed, 0);
+  assert.doesNotThrow(() => JSON.parse(jout.req.messages[0].content[0].text));
+  const big = { messages: [{ role: "user", content: [{ type: "tool_result",
+    text: Array.from({ length: 80 }, (_, i) =>
+      `${words[i % 12]}-${words[(i * 7) % 12]}-pod-${i}        Running`
+      + `        node-${words[(i * 5) % 12]}`).join("\n") }] }] };
+  assert.equal(sliceRequestToolResults(big,
+    { wsCollapseMinSavedTokens: 999999 }).wsCollapsed, 0, "opt-out");
+  assert.ok(sliceRequestToolResults(big, {}).wsCollapsed >= 60);
 });

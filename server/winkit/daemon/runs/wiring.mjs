@@ -125,6 +125,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   templateMinSavedTokens =
     Number(process.env.WINKIT_TEMPLATE_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_TEMPLATE_MIN_SAVED_TOKENS) : 64,
+  wsCollapseMinSavedTokens =
+    Number(process.env.WINKIT_WS_COLLAPSE_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_WS_COLLAPSE_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -133,12 +136,12 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
       jsonMinified: 0, ansiStripped: 0, base64Elided: 0, repeatCollapsed: 0,
       pathPrefixFactored: 0, linePrefixFactored: 0, dictFactored: 0,
-      templateFactored: 0,
+      templateFactored: 0, wsCollapsed: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
     pathPrefixFactored = 0, linePrefixFactored = 0, dictFactored = 0,
-    templateFactored = 0,
+    templateFactored = 0, wsCollapsed = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -748,6 +751,75 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+  // 0h. Alignment-whitespace collapse. Measured 2026-12-23: kubectl
+  // table (1,813 tok, collapse saves 761 net of header), ls -l
+  // (1,589 tok, saves ~85 net), trailing-whitespace code (1,343
+  // tok, saves 106 net) tool
+  // results resent verbatim every turn; steps 0a-0g saved 0 on all
+  // three (distinct words defeat template/dict, no shared prefix,
+  // under the slice threshold). Column padding is presentation, not
+  // data: collapse interior runs of 2+ spaces/tabs to one space and
+  // strip trailing runs (>=3, so a markdown two-space hard break
+  // survives) under one honest header. Field order/values and
+  // leading indent (Python/Makefile structure) stay verbatim.
+  // Protected lines, fenced code, pure JSON, quoted lines (string
+  // literals may carry meaningful spaces), diff-led lines (exact
+  // patch text; ls -l permission rows excepted), pipe-led/table
+  // lines (markdown/box layout), and pillar2 markers ride verbatim.
+  // Runs after dict factoring, before dedupe, so padded vs plain
+  // copies of one result then dedupe. Deterministic (cache-stable
+  // prefix), provider-bound copy only; under the min-savings floor
+  // (or <8 changed lines) the result rides verbatim.
+  const collapseWhitespace = (text) => {
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    let changed = 0, inFence = false;
+    const out = text.split("\n").map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return line; }
+      // ls -l rows are "protected" only via the diff-led pattern;
+      // their padding is presentation, fields stay verbatim.
+      const lsRow = /^[-d][rwx-]{9}\s/.test(line);
+      if (inFence || (isProtectedLine(line) && !lsRow)
+        || line.startsWith("[pillar2 ") || line.includes("|")
+        || /["'`]/.test(line)
+        || (/^[+-]/.test(line) && !lsRow))
+        return line;
+      const lead = /^[ \t]*/.exec(line)[0];
+      const rest = line.slice(lead.length)
+        .replace(/[ \t]{2,}(?=\S)/g, " ")
+        .replace(/(?:[ \t]{3,}|\t[ \t]*)$/, "");
+      const next = lead + rest;
+      if (next !== line) changed++;
+      return next;
+    });
+    if (changed < 8) return null;
+    const header = `[pillar2 whitespace collapsed: ${changed} line(s) `
+      + `had alignment/trailing whitespace collapsed to single spaces; `
+      + `field order/values, leading indent, protected/fenced/quoted `
+      + `lines verbatim \u2014 re-run/re-read for exact layout]`;
+    return { out: header + "\n" + out.join("\n"), changed };
+  };
+  {
+    let collapsedReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = collapseWhitespace(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < wsCollapseMinSavedTokens) return; // must pay
+      if (!collapsedReq) collapsedReq = req.messages.slice();
+      if (collapsedReq[i] === req.messages[i])
+        collapsedReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      collapsedReq[i].content[j] = { ...collapsedReq[i].content[j], text: r.out };
+      wsCollapsed += r.changed; savedTokens += saved;
+    }));
+    if (collapsedReq) req = { ...req, messages: collapsedReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -916,7 +988,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
     inputElided, imagesElided, jsonMinified, ansiStripped,
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
-    dictFactored, templateFactored, savedTokens };
+    dictFactored, templateFactored, wsCollapsed, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
