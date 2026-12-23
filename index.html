@@ -69,6 +69,17 @@
   [hidden]{display:none !important}
   #view-home{padding-top:10dvh}
   .choices{margin-top:16px;border:1px solid var(--line);border-radius:16px;background:var(--surface);overflow:hidden}
+  .exec-mode{margin:14px 0 0;border:1px solid var(--line);border-radius:16px;background:var(--surface);padding:12px 14px}
+  .exec-mode legend{font-size:13.5px;font-weight:700;padding:0 6px}
+  .exec-opts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}
+  .exec-opt{display:block;border:1px solid var(--line);border-radius:12px;padding:10px 12px;cursor:pointer;min-height:44px}
+  .exec-opt:has(input:checked){border-color:var(--green);background:var(--green-soft)}
+  .exec-opt:has(input:disabled){opacity:.55;cursor:not-allowed}
+  .exec-opt input{accent-color:var(--green);margin:0 6px 0 0}
+  .exec-opt b{font-size:13.5px}
+  .exec-opt span{display:block;font-size:12.5px;color:var(--muted);line-height:1.45;margin-top:4px}
+  .exec-status{font-size:12.5px;color:var(--muted);margin:10px 2px 0}
+  @media (max-width:640px){.exec-opts{grid-template-columns:1fr}}
   .preset-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:12px 14px;border-bottom:1px solid var(--line)}
   .preset-bar .choice-label{flex:0 0 auto}
   .choice-tabs{display:flex;gap:2px;padding:8px 10px 0;overflow-x:auto;scrollbar-width:none}
@@ -346,6 +357,15 @@
           <button type="submit" id="start" disabled>Start</button>
         </div>
       </form>
+      <fieldset class="exec-mode" id="exec-mode">
+        <legend>Where should this run?</legend>
+        <div class="exec-opts">
+          <label class="exec-opt"><input type="radio" name="exec-mode" value="browser" checked><b>This Browser</b><span>Runs in this tab on this computer. Keep the tab and computer awake — closing the tab stops the run, and laptop sleep pauses it. Best for trying Winkit now.</span></label>
+          <label class="exec-opt"><input type="radio" name="exec-mode" value="daemon" disabled><b>Paired Daemon</b><span>Your paired machine does the work. You can close this tab; that machine must stay online and awake. Best for longer work.</span></label>
+          <label class="exec-opt"><input type="radio" name="exec-mode" value="local" disabled><b>Local Computer</b><span>The agent operates your paired computer, within the permissions you grant it. You can close this tab; that computer must stay online and awake. Not a hosted VM.</span></label>
+        </div>
+        <p class="exec-status" id="exec-mode-status" aria-live="polite">This run stays in this tab. Pair a daemon to keep work running with the tab closed.</p>
+      </fieldset>
       <div class="choices" id="run-choices" aria-label="Run choices"></div>
       <p class="quiet" id="preset-hint" aria-live="polite"></p>
       <details class="advanced" id="advanced"><summary>Advanced — templates, connect, repeat, pricing, questions</summary>
@@ -3539,6 +3559,38 @@ function isWinkitHealth(path, data) {
   if (path === "/ping") return data.winkit === true && typeof data.version === "string";
   return data.ok === true && typeof data.version === "string" && typeof data.mode === "string";
 }
+/* Execution-mode honesty (#629 P0): the selector beside Start states where
+   the run executes and what must stay on. Paired modes unlock only with a
+   real pairing; selection is honored in startRun, never silently switched. */
+function execModePaired() { return !!(settings.daemonToken && settings.daemonTokenBase); }
+function execMode() {
+  const el = document.querySelector('input[name="exec-mode"]:checked');
+  const v = el ? el.value : "browser";
+  return (v === "daemon" || v === "local") && !execModePaired() ? "browser" : v;
+}
+function refreshExecMode() {
+  const paired = execModePaired();
+  let stored = "";
+  try { stored = localStorage.getItem("winkit.execMode") || ""; } catch {}
+  for (const el of document.querySelectorAll('input[name="exec-mode"]')) {
+    if (el.value !== "browser") el.disabled = !paired;
+  }
+  const want = ["browser", "daemon", "local"].includes(stored) && (stored === "browser" || paired)
+    ? stored : (paired ? "daemon" : "browser");
+  for (const el of document.querySelectorAll('input[name="exec-mode"]')) el.checked = el.value === want;
+  const st = $("exec-mode-status");
+  if (st) st.textContent = want === "browser"
+    ? "This run stays in this tab. Keep the tab and computer awake until it finishes." + (paired ? "" : " Pair a daemon to keep work running with the tab closed.")
+    : want === "daemon"
+      ? "This run executes on your paired machine. You can close this tab; that machine must stay online and awake."
+      : "This run operates your paired computer. You can close this tab; that computer must stay online and awake.";
+}
+for (const el of document.querySelectorAll('input[name="exec-mode"]')) {
+  el.addEventListener("change", () => {
+    try { localStorage.setItem("winkit.execMode", el.value); } catch {}
+    refreshExecMode();
+  });
+}
 async function probeDaemon() {
   const candidates = daemonCandidates();
   for (const base of candidates) {
@@ -3551,6 +3603,7 @@ async function probeDaemon() {
           daemonBase = base;
           const paired = !!daemonTokenFor(base);
           $("daemon-state").textContent = (paired ? "daemon paired · " : "daemon reachable · ") + base.replace(/^https?:\/\//, "") + (paired ? "" : " (pairing needed for runs)");
+          refreshExecMode();
           return base;
         }
       } catch { /* not paired there; try the next candidate */ }
@@ -3558,6 +3611,7 @@ async function probeDaemon() {
   }
   daemonBase = null;
   $("daemon-state").textContent = "";
+  refreshExecMode();
   return null;
 }
 function daemonTokenFor(base) {
@@ -4171,8 +4225,8 @@ async function runInBrowser(task, preset, resume) {
 /* ---------- start / controls ---------- */
 /* VM choice on + paired daemon: request a real computer session.
    Failure is reported, never faked; the run still proceeds text-side. */
-async function maybeRequestVm(base) {
-  if (runConfig().vm !== "on" || !base || !daemonTokenFor(base)) return "";
+async function maybeRequestVm(base, force) {
+  if ((!force && runConfig().vm !== "on") || !base || !daemonTokenFor(base)) return "";
   try {
     const r = await daemonJson(base, "/computer/sessions",
       { method: "POST", body: JSON.stringify({ tier: runConfig().power === "paid" ? "paid" : "free" }) });
@@ -4193,11 +4247,20 @@ async function startRun(task) {
   refreshStart();
   try {
     setStepSafe("Checking for a paired daemon…");
-    const base = await probeDaemon();
+    const mode = execMode();
+    const base = mode === "browser" ? null : await probeDaemon();
+    if (mode !== "browser" && !(base && daemonTokenFor(base))) {
+      pendingTask = task;
+      openSetup();
+      $("setup-status").className = "";
+      $("setup-status").textContent = (mode === "local" ? "Local Computer" : "Paired Daemon") + " mode needs a paired daemon: pair it below (fresh pairing code or the /#pair=… link), then start again. Winkit will not silently switch this run to the browser. Your task is saved in the bar.";
+      $("task").value = task;
+      return;
+    }
     if (cfg.power === "claude-sub") {
       if (base && daemonTokenFor(base)) {
         trackRunStart("claude code");
-        const vmNote = await maybeRequestVm(base);
+        const vmNote = await maybeRequestVm(base, mode === "local");
         renderWorkspace();
         $("chat-input").value = task;
         refreshChatSend();
@@ -4214,7 +4277,7 @@ async function startRun(task) {
     }
     if (base && daemonTokenFor(base)) {
       trackRunStart("local daemon");
-      const vmNote = await maybeRequestVm(base);
+      const vmNote = await maybeRequestVm(base, mode === "local");
       if (vmNote) $("home-notice").textContent = vmNote;
       await runViaDaemon(base, task, preset);
       return;
@@ -4971,6 +5034,7 @@ autoGrow();
 refreshStart();
 refreshChatSend();
 refreshResultLink();
+refreshExecMode();
 probeDaemon();
 renderOnboarding();
 if (location.hash === "#workspace" || location.hash === "#vm") {
