@@ -16,7 +16,7 @@ secondary, never the pitch.
 ## Pack
 - [`launch-checklist.md`](launch-checklist.md) — gates that must be green before any post
 - [`hn.md`](hn.md) — Show HN scaffold (James rewrites)
-- [`reddit.md`](reddit.md) — r/LocalLLaMA, r/ollama, self-hosting angles
+- [`reddit.md`](reddit.md) — r/Ollama first testers, r/LocalLLaMA earned participation, self-hosting angles
 - [`product-hunt.md`](product-hunt.md) — PH listing draft (launch last)
 - [`tester-invites.md`](tester-invites.md) — 10-tester invite list template + messages
 - [`metrics-st7.md`](metrics-st7.md) — ST7 definition + dashboard query
