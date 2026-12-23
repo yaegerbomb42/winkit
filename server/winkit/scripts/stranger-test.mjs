@@ -177,7 +177,7 @@ export async function runStrangerTest(opts = {}) {
         cwd: ROOT,
         env: {
           ...process.env, HOME: home, WINKIT_HOME: prefix, WINKIT_PORT: String(port),
-          WINKIT_HOST: "127.0.0.1", WINKIT_RUNNER: "1", WINKIT_CLAUDE_BIN: stubCli,
+          WINKIT_HOST: "127.0.0.1", WINKIT_RUNNER: "1", WINKIT_CLAUDE_BIN: stubCli, WINKIT_ALLOW_LOCAL_PROVIDERS: "1",
           WINKIT_APP: "http://127.0.0.1:3000",
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -229,7 +229,7 @@ export async function runStrangerTest(opts = {}) {
         method: "POST", headers: auth,
         body: JSON.stringify({
           prompt: "Say hello and confirm you are working.",
-          provider: { kind: "openai", protocol: "openai-chat", baseUrl: `${ollama.url}/v1`, model: plan.model, apiKey: "ollama" },
+          provider: { kind: "ollama", protocol: "openai-chat", baseUrl: `${ollama.url}/v1`, model: plan.model, apiKey: "ollama" },
         }),
       });
       const j = await r.json().catch(() => ({}));

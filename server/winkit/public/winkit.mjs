@@ -31,10 +31,11 @@ import crypto from "node:crypto";
 import { promises as dnsPromises } from "node:dns";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { Readable as NodeReadable } from "node:stream";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
 import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
-import { webFetch, webSearch, normalizeWebSecrets, validateWebUrl, isIpLiteralHost, resolvedAddressBlockReason } from "../shared/web-tools.mjs";
-import { pinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
+import { webFetch, webSearch, normalizeWebSecrets, validateWebUrl, classifyWebHost, isIpLiteralHost, resolvedAddressBlockReason } from "../shared/web-tools.mjs";
+import { pinnedFetch, createPinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
 import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, RESERVED_ANON_IDS, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
@@ -6858,20 +6859,21 @@ export function normalizeRunBody(body) {
     mistral: { protocol: "openai-chat", baseUrl: "https://api.mistral.ai/v1", envKey: "MISTRAL_API_KEY" },
     xai: { protocol: "openai-chat", baseUrl: "https://api.x.ai/v1", envKey: "XAI_API_KEY" },
     openai: { protocol: "openai-chat", baseUrl: "https://api.openai.com/v1", envKey: "OPENAI_API_KEY" },
+    ollama: { protocol: "openai-chat", baseUrl: "http://127.0.0.1:11434/v1", envKey: null },
   };
   const kind = String(provider.kind || "").toLowerCase();
   const def = KIND_DEFAULTS[kind];
   if (def) {
     if (!provider.protocol) provider.protocol = def.protocol;
     if (!provider.baseUrl) provider.baseUrl = def.baseUrl;
-    if (!provider.apiKey && !provider.profileId && !provider.useActiveProfile && process.env[def.envKey]) {
+    if (!provider.apiKey && !provider.profileId && !provider.useActiveProfile && def.envKey && process.env[def.envKey]) {
       provider.apiKey = process.env[def.envKey];
       // The daemon-env key is the host's credential, not the caller's: pin it to the
       // provider's canonical origin so a client-supplied baseUrl can never receive it.
       // (An explicit client key keeps its custom baseUrl — that key is the caller's own.)
       provider.baseUrl = def.baseUrl;
     }
-    provider.providerId = kind;
+    provider.providerId = provider.providerId || kind;
     provider.kind = "openai";
   }
   return { ...b, prompt, provider, contract: normalizeTaskContract(b.contract) };
@@ -7171,7 +7173,7 @@ async function startRun(w, req, res, body, opts = {}) {
       if (profileUpstream.protocol === "anthropic" && !profileUpstream.apiKey) secrets.translator = null;
     } else if (p.kind === "openai" || (p.protocol && p.protocol !== "anthropic")) {
       const protocol = ["openai-chat", "openai-responses", "gemini-native"].includes(p.protocol) ? p.protocol : "openai-chat";
-      secrets.translator = { protocol, authScheme: p.authScheme || (protocol === "gemini-native" ? "header" : "bearer"), baseUrl: String(p.baseUrl || "").replace(/\/+$/, ""), apiKey: p.apiKey, model: p.model, maxTokens: Number(p.maxTokens) || MAX_TOKENS, sampling };
+      secrets.translator = { protocol, providerId: p.providerId || null, authScheme: p.authScheme || (protocol === "gemini-native" ? "header" : "bearer"), baseUrl: String(p.baseUrl || "").replace(/\/+$/, ""), apiKey: p.apiKey, model: p.model, maxTokens: Number(p.maxTokens) || MAX_TOKENS, sampling };
     } else {
       secrets.anthropic = p.apiKey || "";
       if (!secrets.anthropic) {
@@ -17156,16 +17158,52 @@ export function writeModelsSnapshot(w, routing, health) {
   return snapshot;
 }
 
-/** Validates a provider base URL coming from the VM: http(s) only, no credentials, no metadata/link-local hosts. */
+/**
+ * Validates a provider base URL coming from the VM (agent model-command):
+ * http(s) only, no credentials, no query/fragment (the ?-suffix trick turns
+ * the fixed gateway path into an attacker-chosen query), and no
+ * private/loopback/metadata hosts. The agent never gets to point the host
+ * daemon at internal addresses; operator-configured local providers go
+ * through the picker/profile path + WINKIT_ALLOW_LOCAL_PROVIDERS instead.
+ */
 export function safeProviderBaseUrl(raw) {
   let u;
   try { u = new URL(String(raw)); } catch { return null; }
   if (u.protocol !== "https:" && u.protocol !== "http:") return null;
   if (u.username || u.password) return null;
-  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (["metadata", "metadata.google.internal", "169.254.169.254", "fd00:ec2::254", "100.100.100.200"].includes(host)) return null;
-  if (/^169\.254\./.test(host) || /^fe80:/i.test(host) || host === "::" || /^0\./.test(host)) return null;
+  if (u.search || u.hash) return null;
+  if (!classifyWebHost(u.hostname).ok) return null;
   return u.toString().replace(/\/+$/, "");
+}
+
+const GATEWAY_PRIVATE_OK = new Set(["private-ip", "loopback", "shared-address", "site-local", "localhost", "local-hostname", "single-label"]);
+const GATEWAY_LOCAL_PROVIDER_IDS = new Set(["ollama", "lmstudio", "lm-studio", "llamacpp", "llama.cpp", "local"]);
+const GATEWAY_LOCAL_PORTS = new Set(["11434", "1234", "8080"]);
+const gatewayPinnedPrivateFetch = createPinnedFetch({ allowPrivate: true });
+const NATIVE_FETCH = globalThis.fetch;
+
+/**
+ * SSRF policy for one gateway candidate. Returns { ok, allowPrivate, reason }.
+ * Public hosts: pinned fetch (resolve once, validate all answers, dial the
+ * validated address). Private/loopback: only an operator-configured profile
+ * for a known local provider, only with WINKIT_ALLOW_LOCAL_PROVIDERS=1, and
+ * never in hosted mode. Query/fragment in baseUrl is always refused.
+ */
+export function gatewayUrlPolicy(cand, specUrl, env = process.env) {
+  const baseUrl = String((cand && cand.baseUrl) || "");
+  if (/[?#]/.test(baseUrl)) return { ok: false, allowPrivate: false, reason: "base-url-query-or-fragment" };
+  let u;
+  try { u = new URL(String(specUrl)); } catch { return { ok: false, allowPrivate: false, reason: "invalid-url" }; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return { ok: false, allowPrivate: false, reason: "unsupported-scheme" };
+  if (u.username || u.password) return { ok: false, allowPrivate: false, reason: "credentials-in-url" };
+  const host = classifyWebHost(u.hostname);
+  if (host.ok) return { ok: true, allowPrivate: false, reason: "" };
+  const operatorLocal = env.WINKIT_ALLOW_LOCAL_PROVIDERS === "1"
+    && env.WINKIT_HOSTED !== "1"
+    && (GATEWAY_LOCAL_PROVIDER_IDS.has(String((cand && cand.providerId) || "").toLowerCase())
+      || GATEWAY_LOCAL_PORTS.has(u.port));
+  if (operatorLocal && GATEWAY_PRIVATE_OK.has(host.reason)) return { ok: true, allowPrivate: true, reason: "" };
+  return { ok: false, allowPrivate: false, reason: host.reason };
 }
 
 /**
@@ -18891,7 +18929,24 @@ export async function gatewayMessages(req, res, b, upstream, w) {
           estimatedInputTokens: contextTokens,
           maximumOutputTokens: Number(canonical.max_tokens || canonical.maxTokens || MAX_TOKENS) || 0,
           overrides: quotaLimits,
-        }, () => fetch(spec.url, { method: "POST", headers: spec.headers, body: wireBody, redirect: "manual", signal: attemptAc.signal }));
+        }, () => {
+          // SSRF guard on the one fetch path that lacked it: validate the
+          // candidate URL, then dial through pinned fetch (DNS resolved
+          // once, every answer validated, socket pinned). A replaced
+          // globalThis.fetch is a test stub; policy still applies first.
+          const policy = gatewayUrlPolicy(cand, spec.url);
+          if (!policy.ok) throw new Error("gateway refused provider url: " + policy.reason);
+          const init = { method: "POST", headers: spec.headers, body: wireBody, redirect: "manual", signal: attemptAc.signal };
+          if (globalThis.fetch !== NATIVE_FETCH) return globalThis.fetch(spec.url, init);
+          return (policy.allowPrivate ? gatewayPinnedPrivateFetch : pinnedFetch)(spec.url, init).then((r) => {
+            // Pinned fetch body is a Node stream; gateway streaming reads a
+            // web ReadableStream (getReader). Normalize at the boundary.
+            if (r && r.body && typeof r.body.getReader !== "function" && typeof r.body.pipe === "function") {
+              return { ...r, body: NodeReadable.toWeb(r.body) };
+            }
+            return r;
+          });
+        });
         r = ledgerHold.response;
         confirmDispatch();
       } catch (e) {
