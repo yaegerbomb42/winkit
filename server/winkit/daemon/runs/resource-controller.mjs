@@ -62,6 +62,9 @@ export function compileTrajectory({ deadlineMs = null, effort = "balanced", quot
   return {
     version: RESOURCE_PLAN_VERSION, effort: EFFORT[effort] ? effort : "balanced",
     deadlineMs: deadline, quotas: q,
+    // Cost hard stop: pause-and-ask at the configured cap, absolute stop
+    // at 2x even if a single provider report jumps past both.
+    costCeilingUsd: q.costUsd != null ? q.costUsd * 2 : null,
     phases: ["explore", "implement", "verify"].map((id) => ({
       id, budgetMs: ms[id], budgetTokens: tokens[id],
     })),
@@ -82,10 +85,32 @@ export function trajectoryPrompt(plan) {
   if (plan.deadlineMs) bits.push(`deadline ${Math.round(plan.deadlineMs / 1000)}s, final ${Math.round(plan.verifyReserveMs / 1000)}s protected verification reserve (verify/report only)`);
   else bits.push("no fixed deadline; verify before reporting done");
   if (plan.quotas.tokens) bits.push(`tokens<=${plan.quotas.tokens} (${plan.verifyReserveTokens} verify)`);
-  if (plan.quotas.costUsd) bits.push(`cost<=$${plan.quotas.costUsd}`);
+  if (plan.quotas.costUsd) bits.push(`cost cap $${plan.quotas.costUsd} pause-and-ask, absolute stop $${plan.costCeilingUsd}`);
   if (plan.quotas.toolCalls) bits.push(`tools<=${plan.quotas.toolCalls}`);
   bits.push(`stall ${Math.round(plan.stallMs / 1000)}s triggers recovery (max ${plan.maxRecoveries})`);
   return `Winkit trajectory [${plan.digest}]: ${bits.join("; ")}. Partial verified beats larger unverified.`;
+}
+
+// Conservative list-price estimate (USD per 1M tokens) for mid-run cost
+// when the provider has reported usage tokens but no dollar total yet.
+// The provider-reported total_cost_usd overrides this estimate on arrival;
+// unknown models price at the top tier so the cap errs toward stopping.
+const MODEL_PRICE_USD_PER_MTOK = [
+  [/haiku/i, { input: 1, output: 5 }],
+  [/sonnet/i, { input: 3, output: 15 }],
+  [/opus/i, { input: 5, output: 25 }],
+];
+export function estimateUsageCostUsd(rec) {
+  if (!rec || rec.kind !== "usage") return 0;
+  if (Number.isFinite(rec.estimatedCostUsd) && rec.estimatedCostUsd >= 0) return rec.estimatedCostUsd;
+  const [, price] = MODEL_PRICE_USD_PER_MTOK.find(([re]) => re.test(String(rec.model || "")))
+    || [null, { input: 5, output: 25 }];
+  const input = Math.max(0, rec.inputTokens || 0);
+  const cacheRead = Math.max(0, rec.cacheReadTokens || 0);
+  const cacheCreate = Math.max(0, rec.cacheCreationTokens || 0);
+  const output = Math.max(0, rec.outputTokens || 0);
+  return (input * price.input + cacheRead * price.input * 0.1
+    + cacheCreate * price.input * 1.25 + output * price.output) / 1_000_000;
 }
 
 const PROGRESS = new Set(["session", "message", "thinking", "tool", "command", "file", "tool-result", "result"]);
@@ -102,6 +127,7 @@ export class ResourceController {
     this.terminal = null; // exactly-once stop decision
     this.pausedAt = null;
     this.usageTokens = 0; this.resultTokens = 0; this.costUsd = null;
+    this.estimatedCostUsd = 0; this.providerCostUsd = null;
     this.toolCalls = 0; this.decisions = [];
   }
   get tokensUsed() { return Math.max(this.usageTokens, this.resultTokens); }
@@ -116,11 +142,18 @@ export class ResourceController {
     if (!rec || this.pausedAt != null) return;
     if (PROGRESS.has(rec.kind)) this.lastProgressAt = now;
     if (TOOL_KINDS.has(rec.kind)) this.toolCalls += 1;
-    if (rec.kind === "usage") this.usageTokens += (rec.inputTokens || 0) + (rec.outputTokens || 0);
+    if (rec.kind === "usage") {
+      this.usageTokens += (rec.inputTokens || 0) + (rec.outputTokens || 0);
+      this.estimatedCostUsd += estimateUsageCostUsd(rec);
+    }
     if (rec.kind === "result") {
       this.resultTokens = Math.max(this.resultTokens, (rec.inputTokens || 0) + (rec.outputTokens || 0));
-      if (typeof rec.costUsd === "number") this.costUsd = rec.costUsd;
+      if (typeof rec.costUsd === "number" && Number.isFinite(rec.costUsd) && rec.costUsd >= 0)
+        this.providerCostUsd = rec.costUsd;
     }
+    this.costUsd = this.providerCostUsd != null
+      ? Math.max(this.providerCostUsd, this.estimatedCostUsd || 0) || this.providerCostUsd
+      : (this.estimatedCostUsd > 0 ? this.estimatedCostUsd : null);
     const elapsed = now - this.startedAt;
     if (this.phase === "explore" && this.plan.phases[0].budgetMs != null && elapsed >= this.plan.phases[0].budgetMs) this.phase = "implement";
   }
@@ -132,6 +165,9 @@ export class ResourceController {
     return {
       phase: this.phase, elapsedMs, remainingMs, recoveries: this.recoveries,
       tokensUsed: this.tokensUsed, costUsd: this.costUsd, toolCalls: this.toolCalls,
+      costCapUsd: quotas.costUsd, costCeilingUsd: this.plan.costCeilingUsd ?? null,
+      costSource: this.providerCostUsd != null ? "provider"
+        : this.estimatedCostUsd > 0 ? "estimated-from-provider-usage" : null,
       quotas, deadlineMs, verifyReserveMs: this.plan.verifyReserveMs,
       verifyReserveTokens: this.plan.verifyReserveTokens,
       timeFraction: deadlineMs ? elapsedMs / deadlineMs : null,
@@ -166,6 +202,8 @@ export class ResourceController {
       return this.verifyStarted || !deadlineMs
         ? this.#decide("stop", "quota-tokens", now)
         : this.#enterVerify("quota-tokens-reserve", now);
+    if (quotas.costUsd != null && this.costUsd != null && this.costUsd >= quotas.costUsd * 2)
+      return this.#decide("stop", "quota-cost-ceiling", now);
     if (quotas.costUsd != null && this.costUsd != null && this.costUsd >= quotas.costUsd)
       return this.#decide("stop", "quota-cost", now);
     if (quotas.toolCalls != null && this.toolCalls >= quotas.toolCalls)
