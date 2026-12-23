@@ -1,5 +1,5 @@
 {
-  "generatedFrom": "main d5973e3 + cost-hardstop measurement 2026-12-22; landing growth from merged premium-ui/human-usability/star lanes since #582 baseline, absolute still under warn; regenerate: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
+  "generatedFrom": "main measurement 2026-12-22 keep-alive lane CI: landing gzip ->200942 (merged execution-mode/first-task/human-usability lanes since #582 baseline + keep-alive asset ~1k gzip; absolute vs 224KB warn/288KB fail). Debt named: parallel UI lane growth, tighten when surfaces shrink.",
   "surfaces": [
     {
       "surface": "app:winkit",
@@ -14,9 +14,9 @@
     {
       "surface": "landing",
       "measured": {
-        "gzipBytes": 199599,
+        "gzipBytes": 200942,
         "largestGzipBytes": 90810,
-        "requests": 19,
+        "requests": 20,
         "inlineScriptBytes": 250713
       }
     },

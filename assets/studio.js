@@ -72,14 +72,14 @@
 <label class="chip" title="Run for">${icon("clock")}<span id="length-label"></span>${icon("down")}<select id="length-choice" aria-label="Run for">${options}</select></label>
 <button class="chip" id="runtime" type="button" title="Choose models">${icon("spark")}<span id="engine-label">No model yet · connect</span>${icon("down")}</button>
 <span class="spacer"></span><button id="studio-start" class="not-ready" aria-disabled="true" title="Type a task first">Start ${icon("arrow")}</button></div></form>
-<div class="row" id="first-task-label">Try a first task — fills the box, then press Start</div><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><div id="note" role="status"></div>
+<div class="row" id="first-task-label">Try a first task — fills the box, then press Start</div><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><div id="note" role="status"></div><p class="keepalive-warning" id="studio-keepalive-warning" role="note" hidden></p>
 <section id="first-run" aria-label="60 second first run"></section>
 <section id="trajectory-card" aria-label="Progress and checkpoints"><div class="card-head"><strong>Progress</strong><span id="home-telemetry">Nothing running yet. Your progress will show here.</span></div><ol id="home-plan"><li><b>Plan</b><span>Waiting for your task</span></li><li><b>Work</b><span>Every step, shown live</span></li><li><b>Checkpoint</b><span>Saved as it goes</span></li><li><b>Proof</b><span>Verified — or UNCERTAIN</span></li></ol><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">No runs yet — start one and its checkpoint journal lands here.</span></div></section>
 <div id="landing-choices" aria-label="Control your agent options"></div>
 <details id="advanced"><summary>More ways to start</summary><button class="pill" id="choices-summary" type="button"></button></details></section>
 <aside class="rail" id="home-mission-right" aria-label="Tools connectors and approvals"><p class="rail-k">THE HANDS</p><h3>Connects to<br>your things.</h3><div class="mini">Tools, MCP servers, connectors and skills — self-managed. It asks before scary stuff.</div><button class="rail-btn" data-nav="l">Tools · MCP · Skills</button><button class="rail-btn" data-nav="c">Connectors</button><hr><h3>Approvals</h3><div id="home-approvals" class="mini">None pending.</div><h3>Output</h3><div id="home-artifacts" class="mini">No artifacts yet.</div></aside>
 </main>
-<div id="deck" hidden><div class="row" id="statusline"><span class="mission-kicker">ONE AGENT</span><span id="readout" role="status"></span><span id="outcome" class="outcome"></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
+<div id="deck" hidden><div class="row" id="statusline"><span class="mission-kicker">ONE AGENT</span><span id="readout" role="status"></span><span id="outcome" class="outcome"></span><span class="keepalive-badge" id="studio-keepalive-badge" role="status" hidden></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
 <div id="mission-shell"><aside id="mission-left"><h3>Objective</h3><p id="mission-objective">No task yet.</p><h3>Trajectory</h3><ol id="mission-plan"><li>Waiting</li></ol><h3>History</h3><button id="mission-history" type="button">Saved runs</button></aside><section id="mission-center"><form id="direct-form"><input id="direct-input" placeholder="Queue the next instruction…" aria-label="Direct instruction"><button>Queue next</button></form>
 <nav id="tabs" aria-label="Agent panes">${keys.map((k) => `<button data-pane="${k}" title="${tabs[k][0]} (${k.toUpperCase()})">${icon(tabs[k][1])}${tabs[k][0]}${k === "a" ? '<span id="badge"></span>' : ""}</button>`).join("")}</nav>
 <div id="grid">${keys.map((k) => `<article hidden class="pane" id="pane-${k}"><h3>${icon(tabs[k][1])}${tabs[k][0]}<span class="spacer"></span><button data-pane="${k}" aria-label="Close ${tabs[k][0]}">${icon("close")}</button></h3><div id="content-${k}"></div></article>`).join("")}</div></section><aside id="mission-right"><h3>Telemetry</h3><div id="mission-telemetry">Idle</div><h3>Artifacts</h3><div id="mission-artifacts">No artifacts yet.</div><h3>Approvals</h3><div id="mission-approvals">None pending</div></aside></div></div>
@@ -460,6 +460,8 @@
     $("choices-summary").textContent = configSummaryText() + " — settings";
     if (!$("landing-choices").contains($("run-choices"))) $("landing-choices").append($("run-choices"));
     $("length-label").textContent = duration[settings.preset] || settings.preset;
+    if (typeof renderKeepAliveWarning === "function") renderKeepAliveWarning();
+    if (typeof renderKeepAliveBadge === "function") renderKeepAliveBadge();
     for (const btn of root.querySelectorAll("nav button"))
       btn.setAttribute("aria-pressed", String(visible(btn.dataset.pane)));
     for (const k of keys) $("pane-" + k).hidden = !visible(k);
