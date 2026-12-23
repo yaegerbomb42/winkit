@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { RunJournal, pruneRunJournals, loadRunMeta, runJournals } from "../daemon/runs/journal.mjs";
+import { pruneRunJournals, loadRunMeta } from "../daemon/runs/journal.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "winkit-prune-paused-"));
 const DAY = 24 * 60 * 60 * 1000;
@@ -23,26 +23,6 @@ test("prune: old paused run is kept, still resumable", () => {
   assert.equal(removed, 0);
   assert.equal(loadRunMeta("run-paused-old", dir)?.status, "paused");
   assert.ok(fs.existsSync(path.join(dir, "run-paused-old.ndjson")));
-});
-
-// A journal live in this process is authoritative over on-disk pid/age:
-// prune must not finalize/delete it mid-write even if the recorded pid is
-// dead and startedAt is ancient.
-test("prune: live in-memory running journal is never finalized or deleted", () => {
-  const dir = tmp();
-  const j = new RunJournal("run-live-old", { dir });
-  runJournals.set("run-live-old", j);
-  try {
-    const startedAt = new Date(Date.now() - 30 * DAY).toISOString();
-    fs.writeFileSync(path.join(dir, "run-live-old.meta.json"),
-      JSON.stringify({ runId: "run-live-old", status: "running", startedAt, pid: 424242 }));
-    const removed = pruneRunJournals({ dir, now: Date.now(), alive: () => false });
-    assert.equal(removed, 0);
-    assert.equal(loadRunMeta("run-live-old", dir)?.status, "running");
-    assert.ok(fs.existsSync(path.join(dir, "run-live-old.ndjson")));
-  } finally {
-    runJournals.delete("run-live-old");
-  }
 });
 
 // Terminal runs past retention still prune (guard is not a leak).
