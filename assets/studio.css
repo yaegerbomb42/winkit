@@ -854,3 +854,45 @@ body{padding:0!important}
 :where(#studio,.wrap,#provider-picker) :where(.md-alert-t){color:CanvasText}
 :where(#studio,.wrap,#provider-picker) :where(.md-alert-t)::before{background:CanvasText;opacity:1}
 }
+
+/* Premium custom UI slice 15: agent-output proof finish.
+   Slices 10-14 designed output on screen, but the proof surface broke
+   on paper and on anchor jumps: the print layer hides every input, so
+   printed task lists lost done/not-done state; wide tables kept
+   overflow-x:auto and clipped; headings could orphan at a page foot;
+   link expansion printed a giant URL under every proof figure; and
+   footnote jumps landed invisible (:target covered only
+   section/details/main, no scroll-margin under the sticky bar).
+   CSS-only, zero inline bytes. Warm neutrals, amber only for the
+   done check, warning/caution print rule and the footnote landing
+   wash — the wink, never neon. :where() zero-specificity on screen;
+   print rules carry !important only where the earlier print layer
+   forces display/colour/background. */
+:where(#studio,.wrap,#provider-picker) :where(a):visited{color:color-mix(in srgb,currentColor 58%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes) :where(li),:where(#studio,.wrap,#provider-picker) :where(.md-fn-ref){scroll-margin-top:88px;border-radius:6px}
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes) :where(li):target{background:color-mix(in srgb,#ffc43d 16%,transparent);box-shadow:0 0 0 6px color-mix(in srgb,#ffc43d 16%,transparent)}
+:where(#studio,.wrap,#provider-picker) :where(.md-fn-ref):target{background:color-mix(in srgb,#ffc43d 32%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,#ffc43d 32%,transparent)}
+@media(prefers-reduced-motion:no-preference){
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes) :where(li),:where(#studio,.wrap,#provider-picker) :where(.md-fn-ref){transition:background-color 240ms ease,box-shadow 240ms ease}
+}
+@media print{
+:is(#studio,.wrap) .md-task input[type="checkbox"]{display:inline-grid!important;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+:is(#studio,.wrap) .md-task input[type="checkbox"]:checked{background:#ffc43d!important;border-color:#b97e10!important}
+:is(#studio,.wrap) .md-table{overflow:visible!important}
+:is(#studio,.wrap) .md-table>:where(table){min-width:0;width:100%;font-size:.82em}
+:is(#studio,.wrap) .md-table :where(thead){display:table-header-group}
+:is(#studio,.wrap) .md-table :where(tr){break-inside:avoid}
+:is(#studio,.wrap) .md-table :where(th){white-space:normal}
+:is(#studio,.wrap) .md-table :where(td){overflow-wrap:anywhere}
+:is(#studio,.wrap) :where(h2,h3,h4,h5,h6){break-after:avoid}
+:is(#studio,.wrap) :where(p,li,dd){orphans:3;widows:3}
+:is(#studio,.wrap) :where(blockquote:has(>.md-alert-t),.md-figure,.md-footnotes li){break-inside:avoid}
+:is(#studio,.wrap) blockquote:has(>.md-alert-t.warning),:is(#studio,.wrap) blockquote:has(>.md-alert-t.caution){border-left:3px solid #b97e10!important}
+:is(#studio,.wrap) .md-alert-t.warning,:is(#studio,.wrap) .md-alert-t.caution{color:#8a5a00!important}
+:is(#studio,.wrap) .md-figure-link::after{content:none!important}
+:is(#studio,.wrap) :where(.md-figure img){max-height:60vh;object-fit:contain}
+}
+@media(forced-colors:active){
+:where(#studio,.wrap,#provider-picker) :where(a):visited{color:VisitedText}
+:where(#studio,.wrap,#provider-picker) :where(.md-footnotes) :where(li):target,:where(#studio,.wrap,#provider-picker) :where(.md-fn-ref):target{background:Highlight;color:HighlightText;box-shadow:none}
+}
