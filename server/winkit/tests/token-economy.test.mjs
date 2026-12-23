@@ -1596,3 +1596,85 @@ test("ndjson safeguards: mixed/prose/few/short lines ride verbatim (0m)", () => 
       jsonValueMinSavedTokens: 999999 }).ndjsonFactored || 0, 0,
     "opt-out floors");
 });
+
+test("csv factoring: repeated cell values -> legend, expand exact (0n)", () => {
+  // Measured 2026-12-23: 60-row CSV export = 995 tok resent verbatim
+  // every turn; steps 0a-0m saved 0 (varied word cells defeat
+  // template, values <24 chars defeat dict, no shared prefix).
+  const cities = ["Chicago", "Austin", "Denver", "Seattle", "Miami",
+    "Boston"];
+  const plans = ["pro-monthly", "team-annual", "free", "enterprise"];
+  const stats = ["active", "trialing", "past-due", "cancelled"];
+  const src = ["organic-search", "referral", "paid-social", "direct"];
+  const rows = Array.from({ length: 60 }, (_, i) =>
+    [1000 + i, `user${i}name`, cities[i % 6], plans[i % 4],
+     stats[i % 4], src[i % 4],
+     `2026-11-${String(i % 28 + 1).padStart(2, "0")}`, i % 9 + 1]
+      .join(","));
+  const csv = "id,name,city,plan,status,source,signup_date,seats\n"
+    + rows.join("\n");
+  const tsv = csv.replaceAll(",", "\t");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: csv },
+    { type: "tool_result", toolUseId: "t2", text: tsv },
+  ] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.csvFactored >= 200,
+    `cell occurrences ${out.csvFactored}`);
+  assert.ok(out.savedTokens > 400, // measured in probe
+    `saved ${out.savedTokens} tok/turn across both results`);
+  for (const [block, delim, orig] of [
+    [out.req.messages[0].content[0], ",", csv],
+    [out.req.messages[0].content[1], "\t", tsv]]) {
+    assert.ok(block.text.includes("[pillar2 csv factored:"),
+      "header names csv legend");
+    const nl = block.text.indexOf("\n");
+    const header = block.text.slice(0, nl);
+    const legend = {};
+    for (const m of header.matchAll(/(\$c\d+)=("(?:[^"\\]|\\.)*")/g))
+      legend[m[1]] = JSON.parse(m[2]);
+    assert.ok(Object.keys(legend).length >= 8, "legend entries");
+    const expanded = block.text.slice(nl + 1).split("\n")
+      .map((l) => l.split(delim).map((c) => legend[c] ?? c)
+        .join(delim)).join("\n");
+    assert.equal(expanded, orig, "expand = exact bytes");
+  }
+  assert.equal(req.messages[0].content[0].text, csv,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).csvFactored || 0, 0,
+    "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, out.req.messages[0].content[0].text,
+    "byte-stable");
+});
+
+test("csv safeguards: few/distinct/fenced/$c/prose ride verbatim (0n)", () => {
+  const head = "id,name,city,plan,status,source\n";
+  const row = (i, c = "Chicago") =>
+    `${1000 + i},user${i}name,${c},pro-monthly,active,referral`;
+  const few = head + Array.from({ length: 5 }, (_, i) => row(i))
+    .join("\n");
+  const distinct = head + Array.from({ length: 30 }, (_, i) =>
+    `${1000 + i},user${i}name,city${i},plan${i},status${i},src${i}`)
+    .join("\n");
+  const good = head + Array.from({ length: 30 }, (_, i) => row(i))
+    .join("\n");
+  const fenced = "```csv\n" + good + "\n```";
+  const collision = good + "\nnote,$c1,already,here,now,ok";
+  const prose = Array.from({ length: 30 }, (_, i) =>
+    `the quick brown fox ${i}, jumps over, the lazy dog, again`)
+    .join("\n");
+  for (const text of [few, distinct, fenced, collision, prose]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).csvFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).csvFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { csvMinSavedTokens: 999999 }).csvFactored || 0, 0,
+    "opt-out floor");
+});
