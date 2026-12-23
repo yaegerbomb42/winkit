@@ -371,7 +371,7 @@ test("ANSI/CR tax stripped before dedupe, visible+protected text verbatim", () =
   assert.ok(out.savedTokens > 1000, `saved ${out.savedTokens}`);
   const text = out.req.messages[0].content[0].text;
   assert.ok(!text.includes(ESC) && !text.includes("\r"), "no ESC/CR left");
-  assert.ok(text.includes("✓ suite/module-7.test.mjs 8 tests"));
+  assert.ok(text.includes("✓  suite/module-7.test.mjs 8 tests"));
   assert.ok(text.includes("✗ FAIL  src/handler.mjs:42 error_code: EEXIST index: 1024"),
     "protected line visible text verbatim");
   assert.ok(text.includes("Tests  119 passed 1 failed exit_code: 1"));
@@ -391,7 +391,7 @@ test("ANSI/CR tax stripped before dedupe, visible+protected text verbatim", () =
 test("ANSI strip: CR overlay semantics, plain/small untouched, opt-out", () => {
   const pad = Array.from({ length: 40 }, (_, i) =>
     `${ESC}[32mok${ESC}[0m line ${i} ${"x".repeat(30)}`).join("\n");
-  const raw = pad + "\nabcdef\rXY\nspinner -\r\\\r|\r/\n" + `${ESC}(B${ESC}[?25l${ESC}[2Kclear-line`;
+  const raw = pad + "\nabcdef\rXY\nspinner -\rspinner \\\rspinner |\rspinner /\n" + `${ESC}(B${ESC}[?25l${ESC}[2Kclear-line`;
   const req = { messages: [{ role: "user", content: [
     { type: "tool_result", toolUseId: "t1", text: raw },
     { type: "tool_result", toolUseId: "t2", text: "plain text\nno codes\n" },

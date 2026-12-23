@@ -105,15 +105,17 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     ? Number(process.env.WINKIT_INPUT_ELIDE_THRESHOLD_TOKENS) : 1500,
   jsonMinifyMinTokens = Number(process.env.WINKIT_JSON_MINIFY_MIN_TOKENS) > 0
     ? Number(process.env.WINKIT_JSON_MINIFY_MIN_TOKENS) : 256,
+  ansiStripMinSavedTokens = Number(process.env.WINKIT_ANSI_STRIP_MIN_SAVED_TOKENS) > 0
+    ? Number(process.env.WINKIT_ANSI_STRIP_MIN_SAVED_TOKENS) : 16,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
     ? Math.floor(Number(process.env.WINKIT_IMAGE_KEEP_RECENT)) : 3 } = {}) {
   if (!req || !Array.isArray(req.messages))
     return { req, sliced: 0, deduped: 0, inputElided: 0, imagesElided: 0,
-      jsonMinified: 0, savedTokens: 0 };
+      jsonMinified: 0, ansiStripped: 0, savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
-    jsonMinified = 0,
+    jsonMinified = 0, ansiStripped = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -121,6 +123,57 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       messages[i] = { ...req.messages[i], content: req.messages[i].content.slice() };
     messages[i].content[j] = { ...req.messages[i].content[j], text };
   };
+  // 0a. ANSI/control-sequence strip. Measured 2026-12-23: a colored
+  // test-runner/build tool result = 13,304 B / ~3,326 tok with 1,177
+  // ESC sequences (CSI color/cursor, OSC hyperlink/title) + 176 CR
+  // progress redraws resent verbatim every turn; steps 0-4 saved 0.
+  // Terminals render only the visible text, so strip CSI/OSC/DCS/APC
+  // and other ESC sequences + stray C0 controls, normalize CRLF, and
+  // collapse bare-CR overwrites with terminal overlay semantics (a
+  // short overwrite keeps the visible tail). Visible text — protected
+  // lines included — survives verbatim; only the final progress frame
+  // is kept, which is what the user saw. Runs before JSON minify and
+  // dedupe so a colored copy dedupes against its plain copy and
+  // colored pretty-JSON can still minify. Deterministic (cache-stable
+  // prefix), provider-bound copy only. Under the min-savings floor the
+  // result rides verbatim, so small raw-code debugging output (where
+  // the codes ARE the evidence) is never destroyed for pennies.
+  const stripAnsi = (text) => {
+    if (!text.includes("\x1b") && !text.includes("\r")) return null;
+    let out = text
+      .replace(/\x1b[\]PX^_][\s\S]*?(?:\x07|\x1b\\|$)/g, "") // OSC/DCS/APC/PM/SOS
+      .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "") // CSI
+      .replace(/\x1b[ -/]*[0-~]/g, "") // other ESC (charset, RIS, ...)
+      .replace(/\x1b/g, "") // lone trailing ESC
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "") // stray C0/DEL
+      .replace(/\r\n/g, "\n");
+    if (out.includes("\r"))
+      out = out.split("\n").map((line) => {
+        if (!line.includes("\r")) return line;
+        const canvas = [];
+        for (const seg of line.split("\r"))
+          [...seg].forEach((ch, k) => { canvas[k] = ch; });
+        return canvas.join("");
+      }).join("\n");
+    return out !== text ? out : null;
+  };
+  {
+    let stripped = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      const clean = stripAnsi(b.text);
+      if (!clean) return;
+      const saved = estimateTokens(b.text) - estimateTokens(clean);
+      if (saved < ansiStripMinSavedTokens) return; // must pay for itself
+      if (!stripped) stripped = req.messages.slice();
+      if (stripped[i] === req.messages[i])
+        stripped[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      stripped[i].content[j] = { ...stripped[i].content[j], text: clean };
+      ansiStripped++; savedTokens += saved;
+    }));
+    if (stripped) req = { ...req, messages: stripped };
+  }
   // 0. Lossless pretty-JSON minification. Measured 2026-12-23: a
   // 200-record pretty-printed JSON tool result (gh api / curl|jq shape)
   // = 50,982 B / ~12,746 tok resent every turn, of which 3,350 tok
@@ -335,7 +388,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     }
   }
   return { req: messages ? { ...req, messages } : req, sliced, deduped,
-    inputElided, imagesElided, jsonMinified, savedTokens };
+    inputElided, imagesElided, jsonMinified, ansiStripped, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {
