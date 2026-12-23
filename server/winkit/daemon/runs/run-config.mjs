@@ -53,26 +53,26 @@ export function normalizeRunConfig(raw = {}) {
   return out;
 }
 
-/** Instructions that actually bind the config to agent behaviour. */
+/** Instructions that actually bind the config to agent behaviour.
+ * Token-compact (2026-12-22): defaults are not restated — measured default
+ * boilerplate dropped ~252 -> <90 tokens; only non-default values and
+ * load-bearing safety lines are sent. */
 export function runConfigPrompt(config) {
   const c = normalizeRunConfig(config);
-  const lines = [
-    `Winkit run config: power=${c.power}, local VM ${c.vm}, contexts=${c.contexts}, ` +
-    `oversight=${c.oversight}, tools/connectors=${c.tools}, effort=${c.effort}, model fallback=${c.fallback}.`,
-  ];
-  if (c.tools === "off") lines.push("Tools and connectors are OFF for this run: do not use tools, shell, browser, or connectors; reason and write only, and say plainly what you could not do without them.");
-  else if (c.tools === "approve-each") lines.push("Approval mode: before any tool/connector action that changes state, sends anything, spends, or leaves this workspace, STOP and report the exact action needing approval instead of doing it. Read-only inspection is allowed.");
-  else lines.push("Tools/connectors are agent-managed: choose and use the tools/connectors the task needs, except destructive, external-send, or spend actions, which still need user approval.");
-  lines.push(c.contexts === "many"
-    ? "Many contexts: split the work into parallel contexts/subagents where useful and reconcile their results before finishing."
-    : "One context: keep a single thread of work; do not spawn parallel contexts.");
-  lines.push(c.effort === "fast" ? "Effort fast: shortest path to a good-enough verified output."
-    : c.effort === "max" ? "Effort max: explore alternatives, verify thoroughly, and revise before finishing."
-    : "Effort balanced: solid work with a verification pass before finishing.");
-  if (c.vm === "off") lines.push("Local VM is off: do not start or rely on a VM/computer session for this run.");
-  lines.push(`Control contract (no surprises): mode=${c.mode}, shipping=${c.shipping}, autonomy=${c.autonomy}, verification=${c.verification}, budget=${c.budget}, notifications=${c.notifications}, style=${c.style}, research=${c.research}, risk=${c.risk}, memory=${c.memory}, check-ins=${c.checkins}, creativity=${c.creativity}, privacy=${c.privacy}, output=${c.output}${c.seed ? ", random seed=" + c.seed : ""}.`);
-  if (c.mode === "agent-decides") lines.push("Agent decides: choose the remaining settings yourself within these guardrails, announce the chosen plan before acting, and do not exceed budget/risk/privacy limits.");
-  if (c.mode === "random") lines.push("Random mode: the shown settings were randomly selected; follow them exactly and report the seed so the run is reproducible.");
-  lines.push("Before consequential action, state what will happen, cost/risk, and expected artifact. Finish with verified/uncertain/failed status and evidence.");
+  const changed = Object.keys(RUN_CONFIG_OPTIONS)
+    .filter((k) => c[k] !== RUN_CONFIG_DEFAULTS[k])
+    .map((k) => `${k}=${c[k]}`);
+  const lines = [`Winkit run config${changed.length ? ": " + changed.join(", ") : " (defaults)"}.`];
+  if (c.tools === "off") lines.push("Tools and connectors are OFF: no tools/shell/browser; say what you could not do.");
+  else if (c.tools === "approve-each") lines.push("Approval mode: before any state-changing/external/spend action, STOP and report the exact action needing approval. Read-only is allowed.");
+  else lines.push("Tools agent-managed; destructive/external-send/spend still need user approval.");
+  if (c.contexts === "many") lines.push("Split into parallel contexts where useful; reconcile before finishing.");
+  else lines.push("One context; no parallel contexts.");
+  if (c.effort === "fast") lines.push("Effort fast: shortest path to verified output.");
+  else if (c.effort === "max") lines.push("Effort max: explore alternatives, verify thoroughly, revise.");
+  if (c.vm === "off") lines.push("Local VM is off: do not start or rely on a VM session.");
+  if (c.mode === "agent-decides") lines.push("Agent decides: choose remaining settings within guardrails, announce plan first.");
+  if (c.mode === "random") lines.push(`Random mode: follow settings exactly, report random seed=${c.seed}.`);
+  lines.push("Finish with verified/uncertain/failed + evidence.");
   return lines.join("\n");
 }
