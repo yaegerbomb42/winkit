@@ -133,6 +133,14 @@ export function BusinessPanel({ s, link }: { s: Settings; link: Link }) {
       <p className="tabular-nums">
         Feedback: {summary.feedback.count} ratings{summary.feedback.averageRating === null ? "" : ` · avg ${summary.feedback.averageRating}/5`}
       </p>
+      {summary.clientErrors && (
+        <p className="tabular-nums">
+          Client errors: {summary.clientErrors.total} from {summary.clientErrors.users} users
+          {" "}({pct(summary.clientErrors.rateFromVisit)} of visits) · script {summary.clientErrors.categories.script_error ?? 0}
+          {" "}· unhandled {summary.clientErrors.categories.unhandled_rejection ?? 0}
+          {" "}· resource {summary.clientErrors.categories.resource_error ?? 0}
+        </p>
+      )}
       {summary.channels.length > 0 && (
         <table className="w-full tabular-nums">
           <thead>
