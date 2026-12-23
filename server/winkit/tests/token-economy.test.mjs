@@ -2229,10 +2229,14 @@ test("pytest safeguards: few/distinct/fenced/$t/prose/JSON verbatim (0t)", () =>
     { pytestMinSavedTokens: 999999 }).pytestFactored || 0, 0,
     "opt-out floor");
   // Parametrized ids + SKIPPED/XFAIL statuses expand byte-exact.
+  const words = ["auth", "billing", "session", "cache", "queue",
+    "search", "profile", "notify", "upload", "export"];
   const mixed = Array.from({ length: 30 }, (_, i) => {
     const status = ["PASSED", "SKIPPED", "XFAIL"][i % 3];
     return `tests/unit/test_widget_${i % 5}.py::TestWidget`
-      + `::test_render[case-${i}] ${status} [ 99%]`;
+      + `::test_render_${words[i % 10]}_${words[(i + 3) % 10]}`
+      + `[case-${i}] ${status} `
+      + `[ ${String(i * 3 % 100).padStart(3)}%]`;
   }).join("\n");
   const mReq = { messages: [{ role: "user", content: [
     { type: "tool_result", toolUseId: "t1", text: mixed }] }] };
