@@ -51,3 +51,12 @@ test("no funnel fetch without consent (public + daemon paths)", () => {
     assert.equal(fetches, 0);
   } finally { globalThis.fetch = prevFetch; }
 });
+
+test("recordTaskCompleted drives secondTaskDone after two successes", () => {
+  localStorage.m = {};
+  assert.equal(secondTaskDone(), false);
+  assert.equal(recordTaskCompleted(), 1);
+  assert.equal(secondTaskDone(), false);
+  assert.equal(recordTaskCompleted(), 2);
+  assert.equal(secondTaskDone(), true);
+});
