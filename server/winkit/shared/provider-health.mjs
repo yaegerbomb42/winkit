@@ -121,6 +121,55 @@ export function gatewayBodyIdleMs() {
   return Number.isFinite(raw) && raw > 0 ? Math.max(1000, raw) : 300_000;
 }
 
+/**
+ * Arm the streaming-body idle bound: cancel() fires after idleMs with no
+ * reset() (reset on every upstream chunk), clear() disarms, 0 disables.
+ * The timer is deliberately ref'd — an unref'd bound lets an otherwise
+ * idle process drain before it fires, wedging the turn it was meant to
+ * free; callers always clear() on settle.
+ */
+export function armGatewayStreamIdle(cancel, idleMs = gatewayBodyIdleMs()) {
+  if (!idleMs) return { reset() {}, clear() {} };
+  let timer = null;
+  const arm = () => { clearTimeout(timer); timer = setTimeout(cancel, idleMs); };
+  arm();
+  return { reset: arm, clear: () => clearTimeout(timer) };
+}
+
+/**
+ * Write one gateway chunk honoring backpressure. Resolves true when the
+ * chunk is flushed (write accepted, or 'drain' after a full buffer) and
+ * false when the client is gone ('close'/'error', write threw, response
+ * already ended) or never drains within drainMs (default the stream idle
+ * bound; 0 waits for drain/close only). Ignoring write()'s false return
+ * buffers unboundedly in-process while a slow/dead client never reads —
+ * at fleet scale that is an OOM and a wedged run slot, not a slow stream.
+ * Callers treat false as terminal: cancel upstream, settle ambiguous.
+ */
+export function writeGatewayChunk(res, chunk, opts = {}) {
+  const drainMs = opts.drainMs === undefined ? gatewayBodyIdleMs() : Math.max(0, Number(opts.drainMs) || 0);
+  if (!res || res.writableEnded || res.destroyed) return Promise.resolve(false);
+  let accepted;
+  try { accepted = res.write(chunk); } catch { return Promise.resolve(false); }
+  if (accepted !== false || typeof res.once !== 'function') return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let timer = null;
+    const done = (ok) => {
+      clearTimeout(timer);
+      res.removeListener?.('drain', onDrain);
+      res.removeListener?.('close', onGone);
+      res.removeListener?.('error', onGone);
+      resolve(ok);
+    };
+    const onDrain = () => done(true);
+    const onGone = () => done(false);
+    res.once('drain', onDrain);
+    res.once('close', onGone);
+    res.once('error', onGone);
+    if (drainMs) timer = setTimeout(() => done(false), drainMs);
+  });
+}
+
 function withIdle(promise, idleMs, onTimeout) {
   if (!idleMs) return promise;
   let timer = null;
