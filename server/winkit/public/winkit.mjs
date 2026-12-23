@@ -2120,9 +2120,18 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
     let confirmDispatch = null;
     let outBody = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
     // Gate after buffering, for every route: grant binds exact payload.
+    // The payload must reach the gate in the same {__proxy} shape
+    // shellApprovalDispatch mints grants from, or payload-bound grants can
+    // never consume here and unhashed grants dispatch on targets alone.
+    // Query params merge into the gate body (Slack writes ride GET query);
+    // body fields win, mirroring shell-side extraction.
     if (approvalGate) {
       const gated = proxyApprovalAction(route.service, req.method, routePath, outBody);
-      if (gated && !approvalGate(gated, proxyApprovalTargets(route.service, req.method, routePath, outBody, route.upstreamUrl))) {
+      let gateBody = proxyGateBody(outBody);
+      const query = Object.fromEntries(new URL(route.upstreamUrl).searchParams);
+      if (Object.keys(query).length) gateBody = { ...query, ...(gateBody && typeof gateBody === "object" && !Array.isArray(gateBody) ? gateBody : {}) };
+      else if (gateBody === undefined) gateBody = outBody;
+      if (gated && !approvalGate(gated, proxyApprovalTargets(route.service, req.method, routePath, outBody, route.upstreamUrl), { __proxy: { service: route.service, method: req.method, path: routePath, body: gateBody } })) {
         return fail(403, "approval required: " + gated + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
       }
     }
@@ -15272,6 +15281,10 @@ export function semanticApprovalPayload(action, source) {
     const { service, method, path: p, body } = source.__proxy;
     const b = proxyGateBody(body) || {};
     args = { ...proxyApprovalTargets(service, method, p, body), ...b };
+    // An unparseable body still binds: digest the raw bytes so a substituted
+    // opaque payload cannot ride a grant minted for different (or no) bytes.
+    if (body != null && proxyGateBody(body) === undefined && String(Buffer.isBuffer(body) ? body.toString("utf8") : body).trim())
+      args.__rawBodyDigest = crypto.createHash("sha256").update(Buffer.isBuffer(body) ? body : String(body)).digest("hex");
     if (typeof b.raw === "string" && service === "gmail") {
       try {
         const text = Buffer.from(b.raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
@@ -15280,9 +15293,9 @@ export function semanticApprovalPayload(action, source) {
         delete args.raw;
       } catch { /* keep raw */ }
     }
-    if (action === "pr.merge") args = { owner: args.owner, repo: args.repo, pr: args.pr, commit_title: args.commit_title ?? args.title, commit_message: args.commit_message, merge_method: args.merge_method, sha: args.sha };
+    if (action === "pr.merge") args = { owner: args.owner, repo: args.repo, pr: args.pr, commit_title: args.commit_title ?? args.title, commit_message: args.commit_message, merge_method: args.merge_method, sha: args.sha, __rawBodyDigest: args.__rawBodyDigest };
   }
-  const pick = (...fields) => Object.fromEntries(fields.filter((f) => args[f] !== undefined).map((f) => [f, args[f]]));
+  const pick = (...fields) => Object.fromEntries([...fields, "__rawBodyDigest"].filter((f) => args[f] !== undefined).map((f) => [f, args[f]]));
   switch (action) {
     case "email.send": return pick("to", "cc", "bcc", "subject", "title", "body", "text", "rawBody", "draftId", "id");
     case "email.delete": return pick("id", "ids", "messageId", "threadId");
@@ -15320,13 +15333,20 @@ export function shellApprovalDispatch(command) {
   const text = String(command || "");
   const urlMatch = text.match(/https?:\/\/[^\s'"]+?(\/(?:gmail|github|gcal|gdrive|slack)\/[^\s'"]*)/);
   if (!urlMatch) return null;
-  const fullPath = urlMatch[1];
+  const fullPath = urlMatch[1].split("?")[0];
   const service = fullPath.split("/")[1];
   const methodMatch = text.match(/(?:-X|--request)\s+([A-Za-z]+)/);
   const method = (methodMatch ? methodMatch[1] : "GET").toUpperCase();
   let body;
   const dataMatch = text.match(/(?:-d|--data(?:-raw|-binary)?)\s+'([^']*)'/) || text.match(/(?:-d|--data(?:-raw|-binary)?)\s+"((?:\\.|[^"\\])*)"/);
   if (dataMatch) { try { body = JSON.parse(dataMatch[1]); } catch { body = dataMatch[1]; } }
+  // Query params bind like body fields (Slack GET writes); body wins.
+  const q = urlMatch[1].indexOf("?");
+  if (q >= 0) {
+    const query = Object.fromEntries(new URLSearchParams(urlMatch[1].slice(q + 1)));
+    if (Object.keys(query).length && (body === undefined || (body && typeof body === "object" && !Array.isArray(body))))
+      body = { ...query, ...(body || {}) };
+  }
   const pathOnly = fullPath.replace(/^\/(gmail|github|gcal|gdrive|slack)/, "") || "/";
   return { __proxy: { service, method, path: service === "github" ? pathOnly : fullPath, body } };
 }
