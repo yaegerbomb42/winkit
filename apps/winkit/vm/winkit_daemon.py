@@ -16,6 +16,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import socket
 import socketserver
 import subprocess
@@ -34,6 +35,10 @@ SOM_DEADLINE_S = 0.2
 SOM_MAX_DEPTH = 12
 SOM_MAX_NODES = 120
 DIFF_THRESHOLD = 24
+# SceneV1 perception (Astra Worker 03): OCR is a bounded, optional fallback.
+OCR_TIMEOUT_S = 1.5
+OCR_CACHE_MAX = 32
+OCR_MIN_CONFIDENCE = 40
 
 INPUT_ACTIONS = {"move", "click", "double_click", "right_click", "middle_click", "drag", "type", "paste", "key", "scroll"}
 ACTIONS = INPUT_ACTIONS | {"screenshot", "wait"}
@@ -272,10 +277,30 @@ class XTestInput:
             if not code:
                 raise ControlError("unknown key " + p, "bad_request")
             codes.append(code)
-        for c in codes:
-            self.key(c, True)
-        for c in reversed(codes):
-            self.key(c, False)
+        try:
+            for c in codes:
+                self.key(c, True)
+        finally:
+            for c in reversed(codes):
+                try:
+                    self.key(c, False)
+                except Exception:
+                    pass
+
+    def release_all(self):
+        # Best-effort cleanup: no held button/key may survive an interrupted gesture.
+        for b in (1, 2, 3):
+            try:
+                self.button(b, False)
+            except Exception:
+                pass
+        for name in ("Shift_L", "Control_L", "Alt_L", "Super_L"):
+            try:
+                code = self.keycode(name)
+                if code:
+                    self.key(code, False)
+            except Exception:
+                pass
 
     def type_text(self, text):
         shift = self.keycode("Shift_L")
@@ -324,6 +349,17 @@ class XdoInput:
 
     def type_text(self, text):
         self._x("type", "--delay", 8, "--", str(text))
+
+    def release_all(self):
+        for b in (1, 2, 3):
+            try:
+                self.button(b, False)
+            except Exception:
+                pass
+        try:
+            self._x("keyup", "Shift_L", "Control_L", "Alt_L", "Super_L")
+        except Exception:
+            pass
 
 
 def make_input():
@@ -413,12 +449,252 @@ def som_overlay(img, nodes):
         return img
 
 
+def ax_scene_walk(screen_size):
+    """Enriched AT-SPI2 walk for SceneV1: interactive nodes with enabled/focused/sensitive
+    state plus the foreground window. Returns (status, elements, foreground) where status is
+    ok|unavailable|timeout. Bounds are desktop pixels; normalization happens in scene.cjs."""
+    try:
+        import pyatspi
+    except Exception:
+        return "unavailable", [], None
+    deadline = time.monotonic() + SOM_DEADLINE_S
+    nodes = []
+    foreground = None
+    timed_out = False
+    interactive = {
+        "push button", "toggle button", "check box", "radio button", "menu item", "menu", "link", "entry",
+        "text", "combo box", "page tab", "list item", "tree item", "slider", "spin button", "password text",
+        "dialog", "alert", "heading",
+    }
+
+    def visit(acc, depth, window_id, app_name):
+        nonlocal foreground, timed_out
+        if len(nodes) >= SOM_MAX_NODES or depth > SOM_MAX_DEPTH:
+            return
+        if time.monotonic() > deadline:
+            timed_out = True
+            return
+        try:
+            role = acc.getRoleName()
+            states = acc.getState()
+            if role in ("frame", "window", "dialog", "alert") and states.contains(pyatspi.STATE_ACTIVE):
+                modal = bool(states.contains(pyatspi.STATE_MODAL)) or role in ("dialog", "alert")
+                foreground = {
+                    "app": (app_name or "")[:80],
+                    "title": (acc.name or "")[:160],
+                    "windowId": window_id or "",
+                    "modal": modal,
+                }
+                if role in ("dialog", "alert"):
+                    ext = acc.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+                    if ext.width > 0 and ext.height > 0:
+                        nodes.append({
+                            "role": "dialog", "label": (acc.name or "")[:120],
+                            "x": ext.x, "y": ext.y, "w": ext.width, "h": ext.height,
+                            "enabled": True, "focused": False, "sensitive": False,
+                            "windowId": window_id,
+                        })
+            if role in interactive and role not in ("dialog", "alert"):
+                ext = acc.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+                if ext.width > 0 and ext.height > 0 and ext.x < screen_size[0] and ext.y < screen_size[1]:
+                    if states.contains(pyatspi.STATE_SHOWING):
+                        sensitive = role == "password text"
+                        nodes.append({
+                            "role": role,
+                            # Never serialize a password field's contents or value-like name.
+                            "label": "[sensitive]" if sensitive else (acc.name or "")[:120],
+                            "x": ext.x, "y": ext.y, "w": ext.width, "h": ext.height,
+                            "enabled": bool(states.contains(pyatspi.STATE_ENABLED)),
+                            "focused": bool(states.contains(pyatspi.STATE_FOCUSED)),
+                            "sensitive": sensitive,
+                            "windowId": window_id,
+                        })
+            for i in range(acc.childCount):
+                if len(nodes) >= SOM_MAX_NODES:
+                    return
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    return
+                child = acc.getChildAtIndex(i)
+                if child is not None:
+                    visit(child, depth + 1, window_id, app_name)
+        except Exception:
+            return
+
+    try:
+        desktop = pyatspi.Registry.getDesktop(0)
+        for i in range(desktop.childCount):
+            app = desktop.getChildAtIndex(i)
+            if app is None:
+                continue
+            app_name = ""
+            try:
+                app_name = app.name or ""
+            except Exception:
+                pass
+            for j in range(app.childCount):
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    break
+                win = app.getChildAtIndex(j)
+                if win is not None:
+                    visit(win, 0, "ax-%d-%d" % (i, j), app_name)
+    except Exception:
+        return ("timeout" if timed_out else "unavailable"), nodes, foreground
+    return ("timeout" if timed_out else "ok"), nodes, foreground
+
+
+class OcrCache:
+    """Bounded LRU keyed by frame identity + ROI + language + geometry."""
+
+    def __init__(self, max_entries=OCR_CACHE_MAX):
+        self.max_entries = max_entries
+        self._map = {}
+
+    def key(self, frame_id, roi, language, geometry):
+        roi_part = "full" if not roi else ",".join(str(int(roi[k])) for k in ("x", "y", "w", "h"))
+        return "|".join([frame_id or "", roi_part, language or "eng", geometry or ""])
+
+    def get(self, k):
+        if k not in self._map:
+            return None
+        value = self._map.pop(k)
+        self._map[k] = value
+        return value
+
+    def set(self, k, value):
+        self._map.pop(k, None)
+        self._map[k] = value
+        while len(self._map) > self.max_entries:
+            self._map.pop(next(iter(self._map)))
+
+    def __len__(self):
+        return len(self._map)
+
+
+def parse_tesseract_tsv(tsv, offset=(0, 0)):
+    """Group tesseract TSV words into line elements (desktop-pixel bounds)."""
+    lines = {}
+    rows = tsv.splitlines()
+    if not rows:
+        return []
+    header = rows[0].split("\t")
+    try:
+        idx = {name: header.index(name) for name in
+               ("block_num", "par_num", "line_num", "left", "top", "width", "height", "conf", "text")}
+    except ValueError:
+        return []
+    for row in rows[1:]:
+        cols = row.split("\t")
+        if len(cols) <= max(idx.values()):
+            continue
+        text = cols[idx["text"]].strip()
+        try:
+            conf = float(cols[idx["conf"]])
+            left, top = int(cols[idx["left"]]), int(cols[idx["top"]])
+            width, height = int(cols[idx["width"]]), int(cols[idx["height"]])
+        except ValueError:
+            continue
+        if not text or conf < OCR_MIN_CONFIDENCE or width <= 0 or height <= 0:
+            continue
+        key = (cols[idx["block_num"]], cols[idx["par_num"]], cols[idx["line_num"]])
+        line = lines.setdefault(key, {"words": [], "x": left, "y": top, "x1": left + width,
+                                      "y1": top + height, "conf": []})
+        line["words"].append(text)
+        line["x"] = min(line["x"], left)
+        line["y"] = min(line["y"], top)
+        line["x1"] = max(line["x1"], left + width)
+        line["y1"] = max(line["y1"], top + height)
+        line["conf"].append(conf)
+    elements = []
+    for line in lines.values():
+        elements.append({
+            "role": "text",
+            "label": " ".join(line["words"])[:120],
+            "x": line["x"] + offset[0], "y": line["y"] + offset[1],
+            "w": line["x1"] - line["x"], "h": line["y1"] - line["y"],
+            "confidence": round(sum(line["conf"]) / len(line["conf"]) / 100.0, 2),
+            "enabled": None, "focused": False, "sensitive": False,
+        })
+    return elements[:SOM_MAX_NODES]
+
+
+def run_ocr(img, roi_px=None, language="eng", runner=None, which=None):
+    """Local Tesseract OCR. Returns (status, elements); never raises.
+    runner/which are injectable for tests. One call is bounded by OCR_TIMEOUT_S."""
+    which = which or shutil.which
+    if not which("tesseract"):
+        return "unavailable", []
+    work = img.crop(roi_px) if roi_px else img
+    offset = (roi_px[0], roi_px[1]) if roi_px else (0, 0)
+    buf = io.BytesIO()
+    try:
+        work.save(buf, format="PNG")
+    except Exception:
+        return "unavailable", []
+    cmd = ["tesseract", "stdin", "stdout", "-l", language or "eng", "--psm", "11", "tsv"]
+    try:
+        if runner is not None:
+            out = runner(cmd, buf.getvalue(), OCR_TIMEOUT_S)
+        else:
+            proc = subprocess.run(cmd, input=buf.getvalue(), capture_output=True, timeout=OCR_TIMEOUT_S)
+            if proc.returncode != 0:
+                return "unavailable", []
+            out = proc.stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        return "timeout", []
+    except Exception:
+        return "unavailable", []
+    return "ok", parse_tesseract_tsv(out, offset)
+
+
 class Controller:
     def __init__(self):
         self.capture = Capture()
         self._input = None
         self.lock = threading.Lock()
         self.som = []
+        self.ocr_cache = OcrCache()
+        self._epoch_n = 0
+        self._epoch_size = None
+        self._epoch_hitl = False
+
+    def desktop_epoch(self, size, hitl):
+        """Epoch changes on display resize and on takeover/resume transitions,
+        invalidating scene refs issued against the previous desktop state."""
+        if self._epoch_size != size or self._epoch_hitl != hitl:
+            self._epoch_n += 1
+            self._epoch_size = size
+            self._epoch_hitl = hitl
+        return "epoch-%d" % self._epoch_n
+
+    def scene_sources(self, img, p, roi_px=None):
+        """Collect AX + OCR evidence for SceneV1. DOM is added by computer-mcp.
+        No automated observation while a human owns the desktop."""
+        if hitl_locked():
+            return {"blocked": "human_control", "ax": {"status": "unavailable", "elements": []},
+                    "ocr": {"status": "unavailable", "elements": []}, "foreground": None}
+        ax_status, ax_elements, foreground = ax_scene_walk(img.size)
+        labeled = [e for e in ax_elements if e.get("label") and e["label"] != "[sensitive]"]
+        want_ocr = p.get("ocr") is True or (p.get("ocr") is not False and len(labeled) < 3)
+        ocr_status, ocr_elements = "unavailable", []
+        if want_ocr:
+            language = str(p.get("language") or "eng")[:16]
+            roi_norm = p.get("roi") if isinstance(p.get("roi"), dict) else None
+            cache_key = self.ocr_cache.key(
+                dhash(img), roi_norm, language, "%dx%d" % img.size)
+            cached = self.ocr_cache.get(cache_key)
+            if cached is not None:
+                ocr_status, ocr_elements = cached
+            else:
+                ocr_status, ocr_elements = run_ocr(img, roi_px, language)
+                if ocr_status == "ok":
+                    self.ocr_cache.set(cache_key, (ocr_status, ocr_elements))
+        return {
+            "ax": {"status": ax_status, "elements": ax_elements},
+            "ocr": {"status": ocr_status, "elements": ocr_elements},
+            "foreground": foreground,
+        }
 
     @property
     def input(self):
@@ -456,6 +732,11 @@ class Controller:
             self.som = som_walk(img.size)
             result["som"] = som_manifest(self.som, img.size)
             result["som_count"] = len(self.som)
+        if p.get("scene"):
+            # SceneV1 evidence (additive): AX/OCR/foreground from here, DOM merged
+            # by computer-mcp via scene.cjs. Epoch invalidates stale scene refs.
+            result["desktopEpoch"] = self.desktop_epoch(img.size, hitl_locked())
+            result["scene_sources"] = self.scene_sources(img, p, roi)
         if p.get("include_image", True):
             shown = som_overlay(img, self.som) if p.get("som") and self.som else img
             data, mime = Capture.encode(shown, p.get("quality", 72), roi)
@@ -489,17 +770,15 @@ class Controller:
                 raise ControlError("drag needs start and end points", "bad_request")
             drv.move(*pt)
             drv.button(1, True)
-            # Hold the press briefly and interpolate slowly: live testing showed Chromium
-            # ignores sub-100ms press-move-release drags (no text selection, zero frame diff),
-            # while a held press with ~40ms motion steps selects reliably.
-            time.sleep(0.15)
-            dist = abs(to[0] - pt[0]) + abs(to[1] - pt[1])
-            steps = max(8, min(24, int(dist / 40) + 1))
-            for i in range(1, steps + 1):
-                drv.move(pt[0] + (to[0] - pt[0]) * i / steps, pt[1] + (to[1] - pt[1]) * i / steps)
-                time.sleep(0.04)
-            time.sleep(0.12)
-            drv.button(1, False)
+            try:
+                steps = 8
+                for i in range(1, steps + 1):
+                    if hitl_locked():
+                        raise ControlError("human took over mid-drag", "human_control")
+                    drv.move(pt[0] + (to[0] - pt[0]) * i / steps, pt[1] + (to[1] - pt[1]) * i / steps)
+                    time.sleep(0.01)
+            finally:
+                drv.button(1, False)
             pt = to
         elif kind == "type":
             text = str(a.get("text", ""))
@@ -556,19 +835,44 @@ class Controller:
             size = before.size
             points = []
             done = []
-            for a in actions:
-                if not isinstance(a, dict):
-                    raise ControlError("each action must be an object", "bad_request")
-                if hitl_locked() and (a.get("action") or a.get("type")) in INPUT_ACTIONS:
+            outcomes = []
+            interrupted = None
+            for idx, a in enumerate(actions):
+                kind = a.get("action") or a.get("type")
+                if hitl_locked() and kind in INPUT_ACTIONS:
+                    interrupted = "human_control"
+                    outcomes.append({"index": idx, "action": kind, "executed": False, "code": "HUMAN_CONTROL"})
+                    for rest in actions[idx + 1:]:
+                        outcomes.append({"index": len(outcomes), "action": rest.get("action") or rest.get("type"),
+                                         "executed": False, "code": "HUMAN_CONTROL"})
                     break
-                points.append(self.do_action(a, size))
-                done.append(a.get("action") or a.get("type"))
+                try:
+                    points.append(self.do_action(a, size))
+                    done.append(kind)
+                    outcomes.append({"index": idx, "action": kind, "executed": True})
+                except ControlError as e:
+                    outcomes.append({"index": idx, "action": kind, "executed": False, "code": e.code})
+                    if e.code == "human_control":
+                        interrupted = "human_control"
+                        for rest in actions[idx + 1:]:
+                            outcomes.append({"index": len(outcomes), "action": rest.get("action") or rest.get("type"),
+                                             "executed": False, "code": "HUMAN_CONTROL"})
+                        break
+                    raise
+                finally:
+                    if interrupted and self._input is not None:
+                        try:
+                            self._input.release_all()
+                        except Exception:
+                            pass
             after, polls, capped = self.settle(before) if wants_input else (self.capture.grab(), 0, False)
             full = frame_diff_pct(before, after)
             roi = roi_around(after, points)
             roi_pct = frame_diff_pct(before, after, roi) if roi else full
             result = {
                 "executed": done,
+                "outcomes": outcomes,
+                "interrupted": interrupted,
                 "full_diff_pct": full,
                 "roi_diff_pct": roi_pct,
                 "settle": {"polls": polls, "capped": capped},
