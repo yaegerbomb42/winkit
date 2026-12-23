@@ -579,3 +579,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [x] 2026-12-23 14:25 CST CEO1 lane/continuity-apps-parity-1352 MERGED #841 bb898374 live-verified, winkit-source re-snapshotted (see board). Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
 
 - [x] 2026-12-23 CEO1 lane/honesty-ledger-apps-1415 MERGED #847 2544c28e live-verified, winkit-source 0304bf7c (see board). Admin unseeded (James tap); #585 do-not-merge, #360/#365 held; strangers gated.
+- [ ] 2026-12-23 14:31 CST CEO1 CLAIM lane/helper-state-apps-1431: apps daemonState missing helper: readHelperProfile() (UI daemonHardware consumes state.helper; queued after #841, see board). #847/#849 untouched; #585 do-not-merge, #360/#365 held; admin unseeded (James tap); strangers gated.
