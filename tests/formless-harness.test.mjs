@@ -11,7 +11,7 @@ assert.equal(F.morph("open the website, click through checkout pages and screens
 assert.equal(F.morph("validate and verify this output against the task, test every claim").worker, "validator");
 
 // Morph transitions are checkpointed, reversible, approval-gated on escalation.
-const t = F.morphTransition("fix the bug in the repo", "deploy it and email the customer");
+const t = F.morphTransition("fix the bug in the repo", "publish it and email the customer");
 assert.equal(t.checkpoint, true);
 assert.equal(t.reversible, true);
 assert.equal(t.approvalRequired, true, "external/destructive escalation asks first");
