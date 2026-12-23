@@ -13,9 +13,10 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (673 names: + gatewayUrlPolicy + TPM budget)", () => {
+test("export surface characterized (674 names: + hydrateLtm LTM hydration)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 673);
+  assert.equal(names.length, 674);
+  assert.ok("hydrateLtm" in daemon, "hydrateLtm");
   for (const k of ["buildSha", "normalizeBuildSha"]) assert.ok(k in daemon, k);
   for (const k of ["ensureDaemonLedger", "shutdownDaemonLedger", "daemonLedgerConfigured"])
     assert.ok(k in daemon, k);
