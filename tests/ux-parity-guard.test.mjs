@@ -29,11 +29,11 @@ const lum = (hex) => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-const T = { bg: "#07080d", panel: "#10101a", ink: "#f4f2ff", muted: "#b9b4d0", dim: "#aaa4c4", amber: "#ffc43d", err: "#fda4af" };
+const T = { bg: "#0a0a09", panel: "#121110", ink: "#f5f1e8", muted: "#a8a29a", dim: "#8a857c", amber: "#ffc43d", err: "#e08a7a" }; // warm palette re-audited premium-ui2
 for (const [name, fg, min] of [["ink", T.ink, 7], ["muted", T.muted, 4.5], ["dim", T.dim, 4.5], ["amber", T.amber, 7], ["err", T.err, 4.5]])
   for (const bg of [T.bg, T.panel])
     assert.ok(ratio(fg, bg) >= min, `${name} ${fg} on ${bg} = ${ratio(fg, bg).toFixed(2)} < ${min}`);
 // Tokens declared in CSS must still equal the values audited above.
-for (const v of ["--wk-bg:#07080d", "--wk-panel:#10101a", "--wk-text:#f4f2ff", "--wk-muted:#b9b4d0", "--wk-amber:#ffc43d"])
+for (const v of ["--wk-bg:#0a0a09", "--wk-panel:#121110", "--wk-text:#f5f1e8", "--wk-muted:#a8a29a", "--wk-amber:#ffc43d"])
   assert.ok(css.includes(v), `token drifted from audited value: ${v}`);
 console.log("ux-parity-guard: all assertions passed");

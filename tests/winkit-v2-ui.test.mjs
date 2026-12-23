@@ -443,8 +443,8 @@ assert.equal((html.match(/id="computer-screen"/g) || []).length, 1, "exactly one
 /* UI hierarchy audit 2026-12-22: task first, one accent, AA placeholder, targets. */
 const auditCss = read("assets/studio.css");
 assert.ok(auditCss.includes("clamp(34px,3.4vw,48px)"), "hero capped at 48px so compose leads");
-assert.ok(!auditCss.includes("#38bdf8") && !auditCss.includes("#0284c7") && !auditCss.includes("#67e8f9"), "single violet accent, no picker sky/cyan");
-assert.ok(auditCss.includes("#prompt::placeholder{color:#8b86a8}"), "placeholder contrast >= 4.5:1");
+assert.ok(!auditCss.includes("#38bdf8") && !auditCss.includes("#0284c7") && !auditCss.includes("#67e8f9"), "single amber accent, no picker sky/cyan");
+assert.ok(auditCss.includes("#prompt::placeholder{color:#8a857c}"), "placeholder contrast >= 4.5:1 (warm dim, 5.14:1 on panel)");
 assert.ok(auditCss.includes(".pp-filters button{min-height:40px"), "picker filter targets >= 40px");
 assert.ok(!auditCss.includes("#agent-state{display:none}"), "mobile keeps agent state visible");
 

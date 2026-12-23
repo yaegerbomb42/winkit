@@ -22,10 +22,14 @@
     plug: "M7 9v5a5 5 0 0 0 10 0V9M5 9h14M9 3v6m6-6v6m-3 10v3",
     shield: "m12 2 9 4q0 12-9 16Q3 18 3 6zM8 12l3 3 5-6",
     close: "M6 6l12 12M6 18 18 6",
+    check: "m4.5 12.5 5 5 10-11",
+    download: "M12 3v12m4-4-4 4-4-4M4 19h16",
+    back: "M20 12H4m6-6-6 6 6 6",
+    external: "M14 4h6v6m0-6L11 13M19 13v6H5V5h6",
     box: "m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10",
   };
   const icon = (name) =>
-    `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="${iconPaths[name]}"/></svg>`;
+    `<svg class="wk-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="${iconPaths[name]}"/></svg>`;
   const ideas = [
     ["code", "Build an app", "Build a web app that "],
     [
@@ -208,8 +212,8 @@
     put("first-run",
       `<div class="card-head"><strong>Start in 60 seconds</strong>` +
       `<span>${sum.total ? sum.total + " things imported from " + text(sum.sources.join(", ")) : "Keys and tasks stay in this browser. When you run, your prompt goes to the model provider you chose. Imports are read here; secrets are stripped."}</span>` +
-      `<button type="button" id="first-run-dismiss" aria-label="Dismiss first run">×</button></div>` +
-      `<ol id="first-run-steps">${steps.map((x) => `<li class="${x.done ? "done" : ""}"><b>${x.done ? "✓ " : ""}${text(x.label)}</b><span>${text(x.hint)}</span></li>`).join("")}</ol>` +
+      `<button type="button" id="first-run-dismiss" aria-label="Dismiss first run">${icon("close")}</button></div>` +
+      `<ol id="first-run-steps">${steps.map((x) => `<li class="${x.done ? "done" : ""}"><b>${x.done ? icon("check") + " " : ""}${text(x.label)}</b><span>${text(x.hint)}</span></li>`).join("")}</ol>` +
       `<div class="row"><button type="button" id="first-run-model" class="go">Connect a model — free or local</button></div>` +
       `<details id="first-run-import-wrap"><summary>Bring history from another AI (optional)</summary><button type="button" id="first-run-import">Import from ChatGPT, Claude, or Cursor</button></details>` +
       (sugg.length ? `<div class="row">${sugg.map((x) => `<button type="button" class="sugg" data-sugg="${text(x)}">${text(x)}</button>`).join("")}</div>` : ""));
@@ -638,7 +642,7 @@
     $("attachments").innerHTML = attachments
       .map(
         (a, i) =>
-          `<button type="button" class="pill" data-remove="${i}" aria-label="Remove ${text(a.name)}">${text(a.name.slice(0, 32))} ×</button>`,
+          `<button type="button" class="pill" data-remove="${i}" aria-label="Remove ${text(a.name)}">${text(a.name.slice(0, 32))} ${icon("close")}</button>`,
       )
       .join("");
     $("prompt").required = !attachments.length;
@@ -822,7 +826,7 @@
   put("content-o", '<div id="versions"></div><div id="result-view"></div>');
   put(
     "content-s",
-    `<div id="studio-choices"></div><div id="runtime-details"></div>${row(button("pair-studio", "Pair daemon") + button("model-studio", "Set up provider / Ollama") + button("pick-runtime", "Models"))}<div class="row"><label>Claude model <select id="cc-model"><option value="">Machine default</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="opus">Opus</option></select></label><label>USD cost cap <input style="width:100px" type="number" min="0.01" max="10000" step="0.01" id="cc-cap" placeholder="None"></label><label><input type="checkbox" id="cc-plan"> Plan mode</label></div>${empty("Claude Code only. Pauses and asks at your cap (UNCERTAIN); absolute stop at 2x. Mid-run cost estimated from provider tokens; set a provider-side limit too.")}<label>Next deadline <select id="next-deadline">${options}</select></label>${row(button("notifications", "Enable notifications") + button("density", "Compact density") + button("black", "Black theme"))}${row(button("classic", "Classic workspace") + '<a href="/apps/winkit/">Full settings ↗</a>')}`,
+    `<div id="studio-choices"></div><div id="runtime-details"></div>${row(button("pair-studio", "Pair daemon") + button("model-studio", "Set up provider / Ollama") + button("pick-runtime", "Models"))}<div class="row"><label>Claude model <select id="cc-model"><option value="">Machine default</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="opus">Opus</option></select></label><label>USD cost cap <input style="width:100px" type="number" min="0.01" max="10000" step="0.01" id="cc-cap" placeholder="None"></label><label><input type="checkbox" id="cc-plan"> Plan mode</label></div>${empty("Claude Code only. Pauses and asks at your cap (UNCERTAIN); absolute stop at 2x. Mid-run cost estimated from provider tokens; set a provider-side limit too.")}<label>Next deadline <select id="next-deadline">${options}</select></label>${row(button("notifications", "Enable notifications") + button("density", "Compact density") + button("black", "Black theme"))}${row(button("classic", "Classic workspace") + '<a href="/apps/winkit/">Full settings ' + icon("external") + "</a>")}`,
   );
   for (const id of ["cc-model", "cc-cap", "cc-plan"]) {
     const el = $(id),
@@ -1151,7 +1155,7 @@
     } else if (confirming) {
       actions = `<button type="button" class="ext-confirm" data-ext-id="${text(e.id)}" data-ext-action="${text(extConfirm.action)}" data-ext-approve="1">Confirm ${text(extConfirm.action)} — approve scopes: ${text(confirmScopes.join(", "))}</button><button type="button" data-ext-cancel="1">Cancel</button>`;
     } else if (state && state.planned && !state.installed) {
-      actions = `<a href="/apps/winkit/">Finish install in full UI ↗</a><button type="button" data-ext-id="${text(e.id)}" data-ext-action="uninstall">Remove plan</button>`;
+      actions = `<a href="/apps/winkit/">Finish install in full UI ${icon("external")}</a><button type="button" data-ext-id="${text(e.id)}" data-ext-action="uninstall">Remove plan</button>`;
     } else if (state && state.installed) {
       actions = (state.enabled
         ? `<button type="button" data-ext-id="${text(e.id)}" data-ext-action="disable">Disable</button>`
@@ -1161,7 +1165,7 @@
       actions = `<button type="button" data-ext-id="${text(e.id)}" data-ext-action="install">Install</button>`;
     }
     if (e.kind === "connector" && paired()) actions += `<button type="button" data-ext-id="${text(e.id)}" data-ext-action="test">Test connector</button>`;
-    if (e.kind === "connector" && health.status === "needs-credential") actions += `<a href="/apps/winkit/">Connect ${text(e.name)} in full UI ↗</a>`;
+    if (e.kind === "connector" && health.status === "needs-credential") actions += `<a href="/apps/winkit/">Connect ${text(e.name)} in full UI ${icon("external")}</a>`;
     const notice = extNotices[e.id] ? `<p class="ext-notice" role="status">${text(extNotices[e.id])}</p>` : "";
     return `<article class="ext-entry"><div class="ext-head"><b>${text(e.name)}</b><span class="ext-badge ext-${text(health.status)}">${text(health.status)}</span><span class="ext-kind">${text(e.kind)}</span><span class="ext-ver">v${text(e.version)}</span></div>`
       + `<p class="ext-desc">${text(e.description)}</p>`
@@ -1359,7 +1363,7 @@
     const meta = Object.entries(nb.node.meta || {}).filter(([, v]) => v !== "" && v != null)
       .map(([k, v]) => k + ": " + v).join(" · ");
     put("graph-detail",
-      (graphTrail.length ? `<button type="button" id="graph-back">← Back</button>` : "") +
+      (graphTrail.length ? `<button type="button" id="graph-back">${icon("back")} Back</button>` : "") +
       `<h4>${text(nb.node.label)}</h4><p class="ext-source">${text(nb.node.kind)} · ${text(nb.node.id)}</p>` +
       (nb.node.detail ? `<p>${text(nb.node.detail)}</p>` : "") +
       (meta ? `<p class="ext-scopes">${text(meta)}</p>` : "") +
@@ -1428,7 +1432,7 @@
           files
             .map((f, i) =>
               row(
-                `<button data-file="${i}">Preview</button><button data-download="${i}">↓ Save</button><span>${text(f.path)} · ${text(changes[f.path] || f.size + " B")}</span>`,
+                `<button data-file="${i}">Preview</button><button data-download="${i}">${icon("download")} Save</button><span>${text(f.path)} · ${text(changes[f.path] || f.size + " B")}</span>`,
               ),
             )
             .join("") +
