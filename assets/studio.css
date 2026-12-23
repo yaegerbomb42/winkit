@@ -1186,3 +1186,23 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 #studio #tabs #badge{background:Highlight;color:HighlightText}
 #provider-picker #pp-env-open[aria-expanded="true"]{border-color:Highlight}
 }
+
+/* Premium custom UI slice 28: empty-state + import-summary finish.
+   16 status/hint paragraphs shipped empty-but-visible with phantom
+   spacing and zero :empty rules (.notice/#note/#badge already
+   collapse): 8 .hint + 3 .quiet + .clock (22px bottom margin) + 3
+   aria-live status ids, UA 1em paragraph margins on top — and
+   .output-meta drew its border-top hairline with a 40px gap in the
+   output view before any meta existed. Empty boxes now collapse
+   (margin-only for the aria-live ids so the live region stays in
+   the tree; display:none for the non-live hairline). The .env
+   import-done summary (.pp-env-summary, role=status counts proof)
+   was the picker's last orphan class at 0 rules; it gets tabular
+   counts and the amber tick. Amber stays the wink. */
+.wrap :is(.hint,.quiet,.clock):empty{margin:0}
+.wrap :is(#waitlist-status,#setup-status,#computer-status):empty{margin:0}
+.wrap .output-meta:empty{display:none}
+#provider-picker .pp-env-summary{margin:0 0 6px;padding-left:10px;border-left:2px solid color-mix(in srgb,#ffc43d 55%,transparent);font-size:14px;line-height:1.5;color:var(--wk-ink,#f5f1e8);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+@media(forced-colors:active){
+#provider-picker .pp-env-summary{color:CanvasText;border-left-color:Highlight}
+}
