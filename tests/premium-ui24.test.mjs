@@ -43,7 +43,7 @@ test("sr-only announcer is visually hidden but AT-available", () => {
 test("composer sep is a hairline divider, sugg chips match pill language", () => {
   assert.match(layer, /#studio #tools \.sep\{width:1px;align-self:stretch;margin:4px 2px;background:var\(--wk-hairline-strong,#f5f1e82e\);border-radius:1px\}/,
     "toolbar divider: 1px warm hairline, inset from the row edges");
-  assert.match(layer, /#studio \.sugg\{display:inline-flex;align-items:center;min-height:40px;padding:8px 14px;border:1px solid var\(--wk-hairline-strong,#f5f1e82e\);border-radius:999px;background:#f5f1e806;color:var\(--wk-ink,#f5f1e8\);font-size:14px;text-align:left\}/,
+  assert.match(layer, /#studio \.sugg\{display:inline-flex;align-items:center;min-height:40px;padding:8px 14px;border:1px solid var\(--wk-hairline-strong,#f5f1e82e\);border-radius:999px;background:#f5f1e806;color:var\(--wk-ink,#f5f1e8\);font-size:14px;text-align:left;transition:/,
     "suggestion chips share the .pill geometry (40px, full radius, hairline)");
   assert.match(layer, /#studio \.sugg:hover\{border-color:color-mix\(in srgb,#ffc43d 55%,transparent\);background:#f5f1e80d\}/,
     "hover is the amber hairline wink, no fill");
