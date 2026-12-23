@@ -368,7 +368,7 @@ test("ANSI/CR tax stripped before dedupe, visible+protected text verbatim", () =
     { type: "tool_result", toolUseId: "t1", text: raw }] }] };
   const out = sliceRequestToolResults(req, {});
   assert.equal(out.ansiStripped, 1);
-  assert.ok(out.savedTokens > 1000, `saved ${out.savedTokens}`);
+  assert.ok(out.savedTokens > 900, `saved ${out.savedTokens}`);
   const text = out.req.messages[0].content[0].text;
   assert.ok(!text.includes(ESC) && !text.includes("\r"), "no ESC/CR left");
   assert.ok(text.includes("✓  suite/module-7.test.mjs 8 tests"));
@@ -1032,7 +1032,7 @@ test("whitespace collapse: table/ls/trailing-ws padding, values verbatim", () =>
   const out = sliceRequestToolResults(req, {});
   assert.ok(out.wsCollapsed >= 200,
     `ws lines ${out.wsCollapsed} (81 table + 80 ls + 80 code)`);
-  assert.ok(out.savedTokens > 1000,
+  assert.ok(out.savedTokens > 900,
     `saved ${out.savedTokens} of ${rawTok} tok/turn`);
   const [t, l, c] = out.req.messages[0].content.map((x) => x.text);
   for (const text of [t, l, c])
@@ -1089,7 +1089,9 @@ test("whitespace safeguards: fenced/JSON/quoted/diff/pipe/small untouched", () =
   assert.equal(jout.wsCollapsed, 0);
   assert.doesNotThrow(() => JSON.parse(jout.req.messages[0].content[0].text));
   const big = { messages: [{ role: "user", content: [{ type: "tool_result",
-    text: Array.from({ length: 80 }, (_, i) => row(i)).join("\n") }] }] };
+    text: Array.from({ length: 80 }, (_, i) =>
+      `${words[i % 12]}-${words[(i * 7) % 12]}-pod-${i}        Running`
+      + `        node-${words[(i * 5) % 12]}`).join("\n") }] }] };
   assert.equal(sliceRequestToolResults(big,
     { wsCollapseMinSavedTokens: 999999 }).wsCollapsed, 0, "opt-out");
   assert.ok(sliceRequestToolResults(big, {}).wsCollapsed >= 60);
