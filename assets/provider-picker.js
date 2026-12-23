@@ -310,10 +310,31 @@
     const str = (v, n) => typeof v === "string" ? v.slice(0, n) : "";
     const num = (v) => typeof v === "number" && isFinite(v) ? v : undefined;
     const doc = str(p.doc, 2048);
+    /* models.dev omits api for 25 providers incl. groq/openai/anthropic/
+       google/xai/perplexity — paste-detect then dead-ended at "Add a base
+       URL first". Fill the well-known OpenAI-compatible base for those
+       ids; a catalog api still wins, and templated/enterprise ids
+       (azure, bedrock, vertex, watsonx) stay blank for manual entry.
+       Table lives inside the function so extract-tests stay self-contained. */
+    const KNOWN_BASES = {
+      "groq": "https://api.groq.com/openai/v1",
+      "openai": "https://api.openai.com/v1",
+      "anthropic": "https://api.anthropic.com/v1",
+      "google": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "xai": "https://api.x.ai/v1",
+      "perplexity": "https://api.perplexity.ai",
+      "mistral": "https://api.mistral.ai/v1",
+      "cerebras": "https://api.cerebras.ai/v1",
+      "cohere": "https://api.cohere.com/compatibility/v1",
+      "togetherai": "https://api.together.xyz/v1",
+      "deepinfra": "https://api.deepinfra.com/v1/openai",
+      "venice": "https://api.venice.ai/api/v1",
+      "aihubmix": "https://aihubmix.com/v1"
+    };
     return {
       id: p.id,
       name: str(p.name, 120) || p.id,
-      api: safeProviderBase(str(p.api, 2048), false),
+      api: safeProviderBase(str(p.api, 2048), false) || KNOWN_BASES[p.id] || "",
       env: (Array.isArray(p.env) ? p.env : []).filter((e) => typeof e === "string").slice(0, 8).map((e) => e.slice(0, 64)),
       doc: doc.startsWith("https://") && safeProviderBase(doc, false) ? doc : "",
       models: (Array.isArray(p.models) ? p.models : []).slice(0, 1000)
@@ -745,7 +766,8 @@
     selected = p;
     const body = document.getElementById("pp-body");
     const saved = (settings.customProviders || {})[p.id] || {};
-    const base = (prefill && prefill.base) || saved.base || p.api || "";
+    const base = (prefill && prefill.base) || saved.base || p.api ||
+      (PROVIDERS[p.id] && PROVIDERS[p.id].base) || "";
     const models = p.models.slice(0, 500);
     body.innerHTML = `<button type="button" id="pp-back">← All providers</button>
       <h3>${esc(p.name)} <em class="pp-tag ${custom ? "on" : kind(p)}">${custom ? "custom" : kind(p)}</em></h3>
