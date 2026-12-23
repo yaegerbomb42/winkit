@@ -130,9 +130,10 @@ function withIdle(promise, idleMs, onTimeout) {
       // read as { done: true }, and that resolution would win the race
       // and disguise a stall as a clean EOF.
       reject(new Error('provider body idle timeout'));
-      try { onTimeout && onTimeout(); } catch {}
+      if (onTimeout) Promise.resolve().then(onTimeout).then(() => true, () => false);
     }, idleMs);
-    timer.unref?.();
+    // No unref: an unref'd bound lets an otherwise-idle process drain
+    // before it fires; the timer is always cleared on settle.
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
@@ -162,7 +163,7 @@ export async function readProviderBodyCapped(res, maxBytes, opts = {}) {
   let truncated = false;
   try {
     for (;;) {
-      const { done, value } = await withIdle(reader.read(), idleMs, () => { reader.cancel().catch(() => {}); });
+      const { done, value } = await withIdle(reader.read(), idleMs, () => reader.cancel().then(() => true, () => false));
       if (done) break;
       const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
       if (total + chunk.length > cap) {
@@ -177,7 +178,7 @@ export async function readProviderBodyCapped(res, maxBytes, opts = {}) {
       total += chunk.length;
     }
   } finally {
-    try { reader.releaseLock(); } catch {}
+    try { reader.releaseLock(); } catch (e) { void e; /* lock already released after cancel */ }
   }
   const bytes = new Uint8Array(total);
   let offset = 0;
