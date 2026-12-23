@@ -26,7 +26,7 @@
       "publicPath": "https://147-224-158-118.sslip.io/ (TLS terminator)",
       "healthUrl": "https://147-224-158-118.sslip.io/winkit/health",
       "deploy": "manual",
-      "notes": "sslip host is hand-written npm-data/nginx/proxy_host/55.conf (not in NPM DB). Never recreate in UI. winkit.live hosts are file-managed too: ops/proxy/winkit.live.conf -> 60.conf, ops/proxy/api.winkit.live.conf -> 61.conf. Reload: docker exec traffic-controller nginx -t && ... nginx -s reload. Health URL probes /winkit/health through the proxy (yaeger-api + litellm removed from the VPS 2026-12-19; /api/health 502 is expected)."
+      "notes": "sslip host is hand-written npm-data/nginx/proxy_host/55.conf (not in NPM DB). Never recreate in UI. winkit.live hosts are file-managed too: ops/proxy/winkit.live.conf -> 60.conf, ops/proxy/api.winkit.live.conf -> 61.conf. Reload: docker exec traffic-controller nginx -t && ... nginx -s reload. Health URL probes /winkit/health through the proxy (yaeger-api + litellm removed from the VPS 2026-12-19; /api/health 502 is expected). litellm.winkit.live pool host is 62.conf -> litellm-pool container (sanctioned personal infra, 2026-12-22)."
     },
     {
       "id": "site",
@@ -53,6 +53,19 @@
       "healthUrl": "https://147-224-158-118.sslip.io/winkit/health",
       "deploy": "branch",
       "notes": "Default deploy = branch flow: git fetch origin winkit-source && checkout -B winkit-source origin/winkit-source, then compose up --build in deploy/runner. --mode repo rsyncs server/winkit instead. apps/winkit on main is Pages export only."
+    },
+    {
+      "id": "litellm-pool",
+      "name": "LiteLLM pool (personal provider gateway)",
+      "repoPath": null,
+      "vpsDir": null,
+      "compose": null,
+      "container": "litellm-pool",
+      "bind": "docker-internal via traffic-controller (62.conf); no public port",
+      "publicPath": "https://litellm.winkit.live/v1",
+      "healthUrl": "https://litellm.winkit.live/health/liveliness",
+      "deploy": "manual",
+      "notes": "James personal-first default test endpoint (model pool). Provider keys live in pool config on the VPS only, never in this repo. Doctor probes liveliness; VPS audit allowlists container + ghcr.io/berriai/litellm image + 62.conf, and pool missing fails the audit by design."
     }
   ]
 }
