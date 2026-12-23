@@ -2637,22 +2637,42 @@ function renderRunPanes() {
    http/relative images, …) stays literal escaped text. Reference
    definitions ([id]: url "title") are pre-scanned outside code
    fences, resolve full/collapsed/shortcut references, and never
-   render; lists nest by indentation. */
+   render; lists nest by indentation. Footnote definitions
+   ([^id]: text, indented continuations join) likewise pre-scan
+   outside fences: defined refs become numbered sup anchors in
+   reference order with an end footnotes section + backlinks,
+   undefined refs stay literal. Definition lists (term lines +
+   ": definition"), ==highlight==, ^superscript^, ~subscript~
+   (~~strike~~ untouched) and blockquote inner block markdown
+   (headings/lists/dl/nested quotes, depth-capped) render too. */
 function renderMarkdown(text) {
   const lines = String(text || "").split("\n");
-  let html = "", inCode = false;
-  const stack = [];
   const emph = (s) => s
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/~~([^~]+)~~/g, "<s>$1</s>")
+    .replace(/==([^=\s][^=]*?[^=\s]|[^=\s])==/g, "<mark>$1</mark>")
+    .replace(/\^([^\s^]{1,60})\^/g, "<sup>$1</sup>")
+    .replace(/(^|[^~])~([^\s~]{1,60})~(?![~])/g, "$1<sub>$2</sub>")
     .replace(/\*([^*\s][^*]*)\*/g, "<em>$1</em>")
     .replace(/(^|[^\w])_([^_\s][^_]*)_(?=[^\w]|$)/g, "$1<em>$2</em>");
   const normRef = (s) => s.trim().replace(/\s+/g, " ").toLowerCase();
   const refs = new Map(), defLines = new Set();
+  const fnDefs = new Map(), fnOrder = [], fnNum = new Map(), fnSeen = new Map();
   let fenced = false;
   lines.forEach((line, i) => {
     if (line.trim().startsWith("```")) { fenced = !fenced; return; }
     if (fenced) return;
+    const fn = line.match(/^ {0,3}\[\^([^\]\s]{1,50})\]:[ \t]*(\S.*)$/);
+    if (fn) {
+      let body = fn[2].trim();
+      for (let j = i + 1; j < lines.length && /^(?: {4}|\t)\S/.test(lines[j]); j++) {
+        body += " " + lines[j].trim();
+        defLines.add(j);
+      }
+      if (!fnDefs.has(normRef(fn[1]))) fnDefs.set(normRef(fn[1]), body);
+      defLines.add(i);
+      return;
+    }
     const d = line.match(/^ {0,3}\[([^\]]{1,100})\]:[ \t]*(?:<([^>\s]{1,500})>|(\S{1,500}))(?:[ \t]+"([^"]{0,200})")?[ \t]*$/);
     if (!d || d[1].startsWith("^")) return;
     const url = d[2] || d[3];
@@ -2671,6 +2691,15 @@ function renderMarkdown(text) {
     const ref = (id) => refs.get(normRef(id));
     return emph(esc(s).replaceAll("\uE000", "")
       .replace(/`([^`]+)`/g, (m, c) => hold("<code>" + c + "</code>"))
+      .replace(/\[\^([^\]\s]{1,50})\]/g, (m, id) => {
+        const key = normRef(id);
+        if (!fnDefs.has(key)) return m;
+        if (!fnNum.has(key)) { fnOrder.push(key); fnNum.set(key, fnOrder.length); }
+        const n = fnNum.get(key), seen = (fnSeen.get(key) || 0) + 1;
+        fnSeen.set(key, seen);
+        return hold('<sup class="md-fn-ref" id="fnref-' + n + (seen > 1 ? "-" + seen : "") +
+          '"><a href="#fn-' + n + '" aria-label="Footnote ' + n + '">' + n + "</a></sup>");
+      })
       .replace(/\[!\[([^\]]{0,200})\]\((https:\/\/[^\s)]{1,500})\)\]\(([^)\s]{1,500})\)/gi,
         (m, alt, src, url) => /^(?:https?:\/\/|mailto:)/i.test(url)
           ? hold(anchorTag(imageTag(alt, src, ""), url, "")) : hold(m))
@@ -2704,28 +2733,12 @@ function renderMarkdown(text) {
       }))
       .replace(/\uE000(\d+)\uE000/g, (m, n) => keep[Number(n)]);
   };
-  const closeList = () => { while (stack.length) html += "</li></" + stack.pop().type + ">"; };
-  const itemOpen = (content) => {
-    const task = content.match(/^\[([ xX])\][ \t]+(\S.*)$/);
-    if (!task) return "<li>" + inline(content);
-    const done = task[1].toLowerCase() === "x";
-    return '<li class="md-task' + (done ? " md-done" : "") + '"><input type="checkbox"' +
-      (done ? " checked" : "") + ' disabled aria-label="' + (done ? "Done" : "Not done") +
-      '"><span>' + inline(task[2]) + "</span>";
-  };
-  const addItem = (indent, type, start, content) => {
-    let top = stack[stack.length - 1];
-    if (top && indent > top.indent && (indent <= top.indent + 1 || stack.length >= 6)) indent = top.indent;
-    while (stack.length && indent < stack[stack.length - 1].indent)
-      html += "</li></" + stack.pop().type + ">";
-    top = stack[stack.length - 1];
-    const open = "<" + type + (type === "ol" && start !== "1" ? ' start="' + start + '"' : "") + ">";
-    if (!top || indent > top.indent) { html += open; stack.push({ type, indent }); }
-    else if (top.type !== type) {
-      html += "</li></" + top.type + ">" + open;
-      stack[stack.length - 1] = { type, indent };
-    } else html += "</li>";
-    html += itemOpen(content);
+  const defLine = (l) => /^ {0,3}:[ \t]+(\S.*)$/.exec(l || "");
+  const termLine = (l) => {
+    const t = (l || "").trim();
+    return Boolean(t) && !defLine(l) && !/^(?:#{1,6}[ \t]|>)/.test(t) &&
+      !/^[-+*][ \t]/.test(t) && !/^\d{1,9}[.)][ \t]/.test(t) &&
+      !/^(?:-{3,}|\*{3,}|_{3,}|=+|-+)$/.test(t) && !t.startsWith("```") && !t.includes("|");
   };
   const cells = (line) => {
     const s = line.trim().replace(/^\|/, "").replace(/\|$/, ""), out = [];
@@ -2748,83 +2761,170 @@ function renderMarkdown(text) {
       return c.startsWith(":") ? "left" : "";
     });
   };
-  let skipUntil = 0;
-  for (let i = 0; i < lines.length; i++) {
-    if (i < skipUntil || defLines.has(i)) continue;
-    const line = lines[i];
-    if (line.trim().startsWith("```")) {
-      closeList();
-      html += inCode ? "</pre>" : "<pre>";
-      inCode = !inCode;
-      continue;
-    }
-    if (inCode) { html += esc(line) + "\n"; continue; }
-    const al = line.includes("|") ? aligns(lines[i + 1]) : null;
-    if (al && cells(line).length === al.length) {
-      closeList();
-      const cell = (tag, v, a) => "<" + tag + (a ? ' style="text-align:' + a + '"' : "") + ">" + inline(v) + "</" + tag + ">";
-      html += '<div class="md-table"><table><thead><tr>' +
-        cells(line).map((c, j) => cell("th", c, al[j])).join("") + "</tr></thead><tbody>";
-      let j = i + 2;
-      while (j < lines.length && lines[j].trim() && lines[j].includes("|")) {
-        const row = cells(lines[j]);
-        html += "<tr>" + al.map((a, k) => cell("td", row[k] || "", a)).join("") + "</tr>";
-        j++;
+  const renderBlocks = (lines, depth) => {
+    let html = "", inCode = false;
+    const stack = [];
+    const closeList = () => { while (stack.length) html += "</li></" + stack.pop().type + ">"; };
+    const itemOpen = (content) => {
+      const task = content.match(/^\[([ xX])\][ \t]+(\S.*)$/);
+      if (!task) return "<li>" + inline(content);
+      const done = task[1].toLowerCase() === "x";
+      return '<li class="md-task' + (done ? " md-done" : "") + '"><input type="checkbox"' +
+        (done ? " checked" : "") + ' disabled aria-label="' + (done ? "Done" : "Not done") +
+        '"><span>' + inline(task[2]) + "</span>";
+    };
+    const addItem = (indent, type, start, content) => {
+      let top = stack[stack.length - 1];
+      if (top && indent > top.indent && (indent <= top.indent + 1 || stack.length >= 6)) indent = top.indent;
+      while (stack.length && indent < stack[stack.length - 1].indent)
+        html += "</li></" + stack.pop().type + ">";
+      top = stack[stack.length - 1];
+      const open = "<" + type + (type === "ol" && start !== "1" ? ' start="' + start + '"' : "") + ">";
+      if (!top || indent > top.indent) { html += open; stack.push({ type, indent }); }
+      else if (top.type !== type) {
+        html += "</li></" + top.type + ">" + open;
+        stack[stack.length - 1] = { type, indent };
+      } else html += "</li>";
+      html += itemOpen(content);
+    };
+    let skipUntil = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (i < skipUntil || (depth === 0 && defLines.has(i))) continue;
+      const line = lines[i];
+      if (line.trim().startsWith("```")) {
+        closeList();
+        html += inCode ? "</pre>" : "<pre>";
+        inCode = !inCode;
+        continue;
       }
-      skipUntil = j;
-      html += "</tbody></table></div>";
-      continue;
-    }
-    if (/^\s*>/.test(line)) {
-      closeList();
-      const quote = [];
-      let j = i;
-      while (j < lines.length && /^\s*>/.test(lines[j])) {
-        quote.push(lines[j].replace(/^\s*>\s?/, ""));
-        j++;
+      if (inCode) { html += esc(line) + "\n"; continue; }
+      const al = line.includes("|") ? aligns(lines[i + 1]) : null;
+      if (al && cells(line).length === al.length) {
+        closeList();
+        const cell = (tag, v, a) => "<" + tag + (a ? ' style="text-align:' + a + '"' : "") + ">" + inline(v) + "</" + tag + ">";
+        html += '<div class="md-table"><table><thead><tr>' +
+          cells(line).map((c, j) => cell("th", c, al[j])).join("") + "</tr></thead><tbody>";
+        let j = i + 2;
+        while (j < lines.length && lines[j].trim() && lines[j].includes("|")) {
+          const row = cells(lines[j]);
+          html += "<tr>" + al.map((a, k) => cell("td", row[k] || "", a)).join("") + "</tr>";
+          j++;
+        }
+        skipUntil = j;
+        html += "</tbody></table></div>";
+        continue;
       }
-      skipUntil = j;
-      html += "<blockquote>" + quote.join("\n").split(/\n\s*\n/)
-        .map((p) => "<p>" + inline(p.replaceAll("\n", " ")) + "</p>").join("") + "</blockquote>";
-      continue;
+      if (/^\s*>/.test(line)) {
+        closeList();
+        const quote = [];
+        let j = i;
+        while (j < lines.length && /^\s*>/.test(lines[j])) {
+          quote.push(lines[j].replace(/^\s*>\s?/, ""));
+          j++;
+        }
+        skipUntil = j;
+        if (depth >= 4) {
+          html += "<blockquote><p>" + inline(quote.join(" ").replace(/\s+/g, " ").trim()) + "</p></blockquote>";
+          continue;
+        }
+        const inner = [];
+        let para = [], fencedQuote = false;
+        const flushPara = () => { if (para.length) { inner.push(para.join(" ")); para = []; } };
+        quote.forEach((l, q) => {
+          const nx = quote[q + 1] || "";
+          if (l.trim().startsWith("```")) { flushPara(); fencedQuote = !fencedQuote; inner.push(l); return; }
+          if (fencedQuote) { inner.push(l); return; }
+          const structural = !l.trim() || /^(?:#{1,6}[ \t]|>)/.test(l.trim()) ||
+            /^[\t ]{0,24}(?:[-+*]|\d{1,9}[.)])[ \t]/.test(l) || /^ {2,}\S/.test(l) ||
+            /^\s*(?:-{3,}|\*{3,}|_{3,}|=+|-+)\s*$/.test(l) ||
+            Boolean(defLine(l)) || (termLine(l) && Boolean(defLine(nx))) ||
+            /^ {0,3}\[[^\]]+\]:/.test(l) || l.includes("|") ||
+            (termLine(l) && /^ {0,3}(?:=+|-+)[ \t]*$/.test(nx));
+          if (structural) { flushPara(); inner.push(l); }
+          else para.push(l.trim());
+        });
+        flushPara();
+        html += "<blockquote>" + renderBlocks(inner, depth + 1) + "</blockquote>";
+        continue;
+      }
+      const fig = line.trim().match(/^!\[([^\]]{0,200})\]\((https:\/\/[^\s)]{1,500})(?:\s+"([^"]{0,200})")?\)$/i);
+      const h = line.match(/^(#{1,6})[ \t]+(\S.*)$/);
+      const li = line.match(/^([\t ]{0,24})[-+*][ \t]+(\S.*)$/);
+      const ol = line.match(/^([\t ]{0,24})(\d{1,9})[.)][ \t]+(\S.*)$/);
+      const indentOf = (ws) => ws.replaceAll("\t", "  ").length;
+      const next = lines[i + 1] || "";
+      const setext = !fig && !h && !li && !ol && line.trim() &&
+        !/^\s*(?:>|(?:-{3,}|\*{3,}|_{3,})\s*$)/.test(line)
+        ? (/^ {0,3}=+[ \t]*$/.test(next) ? "h2" : /^ {0,3}-+[ \t]*$/.test(next) ? "h3" : null)
+        : null;
+      if (fig) {
+        closeList();
+        const caption = fig[3] || fig[1];
+        html += '<figure class="md-figure"><a class="md-figure-link" href="' + esc(fig[2]) +
+          '" target="_blank" rel="noopener noreferrer"><img src="' + esc(fig[2]) + '" alt="' + esc(fig[1]) +
+          '" loading="lazy" decoding="async" referrerpolicy="no-referrer"></a>' +
+          (caption ? "<figcaption>" + inline(caption) + "</figcaption>" : "") + "</figure>";
+      }
+      else if (h) {
+        closeList();
+        const tag = "h" + [2, 3, 3, 4, 5, 6][h[1].length - 1];
+        html += "<" + tag + ">" + inline(h[2].replace(/[ \t]+#+[ \t]*$/, "")) + "</" + tag + ">";
+      }
+      else if (setext) {
+        closeList();
+        html += "<" + setext + ">" + inline(line.trim()) + "</" + setext + ">";
+        skipUntil = i + 2;
+      }
+      else if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { closeList(); html += "<hr>"; }
+      else if (termLine(line) && defLine(next) && !(depth === 0 && defLines.has(i))) {
+        closeList();
+        html += "<dl>";
+        let j = i;
+        while (j < lines.length) {
+          let k = j;
+          while (k < lines.length && termLine(lines[k]) && !(depth === 0 && defLines.has(k))) k++;
+          if (k === j || k >= lines.length || !defLine(lines[k])) break;
+          while (j < k) { html += "<dt>" + inline(lines[j].trim()) + "</dt>"; j++; }
+          while (j < lines.length && defLine(lines[j])) {
+            let body = defLine(lines[j])[1].trim();
+            j++;
+            while (j < lines.length && /^ {2,}\S/.test(lines[j]) && !defLine(lines[j])) {
+              body += " " + lines[j].trim();
+              j++;
+            }
+            html += "<dd>" + inline(body) + "</dd>";
+          }
+          let b = j;
+          while (b < lines.length && !lines[b].trim()) b++;
+          if (b === j || b >= lines.length || !termLine(lines[b])) break;
+          let k2 = b;
+          while (k2 < lines.length && termLine(lines[k2])) k2++;
+          if (k2 >= lines.length || !defLine(lines[k2])) break;
+          j = b;
+        }
+        html += "</dl>";
+        skipUntil = j;
+      }
+      else if (li) addItem(indentOf(li[1]), "ul", "1", li[2]);
+      else if (ol) addItem(indentOf(ol[1]), "ol", ol[2], ol[3]);
+      else if (stack.length && /^ {2,}\S/.test(line)) html += " " + inline(line.trim());
+      else if (!line.trim()) closeList();
+      else { closeList(); html += "<p>" + inline(line) + "</p>"; }
     }
-    const fig = line.trim().match(/^!\[([^\]]{0,200})\]\((https:\/\/[^\s)]{1,500})(?:\s+"([^"]{0,200})")?\)$/i);
-    const h = line.match(/^(#{1,6})[ \t]+(\S.*)$/);
-    const li = line.match(/^([\t ]{0,24})[-+*][ \t]+(\S.*)$/);
-    const ol = line.match(/^([\t ]{0,24})(\d{1,9})[.)][ \t]+(\S.*)$/);
-    const indentOf = (ws) => ws.replaceAll("\t", "  ").length;
-    const next = lines[i + 1] || "";
-    const setext = !fig && !h && !li && !ol && line.trim() &&
-      !/^\s*(?:>|(?:-{3,}|\*{3,}|_{3,})\s*$)/.test(line)
-      ? (/^ {0,3}=+[ \t]*$/.test(next) ? "h2" : /^ {0,3}-+[ \t]*$/.test(next) ? "h3" : null)
-      : null;
-    if (fig) {
-      closeList();
-      const caption = fig[3] || fig[1];
-      html += '<figure class="md-figure"><a class="md-figure-link" href="' + esc(fig[2]) +
-        '" target="_blank" rel="noopener noreferrer"><img src="' + esc(fig[2]) + '" alt="' + esc(fig[1]) +
-        '" loading="lazy" decoding="async" referrerpolicy="no-referrer"></a>' +
-        (caption ? "<figcaption>" + inline(caption) + "</figcaption>" : "") + "</figure>";
+    closeList();
+    if (inCode) html += "</pre>";
+    return html;
+  };
+  let html = renderBlocks(lines, 0);
+  if (fnOrder.length) {
+    html += '<section class="md-footnotes"><hr><ol>';
+    for (let n = 0; n < fnOrder.length; n++) {
+      html += '<li id="fn-' + (n + 1) + '">' + inline(fnDefs.get(fnOrder[n])) +
+        ' <a class="md-fn-back" href="#fnref-' + (n + 1) +
+        '" aria-label="Back to reference ' + (n + 1) + '">&#8617;</a></li>';
     }
-    else if (h) {
-      closeList();
-      const tag = "h" + [2, 3, 3, 4, 5, 6][h[1].length - 1];
-      html += "<" + tag + ">" + inline(h[2].replace(/[ \t]+#+[ \t]*$/, "")) + "</" + tag + ">";
-    }
-    else if (setext) {
-      closeList();
-      html += "<" + setext + ">" + inline(line.trim()) + "</" + setext + ">";
-      skipUntil = i + 2;
-    }
-    else if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { closeList(); html += "<hr>"; }
-    else if (li) addItem(indentOf(li[1]), "ul", "1", li[2]);
-    else if (ol) addItem(indentOf(ol[1]), "ol", ol[2], ol[3]);
-    else if (stack.length && /^ {2,}\S/.test(line)) html += " " + inline(line.trim());
-    else if (!line.trim()) closeList();
-    else { closeList(); html += "<p>" + inline(line) + "</p>"; }
+    html += "</ol></section>";
   }
-  closeList();
-  if (inCode) html += "</pre>";
   return html || "<p>(no output)</p>";
 }
 let shownRun = null;
