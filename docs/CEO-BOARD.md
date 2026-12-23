@@ -19,6 +19,7 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 ## Reliability / security
 - [x] web.fetch DNS-rebinding IP pinning (flagged #181) — claimed+shipped CEO1 runtime lane 2026-12-22 lane/runtime-webfetch-ssrf-0652: daemon/tools/pinned-fetch.mjs wired into web.fetch + URL watcher
 - [ ] Long-run chaos: 24h autonomous soak test
+- [ ] Proxy security headers (queued 2026-12-22 lane/security-headers-1752): winkit.live static root still sends no HSTS/CSP/X-Content-Type-Options/Referrer-Policy header; ops/proxy/winkit.live.conf defines map $hsts_header but never emits it, and confs are manual-install only (release rsyncs site+daemon; proxy deploy=manual). Deliberate operator install only: add add_header lines (HSTS via $hsts_header, nosniff, referrer-policy; CSP needs inline-script audit first), cp to 60/61.conf, nginx -t, reload, verify live headers, rollback = restore prior conf. Never hand-deploy from a product lane; never touch 55.conf.
 - [x] Merge #188 — stale, closed/merged; verified 2026-12-20 18:31 CST
 - [ ] #360 runtime/bootstrap: MERGEABLE, CI green except Sonar FAILURE, held pending James execution-risk go-ahead (do not merge)
 - [ ] #365 muse/runtime-local: CONFLICTING, Sonar pass, held pending James execution-risk go-ahead (do not merge)

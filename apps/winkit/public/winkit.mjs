@@ -224,6 +224,31 @@ export function corsHeaders(policy, req) {
   return h;
 }
 
+/**
+ * Security headers for every daemon response (applied in the central router
+ * before validateRequest, so health/errors/OPTIONS carry them too).
+ * HSTS only when the request arrived over https (proxy sets
+ * x-forwarded-proto; a direct TLS socket also counts): the plain-http
+ * local/paired daemon must never pin HSTS, and browsers ignore HSTS sent
+ * over http, so a spoofed forwarded-proto cannot pin a victim. No
+ * x-frame-options/CSP here on purpose: the ticket viewer is iframed
+ * cross-origin and preview proxies user content — either global header
+ * would break them. Static-site HSTS/CSP belongs to the file-managed
+ * proxy confs (ops/proxy/, manual install; see CEO-BOARD queue).
+ */
+export function securityHeaders(req) {
+  const h = {
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "x-permitted-cross-domain-policies": "none",
+  };
+  const proto = String((req.headers || {})["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+  if (proto === "https" || (req.socket && req.socket.encrypted)) {
+    h["strict-transport-security"] = "max-age=31536000";
+  }
+  return h;
+}
+
 /* ───────────────────────── 07: rate limiting, pairing, sessions ───────────────────────── */
 
 /** Fixed-window rate limiter keyed by client address. */
@@ -14343,6 +14368,7 @@ const liveUpgradeSockets = new Set();
 const server = http.createServer(async (req, res) => {
   const cors = corsHeaders(policy, req);
   for (const [k, v] of Object.entries(cors)) res.setHeader(k, v);
+  for (const [k, v] of Object.entries(securityHeaders(req))) res.setHeader(k, v);
   const check = validateRequest(policy, req);
   if (!check.ok) return json(res, check.status, { error: check.reason });
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
