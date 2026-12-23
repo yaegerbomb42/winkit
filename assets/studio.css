@@ -1058,3 +1058,37 @@ font-optical-sizing:auto;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 :where(#studio){transition:none}
 :where(#studio #home-plan li)::before,:where(#studio #agent-state i){transition:none}
 }
+
+/* Premium custom UI slice 23: select-menu finish.
+   Slice 7 designed the closed select (gradient chevron), but the
+   open menu stayed pure UA: ::picker/base-select/::picker-icon/
+   ::checkmark rules 0, option hover/focus/checked 0, across the 5
+   real selects (schedule, waitlist tier, model, feedback rating,
+   computer tier). Customizable select behind @supports designs the
+   whole menu in the warm language — hairline panel, option wash,
+   amber checked wink, chevron that flips open — while engines
+   without ::picker keep the slice-7 UA menu unchanged. The
+   invisible .chip overlay select is excluded throughout. */
+@supports selector(::picker(select)){
+:is(#studio,.wrap,#provider-picker) select:not(.chip select){appearance:base-select;background-image:none;padding-right:12px}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select)::picker-icon{color:var(--wk-muted,#a8a29a);transition:rotate var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select):open::picker-icon{rotate:180deg}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select)::picker(select){appearance:base-select;background:#171614;color:var(--wk-ink,#f5f1e8);border:1px solid var(--wk-hairline-strong,#f5f1e82e);border-radius:14px;padding:6px;box-shadow:0 24px 60px #00000073;opacity:1;transform:none;transition:opacity 160ms ease,transform var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),display var(--wk-dur,180ms) allow-discrete,overlay var(--wk-dur,180ms) allow-discrete}
+@starting-style{
+:is(#studio,.wrap,#provider-picker) select:not(.chip select)::picker(select){opacity:0;transform:translateY(-4px)}
+}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select) option{padding:9px 12px;border-radius:9px;cursor:pointer}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select) option:is(:hover,:focus){background:color-mix(in srgb,currentColor 9%,transparent)}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select) option:checked{background:color-mix(in srgb,#ffc43d 16%,transparent)}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select) option::checkmark{color:var(--wk-amber,#ffc43d)}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select) option:disabled{color:var(--wk-dim,#8a857c);cursor:not-allowed}
+@media(prefers-reduced-motion:reduce){
+:is(#studio,.wrap,#provider-picker) select:not(.chip select)::picker-icon{transition:none}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select)::picker(select){transition:none}
+}
+@media(forced-colors:active){
+:is(#studio,.wrap,#provider-picker) select:not(.chip select)::picker(select){background:Canvas;color:CanvasText;border-color:ButtonText}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select) option:checked{background:Highlight;color:HighlightText}
+:is(#studio,.wrap,#provider-picker) select:not(.chip select) option::checkmark{color:HighlightText}
+}
+}
