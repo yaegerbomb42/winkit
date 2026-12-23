@@ -24,7 +24,10 @@ const read = (p) => readFileSync(new URL(p, root), "utf8");
 const css = read("assets/studio.css");
 const html = read("index.html");
 const sw = read("sw.js");
-const layer = css.slice(css.indexOf("Premium custom UI slice 8"));
+/* Bounded to the slice-8 layer: later slices (11: task-list items)
+   may legitimately suppress markers on their own elements. */
+const layer = css.slice(css.indexOf("Premium custom UI slice 8"),
+  css.indexOf("Premium custom UI slice 9"));
 
 test("slice-8 layer present, cascade-last, warm-only, no external assets", () => {
   assert.ok(layer.length > 400, "slice-8 layer present at end of studio.css");

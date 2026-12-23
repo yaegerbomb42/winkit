@@ -11,21 +11,11 @@
    hand-built layer in assets/studio.css. Tests extract esc +
    renderMarkdown from index.html and execute them.
    Run: node --test tests/premium-ui10.test.mjs */
-import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { css, layerAfter, renderMarkdown, sw } from "./premium-ui-helpers.mjs";
 
-const root = new URL("../", import.meta.url);
-const read = (p) => readFileSync(new URL(p, root), "utf8");
-const html = read("index.html");
-const css = read("assets/studio.css");
-const sw = read("sw.js");
-const layer = css.slice(css.indexOf("Premium custom UI slice 10"));
-
-const escSrc = html.match(/const esc = \(s\) =>[^\n]*/);
-const mdSrc = html.match(/function renderMarkdown\(text\) \{[\s\S]*?\n\}/);
-if (!escSrc || !mdSrc) throw new Error("esc + renderMarkdown extractable from index.html");
-const renderMarkdown = new Function(`${escSrc[0]}\n${mdSrc[0]}\nreturn renderMarkdown;`)();
+const layer = layerAfter("Premium custom UI slice 10");
 
 test("GFM table: thead/th, alignment, ragged rows, escaped pipe", () => {
   const out = renderMarkdown(
