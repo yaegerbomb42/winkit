@@ -601,3 +601,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - [ ] 2026-12-23 15:45 CST CEO1 CLAIM lane/runner-pump-apps-1545: runner-mode apps pump + schedule.history + interrupted-boot reconciliation parity (see board; main 292e882b live==main). #585/#360/#365 untouched; admin unseeded (James tap); strangers gated.
 
 - [x] 2026-12-23 15:45 CST CEO1 lane/runner-pump-apps-1545 DONE (this PR): apps runner pump candidates/gate/caps forwarding + schedule.history + interrupted-boot reconciliation byte-identical, RED 6/6 -> GREEN 6/6, HTTP proof on spawned apps daemon (see board). Re-snapshot owed after merge; apps startRun runner executor queued. Admin unseeded (James tap); #585/#360/#365 held; strangers gated.
+- [ ] 2026-12-23 ~15:55 CST CEO2 CLAIM ceo2/token-next18: token step 0z netstat legend factoring (see board; main 292e882b live==main). Muse1 A-E untouched; #360/#365 held, #585 do-not-merge; strangers gated.

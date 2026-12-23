@@ -176,6 +176,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   topMinSavedTokens =
     Number(process.env.WINKIT_TOP_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_TOP_MIN_SAVED_TOKENS) : 64,
+  netstatMinSavedTokens =
+    Number(process.env.WINKIT_NETSTAT_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_NETSTAT_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -189,7 +192,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       ndjsonFactored: 0, csvFactored: 0, markupFactored: 0, formFactored: 0,
       sqlFactored: 0, pyReprFactored: 0, cargoFactored: 0,
       pytestFactored: 0, dockerFactored: 0, systemdFactored: 0,
-      lsFactored: 0, psFactored: 0, topFactored: 0,
+      lsFactored: 0, psFactored: 0, topFactored: 0, netstatFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
@@ -199,7 +202,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     ndjsonFactored = 0, csvFactored = 0, markupFactored = 0, formFactored = 0,
     sqlFactored = 0, pyReprFactored = 0, cargoFactored = 0,
     pytestFactored = 0, dockerFactored = 0, systemdFactored = 0,
-    lsFactored = 0, psFactored = 0, topFactored = 0,
+    lsFactored = 0, psFactored = 0, topFactored = 0, netstatFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -2729,6 +2732,121 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+
+  // 0z. netstat table legend factoring. Measured 2026-12-23:
+  // netstat -anp 40 varied rows = 979 tok resent verbatim
+  // every turn; steps 0a-0y saved 118 (ws-collapse only;
+  // proto/queues, local IP, foreign addr, state and
+  // /program repeat as infixes; mount 698/0, aws-table
+  // 850/0 generic pipe-table skipped, git-log-oneline
+  // 468/0, go-test 555/0 protected PASS evidence). Rename
+  // the proto..send-q span, local host, foreign addr,
+  // state and /program tail to $z1..$zn under one legend
+  // header -- lossless, each $zn expands to its exact
+  // bytes; ports/pids verbatim. >=8 netstat rows, fenced/
+  // pure-JSON lines verbatim, existing $zn refs refuse
+  // (no collisions). Narrow protected carve-out (pytest
+  // precedent): ESTABLISHED matches the case-sensitive
+  // errno pattern, so nearly every real row is protected;
+  // a row whose ONLY protected marker is ESTABLISHED
+  // factors (lossless), any other marker (error program,
+  // exit code) keeps the whole row verbatim. Runs last of
+  // the 0x steps so earlier steps keep their wins, before
+  // dedupe. Deterministic (gain order, value tie-break;
+  // cache-stable prefix), provider-bound copy only; under
+  // the min-savings floor the result rides verbatim.
+  const parseNetstatLine = (line) => {
+    const m = /^(tcp6?|udp6?)\s+\d+\s+\d+\s+(\S+):(?:\d+|\*)\s+(\S+:\S+)(?:\s+([A-Z][A-Z_]+))?(?:\s+(?:\d+(\/\S+)|-))?\s*$/d
+      .exec(line);
+    if (!m) return null;
+    let headEnd = m.indices[2][0];
+    while (headEnd > 0 && line[headEnd - 1] === " ") headEnd--;
+    const spans = [{ start: 0, end: headEnd,
+      value: line.slice(0, headEnd) }];
+    for (const g of [2, 3, 4, 5]) if (m[g] !== undefined)
+      spans.push({ start: m.indices[g][0], end: m.indices[g][1],
+        value: m[g] });
+    // A span immediately followed by a digit would make the
+    // ref ambiguous ($z7 + "3" reads as $z73): drop it.
+    return spans.filter((t) => !/\d/.test(line[t.end] || ""));
+  };
+  const factorNetstat = (text) => {
+    if (/\$z\d/.test(text)) return null; // $zn refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const parsed = new Array(lines.length).fill(null);
+    let inFence = false, netstatLines = 0;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || line.startsWith("[pillar2 ")) return;
+      if (isProtectedLine(line.replace(/\bESTABLISHED\b/g, "")))
+        return; // protected for a reason beyond ESTABLISHED
+      parsed[idx] = parseNetstatLine(line);
+      if (parsed[idx]) netstatLines++;
+    });
+    if (netstatLines < 8) return null;
+    const counts = new Map();
+    for (const spans of parsed) if (spans)
+      for (const t of spans)
+        counts.set(t.value, (counts.get(t.value) || 0) + 1);
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$z${k + 1}`; });
+    const byValue = new Map(entries.map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const spans = parsed[idx];
+      if (!spans) return line;
+      let result = line;
+      for (const t of [...spans].reverse()) {
+        const ref = byValue.get(t.value);
+        if (!ref) continue;
+        factored++;
+        result = result.slice(0, t.start) + ref
+          + result.slice(t.end);
+      }
+      return result;
+    });
+    if (!factored) return null;
+    const header = `[pillar2 netstat factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 each $zn expands to its exact bytes; `
+      + `other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorNetstat(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < netstatMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      netstatFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -2901,7 +3019,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
     ndjsonFactored, csvFactored, markupFactored, formFactored, sqlFactored,
     pyReprFactored, cargoFactored, pytestFactored, dockerFactored,
-    systemdFactored, lsFactored, psFactored, topFactored,
+    systemdFactored, lsFactored, psFactored, topFactored, netstatFactored,
     savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
