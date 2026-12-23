@@ -173,6 +173,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   psMinSavedTokens =
     Number(process.env.WINKIT_PS_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_PS_MIN_SAVED_TOKENS) : 64,
+  topMinSavedTokens =
+    Number(process.env.WINKIT_TOP_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_TOP_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -186,7 +189,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       ndjsonFactored: 0, csvFactored: 0, markupFactored: 0, formFactored: 0,
       sqlFactored: 0, pyReprFactored: 0, cargoFactored: 0,
       pytestFactored: 0, dockerFactored: 0, systemdFactored: 0,
-      lsFactored: 0, psFactored: 0,
+      lsFactored: 0, psFactored: 0, topFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
@@ -196,7 +199,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     ndjsonFactored = 0, csvFactored = 0, markupFactored = 0, formFactored = 0,
     sqlFactored = 0, pyReprFactored = 0, cargoFactored = 0,
     pytestFactored = 0, dockerFactored = 0, systemdFactored = 0,
-    lsFactored = 0, psFactored = 0,
+    lsFactored = 0, psFactored = 0, topFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -2621,6 +2624,111 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+  // 0y. top table legend factoring. Measured 2026-12-23:
+  // top -b 40 rows = 756 tok resent verbatim every turn;
+  // steps 0a-0x saved 0 (varied pid/virt/res/cpu/mem/time
+  // defeat template 0g, user+PR+NI and the command repeat
+  // as infixes; tsc-varied 933/0 and eslint-varied 897/0
+  // probed but protected error evidence, ls-R 775/0,
+  // git-log 563/0, mount 493/0). Rename the user+PR+NI
+  // span and the command token to $y1..$yn under one legend
+  // header -- lossless, each $yn expands to its exact
+  // bytes; pid/virt/res/shr/state/cpu/mem/time and any
+  // command tail verbatim. >=8 top rows, protected/fenced/
+  // pure-JSON lines verbatim (an error command keeps its
+  // whole row), existing $yn refs refuse (no collisions).
+  // Runs last of the 0x steps so earlier steps keep their
+  // wins, before dedupe. Deterministic (gain order, value
+  // tie-break; cache-stable prefix), provider-bound copy
+  // only; under the min-savings floor the result rides
+  // verbatim.
+  const parseTopLine = (line) => {
+    const m = /^\s*\d+\s+(\S+\s+(?:-?\d+|rt)\s+-?\d+)\s+\d+[kmgtp]?\s+\d+[kmgtp]?\s+\d+[kmgtp]?\s+[A-Za-z]\s+[\d.]+\s+[\d.]+\s+\d+:\d{2}\.\d{2}\s+(\S+)/d
+      .exec(line);
+    if (!m) return null;
+    const spans = [1, 2].map((g) => ({
+      start: m.indices[g][0], end: m.indices[g][1],
+      value: m[g] }));
+    // A span immediately followed by a digit would make the
+    // ref ambiguous ($y7 + "3" reads as $y73): drop it.
+    return spans.filter((t) => !/\d/.test(line[t.end] || ""));
+  };
+  const factorTop = (text) => {
+    if (/\$y\d/.test(text)) return null; // $yn refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const parsed = new Array(lines.length).fill(null);
+    let inFence = false, topLines = 0;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || isProtectedLine(line)
+          || line.startsWith("[pillar2 ")) return;
+      parsed[idx] = parseTopLine(line);
+      if (parsed[idx]) topLines++;
+    });
+    if (topLines < 8) return null;
+    const counts = new Map();
+    for (const spans of parsed) if (spans)
+      for (const t of spans)
+        counts.set(t.value, (counts.get(t.value) || 0) + 1);
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$y${k + 1}`; });
+    const byValue = new Map(entries.map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const spans = parsed[idx];
+      if (!spans) return line;
+      let result = line;
+      for (const t of [...spans].reverse()) {
+        const ref = byValue.get(t.value);
+        if (!ref) continue;
+        factored++;
+        result = result.slice(0, t.start) + ref
+          + result.slice(t.end);
+      }
+      return result;
+    });
+    if (!factored) return null;
+    const header = `[pillar2 top factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 each $yn expands to its exact bytes; `
+      + `other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorTop(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < topMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      topFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -2793,7 +2901,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     jsonValuesFactored, hexdumpFactored, lineNumbersFactored,
     ndjsonFactored, csvFactored, markupFactored, formFactored, sqlFactored,
     pyReprFactored, cargoFactored, pytestFactored, dockerFactored,
-    systemdFactored, lsFactored, psFactored,
+    systemdFactored, lsFactored, psFactored, topFactored,
     savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
