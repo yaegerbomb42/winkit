@@ -1,5 +1,5 @@
 {
-  "generatedFrom": "main e25502d measurement 2026-12-22 (product-gaps lane); landing 189693->199526 gzip (+9833 intentional UI lanes: premium/human-usability/first-task; absolute 199526 vs 224KB warn/288KB fail); regenerate when a surface intentionally changes size: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
+  "generatedFrom": "main d5973e3 + cost-hardstop measurement 2026-12-22; landing growth from merged premium-ui/human-usability/star lanes since #582 baseline, absolute still under warn; regenerate: node ops/scripts/perf-budget.mjs --json, copy surfaces[].measured here",
   "surfaces": [
     {
       "surface": "app:winkit",
@@ -14,7 +14,7 @@
     {
       "surface": "landing",
       "measured": {
-        "gzipBytes": 199526,
+        "gzipBytes": 199599,
         "largestGzipBytes": 90810,
         "requests": 19,
         "inlineScriptBytes": 250713

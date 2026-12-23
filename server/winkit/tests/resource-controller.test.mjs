@@ -134,4 +134,55 @@ assert.equal(res.body.session.lastOutcome, "done");
 assert.equal(res.body.session.lastPlan.quotas.toolCalls, 25);
 assert.equal(res.body.session.lastResource.tokensUsed, 5);
 
+
+// --- cost hard stop: pause-and-ask at cap, absolute ceiling at 2x
+const costPlan = compileTrajectory({ quotas: { costUsd: 1 } });
+assert.equal(costPlan.costCeilingUsd, 2, "absolute ceiling is 2x configured cap");
+c = new ResourceController(costPlan, { startedAt: 0 });
+c.observe({ kind: "usage", inputTokens: 100_000, outputTokens: 10_000, model: "claude-sonnet-4-5" }, 1_000);
+assert.ok(c.snapshot(1_000).costUsd > 0.4 && c.snapshot(1_000).costUsd < 0.5, "mid-run cost estimated from provider-reported tokens");
+assert.equal(c.check(1_000).action, "continue");
+c.observe({ kind: "usage", inputTokens: 200_000, outputTokens: 0, model: "claude-sonnet-4-5" }, 2_000);
+let cd = c.check(2_000);
+assert.equal(cd.action, "stop"); assert.equal(cd.reason, "quota-cost", "crossing cap pauses and asks");
+assert.equal(cd.costCapUsd, 1); assert.equal(cd.costCeilingUsd, 2);
+c = new ResourceController(costPlan, { startedAt: 0 });
+c.observe({ kind: "usage", inputTokens: 1_000_000, outputTokens: 0, model: "claude-sonnet-4-5" }, 1_000);
+cd = c.check(1_000);
+assert.equal(cd.reason, "quota-cost-ceiling", "single jump past 2x is the absolute stop");
+// provider-reported total overrides estimate when it arrives
+c = new ResourceController(costPlan, { startedAt: 0 });
+c.observe({ kind: "result", inputTokens: 10, outputTokens: 10, costUsd: 1.5 }, 1_000);
+assert.equal(c.check(1_000).reason, "quota-cost");
+assert.equal(c.snapshot(1_000).costSource, "provider");
+
+// --- live run: cap crossing stops child, outcome UNCERTAIN (pause-and-ask)
+fs.writeFileSync(fake, `#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"s-cost","model":"claude-sonnet-4-5","tools":[]}'
+echo '{"type":"assistant","message":{"model":"claude-sonnet-4-5","content":[{"type":"text","text":"working"}],"usage":{"input_tokens":400000,"output_tokens":0}}}'
+sleep 30
+`, { mode: 0o755 });
+r = await runClaudeTask({ prompt: "task", workspaceDir: dir, env, tickMs: 25, killGraceMs: 200,
+  resourcePlan: compileTrajectory({ quotas: { costUsd: 1 } }) }).promise;
+assert.equal(r.outcome, "uncertain", "cap stop is pause-and-ask UNCERTAIN, never done/quota-dressed");
+assert.match(r.error, /cap/i);
+assert.ok(r.decisions.some((x) => x.reason === "quota-cost"));
+
+// --- route: UI maxBudgetUsd wires into quotas; invalid cap refused
+res = await routes.handle({ method: "POST", pathname: "/claude/run", userId: "bob",
+  body: { prompt: "hi", maxBudgetUsd: -1 } });
+assert.equal(res.status, 400, "invalid USD cap refused, not silently ignored");
+fs.writeFileSync(fake, `#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"s4","model":"m","tools":[]}'
+echo '{"type":"result","subtype":"success","session_id":"s4","result":"ok","usage":{"input_tokens":3,"output_tokens":2}}'
+`, { mode: 0o755 });
+res = await routes.handle({ method: "POST", pathname: "/claude/run", userId: "bob",
+  body: { prompt: "hi", maxBudgetUsd: 2.5 } });
+assert.equal(res.status, 202);
+assert.equal(res.body.plan.quotas.costUsd, 2.5, "maxBudgetUsd reaches the resource plan");
+assert.equal(res.body.plan.costCeilingUsd, 5);
+for (let i = 0; i < 50 && routes.live.has("bob"); i++) await new Promise((x) => setTimeout(x, 50));
+res = await routes.handle({ method: "GET", pathname: "/claude/state", userId: "bob" });
+assert.equal(res.body.costCap, true, "daemon advertises cost-cap support to the UI");
+
 console.log("resource-controller.test.mjs OK");
