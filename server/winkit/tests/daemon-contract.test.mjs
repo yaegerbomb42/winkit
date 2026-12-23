@@ -13,9 +13,10 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (675 names: + capOutputForTpm TPM wire cap)", () => {
+test("export surface characterized (676 names: + loadOperatorToken malformed-token regeneration)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 675);
+  assert.equal(names.length, 676);
+  assert.ok("loadOperatorToken" in daemon, "loadOperatorToken");
   assert.ok("capOutputForTpm" in daemon, "capOutputForTpm");
   assert.ok("hydrateLtm" in daemon, "hydrateLtm");
   for (const k of ["buildSha", "normalizeBuildSha"]) assert.ok(k in daemon, k);
