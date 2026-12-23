@@ -100,3 +100,33 @@ test("apps continuity block, routes, boot timers and notify callers are wired", 
   // Exactly-once resume needs the reservation hook in apps startRun.
   assert.ok(appsPublic.includes('typeof opts.onReserved === "function"'), "apps startRun onReserved hook");
 });
+
+test("apps daemonState surfaces helper profile the UI size picker consumes", () => {
+  // Queued after #841: apps readHelperProfile existed (byte-identical to
+  // server) but apps daemonState never sent state.helper, so the apps UI
+  // daemonHardware() (src/lib/landing.ts) always fell back to host
+  // cores/RAM on a local install instead of the detected hardware profile.
+  const daemonStateOf = (src) => {
+    const i = src.indexOf("function daemonState(w) {");
+    assert.notEqual(i, -1, "daemonState present");
+    return src.slice(i, src.indexOf("\n}\n", i));
+  };
+  assert.ok(daemonStateOf(serverPublic).includes("helper: readHelperProfile(),"),
+    "server daemonState anchor present");
+  assert.ok(daemonStateOf(appsPublic).includes("helper: readHelperProfile(),"),
+    "apps daemonState surfaces helper: readHelperProfile()");
+  // Behavior: no helper.json -> null (honest absence, UI falls back);
+  // installer-written helper.json -> parsed profile, warnings defaulted.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-helper-state-"));
+  assert.equal(daemon.readHelperProfile(home), null, "no helper.json -> null");
+  fs.writeFileSync(path.join(home, "helper.json"), JSON.stringify({
+    installedAt: "2026-12-23T00:00:00Z",
+    hardware: { cores: 12, ramGb: 64 },
+    model: "qwen-test", modelLabel: "Qwen Test",
+  }));
+  const profile = daemon.readHelperProfile(home);
+  assert.equal(profile.source, "helper");
+  assert.deepEqual(profile.hardware, { cores: 12, ramGb: 64 });
+  assert.equal(profile.model, "qwen-test");
+  assert.deepEqual(profile.warnings, []);
+});
