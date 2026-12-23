@@ -281,7 +281,18 @@ test("pretty-JSON tool results minify losslessly before dedupe/slice", () => {
   assert.equal(out.jsonMinified, 1);
   assert.ok(out.savedTokens > 3000, `saved ${out.savedTokens}`);
   const text = out.req.messages[0].content[0].text;
-  assert.deepEqual(JSON.parse(text), recs, "semantically identical");
+  // Step 0i legend-factors the repeated keys on top of minify;
+  // expanding $n keys via the header legend recovers the records.
+  const legend = {};
+  for (const m of text.slice(0, text.indexOf("\n"))
+    .matchAll(/(\$\d+)=("(?:[^"\\]|\\.)*")/g))
+    legend[m[1]] = JSON.parse(m[2]);
+  const walk = (v) => Array.isArray(v) ? v.map(walk)
+    : v && typeof v === "object"
+      ? Object.fromEntries(Object.entries(v)
+        .map(([k, x]) => [legend[k] || k, walk(x)])) : v;
+  assert.deepEqual(walk(JSON.parse(text.slice(text.indexOf("\n") + 1))),
+    recs, "semantically identical");
   assert.ok(text.includes("keep  inner   spaces"),
     "string contents verbatim");
   assert.equal(req.messages[0].content[0].text, pretty,
@@ -1087,7 +1098,12 @@ test("whitespace safeguards: fenced/JSON/quoted/diff/pipe/small untouched", () =
     { type: "tool_result", toolUseId: "t1", text: json }] }] };
   const jout = sliceRequestToolResults(jreq, {});
   assert.equal(jout.wsCollapsed, 0);
-  assert.doesNotThrow(() => JSON.parse(jout.req.messages[0].content[0].text));
+  // Step 0i may legend-factor the keys; the JSON body (after any
+  // pillar2 header line) must still parse.
+  const jtext = jout.req.messages[0].content[0].text;
+  assert.doesNotThrow(() => JSON.parse(
+    jtext.startsWith("[pillar2 ") ? jtext.slice(jtext.indexOf("\n") + 1)
+      : jtext));
   const big = { messages: [{ role: "user", content: [{ type: "tool_result",
     text: Array.from({ length: 80 }, (_, i) =>
       `${words[i % 12]}-${words[(i * 7) % 12]}-pod-${i}        Running`
@@ -1102,7 +1118,7 @@ test("json key factoring: repeated record keys -> $n legend, values verbatim", (
   // 2,081 tok resent verbatim every turn, steps 0a-0h saved 0
   // (already compact; pure JSON excluded from 0c-0h); the same 9
   // long keys repeat per record. Key-legend factoring saves
-  // ~659 tok/turn (32%), JSON body stays parseable.
+  // ~634 tok/turn (30%), JSON body stays parseable.
   const recs = Array.from({ length: 30 }, (_, i) => ({
     id: i + 1000, repository_name: "winkit", owner_login: "yaegerbomb42",
     created_at: "2026-12-23T06:00:00Z", updated_at: "2026-12-23T06:30:00Z",
