@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { writeFileAtomicSync } from "../core/atomic-files.mjs";
+import { seekSequenceDetailed } from "./seek-sequence.mjs";
 
 export const estimateTokens = (s) => Math.ceil(String(s).length / 4);
 
@@ -90,13 +91,42 @@ export function astSlice(source, { symbol = null, startLine = null, endLine = nu
   };
 }
 
-/** Exact unique-string patch. Refuses ambiguous or absent anchors. */
-export function applyPatch(source, { find, replace }) {
+/**
+ * Locate and apply one patch. Exact unique-string match first (unchanged
+ * behavior). If the anchor is absent, fall back to a whole-line fuzzy match
+ * (ported from OpenAI Codex seek_sequence, Apache-2.0 — see seek-sequence.mjs):
+ * trailing-space, indentation, then typographic-punctuation drift. The fuzzy
+ * path still refuses ambiguity (a second match at any level) and reports
+ * `match: "fuzzy:<level>"` so callers never mistake drift for an exact edit.
+ */
+export function applyPatchDetailed(source, { find, replace }, { fuzzy = true } = {}) {
   if (typeof find !== "string" || !find) throw new Error("patch find required");
   const first = source.indexOf(find);
-  if (first < 0) throw new Error("patch anchor not found");
-  if (source.indexOf(find, first + 1) >= 0) throw new Error("patch anchor not unique");
-  return source.slice(0, first) + replace + source.slice(first + find.length);
+  if (first >= 0) {
+    if (source.indexOf(find, first + 1) >= 0) throw new Error("patch anchor not unique");
+    return { text: source.slice(0, first) + replace + source.slice(first + find.length), match: "exact" };
+  }
+  if (!fuzzy) throw new Error("patch anchor not found");
+  const lines = source.split("\n");
+  const pattern = find.split("\n");
+  const trailingNl = find.endsWith("\n");
+  if (trailingNl) pattern.pop();
+  const hit = seekSequenceDetailed(lines, pattern, 0, false);
+  if (!hit || pattern.every((l) => l.trim() === "")) throw new Error("patch anchor not found");
+  if (seekSequenceDetailed(lines, pattern, hit.index + 1, false)) throw new Error("patch anchor not unique");
+  const repl = String(replace).split("\n");
+  if (trailingNl && repl[repl.length - 1] === "") repl.pop();
+  const out = [...lines.slice(0, hit.index), ...repl, ...lines.slice(hit.index + pattern.length)];
+  return { text: out.join("\n"), match: `fuzzy:${hit.level}` };
+}
+
+// Fuzzy whole-line matching ignores indentation, which is semantic in these files:
+// a re-indented replacement could silently change meaning, so they stay exact-only.
+export const WHITESPACE_SIGNIFICANT = /(^|\/)(Makefile|GNUmakefile|Dockerfile)$|\.(py|pyi|ya?ml|mk|coffee|haml|pug|slim)$/i;
+
+/** Unique-anchor patch (exact, then fuzzy whole-line). Refuses ambiguous or absent anchors. */
+export function applyPatch(source, patch) {
+  return applyPatchDetailed(source, patch).text;
 }
 
 /**
@@ -112,8 +142,8 @@ export function applyPatchesAtomic(root, patches) {
     const file = String(p.file || "");
     const abs = jailPath(root, file);
     const before = seen.has(abs) ? seen.get(abs).after : fs.readFileSync(abs, "utf8");
-    const after = applyPatch(before, { find: p.find, replace: p.replace });
-    const rec = { file, abs, before: seen.has(abs) ? seen.get(abs).before : before, after };
+    const { text: after, match } = applyPatchDetailed(before, { find: p.find, replace: p.replace }, { fuzzy: !WHITESPACE_SIGNIFICANT.test(file) });
+    const rec = { file, abs, before: seen.has(abs) ? seen.get(abs).before : before, after, match };
     seen.set(abs, rec);
   }
   for (const rec of seen.values()) planned.push(rec);
@@ -133,6 +163,7 @@ export function applyPatchesAtomic(root, patches) {
     file: rec.file,
     bytesBefore: rec.before.length,
     bytesAfter: rec.after.length,
+    match: rec.match,
   }));
 }
 

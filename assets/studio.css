@@ -459,3 +459,5 @@ body:has(#studio:not([hidden])){background:#0a0a09}
 #studio #outcome{font-weight:750;color:var(--stage-core)}
 @media(max-width:700px){#studio #compose{bottom:8px}#studio .stage-meter{flex-basis:calc(50% - 8px)}#studio #landing{padding-bottom:24px}}
 @media(prefers-reduced-motion:reduce){#studio .glow,#studio .pane .metric,#studio #mission-plan li{animation:none!important}}
+
+#studio #first-task-label{margin-top:16px}

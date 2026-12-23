@@ -1,70 +1,146 @@
-# UX parity research (clean-room)
+# UX / visual-system parity (clean-room)
 
-Status: research/spec only; no competitor assets or text copied. Checked 2026-12-23. This records observable patterns and deliberately separates evidence from unknowns. Screenshots of competitor products are not redistributed here. Public marketing/demo materials are often edited and do not prove runtime behavior. Do not treat inferred values as measured values.
+Audit date: 2026-12-23. Method: headless Chromium (Playwright) reading computed styles and screenshots of **public** pages; Winkit measured on live `https://winkit.live` (before) and a local static serve of this branch (after).
+Legal boundary: observed colours, sizes, radii, layout proportions and motion timings are facts and are recorded below. No logos, icons, illustrations, copy or pixel-identical trade dress were copied. See `docs/COMPETITOR-PARITY.md` §0.
 
-## Legal boundary
+## 1. What was and was not observable
 
-Behavior, feature shape, UX patterns, and observed color values may inform an original implementation. Do not copy proprietary source, wording, logos, icons, illustrations, screenshots, or assets, nor reproduce a competitor's distinctive trade dress pixel-for-pixel. Open-source code is a separate decision governed by its license and attribution obligations; see `docs/OSS-ADOPTION.md`. This is not legal advice.
+- **Observed (public marketing/docs pages, desktop 1440 wide, 2026-12-23):** Manus, Devin (site + docs), AutoGPT. Script reads `getComputedStyle` on body, first `h1`, first `p`, and the first visible filled buttons.
+- **Blocked:** OpenAI (dots page) and xAI (Grok) pages returned a Cloudflare interstitial to headless Chrome. We did not try to bypass it. Their *behavioral* UX is covered from OpenAI help pages in `COMPETITOR-PARITY.md`; no colours are claimed for them.
+- **Not observed:** Meta Muse (no verified first-party URL fetched), Skydive. No colours claimed.
+- **Caveat that matters:** these are marketing/docs surfaces, not the logged-in agent UIs (task view, composer, trajectory). Layout proportions for the logged-in views below come from public help-page descriptions only (secondary where marked) and are directional, not measured.
 
-## Evidence limits and competitor observations
+## 2. Observed visual values
 
-The public product surfaces support broad layout/pattern observations, not reliable exact color, typeface, spacing, radius, or motion measurements. Marketing pages change; login-gated products vary by account and rollout. Consequently, precise competitor values below are **not asserted**. Capture reproducible screenshots and sample computed styles from legitimate public demos before promoting a measured value into this table.
+Transparent root backgrounds (computed `rgba(0,0,0,0)`) render as the browser default white; they are listed as `white (transparent root)`.
 
-| Product | Publicly observable pattern (not an asset specification) | Exact tokens / motion | Evidence |
+| Product (page) | Background | Body text | Heading | Accent / primary button | Radius | Type | Source |
+|---|---|---|---|---|---|---|---|
+| Manus (manus.im) | `#ffffff` | `#1a1a1a` | `#1a1a1a`, 36px/400, serif display face | black `#000000` button | 12px | system sans body 16px | https://manus.im |
+| Devin (devin.ai) | white (transparent root) | `#191919` at 56% alpha for paragraphs | `#191919`, 36px/400 | black `#000000` pill with `#ffffff` text, 42px tall, fully rounded | full pill | custom grotesque, 16px body | https://devin.ai |
+| Devin docs | `#fcfcfc` controls on white | `#181a1e` | `#181a1e`, 36px/600 | muted control text `#717377` | 12px controls, 36px tall | Inter | https://docs.devin.ai |
+| AutoGPT (agpt.co) | white (transparent root) | `#3e3e43` 15px | `#171925`, ~80px/500 | purple `#6c2edf` with `#fefefe` text | ~4px | Geist | https://agpt.co |
+| Winkit (winkit.live, before) | `#0a0a09` | `#f5f1e8` | `#f5f1e8` + amber `#ffc43d` emphasis | amber `#ffc43d`, dark ink `#171204` | 17px composer | system sans 16px | `index.html:42-44`, `assets/studio.css:348` |
+
+Reading across: every competitor marketing surface above is **light, near-black text, one accent, 12px-ish radius, ~36px h1**. Winkit is the only dark, warm-amber system in the set — a defensible differentiator for an overnight tool (screen at night), so we keep it; we borrow structure, not palette.
+
+## 3. Component patterns worth rebuilding as our own
+
+From public help pages (see `COMPETITOR-PARITY.md` §2 for sources; secondary where marked there):
+
+| Pattern | Seen in | Winkit today | Decision |
 |---|---|---|---|
-| Manus | Task-first entry, progress/work activity, artifact-oriented completion surface | Not reliably measured from public materials here | [Manus](https://manus.im/) |
-| Devin | Coding workspace organized around task progress, editor/terminal/browser and PR outcome | Not reliably measured | [Devin](https://devin.ai/), [docs](https://docs.devin.ai/) |
-| AutoGPT | Node/canvas workflow construction is the distinguishing interaction; not our task-first direction | Not reliably measured | [AutoGPT](https://agpt.co/) |
-| Skydive | Agent/workspace and handoff-oriented collaboration pattern; service lifecycle makes new observation unreliable | Not measured; do not infer from old captures | [Skydive](https://www.skydive.com/) |
-| Dot / Dots | Conversational personal-assistant entry; memory-oriented pattern | Not measured; product names are ambiguous and products differ | [New Computer](https://new.computer/), [OpenAI](https://openai.com/) |
-| Muse | Personal-agent experience with visible run context and controls (availability/rollout can vary) | Not measured | [Meta AI](https://www.meta.ai/) |
-| Grok Bot | Bot-oriented task/workspace and ongoing-run framing | Not measured | [xAI](https://x.ai/) |
+| Task card with plain status (running / needs you / done) | Dots "Activity", Manus task list, AutoGPT "Agents" | `History` button + run list in `assets/studio.js` | Keep; add the three plain statuses to the chip set (§4) |
+| Step row with tool + outcome | Devin session timeline, Manus task records | `#home-plan` list `assets/studio.js:78` | Keep; one line per step, outcome icon + words, never colour alone |
+| Approval card with scoped options (this once / this task / always) | Dots, Muse (secondary) | Telegram keyboard `daemon/channels/telegram.mjs:9`; in-app approval UI exists in `src/lib/hitl.ts` | Add the "this once / this run" scope wording; expiry text ("waits 30 min, then pauses run") |
+| Split view: chat + live computer with Take over / Return control | Dots, Muse (secondary), Skydive (secondary) | `.run-shell` two-column grid `index.html:305` (`minmax(0,1fr) minmax(420px,1.15fr)`), collapses at 900px `:311` | Keep proportions: output ~46% / computer ~54% at 1440; computer slot first on mobile |
+| Deliverable card (file, open/download, "verified" mark) | Manus, Muse (secondary) | receipt `src/lib/runReceipt.ts:18` | Keep; label must read Verified / Not verified / Could not finish (plain language, §6) |
+| Plan shown before run, editable | Manus Plan Mode (secondary) | none | Build later (COMPETITOR-PARITY #6) |
 
-These links are entry points, not citations for every detailed behavioral claim. See the dated source register and confidence notes in `docs/COMPETITOR-PARITY.md`; recheck source availability before external publication.
+## 4. Winkit's own token set (proposal) and token diff
 
-## Winkit measured baseline (repository evidence)
+Contrast was computed (WCAG 2.x relative luminance) for the current values:
 
-Current studio CSS explicitly sets the following values; this is repo inspection, not a live screenshot assertion. Evidence: `assets/studio.css` lines 2–15 (line numbers may shift): page background `#07080d`, primary text `#f4f2ff`, purple accent/focus `#a78bfa`, muted text `#b9b4d0`, success `#34d399`, sticky bar translucent background `#07080dcc`, border `#ffffff14`; header padding 12px 24px; top navigation controls 40px minimum height and pill radius (`999px`); header blur 14px. CSS contains a purple radial glow `#6d3df066`. These are observed implementation values, not a claim they are ideal or fully WCAG-conformant.
+| Token | Value | On `#0a0a09` | On panel `#121110` | Verdict |
+|---|---|---|---|---|
+| ink | `#f5f1e8` | 17.57 | 16.73 | AAA |
+| muted | `#a8a29a` | 7.83 | 7.45 | AAA |
+| dim | `#8a857c` | 5.40 | 5.14 | AA (not for small text under 12px) |
+| amber | `#ffc43d` | 12.46 | 11.87 | AAA |
+| amber-ink on amber | `#171204` on `#ffc43d` | 11.75 | | AAA |
+| ok (`--wk-ok`) | `#7fb069` | 7.84 | 7.47 | AAA |
+| err (`--wk-err`) | `#e08a7a` | 7.63 | 7.26 | AAA |
 
-## Original Winkit token proposal
+Findings that drive the diff:
 
-Keep the existing dark, purple identity but make roles explicit and test contrast rather than copying any competitor palette. Start with current measured values as defaults pending contrast audit:
+1. **Two token families exist.** `index.html:42-44` defines `--bg --surface --ink --muted --amber --line --green --danger`; `assets/studio.css:348` defines `--wk-*`. Error colour differs between them (`#ff8a80` vs `#e08a7a`). `--green` actually holds amber `#ffc43d` (`index.html:43`), a naming trap.
+2. **Hairline differs in kind**: `--line:#2a2825` (opaque) vs `--wk-hairline:#f5f1e81a` (alpha).
+3. **Spacing:** the starter-task label sat flush against the composer (measured 0px gap at both widths).
 
-| Token | Proposed value | Rationale |
-|---|---:|---|
-| `--wk-bg` | `#07080d` | existing studio canvas |
-| `--wk-surface` | `#11141b` | existing repo UI-audit precedent (`docs/zip-ui-audit.md`), validate against shipped components |
-| `--wk-border` | `#ffffff14` | existing studio header border |
-| `--wk-text` | `#f4f2ff` | existing studio primary text |
-| `--wk-muted` | `#b9b4d0` | existing studio secondary text |
-| `--wk-accent` | `#a78bfa` | existing focus/brand accent |
-| `--wk-success` | `#34d399` | existing status green |
-| `--wk-warning` | `#fbbf24` | proposed semantic amber; contrast-check before use |
-| `--wk-danger` | `#fb7185` | proposed semantic rose; contrast-check before use |
+Proposed single token set (names are ours; values are the audited existing ones, so no visual re-skin):
 
-Use semantic tokens, not one-off colors. Do not change global styling until measured contrast, focus visibility, mobile layout, and state coverage pass. Typography: retain system/Inter fallback stack currently in CSS; establish an explicit scale only after measuring actual component needs. Avoid pretending an unsupported competitor scale is evidence.
+| New token | Value | Replaces |
+|---|---|---|
+| `--wk-bg` | `#0a0a09` | `--bg`, `--wk-bg` |
+| `--wk-panel` / `--wk-panel-2` | `#121110` / `#171614` | `--surface`, `--wk-panel(-2)` |
+| `--wk-ink` / `--wk-muted` / `--wk-dim` | `#f5f1e8` / `#a8a29a` / `#8a857c` | `--ink`, `--muted`, `--wk-*` |
+| `--wk-accent` / `--wk-accent-ink` | `#ffc43d` / `#171204` | `--amber`, `--green`, `--wk-amber` |
+| `--wk-ok` / `--wk-warn` / `--wk-err` | `#7fb069` / `#ffc43d` / `#e08a7a` | `--danger` (merged into err) |
+| `--wk-hairline` / `--wk-hairline-strong` | `#f5f1e81a` / `#f5f1e82e` | `--line` |
+| radius | 8 / 12 / 17px (chip / card / composer) | `--radius:17px` |
+| spacing (4px grid) | 4, 8, 12, 16, 24, 40 | ad hoc |
+| motion | 150ms hover, 300ms progress, 500ms fade; all off under `prefers-reduced-motion` | `index.html:62,174,206` |
 
-## Own interaction specification
+**Applied in this PR (small, verified):**
+- `assets/studio.css` end: starter-label spacing 16px above / 8px below, colour `--wk-muted`. Measured gap **0px → 16px** at 1440 and 390.
+- `assets/migration.js:165`: onboarding hint no longer shows `Trajectory, checkpoints, proof — or UNCERTAIN` on first paint; now plain words.
+- `tests/ux-parity-guard.test.mjs`: new guard (§6).
 
-- **Task intake:** one obvious composer, deadline/budget controls as compact optional choices; never hide the run mode or imply work started before server acceptance.
-- **Trajectory:** chronological steps with status, timestamps, concise original text, and expandable evidence. Preserve a stable run identifier and visible pause/resume state.
-- **Approval:** show action, destination, exact payload/effect, scope and expiry; explicit approve/deny. No deceptive urgency or preselected permission.
-- **Deliverable:** artifact/file/link plus verification receipt and an honest `UNCERTAIN` state; separate generated artifact from claims about external side effects.
-- **Empty/loading/error:** explain the next action; loading must not fabricate progress; errors name whether the task is still running and how to recover.
-- **Responsive layout:** desktop can allocate a narrow navigation rail, dominant trajectory/output, and contextual controls. At 390px, use a single column, sticky composer only when it does not cover content, and stack approval payload before actions. Treat proportions as design targets, not measurements of competitors.
-- **Motion:** use short, nonessential transitions; honor `prefers-reduced-motion`. Do not add decorative animation to convey false activity.
+**Proposed, not applied (needs James approval; separate PR):** collapse the two token families into the table above; rename `--green` to `--wk-accent`; merge the two error reds.
 
-## Screenshot and usability verification plan
+## 5. Before / after, winkit.live first paint
 
-Not completed by this documentation-only change: no screenshot capture, live verification, or click-count study is claimed. Before calling UX parity done:
+Screenshots in `docs/ux-screenshots/` (taken with the once-per-session splash suppressed via `sessionStorage["winkit.winked"]`):
 
-1. Capture Winkit first paint and an active run at 1440px and 390px, from the same build and seeded state; record commit, viewport, browser, and route. Keep images as CI artifacts or attach to PR; avoid committing large binaries without repository convention.
-2. Cover disconnected, connecting, empty, running, paused, approval-required, success, failure, and uncertain states. Verify text overflow, keyboard focus, touch targets, no horizontal overflow, and reduced motion.
-3. Run five unfamiliar testers (or clearly label a smaller exploratory sample): count actions from landing to connected provider and first successful task; record help needed and elapsed time. Never claim a conversion result from a mock.
-4. Guard UI copy for plain language, explicit run state, honest uncertainty, and no misleading success. Add automated checks for labels and mobile screenshot regression before adopting broad token changes.
+| View | Before (live) | After (this branch, local) |
+|---|---|---|
+| 1440 x 900 first paint | `before-first-paint-1440.png` | `after-first-paint-1440.png` |
+| 390 x 844 first paint | `before-first-paint-390.png` | `after-first-paint-390.png` |
+| Connect dialog 1440 | `before-connect-1440.png` (click did not open a dialog in the headless run — see §7) | n/a |
 
-## Sources
+**Run view (1440 and 390) was NOT captured.** Reaching it needs a connected model and a real key (`docs/PRODUCT-GAPS.md` #1), which this audit did not have. The run-view layout numbers in §3 come from CSS (`index.html:305,311`), not a screenshot. This part of the "done when" is open.
 
-- Winkit implementation: `assets/studio.css` lines 2–15; prior repo UI audit: `docs/zip-ui-audit.md` and `docs/studio-ui-audit.md`.
-- Public product entry points linked in the table. No competitor screenshot, logo, wording, illustration, icon, or code is reproduced in this document.
-- Related feature and confidence matrix: `docs/COMPETITOR-PARITY.md`.
+Measured (Playwright, 2026-12-23):
+
+| Metric | 1440 | 390 |
+|---|---|---|
+| Page height | 4,879 px | 5,884 px (5,812 after) |
+| Horizontal overflow | none (scrollWidth 1440) | none (390) |
+| Visible interactive controls in first viewport | 34 | 23 |
+| Controls under 40px in first viewport | 4 | 0 |
+| Composer textarea | x297 y389, 846x82 | x27 y399, 336x77 |
+| Starter label to composer gap | 0 → 16 px | 0 → 16 px |
+
+Other first-paint observations (not changed):
+- A full-screen ASCII "wink" splash plays once per session: 2.6 s (0.6 s with reduced motion) plus a 0.5 s fade, skippable by click or any key (`assets/wink-splash.js:18,33,38`). A stranger waits ~3 s before seeing the task bar. Recommend: skip entirely for first-ever visit until a task has run once (decision for James; it is a brand moment).
+- "Connect a model" appears twice in the first viewport (composer button and the Start-in-60-seconds card CTA). Both are the same action, so not a conflict, but the composer button is disabled-looking grey on the dark panel.
+- At 390 the page is 5,884 px tall (about seven screens); the onboarding card pushes the starter chips below the first screen.
+
+## 6. Click / decision counts, stranger → connected → first task
+
+These are a **walkthrough count from the first-paint DOM, not a timed stranger test** (the 5-stranger test is still not run — `README.md` proof table).
+
+| Step | Action | Decisions |
+|---|---|---|
+| 1 | Click "Connect a model" (composer or card) | choose to connect |
+| 2 | Choose provider type (Free keys / Local Ollama / Paid key / Claude subscription — four tabs visible in the DOM) | 1 of 4 |
+| 3 | Choose provider, paste key | 2 |
+| 4 | Confirm (live key check) | 1 |
+| 5 | Click or type task (starter chips fill the box) | 1 |
+| 6 | Press Start (deadline default "1 hour" already set) | 1 |
+
+**6 actions, about 7 decisions** minimum with a key in hand. Target for the next UX PR: **4 actions** by (a) defaulting to the free-key tab and (b) letting a pasted key auto-detect its provider (the code already has `tests/connect-input-normalize.test.mjs`; wire detection to skip step 3's provider choice). Acceptance: scripted Playwright walkthrough with a stub provider endpoint completes in ≤4 clicks.
+
+## 7. Guard tests (label / plain-language rules)
+
+Existing guards (still pass on this branch): `tests/human-usability.test.mjs`, `tests/first-paint-density.test.mjs`, `tests/mobile-onboarding.test.mjs`, `tests/premium-ui.test.mjs`, `tests/home-polish-lane-b.test.mjs`.
+
+New: `tests/ux-parity-guard.test.mjs` asserts
+1. no onboarding hint in `assets/migration.js` uses insider words (UNCERTAIN, trajectory, checkpoint, context, MCP) — the old hint failed this;
+2. starter-label spacing rule present;
+3. contrast of the audited tokens (ink/muted/dim/amber/err on bg and panel) meets 7:1 for ink and amber, 4.5:1 for the rest;
+4. the five core tokens still equal the audited values (drift = test failure, forcing a conscious update).
+
+Honest gap: the existing human-usability guard bans "UNCERTAIN" in the hero but the onboarding card (a sibling element in the same viewport) used it until this PR — guard coverage was by string list, not by viewport. The new guard checks the hint source list instead.
+
+## 8. Status vs "DONE WHEN"
+
+| Item | Status |
+|---|---|
+| `docs/UX-PARITY.md` | done (this file) |
+| Token diff | partial: spacing + copy applied; full consolidation proposed, awaiting approval |
+| Screenshots 1440/390 first paint, before/after | done |
+| Run-view screenshots | **not done** (needs a connected real-key run) |
+| Click counts | walkthrough counts only; timed stranger test not run |
+| Guard tests pass | pass locally (`node tests/ux-parity-guard.test.mjs` and the five existing guards) |
+| CI green / live verified | **not claimed**: branch not pushed or merged from this environment; live site still serves the old CSS/copy |
