@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   KEYLESS_ENDPOINT, KEYLESS_MODEL, callKeylessModel, runKeylessProof,
-  gradeKeylessRun, estimateTokens,
+  gradeKeylessRun, estimateTokens, worstVerdict,
 } from "../ops/scripts/lib/keyless-proof.mjs";
 
 const okFetch = (content, usage) => async (url, init) => {
@@ -88,4 +88,10 @@ test("docs: keyless self-test named honestly, never replaces real-key proof", ()
   assert.match(doc, /anonymous/i);
   assert.match(doc, /never replaces|does not replace/i);
   assert.match(doc, /no James|without James|no owner/i);
+});
+
+test("worstVerdict: FAIL beats UNCERTAIN beats PASS, empty is PASS", () => {
+  assert.equal(worstVerdict([]), "PASS");
+  assert.equal(worstVerdict([{ verdict: "PASS" }, { verdict: "UNCERTAIN" }]), "UNCERTAIN");
+  assert.equal(worstVerdict([{ verdict: "UNCERTAIN" }, { verdict: "FAIL" }]), "FAIL");
 });

@@ -20,6 +20,13 @@ export const KEYLESS_MAX_PROMPT_CHARS = 2000;
 export const KEYLESS_MAX_RESPONSE_CHARS = 64_000;
 export const KEYLESS_TIMEOUT_MS = 60_000;
 
+/** Worst of a check list: FAIL beats UNCERTAIN beats PASS. */
+export function worstVerdict(checks) {
+  if (checks.some((c) => c.verdict === VERDICT.FAIL)) return VERDICT.FAIL;
+  if (checks.some((c) => c.verdict === VERDICT.UNCERTAIN)) return VERDICT.UNCERTAIN;
+  return VERDICT.PASS;
+}
+
 export const estimateTokens = (text) => Math.max(1, Math.ceil(String(text || "").length / 4));
 
 /**
@@ -61,7 +68,10 @@ export async function callKeylessModel({
     };
   }
   const bodyText = await res.text();
-  const ms = Date.now() - started;
+  return parseKeylessResponse({ res, bodyText, text, model, ms: Date.now() - started });
+}
+
+function parseKeylessResponse({ res, bodyText, text, model, ms }) {
   if (bodyText.length > KEYLESS_MAX_RESPONSE_CHARS) {
     return { ok: false, error: "response_too_large", detail: `response ${bodyText.length} chars > ${KEYLESS_MAX_RESPONSE_CHARS} cap`, ms };
   }
@@ -94,7 +104,7 @@ export async function callKeylessModel({
 /** Grade one keyless tiny run. Estimated tokens can never PASS the budget. */
 export function gradeKeylessRun({ nonce, expected = "111", content = "", usage = null } = {}) {
   const checks = [];
-  const answerOk = content.includes(nonce) && new RegExp(`\\b${expected}\\b`).test(content);
+  const answerOk = content.includes(nonce) && new RegExp(String.raw`\b${expected}\b`).test(content);
   checks.push({
     id: "real-task",
     verdict: answerOk ? VERDICT.PASS : VERDICT.FAIL,
@@ -120,10 +130,7 @@ export function gradeKeylessRun({ nonce, expected = "111", content = "", usage =
       detail: `provider-reported input ${usage.inputTokens}/${TINY_PROOF_MAX_INPUT_TOKENS}, output ${usage.outputTokens} (anonymous tier, not a real key)`,
     });
   }
-  const verdict = checks.some((c) => c.verdict === VERDICT.FAIL) ? VERDICT.FAIL
-    : checks.some((c) => c.verdict === VERDICT.UNCERTAIN) ? VERDICT.UNCERTAIN
-    : VERDICT.PASS;
-  return { verdict, checks };
+  return { verdict: worstVerdict(checks), checks };
 }
 
 /**
@@ -158,9 +165,7 @@ export async function runKeylessProof({ nonce, fetchImpl = fetch, timeoutMs } = 
     : { id: "resume-exactly-once", verdict: VERDICT.UNCERTAIN, detail: "no completed checkpoint to resume from" };
   steps.push({ phase: "proof", detail: `graded ${graded.verdict}; resume ${resumed.verdict}` });
   const checks = [...graded.checks, resumed];
-  const verdict = checks.some((c) => c.verdict === VERDICT.FAIL) ? VERDICT.FAIL
-    : checks.some((c) => c.verdict === VERDICT.UNCERTAIN) ? VERDICT.UNCERTAIN
-    : VERDICT.PASS;
+  const verdict = worstVerdict(checks);
   return {
     kind: "winkit-keyless-proof", version: 1, nonce, prompt, steps, checks, verdict,
     model: call.model, tier: call.tier, ms: call.ms,

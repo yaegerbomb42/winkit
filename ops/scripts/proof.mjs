@@ -539,12 +539,17 @@ async function cmdKeyless(opts) {
   const result = await runKeylessProof({ nonce });
   const artifact = { ...result, generatedAt: new Date().toISOString() };
   let files = null;
+  const usageLine = artifact.usage
+    ? "input " + artifact.usage.inputTokens + ", output " + artifact.usage.outputTokens + ", reported=" + artifact.usage.reported
+    : "none";
+  // Provider-controlled strings (model/tier/detail) must not forge log lines.
+  const logSafe = (v) => String(v ?? "").replaceAll(/[\r\n\u0000-\u001f\u007f]/g, " ");
   if (typeof opts.out === "string" && opts.out) {
     const md = [
       "# Winkit keyless self-test proof", "",
       `- Verdict: **${artifact.verdict}** (anonymous free tier, no key — not a real-key proof)`,
       `- Model: ${artifact.model ?? "none"} (${artifact.tier ?? "anonymous"}), ${artifact.ms ?? "?"}ms`,
-      `- Usage: ${artifact.usage ? `input ${artifact.usage.inputTokens}, output ${artifact.usage.outputTokens}, reported=${artifact.usage.reported}` : "none"}`,
+      `- Usage: ${usageLine}`,
       `- Output: ${JSON.stringify(artifact.output ?? null)}`, "",
       ...artifact.checks.map((c) => `- ${c.id}: ${c.verdict} — ${c.detail}`), "",
     ].join("\n");
@@ -553,8 +558,8 @@ async function cmdKeyless(opts) {
   if (flag(opts, "json")) console.log(JSON.stringify(artifact, null, 2));
   else {
     console.log(`\nWinkit keyless self-test (anonymous tier, no key)\n`);
-    for (const c of artifact.checks) console.log(`  ${c.verdict.padEnd(9)} ${c.id} — ${c.detail}`);
-    console.log(`\nverdict: ${artifact.verdict} · model ${artifact.model ?? "none"} · ${artifact.ms ?? "?"}ms`);
+    for (const c of artifact.checks) console.log(`  ${c.verdict.padEnd(9)} ${c.id} — ${logSafe(c.detail)}`);
+    console.log(`\nverdict: ${artifact.verdict} · model ${logSafe(artifact.model ?? "none")} · ${artifact.ms ?? "?"}ms`);
     if (files) console.log(`artifacts: ${files.jsonFile} · ${files.mdFile}`);
     console.log("");
   }
