@@ -2634,31 +2634,99 @@ function renderRunPanes() {
    never re-formatted; only http/https/mailto links linkify and only
    https images render (lazy, no-referrer; a standalone image line
    becomes figure+figcaption) — anything else (javascript:, data:,
-   http/relative images, …) stays literal escaped text. */
+   http/relative images, …) stays literal escaped text. Reference
+   definitions ([id]: url "title") are pre-scanned outside code
+   fences, resolve full/collapsed/shortcut references, and never
+   render; lists nest by indentation. */
 function renderMarkdown(text) {
   const lines = String(text || "").split("\n");
-  let html = "", inCode = false, inList = null;
+  let html = "", inCode = false;
+  const stack = [];
   const emph = (s) => s
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/~~([^~]+)~~/g, "<s>$1</s>")
     .replace(/\*([^*\s][^*]*)\*/g, "<em>$1</em>")
     .replace(/(^|[^\w])_([^_\s][^_]*)_(?=[^\w]|$)/g, "$1<em>$2</em>");
+  const normRef = (s) => s.trim().replace(/\s+/g, " ").toLowerCase();
+  const refs = new Map(), defLines = new Set();
+  let fenced = false;
+  lines.forEach((line, i) => {
+    if (line.trim().startsWith("```")) { fenced = !fenced; return; }
+    if (fenced) return;
+    const d = line.match(/^ {0,3}\[([^\]]{1,100})\]:[ \t]*(?:<([^>\s]{1,500})>|(\S{1,500}))(?:[ \t]+"([^"]{0,200})")?[ \t]*$/);
+    if (!d || d[1].startsWith("^")) return;
+    const url = d[2] || d[3];
+    if (!/^(?:https?:\/\/|mailto:)/i.test(url)) return;
+    if (!refs.has(normRef(d[1]))) refs.set(normRef(d[1]), { url, title: d[4] || "" });
+    defLines.add(i);
+  });
+  const imageTag = (alt, url, title) => '<img class="md-img" src="' + url + '" alt="' + alt + '"' +
+    (title ? ' title="' + title + '"' : "") +
+    ' loading="lazy" decoding="async" referrerpolicy="no-referrer">';
+  const anchorTag = (inner, url, title) => '<a href="' + url + '" target="_blank" rel="noopener noreferrer"' +
+    (title ? ' title="' + title + '"' : "") + ">" + inner + "</a>";
   const inline = (s) => {
     const keep = [];
     const hold = (v) => "\uE000" + (keep.push(v) - 1) + "\uE000";
+    const ref = (id) => refs.get(normRef(id));
     return emph(esc(s).replaceAll("\uE000", "")
       .replace(/`([^`]+)`/g, (m, c) => hold("<code>" + c + "</code>"))
+      .replace(/\[!\[([^\]]{0,200})\]\((https:\/\/[^\s)]{1,500})\)\]\(([^)\s]{1,500})\)/gi,
+        (m, alt, src, url) => /^(?:https?:\/\/|mailto:)/i.test(url)
+          ? hold(anchorTag(imageTag(alt, src, ""), url, "")) : hold(m))
+      .replace(/\[!\[([^\]]{0,200})\]\[([^\]]{0,100})\]\]\[([^\]]{0,100})\]/g, (m, alt, sid, did) => {
+        const sRef = ref(sid || alt), dRef = ref(did);
+        return sRef && dRef && /^https:\/\//i.test(sRef.url)
+          ? hold(anchorTag(imageTag(alt, esc(sRef.url), esc(sRef.title)), esc(dRef.url), esc(dRef.title))) : m;
+      })
       .replace(/!\[([^\]]{0,200})\]\((https:\/\/[^\s)]{1,500})(?:\s+&quot;((?:(?!&quot;)[\s\S]){0,200})&quot;)?\)/gi,
-        (m, alt, url, title) => hold('<img class="md-img" src="' + url + '" alt="' + alt + '"' +
-          (title ? ' title="' + title + '"' : "") +
-          ' loading="lazy" decoding="async" referrerpolicy="no-referrer">'))
-      .replace(/\[([^\]]{1,200})\]\(([^)\s]{1,500})\)/g, (m, label, url) =>
-        /^(?:https?:\/\/|mailto:)/i.test(url)
-          ? hold('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + emph(label) + "</a>")
-          : m))
+        (m, alt, url, title) => hold(imageTag(alt, url, title || "")))
+      .replace(/!\[([^\]]{1,200})\]\[([^\]]{0,100})\]/g, (m, alt, id) => {
+        const r = ref(id || alt);
+        return r && /^https:\/\//i.test(r.url) ? hold(imageTag(alt, esc(r.url), esc(r.title))) : m;
+      })
+      .replace(/\[([^\]]{1,200})\]\(([^)\s]{1,500})(?:\s+&quot;((?:(?!&quot;)[\s\S]){0,200})&quot;)?\)/g,
+        (m, label, url, title) => /^(?:https?:\/\/|mailto:)/i.test(url)
+          ? hold(anchorTag(emph(label), url, title || "")) : m)
+      .replace(/\[([^\]]{1,200})\]\[([^\]]{0,100})\]/g, (m, label, id) => {
+        const r = ref(id || label);
+        return r ? hold(anchorTag(emph(label), esc(r.url), esc(r.title))) : m;
+      })
+      .replace(/&lt;((?:https?:\/\/|mailto:)(?:(?!&gt;)[^\s]){1,500})&gt;/gi,
+        (m, url) => hold(anchorTag(url, url, "")))
+      .replace(/!\[([^\]]{1,200})\](?![\[(])/g, (m, alt) => {
+        const r = ref(alt);
+        return r && /^https:\/\//i.test(r.url) ? hold(imageTag(alt, esc(r.url), esc(r.title))) : m;
+      })
+      .replace(/\[([^\]]{1,200})\](?![\[(])/g, (m, label) => {
+        const r = ref(label);
+        return r ? hold(anchorTag(emph(label), esc(r.url), esc(r.title))) : m;
+      }))
       .replace(/\uE000(\d+)\uE000/g, (m, n) => keep[Number(n)]);
   };
-  const closeList = () => { if (inList) { html += "</" + inList + ">"; inList = null; } };
+  const closeList = () => { while (stack.length) html += "</li></" + stack.pop().type + ">"; };
+  const itemOpen = (content) => {
+    const task = content.match(/^\[([ xX])\][ \t]+(\S.*)$/);
+    if (!task) return "<li>" + inline(content);
+    const done = task[1].toLowerCase() === "x";
+    return '<li class="md-task' + (done ? " md-done" : "") + '"><input type="checkbox"' +
+      (done ? " checked" : "") + ' disabled aria-label="' + (done ? "Done" : "Not done") +
+      '"><span>' + inline(task[2]) + "</span>";
+  };
+  const addItem = (indent, type, start, content) => {
+    let top = stack[stack.length - 1];
+    if (top && indent > top.indent && (indent <= top.indent + 1 || stack.length >= 6)) indent = top.indent;
+    while (stack.length && indent < stack[stack.length - 1].indent)
+      html += "</li></" + stack.pop().type + ">";
+    top = stack[stack.length - 1];
+    const open = "<" + type + (type === "ol" && start !== "1" ? ' start="' + start + '"' : "") + ">";
+    if (!top || indent > top.indent) { html += open; stack.push({ type, indent }); }
+    else if (top.type !== type) {
+      html += "</li></" + top.type + ">" + open;
+      stack[stack.length - 1] = { type, indent };
+    } else html += "</li>";
+    html += itemOpen(content);
+  };
   const cells = (line) => {
     const s = line.trim().replace(/^\|/, "").replace(/\|$/, ""), out = [];
     let cur = "";
@@ -2682,7 +2750,7 @@ function renderMarkdown(text) {
   };
   let skipUntil = 0;
   for (let i = 0; i < lines.length; i++) {
-    if (i < skipUntil) continue;
+    if (i < skipUntil || defLines.has(i)) continue;
     const line = lines[i];
     if (line.trim().startsWith("```")) {
       closeList();
@@ -2722,16 +2790,14 @@ function renderMarkdown(text) {
     }
     const fig = line.trim().match(/^!\[([^\]]{0,200})\]\((https:\/\/[^\s)]{1,500})(?:\s+"([^"]{0,200})")?\)$/i);
     const h = line.match(/^(#{1,6})[ \t]+(\S.*)$/);
-    const li = line.match(/^\s*[-*]\s+(.*)$/);
-    const ol = line.match(/^ {0,3}(\d{1,9})[.)] +(.*)$/);
-    const item = (content) => {
-      const task = content.match(/^\[([ xX])\][ \t]+(\S.*)$/);
-      if (!task) return "<li>" + inline(content) + "</li>";
-      const done = task[1].toLowerCase() === "x";
-      return '<li class="md-task' + (done ? " md-done" : "") + '"><input type="checkbox"' +
-        (done ? " checked" : "") + ' disabled aria-label="' + (done ? "Done" : "Not done") +
-        '"><span>' + inline(task[2]) + "</span></li>";
-    };
+    const li = line.match(/^([\t ]{0,24})[-+*][ \t]+(\S.*)$/);
+    const ol = line.match(/^([\t ]{0,24})(\d{1,9})[.)][ \t]+(\S.*)$/);
+    const indentOf = (ws) => ws.replaceAll("\t", "  ").length;
+    const next = lines[i + 1] || "";
+    const setext = !fig && !h && !li && !ol && line.trim() &&
+      !/^\s*(?:>|(?:-{3,}|\*{3,}|_{3,})\s*$)/.test(line)
+      ? (/^ {0,3}=+[ \t]*$/.test(next) ? "h2" : /^ {0,3}-+[ \t]*$/.test(next) ? "h3" : null)
+      : null;
     if (fig) {
       closeList();
       const caption = fig[3] || fig[1];
@@ -2743,14 +2809,17 @@ function renderMarkdown(text) {
     else if (h) {
       closeList();
       const tag = "h" + [2, 3, 3, 4, 5, 6][h[1].length - 1];
-      html += "<" + tag + ">" + inline(h[2]) + "</" + tag + ">";
+      html += "<" + tag + ">" + inline(h[2].replace(/[ \t]+#+[ \t]*$/, "")) + "</" + tag + ">";
+    }
+    else if (setext) {
+      closeList();
+      html += "<" + setext + ">" + inline(line.trim()) + "</" + setext + ">";
+      skipUntil = i + 2;
     }
     else if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { closeList(); html += "<hr>"; }
-    else if (li) { if (inList !== "ul") { closeList(); html += "<ul>"; inList = "ul"; } html += item(li[1]); }
-    else if (ol) {
-      if (inList !== "ol") { closeList(); html += "<ol" + (ol[1] === "1" ? "" : ' start="' + ol[1] + '"') + ">"; inList = "ol"; }
-      html += item(ol[2]);
-    }
+    else if (li) addItem(indentOf(li[1]), "ul", "1", li[2]);
+    else if (ol) addItem(indentOf(ol[1]), "ol", ol[2], ol[3]);
+    else if (stack.length && /^ {2,}\S/.test(line)) html += " " + inline(line.trim());
     else if (!line.trim()) closeList();
     else { closeList(); html += "<p>" + inline(line) + "</p>"; }
   }

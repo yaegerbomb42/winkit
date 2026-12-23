@@ -73,7 +73,7 @@ test("setext headings + closing ATX hashes; hr still hr after blank", () => {
   assert.match(out, /<h2>Title Here<\/h2>/);
   assert.match(out, /<h3>Section Here<\/h3>/);
   assert.match(out, /<hr>/, "standalone --- after blank stays hr");
-  assert.match(out, /<h2>Closed<\/h2>/, "closing hashes stripped");
+  assert.match(out, /<h3>Closed<\/h3>/, "closing hashes stripped (## -> h3, slice-10 mapping)");
   assert.ok(!out.includes("=========="), "no raw setext underline");
   const listFirst = renderMarkdown("- item\n---");
   assert.match(listFirst, /<ul><li>item<\/li><\/ul><hr>/, "list item is not a setext title");
