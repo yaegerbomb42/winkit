@@ -689,3 +689,22 @@ body{padding:0!important}
 @media(prefers-reduced-motion:reduce){
 :is(#studio,.wrap,#provider-picker) a:not([class]){transition:none}
 }
+
+/* Premium custom UI slice 9: type-hierarchy finish.
+   Slices 1-8 designed the stage, states, disclosure, print, controls
+   and inline prose, but the heading hierarchy still leaked UA
+   defaults: 40 bare h2/h3/h4 (only rail/pp/graph headings were
+   designed) rendered UA 1.5em/1.17em/1em with .83em/1em/1.33em
+   margins against the designed h1, 36 bare paragraphs kept UA 1em
+   top+bottom margins (double gaps), and small print was UA .83em
+   full ink. Hand-built scale in the same warm language, :where()
+   zero-specificity so every designed heading/paragraph rule keeps
+   winning; classed type untouched. */
+:where(#studio,.wrap,#provider-picker) :where(h2,h3,h4):not([class]){font-weight:700;line-height:1.2;text-wrap:balance}
+:where(#studio,.wrap,#provider-picker) :where(h2):not([class]){font-size:20px;letter-spacing:-.025em;margin:28px 0 10px}
+:where(#studio,.wrap,#provider-picker) :where(h3):not([class]){font-size:16px;letter-spacing:-.018em;margin:22px 0 8px}
+:where(#studio,.wrap,#provider-picker) :where(h4):not([class]){font-size:14px;letter-spacing:-.01em;margin:18px 0 6px}
+:where(#studio,.wrap,#provider-picker) :where(h2,h3,h4):not([class]):first-child{margin-top:0}
+:where(#studio,.wrap,#provider-picker) :where(p):not([class]){margin:0 0 12px;text-wrap:pretty}
+:where(#studio,.wrap,#provider-picker) :where(p):not([class]):last-child{margin-bottom:0}
+:where(#studio,.wrap,#provider-picker) :where(small){font-size:.82em;color:color-mix(in srgb,currentColor 72%,transparent)}
