@@ -31,11 +31,9 @@ import { ATTRIBUTE_CONTROLS, controlOptionValues } from "@/lib/attributePlane";
 import { ATTRIBUTE_NAMES } from "@/lib/agentConfigCompiler";
 import { availablePoolModels, materializePool, poolEntryLabel, poolRoutingPatch, ROTATION_STYLE_INFO, rotationFromRouting, type PoolRoutingPatch } from "@/lib/modelRouter";
 import { routeKey, type ModelRef, type SettingsV2 } from "@/lib/providers/router";
-import { ContextPanel } from "./ContextPanels";
 import { ErrorBanner } from "./ErrorBanner";
 import { InputBar } from "./InputBar";
 import { LoadingScreen } from "./LoadingScreen";
-import { MemoryPanel } from "./MemoryPanel";
 import { TastePanel } from "./TastePanel";
 import { SwarmPanel } from "./SwarmPanel";
 import { RunnerPanel } from "./RunnerPanel";
@@ -63,8 +61,6 @@ import { SessionHistory } from "./SessionHistory";
 import { SplitHandle } from "./SplitHandle";
 import { Telemetry } from "./Telemetry";
 import { TopBar, type SettingsTab } from "./TopBar";
-import { VmScreen } from "./VmScreen";
-import { PreviewPane } from "./PreviewPane";
 import { LensPane } from "./LensPane";
 import { MindDrawer } from "./MindDrawer";
 import { Onboarding } from "./Onboarding";
@@ -77,12 +73,10 @@ import { MOBILE_SURFACES, liveCursor, selectEntry, switchSession, type MobileSur
 /* ── inspector sheet: secondary panels live behind one calm segmented tab bar ── */
 
 const INSPECTOR_KEY = "winkit.inspector.tab.v1";
-type InspectorTab = "context" | "attributes" | "memory" | "taste" | "swarm" | "runner" | "proactive" | "goals" | "persist";
+type InspectorTab = "attributes" | "taste" | "swarm" | "runner" | "proactive" | "goals" | "persist";
 
 const INSPECTOR_TABS: { id: InspectorTab; label: string; title: string; icon: ReactNode }[] = [
-  { id: "context", label: "Context", title: "Prompt context, memory and loaded items", icon: <FileText size={12} /> },
   { id: "attributes", label: "Attributes", title: "Model pools, rotation and autonomy attributes", icon: <Cpu size={12} /> },
-  { id: "memory", label: "Memory", title: "Cross-session memory brain", icon: <Database size={12} /> },
   { id: "taste", label: "Taste", title: "Implicit taste ledger + focus watchdog", icon: <Compass size={12} /> },
   { id: "swarm", label: "Swarm", title: "Parallel worktree lanes, gate-passed merge", icon: <Layers size={12} /> },
   { id: "runner", label: "Runner", title: "Headless 24/7 job queue, caps and kill switch", icon: <Gauge size={12} /> },
@@ -202,9 +196,7 @@ function Inspector({
         </div>
       </header>
       <div className="flex min-h-0 flex-1 flex-col border-t border-white/[0.05]">
-        {tab === "context" && <ContextPanel embedded ctx={ctx} entries={entries} running={running} sessionId={sessionId} state={state} />}
         {tab === "attributes" && <AttributeStudio v2={v2} open={open} lastTurn={lastTurn} />}
-        {tab === "memory" && <MemoryPanel standalone entries={entries} running={running} sessionId={sessionId} />}
         {tab === "taste" && <TastePanel entries={entries} running={running} />}
         {tab === "swarm" && <SwarmPanel state={state} />}
         {tab === "runner" && <RunnerPanel state={state} />}
@@ -370,17 +362,18 @@ export default function Workspace() {
   const [buildLine, setBuildLine] = useState("");
   const [error, setError] = useState("");
   const [dismissedLink, setDismissedLink] = useState("");
-  const [inspector, setInspector] = useState<InspectorTab>("context");
+  const [inspector, setInspector] = useState<InspectorTab>("attributes");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mindOpen, setMindOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const touchX = useRef<number | null>(null);
   // One workspace-owned cursor (sessionId, runId, seq, blockIndex, mode):
   // log, work surface and inspector all read the same selection identity.
   const [cursor, setCursor] = useState<WorkspaceCursor>(() => liveCursor(null));
-  const [mobileSurface, setMobileSurface] = useState<MobileSurface>("work");
+  const [mobileSurface, setMobileSurface] = useState<MobileSurface>("task");
   // Runner job IDs open their trajectory: select the run's first entry in replay.
   useEffect(() => {
     const onOpen = (ev: Event) => {
@@ -388,7 +381,7 @@ export default function Workspace() {
       if (!runId) return;
       const entry = agent.entries.find((e) => (e as { runId?: string }).runId === runId);
       if (entry) setCursor((c) => ({ ...selectEntry(c, agent.sessionId, entry as never), mode: "replay" as const }));
-      setMobileSurface("conversation");
+      setMobileSurface("task");
     };
     window.addEventListener("winkit:open-trajectory", onOpen);
     return () => window.removeEventListener("winkit:open-trajectory", onOpen);
@@ -817,20 +810,22 @@ export default function Workspace() {
         {showError && errorInfo && (
           <ErrorBanner info={errorInfo} onAction={bannerAction(errorInfo)} onDismiss={() => setError("")} />
         )}
-        {/* Large screens: conversation log | VM stage | inspector sheet. */}
-        <nav className="flex gap-1 lg:hidden" role="tablist" aria-label="Workspace surface">
-          {MOBILE_SURFACES.map((m) => (
-            <button key={m.id} role="tab" aria-selected={mobileSurface === m.id} data-on={mobileSurface === m.id}
-              className="seg flex-1 !h-8 text-[12px]" onClick={() => setMobileSurface(m.id)}>{m.label}</button>
-          ))}
-        </nav>
-        <div ref={rowRef} className="flex min-h-0 flex-1 max-lg:flex-col">
-          {!logCollapsed && (
-            <aside
-              className={`flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden max-lg:order-2 max-lg:h-[420px] max-lg:flex-none lg:flex-none ${mobileSurface !== "conversation" ? "max-lg:hidden" : ""}`}
-              style={wide ? { width: layout.sidebar } : undefined}
-              aria-label="Agent conversation log"
-            >
+        {/* One stage, many lenses: center trajectory+composer, computer
+            only in the right lens, context/memory cards in Mind (Cmd+M). */}
+        <div ref={rowRef} className="flex min-h-0 flex-1 max-lg:flex-col"
+          onTouchStart={(e) => { touchX.current = e.touches[0]?.clientX ?? null; }}
+          onTouchEnd={(e) => {
+            const x0 = touchX.current; touchX.current = null;
+            const x1 = e.changedTouches[0]?.clientX;
+            if (x0 === null || x1 === undefined || Math.abs(x1 - x0) < 64) return;
+            const order: MobileSurface[] = ["task", "computer", "mind"];
+            const i = order.indexOf(mobileSurface);
+            const next = order[Math.min(2, Math.max(0, i + (x1 < x0 ? 1 : -1)))];
+            if (next === "mind") setMindOpen(true); else { setMindOpen(false); setMobileSurface(next); }
+          }}>
+          <main className={`flex min-h-0 min-w-0 flex-1 flex-col ${mobileSurface !== "task" ? "max-lg:hidden" : ""}`} aria-label="Task stage">
+            {!simple && <Telemetry state={state} link={link} hist={hist} rate={rate} persistence={s.vmPersistence} />}
+            <div className="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
               <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
                 <ActivityLog
                   entries={agent.entries}
@@ -839,8 +834,6 @@ export default function Workspace() {
                   showCost={s.provider === "anthropic"}
                   onReset={agent.reset}
                   onRestored={agent.noteRollback}
-                  onCollapse={wide ? toggleLog : undefined}
-                  onSessions={() => setHistoryOpen(true)}
                   watchdogVerdict={agent.watchdogVerdict}
                   cursor={cursor}
                   onCursor={setCursor}
@@ -850,62 +843,41 @@ export default function Workspace() {
                 />
               </div>
               <CheckpointTimeline entries={agent.entries} sessionId={agent.sessionId} running={agent.running} onRestored={agent.noteRollback} />
-            </aside>
-          )}
-          {wide && !logCollapsed && (
+            </div>
+            <OnboardingChecklist
+              link={link}
+              hasProvider={hasProvider}
+              entriesCount={agent.entries.length}
+              vmRunning={state?.vm === "running"}
+              runnerReady={!!state?.runner?.runnerEnabled}
+              onPair={() => setTab("compute")}
+              onProvider={() => setTab("model")}
+              onFirstTask={() => inputRef.current?.focus()}
+            />
+            <div className="h-3 flex-none" />
+            <InputBar running={agent.running} onSend={onSend} onStop={agent.stop} textareaRef={inputRef} />
+          </main>
+          {wide && !simple && (
             <SplitHandle
               orientation="vertical"
-              label="Resize conversation log"
+              label="Resize lens pane"
               onDragStart={() => snapshot(rowRef.current)}
-              onDrag={(d) => applyLayout({ ...layoutRef.current, sidebar: sidebarFromDrag(snap.current.layout.sidebar, d, snap.current.width) })}
+              onDrag={(d) => applyLayout({ ...layoutRef.current, grid: gridFromDrag(snap.current.layout.grid, d, snap.current.width) })}
               onDragEnd={persistLayout}
-              onReset={() => resetPane("sidebar")}
+              onReset={() => resetPane("grid")}
             />
           )}
-          {wide && logCollapsed && (
-            <button
-              onClick={toggleLog}
-              className="neo-btn mt-1 flex h-7 w-6 flex-none items-center justify-center self-start rounded-lg"
-              aria-label="Expand conversation log"
-              title="Expand conversation log"
+          {!simple && (
+            <div
+              className={`relative min-h-0 min-w-0 overflow-hidden max-lg:mt-3 max-lg:flex-1 lg:flex-none ${mobileSurface !== "computer" ? "max-lg:hidden" : ""}`}
+              style={wide ? { width: layout.grid } : undefined}
+              aria-label="Computer lens"
             >
-              <PanelLeftOpen size={13} />
-            </button>
-          )}
-          <main className={`flex min-h-0 min-w-0 flex-1 flex-col max-lg:order-1 ${mobileSurface === "conversation" ? "max-lg:hidden" : ""}`}>
-            {/* Compact one-line telemetry strip above the VM screen. */}
-            {!simple && <Telemetry state={state} link={link} hist={hist} rate={rate} persistence={s.vmPersistence} />}
-            <div className="mt-2 flex min-h-0 flex-1 max-lg:flex-col">
-              {/* The VM/Preview stage fills the height of its column. */}
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-lg:h-[60vw] max-lg:min-h-80 max-lg:flex-none">
-                <PreviewPane
-                  sessionId={agent.sessionId}
-                  onOpenSession={(id) => void agent.switchSession(id)}
-                  vmRunning={state?.vm === "running"}
-                  onSendError={(prompt) => void onSend(prompt, [])}
-                  screen={<VmScreen state={state} link={link} agent={agent.running} busy={busy} buildLine={buildLine} error={error} autoStatus={autoStatus} onStart={bootVm} onStop={stopVm} onSetup={() => setTab("compute")} cursor={cursor} onCursor={setCursor} entries={agent.entries} />}
-                />
-              </div>
-              {wide && !simple && (
-                <SplitHandle
-                  orientation="vertical"
-                  label="Resize inspector"
-                  onDragStart={() => snapshot(rowRef.current)}
-                  onDrag={(d) => applyLayout({ ...layoutRef.current, grid: gridFromDrag(snap.current.layout.grid, d, snap.current.width) })}
-                  onDragEnd={persistLayout}
-                  onReset={() => resetPane("grid")}
-                />
-              )}
-              {!simple && (
-                <div
-                  className={`relative min-h-0 min-w-0 overflow-hidden max-lg:mt-3 max-lg:h-[680px] max-lg:flex-none lg:flex-none ${mobileSurface !== "context" ? "max-lg:hidden" : ""}`}
-                  style={wide ? { width: layout.grid } : undefined}
-                >
-                  <div className="flex h-full min-h-0 flex-col gap-2">
-                    <div className="min-h-[190px] flex-[0.85] max-lg:min-h-[250px]">
-                      <LensPane entries={agent.entries} running={agent.running} state={state} settings={s} />
-                    </div>
-                    <div className="flex min-h-0 flex-1 flex-col [&>section]:min-h-0 [&>section]:flex-1">
+              <div className="flex h-full min-h-0 flex-col gap-2">
+                <div className="min-h-[240px] flex-1">
+                  <LensPane entries={agent.entries} running={agent.running} state={state} settings={s} />
+                </div>
+                <div className="flex max-h-[42%] min-h-0 flex-col [&>section]:min-h-0 [&>section]:flex-1">
                   <Inspector
                     tab={inspector}
                     setTab={pickInspector}
@@ -921,25 +893,18 @@ export default function Workspace() {
                     persistMeasured={measuredFromTotals(agent.stats)}
                     settings={s}
                   />
-                    </div>
-                  </div>
                 </div>
-              )}
+              </div>
             </div>
-            <OnboardingChecklist
-              link={link}
-              hasProvider={hasProvider}
-              entriesCount={agent.entries.length}
-              vmRunning={state?.vm === "running"}
-              runnerReady={!!state?.runner?.runnerEnabled}
-              onPair={() => setTab("compute")}
-              onProvider={() => setTab("model")}
-              onFirstTask={() => inputRef.current?.focus()}
-            />
-            <div className="h-3 flex-none" />
-            <InputBar running={agent.running} onSend={onSend} onStop={agent.stop} textareaRef={inputRef} />
-          </main>
+          )}
         </div>
+        <nav className="sticky bottom-2 z-40 flex gap-1 rounded-[14px] border border-white/[0.08] bg-[#0a0a09]/90 p-1 pb-[env(safe-area-inset-bottom)] backdrop-blur max-lg:order-last lg:hidden" role="tablist" aria-label="Workspace surface">
+          {MOBILE_SURFACES.map((m) => (
+            <button key={m.id} role="tab" aria-selected={m.id === "mind" ? mindOpen : mobileSurface === m.id && !mindOpen} data-on={m.id === "mind" ? mindOpen : mobileSurface === m.id && !mindOpen}
+              className="seg flex-1 !h-11 text-[12px]"
+              onClick={() => { if (m.id === "mind") setMindOpen(true); else { setMindOpen(false); setMobileSurface(m.id); } }}>{m.label}</button>
+          ))}
+        </nav>
         {accountOpen && <AuthModal onClose={() => setAccountOpen(false)} />}
         {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} commands={paletteCommands} />}
         <RunsLibrary open={runsOpen} onClose={() => setRunsOpen(false)} />

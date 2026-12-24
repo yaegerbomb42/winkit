@@ -154,14 +154,14 @@ export const EVIDENCE_PLACEHOLDER: Record<Exclude<EvidenceState, "retained">, st
 
 /* ── mobile surfaces ── */
 
-export type MobileSurface = "conversation" | "work" | "context";
+export type MobileSurface = "task" | "computer" | "mind";
 export const MOBILE_SURFACES: { id: MobileSurface; label: string }[] = [
-  { id: "conversation", label: "Conversation" },
-  { id: "work", label: "Work" },
-  { id: "context", label: "Context" },
+  { id: "task", label: "Task" },
+  { id: "computer", label: "Computer" },
+  { id: "mind", label: "Mind" },
 ];
 
 /** Attention (approval/takeover) forces the work surface on mobile so controls are reachable. */
 export function mobileSurfaceFor(current: MobileSurface, attention: boolean): MobileSurface {
-  return attention ? "work" : current;
+  return attention ? "computer" : current;
 }
