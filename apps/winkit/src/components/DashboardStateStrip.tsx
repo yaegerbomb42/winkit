@@ -38,6 +38,7 @@ function markClass(state: string): string {
 export function DashboardStateStrip({ running }: { running: boolean }) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [open, setOpen] = useState(false);
+  const [budgetOpen, setBudgetOpen] = useState(false);
 
   const fetchLoad = useCallback(async (): Promise<Load> => {
     try {
@@ -162,18 +163,74 @@ export function DashboardStateStrip({ running }: { running: boolean }) {
       )}
 
       {v.plugs.available && v.plugs.total > 0 && (
-        <span className="min-w-0 truncate">
-          <span className="text-white/35">context</span>{" "}
-          {v.plugs.enabled}/{v.plugs.total} plugs · {v.plugs.residentTokens.toLocaleString("en-US")} tok
-          {v.plugs.capUsedPct !== null && <> · {v.plugs.capUsedPct}% of turn cap</>}
-          {v.plugs.sourceLabel && <span className="text-white/35"> · {v.plugs.sourceLabel}</span>}
-        </span>
+        <button type="button" aria-expanded={budgetOpen} onClick={() => setBudgetOpen((o) => !o)}
+          className="inline-flex min-w-0 items-center gap-1 hover:text-white/85">
+          {budgetOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          <span className="truncate">
+            <span className="text-white/35">context</span>{" "}
+            {v.plugs.enabled}/{v.plugs.total} plugs
+            {v.plugs.tokensRecorded
+              ? <> · {v.plugs.residentTokens.toLocaleString("en-US")} tok</>
+              : <> · tokens unrecorded</>}
+            {v.plugs.capUsedPct !== null && <> · {v.plugs.capUsedPct}% of turn cap</>}
+            {v.plugs.sourceLabel && <span className="text-white/35"> · {v.plugs.sourceLabel}</span>}
+          </span>
+        </button>
       )}
 
       <button type="button" onClick={() => void refresh()} aria-label="Refresh run state"
         className="ml-auto inline-flex items-center gap-1 text-white/35 hover:text-amber-100">
         <RefreshCw size={11} />
       </button>
+
+      {budgetOpen && v.plugs.available && v.plugs.total > 0 && (
+        <div className="flex w-full min-w-0 flex-col gap-1.5 border-t border-white/[0.06] pt-1.5" aria-label="Context budget">
+          <span className="text-white/40">
+            Context budget
+            {v.plugs.tokensRecorded && v.plugs.budgetTokens > 0 && (
+              <> · {v.plugs.residentTokens.toLocaleString("en-US")} / {v.plugs.budgetTokens.toLocaleString("en-US")} tok resident</>
+            )}
+          </span>
+          {v.plugs.tokensRecorded && v.plugs.residentTokens > 0 && (
+            <span className="flex h-1.5 w-full overflow-hidden rounded-full bg-white/[0.05]" aria-hidden="true">
+              {v.plugs.rows.filter((r) => (r.sharePct ?? 0) > 0).map((r, i) => (
+                <span key={r.id} title={`${r.id} ${r.sharePct}%`}
+                  style={{ width: `${r.sharePct}%`, opacity: Math.max(0.25, 1 - i * 0.18) }}
+                  className="h-full bg-amber-300" />
+              ))}
+            </span>
+          )}
+          <ul className="flex min-w-0 flex-col gap-0.5">
+            {v.plugs.rows.map((r) => (
+              <li key={r.id} className={`flex min-w-0 flex-wrap items-center gap-x-2 ${r.enabled ? "" : "opacity-45"}`}>
+                <span className="w-20 truncate font-mono text-white/75">{r.id}</span>
+                {r.barPct !== null && (
+                  <span className="h-1 w-24 overflow-hidden rounded-full bg-white/[0.06]" aria-hidden="true">
+                    <span style={{ width: `${r.barPct}%` }}
+                      className={`block h-full ${r.overBudget ? "bg-red-300" : "bg-amber-300/80"}`} />
+                  </span>
+                )}
+                {r.residentTokens !== null ? (
+                  <span>
+                    {r.residentTokens.toLocaleString("en-US")}
+                    {r.budgetTokens !== null && <> / {r.budgetTokens.toLocaleString("en-US")}</>} tok
+                    {r.budgetUsedPct !== null && (
+                      <span className={r.overBudget ? "text-red-300/90" : "text-white/40"}> · {r.budgetUsedPct}% of budget</span>
+                    )}
+                    {r.sharePct !== null && r.sharePct > 0 && <span className="text-white/40"> · {r.sharePct}% of resident</span>}
+                    {(r.dedupedTokens ?? 0) > 0 && (
+                      <span className="text-emerald-300/80"> · deduped {(r.dedupedTokens ?? 0).toLocaleString("en-US")}</span>
+                    )}
+                  </span>
+                ) : (
+                  <span className="text-white/40">tokens unrecorded</span>
+                )}
+                {!r.enabled && <span className="text-white/35">off</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {open && v.receipt && (
         <ul className="flex w-full min-w-0 flex-col gap-0.5 border-t border-white/[0.06] pt-1.5" aria-label="Receipt marks">
