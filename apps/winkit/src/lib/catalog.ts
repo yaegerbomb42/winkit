@@ -1,5 +1,6 @@
 import type { Settings } from "./settings";
 import { parsePlanItems, planSummary, type PlanItem } from "./planCard";
+import { parseFileEdit, type FileEdit } from "./changedFiles";
 import { skillPackCatalogGroups } from "./skillPacks/registry";
 
 export { STARTER_SKILLS, type SkillDef } from "./skills";
@@ -112,6 +113,8 @@ export type Classified = {
   files: string[];
   /** Parsed checklist for plan tool calls (TodoWrite / update_plan). */
   plan?: PlanItem[];
+  /** Parsed file change for edit tools (Write/Edit/MultiEdit/NotebookEdit). */
+  fileEdit?: FileEdit;
 };
 
 const clip = (s: string, n = 220) => (s.length > n ? s.slice(0, n) + "…" : s);
@@ -124,6 +127,7 @@ export function classify(name: string, input: Record<string, unknown>): Classifi
   let tag = name.toLowerCase();
   let text = "";
   let plan: PlanItem[] | undefined;
+  let fileEdit: FileEdit | undefined;
 
   if (name.startsWith("mcp__")) {
     const [, server = "mcp", ...rest] = name.split("__");
@@ -165,6 +169,7 @@ export function classify(name: string, input: Record<string, unknown>): Classifi
         kind = "file";
         const p = String((input as { file_path?: string; notebook_path?: string }).file_path ?? (input as { notebook_path?: string }).notebook_path ?? "");
         if (p) files.push(p);
+        fileEdit = parseFileEdit(name, input) ?? undefined;
         tag = name.toLowerCase();
         text = p;
         break;
@@ -200,5 +205,5 @@ export function classify(name: string, input: Record<string, unknown>): Classifi
   }
 
   for (const c of CONNECTORS) if (c.pattern.test(blob) || (c.id === "conn:workspace" && files.some((f) => f.startsWith("/workspace")))) ids.add(c.id);
-  return { ids: [...ids], kind, tag, text, files, ...(plan?.length ? { plan } : {}) };
+  return { ids: [...ids], kind, tag, text, files, ...(plan?.length ? { plan } : {}), ...(fileEdit ? { fileEdit } : {}) };
 }
