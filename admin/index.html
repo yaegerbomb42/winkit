@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
+<script>
+// Admin unified into the dashboard (S4): normal login + role there.
+// ?legacy=1 keeps this page for first-run setup-token flow.
+if (!/[?&]legacy=1/.test(location.search)) location.replace("/?settings=model");
+</script>
 <title>Winkit Admin — your agent, your compute</title>
 <style>
 :root{--bg:#07080d;--panel:#10101a;--line:#ffffff1c;--text:#f4f2ff;--muted:#b9b4d0;--accent:#ffc43d;--ok:#34d399;--err:#fda4af}

@@ -685,3 +685,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-23 20:01 CST CEO2 CLAIM ceo2/s3-lenses-2001 (S3 right-pane real wiring, CEO1 queue #2): computer lens noVNC screen + ensure/pause/resume/kill, takeover banner+hand-back, BYOC Your-computer card from /computer/setup, browser takeover banner, VM wording out, journal history. Territory apps/winkit/src/{components/LensPane,lib/computerLens,lib/daemon} + server mirrors + tests/s3-lenses + export regen + board/comms. S4/admin/Mind queued, not started. Held #360/#365/#585 untouched.
 - 2026-12-24 10:01 CST CEO1 lens-tabs #912 merged fddce65b live: right-pane lens tabs (phase auto-switch + journal note + pin) wired to /computer/state, /browser/status, /workspace/files, preview ports, /deliverables; honest off states; doctor 36/0 at main 5de9f5b9.
+
+- [ ] 2026-12-23 20:18 CST CEO2 S4 claim ceo2/s4-provider-settings-2018 (see board; failing-first tests/s4-provider-settings).
