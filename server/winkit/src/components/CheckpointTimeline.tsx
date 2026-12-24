@@ -1,15 +1,23 @@
 "use client";
 
-import { ChevronDown, ChevronRight, History, RotateCcw } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, History, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Entry, RollbackMeta } from "@/lib/agent";
-import { mergeCheckpoints, summarizeDiff, type CheckpointTurn } from "@/lib/checkpointSummary";
+import { mergeCheckpoints, summarizeDiff, type CheckpointTurn, type RollbackTarget } from "@/lib/checkpointSummary";
+import {
+  CHECKPOINT_EMPTY_NOTE,
+  checkpointAge,
+  checkpointHeadline,
+  checkpointTotals,
+  restoreActions,
+} from "@/lib/checkpointTimeline";
 import { authorizeCheckpointRollback, fetchCheckpoints } from "@/lib/checkpointsClient";
 import { fetchWorkspaceDiff, rollbackWorkspace, type WorkspaceDiff } from "@/lib/daemon";
 import { getSettings } from "@/lib/settings";
 import { Panel } from "./ui";
 
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 8) : "—");
+const AMBER = "#ffc43d";
 
 /** Checkpoint turns already present in the live/hydrated entry stream. */
 function turnsFromEntries(entries: Entry[], sessionId: string | null): CheckpointTurn[] {
@@ -40,28 +48,34 @@ function turnsFromEntries(entries: Entry[], sessionId: string | null): Checkpoin
 function TurnRow({
   cp,
   index,
+  isLatest,
   sessionId,
-  disabled,
+  running,
   onRestored,
 }: {
   cp: CheckpointTurn;
   index: number;
+  isLatest: boolean;
   sessionId: string | null;
-  disabled: boolean;
+  running: boolean;
   onRestored: (rb: RollbackMeta) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [diff, setDiff] = useState<WorkspaceDiff | null>(null);
   const [diffState, setDiffState] = useState<"idle" | "loading" | "error">("idle");
-  const [armed, setArmed] = useState(false);
+  const [armed, setArmed] = useState<RollbackTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState<RollbackMeta | null>(null);
+  const [copied, setCopied] = useState(false);
   const changed = cp.filesChanged > 0;
+  const actions = restoreActions(cp, { index, isLatest, running });
+  const [nowMs] = useState(() => Date.now());
+  const age = checkpointAge(cp.createdAt, nowMs);
 
   useEffect(() => {
     if (!armed) return;
-    const t = setTimeout(() => setArmed(false), 5000);
+    const t = setTimeout(() => setArmed(null), 5000);
     return () => clearTimeout(t);
   }, [armed]);
 
@@ -82,16 +96,17 @@ function TurnRow({
     if (next && changed && !diff && diffState !== "loading") void loadDiff();
   };
 
-  const rollback = async () => {
-    if (!cp.preSha) return;
+  const restore = async (target: RollbackTarget) => {
+    const action = actions.find((a) => a.target === target);
+    if (!action || action.disabledReason) return;
     setBusy(true);
     setError("");
     try {
       // Server authorizes ownership + target when persistence is configured;
       // offline/local mode restores the sha from the checkpoint event itself.
-      let targetSha = cp.preSha;
+      let targetSha = action.sha;
       if (sessionId) {
-        const auth = await authorizeCheckpointRollback(sessionId, cp.id, "pre");
+        const auth = await authorizeCheckpointRollback(sessionId, cp.id, target);
         if ("targetSha" in auth) targetSha = auth.targetSha;
       }
       const rb = await rollbackWorkspace(getSettings(), targetSha);
@@ -101,21 +116,45 @@ function TurnRow({
       setError((e as Error).message);
     } finally {
       setBusy(false);
-      setArmed(false);
+      setArmed(null);
+    }
+  };
+
+  const copySha = async () => {
+    const sha = cp.postSha ?? cp.preSha;
+    if (!sha) return;
+    try {
+      await navigator.clipboard.writeText(sha);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch (e) {
+      console.warn("winkit: checkpoint sha copy failed", e);
     }
   };
 
   const summary = diff ? summarizeDiff(diff.files) : null;
+  const armedAction = actions.find((a) => a.target === armed);
 
   return (
     <li className="relative pl-5">
-      <i className="dot absolute left-0 top-[7px]" style={{ color: changed ? "rgb(94 234 212 / 0.9)" : "rgb(255 255 255 / 0.25)" }} />
+      <i
+        className="dot absolute left-0 top-[7px]"
+        style={{ color: isLatest ? AMBER : changed ? "rgb(255 196 61 / 0.55)" : "rgb(255 255 255 / 0.25)" }}
+      />
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1">
-        <button onClick={toggle} className="flex items-center gap-1 font-mono text-[11px] text-white/70 hover:text-white" aria-expanded={open}>
+        <button onClick={toggle} className="flex min-w-0 items-center gap-1 font-mono text-[11px] text-white/70 hover:text-white" aria-expanded={open}>
           {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-          <span className="text-white/40">turn {index + 1}</span>
-          <span>{short(cp.postSha)}</span>
+          <span className="max-w-[180px] truncate text-white/40">{checkpointHeadline(cp, index)}</span>
+          <span>{short(cp.postSha ?? cp.preSha)}</span>
         </button>
+        {isLatest && (
+          <span
+            className="rounded-full px-1.5 py-px font-mono text-[9.5px] uppercase tracking-wide"
+            style={{ color: AMBER, background: "rgb(255 196 61 / 0.12)" }}
+          >
+            latest
+          </span>
+        )}
         {changed ? (
           <span className="font-mono text-[10.5px] tabular-nums text-white/50">
             <span className="text-emerald-300/90">+{cp.insertions}</span> <span className="text-red-300/90">-{cp.deletions}</span>
@@ -124,36 +163,45 @@ function TurnRow({
         ) : (
           <span className="font-mono text-[10.5px] text-white/35">no file changes</span>
         )}
+        {age && <span className="font-mono text-[10.5px] text-white/30">{age}</span>}
+        <button
+          onClick={() => void copySha()}
+          title="Copy snapshot sha"
+          aria-label="Copy snapshot sha"
+          className="rounded-md p-0.5 text-white/35 hover:bg-white/[0.06] hover:text-white"
+        >
+          {copied ? <Check size={10} style={{ color: AMBER }} /> : <Copy size={10} />}
+        </button>
         <span className="flex-1" />
         {done ? (
           <span className="font-mono text-[10.5px] text-amber-200/70">
             restored · {done.filesRestored} restored, {done.filesDeleted} removed
           </span>
-        ) : armed ? (
+        ) : armedAction ? (
           <span className="flex items-center gap-1.5">
             <button
-              disabled={disabled || busy}
-              onClick={() => void rollback()}
+              disabled={busy}
+              onClick={() => void restore(armedAction.target)}
               className="rounded-md bg-amber-300/15 px-1.5 py-0.5 font-mono text-[10.5px] text-amber-100 hover:bg-amber-300/25 disabled:opacity-30"
             >
-              {busy ? "Restoring…" : `Confirm rollback to before turn ${index + 1}`}
+              {busy ? "Restoring…" : armedAction.confirmLabel}
             </button>
-            <button onClick={() => setArmed(false)} className="rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-white/40 hover:text-white">
+            <button onClick={() => setArmed(null)} className="rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-white/40 hover:text-white">
               Cancel
             </button>
           </span>
         ) : (
-          changed &&
-          cp.preSha && (
+          actions.map((a) => (
             <button
-              disabled={disabled || busy}
-              onClick={() => setArmed(true)}
-              title={disabled ? "Unavailable while the agent is running" : "Restore /workspace to before this turn (a safety backup is taken first)"}
+              key={a.target}
+              disabled={busy || !!a.disabledReason}
+              onClick={() => setArmed(a.target)}
+              title={a.disabledReason ?? `${a.label} — restore /workspace to ${a.target === "pre" ? "before" : "after"} this turn (a safety backup is taken first)`}
               className="flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-white/60 hover:bg-white/[0.06] hover:text-white disabled:opacity-30"
             >
-              <RotateCcw size={10} /> Roll back
+              <RotateCcw size={10} /> {a.label}
             </button>
-          )
+          ))
         )}
       </div>
       {error && <div className="pb-1 font-mono text-[10.5px] text-red-300/80">{error}</div>}
@@ -162,6 +210,7 @@ function TurnRow({
           <div className="text-white/35">
             {short(cp.preSha)} → {short(cp.postSha)}
             {cp.createdAt && <span> · {new Date(cp.createdAt).toLocaleTimeString()}</span>}
+            <span> · {cp.source === "table" ? "saved checkpoint" : "live turn"}</span>
           </div>
           {!changed && <div className="pt-1 text-white/35">No file changes this turn</div>}
           {changed && diffState === "loading" && <div className="pt-1 text-white/35">Loading diff…</div>}
@@ -189,7 +238,7 @@ function TurnRow({
                   <li key={f.path} className="flex items-center gap-2 py-px">
                     <span
                       className="w-3 text-center"
-                      style={{ color: f.status === "A" ? "rgb(94 234 212)" : f.status === "D" ? "rgb(248 113 113)" : "rgb(251 191 36)" }}
+                      style={{ color: f.status === "A" ? AMBER : f.status === "D" ? "rgb(248 113 113)" : "rgb(251 191 36)" }}
                     >
                       {f.status}
                     </span>
@@ -213,10 +262,11 @@ function TurnRow({
 }
 
 /**
- * Consolidated per-turn checkpoint timeline beside the run log. Turns come
- * from the live entry stream, merged with the persisted list from
- * /api/checkpoints when available (so earlier sessions' turns still show).
- * Renders nothing until the first checkpoint exists.
+ * Consolidated per-turn shadow-checkpoint timeline beside the run log.
+ * Turns come from the live entry stream, merged with the persisted list
+ * from /api/checkpoints when available (so earlier sessions' turns still
+ * show). Always rendered: with no checkpoints yet it says so plainly and
+ * explains the snapshot, instead of vanishing.
  */
 export function CheckpointTimeline({
   entries,
@@ -262,8 +312,7 @@ export function CheckpointTimeline({
     () => mergeCheckpoints([...persisted, ...turnsFromEntries(entries, sessionId)]),
     [persisted, entries, sessionId],
   );
-
-  if (!turns.length && !loadError && !authRequired) return null;
+  const totals = useMemo(() => checkpointTotals(turns), [turns]);
 
   return (
     <Panel
@@ -286,12 +335,42 @@ export function CheckpointTimeline({
             Sign in to view checkpoints · live turns still appear below
           </div>
         )}
-        <ol className="relative">
-          <span className="absolute bottom-2 left-[3px] top-2 w-px bg-white/[0.07]" aria-hidden />
-          {turns.map((cp, i) => (
-            <TurnRow key={cp.id + ":" + i} cp={cp} index={i} sessionId={sessionId} disabled={running} onRestored={onRestored} />
-          ))}
-        </ol>
+        {turns.length === 0 ? (
+          <p className="py-1 font-mono text-[10.5px] leading-relaxed text-white/35">{CHECKPOINT_EMPTY_NOTE}</p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-x-2 py-1 font-mono text-[10.5px] tabular-nums text-white/40">
+              <span>
+                {totals.turns} {totals.turns === 1 ? "snapshot" : "snapshots"}
+              </span>
+              <span className="text-white/20">·</span>
+              <span>
+                {totals.changedTurns} with changes
+              </span>
+              <span className="text-white/20">·</span>
+              <span>
+                <span className="text-emerald-300/80">+{totals.insertions}</span>{" "}
+                <span className="text-red-300/80">-{totals.deletions}</span>
+                <span className="text-white/30"> across {totals.filesChanged} {totals.filesChanged === 1 ? "file" : "files"}</span>
+              </span>
+              {running && <span style={{ color: AMBER }}>· restores pause while the agent runs</span>}
+            </div>
+            <ol className="relative">
+              <span className="absolute bottom-2 left-[3px] top-2 w-px bg-white/[0.07]" aria-hidden />
+              {turns.map((cp, i) => (
+                <TurnRow
+                  key={cp.id + ":" + i}
+                  cp={cp}
+                  index={i}
+                  isLatest={cp.id === totals.latestId && i === turns.length - 1}
+                  sessionId={sessionId}
+                  running={running}
+                  onRestored={onRestored}
+                />
+              ))}
+            </ol>
+          </>
+        )}
       </div>
     </Panel>
   );
