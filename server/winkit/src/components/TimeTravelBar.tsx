@@ -19,6 +19,7 @@ import {
   type Timeline,
 } from "@/lib/timeTravel";
 import { WinkitPersistenceClient } from "@/lib/storage";
+import { timelineBarVisible } from "@/lib/firstPaint";
 import { forkRestoreBody, forkRestoreInstruction, type ForkRestoreInstruction } from "@/lib/checkpointFork";
 import { daemonBase } from "@/lib/daemon";
 import { getSettings } from "@/lib/settings";
@@ -231,28 +232,9 @@ function TimeTravelBarInner({
     else setRestore({ state: "pending", instruction });
   };
 
-  // Quiet honest states instead of vanishing: offline with nothing (recorded)
-  // locally for this session.
-  if (mode === "unavailable") {
-    return (
-      <section aria-label="Session time travel" className="glass mt-2.5 flex-none rounded-[18px] px-3.5 py-2.5">
-        <div className="font-mono text-[10.5px] text-white/35">
-          Timeline unavailable — this session has no recorded steps on this device.
-        </div>
-      </section>
-    );
-  }
-  if (mode === "local" && (!timeline || !frames.length)) {
-    return (
-      <section aria-label="Session time travel" className="glass mt-2.5 flex-none rounded-[18px] px-3.5 py-2.5">
-        <div className="font-mono text-[10.5px] text-white/35">
-          {timeline ? "No recorded steps on this device yet — replay and fork appear as the agent records turns." : "Loading local timeline…"}
-        </div>
-      </section>
-    );
-  }
-
-  if (!timeline || !frames.length || !frame) return null;
+  // Declutter: no recorded steps = no bar. Replay/fork appear with the
+  // first recorded turn; an empty timeline card is first-paint noise.
+  if (!timelineBarVisible(frames.length) || !timeline || !frame) return null;
 
   const atEnd = index >= frames.length - 1;
   const togglePlay = () => {

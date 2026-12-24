@@ -1,6 +1,6 @@
 "use client";
 
-import { Compass, CornerDownLeft, Keyboard, Cpu, Database, FileText, Gauge, GitBranch, Globe, History, Layers, Monitor, PanelLeftOpen, Play, Plus, Settings2, Square } from "lucide-react";
+import { ChevronDown, ChevronRight, Compass, CornerDownLeft, Keyboard, Cpu, Database, FileText, Gauge, GitBranch, Globe, History, Layers, Monitor, PanelLeftOpen, Play, Plus, Settings2, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, useAgent, useRuntimePlan, type Attachment, type CtxItem, type Entry, type TurnBadge } from "@/lib/agent";
 import { useAutoCompute } from "@/lib/autoCompute";
@@ -30,6 +30,7 @@ import { ShortcutsOverlay } from "./ShortcutsOverlay";
 import { buildShortcuts, escAction, isCmdEnter, isEditableTarget, isShortcutsToggle } from "@/lib/shortcuts";
 import { updateRouting, useSettingsV2 } from "@/lib/settingsV2";
 import { ATTRIBUTE_CONTROLS, controlOptionValues } from "@/lib/attributePlane";
+import { behaviorSummary } from "@/lib/firstPaint";
 import { ATTRIBUTE_NAMES } from "@/lib/agentConfigCompiler";
 import { availablePoolModels, materializePool, poolEntryLabel, poolRoutingPatch, ROTATION_STYLE_INFO, rotationFromRouting, type PoolRoutingPatch } from "@/lib/modelRouter";
 import { routeKey, type ModelRef, type SettingsV2 } from "@/lib/providers/router";
@@ -221,6 +222,13 @@ function AttributeStudio({ v2, open, lastTurn }: { v2: SettingsV2; open: (t: Set
   const { plan } = useRuntimePlan();
   const [values, setValues] = useState<number[]>(() => ATTRIBUTE_NAMES.map((name) => Math.round(plan.attributes[name])));
   const [picks, setPicks] = useState<Record<string, string>>({});
+  // Declutter: behavior controls are one tap away, not first paint.
+  const [expanded, setExpanded] = useState(false);
+  const labelPicks: Record<string, string> = {};
+  for (const control of ATTRIBUTE_CONTROLS) {
+    const opt = control.options.find((o) => o.id === picks[control.id]);
+    if (opt) labelPicks[control.id] = opt.label;
+  }
   const rotation = rotationFromRouting(v2.routing);
   const available = availablePoolModels(v2);
   const mainPool = materializePool(v2, rotation.main);
@@ -305,7 +313,18 @@ function AttributeStudio({ v2, open, lastTurn }: { v2: SettingsV2; open: (t: Set
 
   return (
     <div className="scroll min-h-0 flex-1 overflow-y-auto px-3 pb-4 pt-2">
-      <div className="space-y-3">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((e) => !e)}
+        className="flex w-full items-center gap-1.5 rounded-lg px-1 py-1.5 text-left hover:bg-white/[0.04]"
+      >
+        {expanded ? <ChevronDown size={12} className="flex-none text-white/35" /> : <ChevronRight size={12} className="flex-none text-white/35" />}
+        <span className="text-[12px] font-medium text-white/80">Behavior &amp; models</span>
+        <span className="min-w-0 truncate text-[11px] text-white/35">{behaviorSummary(labelPicks)}</span>
+      </button>
+      {expanded && (
+      <div className="space-y-3 pt-2">
         {ATTRIBUTE_CONTROLS.map((control) => (
           <div key={control.id} className="space-y-1">
             <div className="text-[10px] uppercase tracking-[0.14em] text-white/30">{control.label}</div>
@@ -348,6 +367,7 @@ function AttributeStudio({ v2, open, lastTurn }: { v2: SettingsV2; open: (t: Set
           {lastTurn && <span className="text-white/45">{formatTurnBadge(lastTurn)}</span>}
         </div>
       </div>
+      )}
     </div>
   );
 }
