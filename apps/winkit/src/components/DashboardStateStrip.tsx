@@ -39,24 +39,33 @@ export function DashboardStateStrip({ running }: { running: boolean }) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [open, setOpen] = useState(false);
 
-  const refresh = useCallback(async () => {
+  const fetchLoad = useCallback(async (): Promise<Load> => {
     try {
       const r = await fetch(dashboardStatePath(isHosted()), {
         credentials: "same-origin",
         cache: "no-store",
       });
-      if (r.status === 401 || r.status === 403) return setLoad({ kind: "auth" });
-      if (!r.ok) return setLoad({ kind: "offline" });
+      if (r.status === 401 || r.status === 403) return { kind: "auth" };
+      if (!r.ok) return { kind: "offline" };
       const view = normalizeDashboardState(await r.json().catch(() => null));
-      setLoad(view ? { kind: "ok", view } : { kind: "offline" });
+      return view ? { kind: "ok", view } : { kind: "offline" };
     } catch {
-      setLoad({ kind: "offline" });
+      return { kind: "offline" };
     }
   }, []);
 
+  const refresh = useCallback(async () => {
+    setLoad(await fetchLoad());
+  }, [fetchLoad]);
+
   useEffect(() => {
-    void refresh();
-  }, [refresh, running]);
+    let cancelled = false;
+    void (async () => {
+      const next = await fetchLoad();
+      if (!cancelled) setLoad(next);
+    })();
+    return () => { cancelled = true; };
+  }, [fetchLoad, running]);
 
   useEffect(() => {
     if (!running) return;
