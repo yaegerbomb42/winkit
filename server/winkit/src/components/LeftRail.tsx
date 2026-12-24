@@ -97,7 +97,9 @@ export function LeftRail({
     const t = setTimeout(() => {
       try {
         setCollapsed(parseRailCollapsed(localStorage.getItem(RAIL_KEY)));
-      } catch {}
+      } catch (e) {
+        console.warn("left rail: collapse state unavailable", e);
+      }
     }, 0);
     return () => clearTimeout(t);
   }, []);
@@ -107,7 +109,9 @@ export function LeftRail({
       const next = !c;
       try {
         localStorage.setItem(RAIL_KEY, serializeRailCollapsed(next));
-      } catch {}
+      } catch (e) {
+        console.warn("left rail: collapse state unavailable", e);
+      }
       return next;
     });
   }, []);
