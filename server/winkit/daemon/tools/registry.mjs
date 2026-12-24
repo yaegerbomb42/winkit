@@ -151,13 +151,13 @@ function canonicalForFingerprint(value, depth = 0) {
   if (depth > 6) return "…";
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
   if (Array.isArray(value)) return "[" + value.slice(0, 32).map((v) => canonicalForFingerprint(v, depth + 1)).join(",") + "]";
-  return "{" + Object.keys(value).sort().slice(0, 64)
+  return "{" + Object.keys(value).sort((a, b) => a.localeCompare(b)).slice(0, 64)
     .map((k) => JSON.stringify(k) + ":" + canonicalForFingerprint(value[k], depth + 1)).join(",") + "}";
 }
 function fingerprintHash(text) {
   let h1 = 0x811c9dc5, h2 = 0x01000193;
   for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
+    const c = text.codePointAt(i);
     h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
     h2 = Math.imul(h2 + c, 0x85ebca6b) >>> 0;
   }
@@ -219,7 +219,7 @@ export class ToolRegistry {
     const fingerprint = toolErrorFingerprint(toolId, input, errorText);
     const now = this.now();
     let entry = this.loopBreaker.get(key);
-    if (!entry || entry.fingerprint !== fingerprint || now - entry.lastAt > LOOP_BREAKER_WINDOW_MS)
+    if (entry?.fingerprint !== fingerprint || now - entry.lastAt > LOOP_BREAKER_WINDOW_MS)
       entry = { fingerprint, count: 0, lastAt: now };
     entry.count++; entry.lastAt = now;
     this.loopBreaker.delete(key); this.loopBreaker.set(key, entry);

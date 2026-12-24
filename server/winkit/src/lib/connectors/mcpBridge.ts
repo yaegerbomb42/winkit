@@ -212,7 +212,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 export function validateToolArgs(definition: McpToolDefinition, args: Record<string, unknown>): string | null {
   const schema = rec(definition.inputSchema);
   const properties = rec(schema.properties);
-  const required = Array.isArray(schema.required) ? schema.required.map((r) => String(r)) : [];
+  const required = Array.isArray(schema.required) ? schema.required.map(String) : [];
   for (const key of required) {
     if (args[key] === undefined || args[key] === null) return "missing required argument: " + key;
   }
@@ -284,7 +284,7 @@ export function lazyToolDefinition(definition: McpToolDefinition): LazyToolDefin
     _meta: {
       lazySchema: true,
       schemaBytes: JSON.stringify(definition.inputSchema).length,
-      required: Array.isArray(schema.required) ? schema.required.map((r) => String(r)) : [],
+      required: Array.isArray(schema.required) ? schema.required.map(String) : [],
       propertyNames: Object.keys(properties),
     },
   };

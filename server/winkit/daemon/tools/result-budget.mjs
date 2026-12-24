@@ -82,7 +82,8 @@ export function createOutputCollector(capBytes) {
 }
 
 
-const ANSI_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
+const ESC_CHAR = String.fromCharCode(27), BEL_CHAR = String.fromCharCode(7);
+const ANSI_RE = new RegExp(ESC_CHAR + "(?:\\[[0-?]*[ -/]*[@-~]|\\][^" + BEL_CHAR + ESC_CHAR + "]*(?:" + BEL_CHAR + "|" + ESC_CHAR + "\\\\)|[@-Z\\\\-_])", "g");
 const COMPRESS_MIN_CHARS = 1024;
 
 /**
@@ -98,7 +99,7 @@ export function compressToolOutputText(text) {
   const noAnsi = s.replace(ANSI_RE, "");
   const lines = noAnsi.split("\n").map((line) => {
     const parts = line.split("\r");
-    return parts[parts.length - 1];
+    return parts.at(-1);
   });
   const out = [];
   let i = 0;
