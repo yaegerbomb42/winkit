@@ -403,11 +403,13 @@ export type ProjectedEntry = {
   rollback?: { targetSha: string; backupSha: string | null; headSha: string; filesRestored: number; filesDeleted: number };
   turn?: { provider: string | null; model: string; tokens: number; inputTokens?: number; outputTokens?: number };
   toolUseId?: string;
+  /** Agent-reported checklist snapshot (TodoWrite / update_plan), when parsed. */
+  plan?: { content: string; status: "pending" | "in_progress" | "completed"; activeForm?: string }[];
   /** Tool wall latency once resolved (tool_use t → tool_result t), when both recorded. */
   toolLatencyMs?: number;
 };
 
-export type ToolClassification = { kind: string; tag: string; text: string; ids?: string[]; files?: string[] };
+export type ToolClassification = { kind: string; tag: string; text: string; ids?: string[]; files?: string[]; plan?: ProjectedEntry["plan"] };
 export type ProjectionEffect =
   | { type: "tool-resolved"; entry: ProjectedEntry; tool: string; argsText: string; outcome: "ok" | "error" }
   | { type: "checkpoint"; entry: ProjectedEntry }
@@ -524,6 +526,7 @@ export class TrajectoryProjector {
           const c = this.classifyTool(name, obj(b.input) ?? {});
           const entry = add(i, {
             kind: c.kind === "tool" ? "tool" : c.kind, tag: c.tag, text: c.text, turn: turn(),
+            ...(c.plan?.length ? { plan: c.plan } : {}),
             ...(typeof b.id === "string" ? { toolUseId: b.id } : {}),
           });
           if (typeof b.id === "string") this.pendingTools.set(`${runId}\u0000${b.id}`, entry);

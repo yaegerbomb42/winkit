@@ -1,4 +1,5 @@
 import type { Settings } from "./settings";
+import { parsePlanItems, planSummary, type PlanItem } from "./planCard";
 import { skillPackCatalogGroups } from "./skillPacks/registry";
 
 export { STARTER_SKILLS, type SkillDef } from "./skills";
@@ -109,6 +110,8 @@ export type Classified = {
   tag: string;
   text: string;
   files: string[];
+  /** Parsed checklist for plan tool calls (TodoWrite / update_plan). */
+  plan?: PlanItem[];
 };
 
 const clip = (s: string, n = 220) => (s.length > n ? s.slice(0, n) + "…" : s);
@@ -120,6 +123,7 @@ export function classify(name: string, input: Record<string, unknown>): Classifi
   let kind: Classified["kind"] = "tool";
   let tag = name.toLowerCase();
   let text = "";
+  let plan: PlanItem[] | undefined;
 
   if (name.startsWith("mcp__")) {
     const [, server = "mcp", ...rest] = name.split("__");
@@ -183,15 +187,18 @@ export function classify(name: string, input: Record<string, unknown>): Classifi
         text = clip(String((input as { description?: string }).description ?? ""));
         break;
       case "TodoWrite":
+      case "update_plan": {
         ids.add("tool:plan");
         tag = "plan";
-        text = `${((input as { todos?: unknown[] }).todos ?? []).length} items`;
+        plan = parsePlanItems(name, input);
+        text = plan.length ? planSummary(plan).headline : "plan updated";
         break;
+      }
       default:
         text = clip(blob, 140);
     }
   }
 
   for (const c of CONNECTORS) if (c.pattern.test(blob) || (c.id === "conn:workspace" && files.some((f) => f.startsWith("/workspace")))) ids.add(c.id);
-  return { ids: [...ids], kind, tag, text, files };
+  return { ids: [...ids], kind, tag, text, files, ...(plan?.length ? { plan } : {}) };
 }
