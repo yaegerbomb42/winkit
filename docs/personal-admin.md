@@ -118,8 +118,26 @@ daemon reads the pool key from its own server env
 (`LITELLM_API_KEY`/`LITELLM_MASTER_KEY`/`WINKIT_LITELLM_API_KEY`/
 `LITELLM_POOL_API_KEY`) or `~/litellm.env`, vaults it to the admin
 account, validates, masked report naming only the source. Key
-never shown in chat/trajectory/UI. If absent, honest note — set it
+never shown in chat/trajectory. If absent, honest note — set it
 in the runner env or paste once in admin.
+
+Owner recovery (2026-12-24): signed-in admin can reveal the pool
+key in dashboard Provider settings ("Reveal pool key", confirm +
+`POST /admin/providers/server-pool/reveal`, rate-limited 5/10min,
+`Cache-Control: no-store`, audit line in
+`provider-import-audit.jsonl` records source/time only, never the
+value; agent tools cannot call it). Source order: daemon env
+(names above) -> `~/litellm.env`/`~/.env` -> admin vault active
+`litellm-pool` key. Endpoint `https://litellm.winkit.live/v1`,
+model `pool`. The same key logs into the LiteLLM dashboard at
+`https://litellm.winkit.live/ui/` (username `admin`, password =
+master key) if it is the master key; there James can mint virtual
+keys. Rotating the master key itself happens on the VPS (pool
+container env/config is VPS-only, manual deploy, not in this repo
+or GitHub secrets): set new `LITELLM_MASTER_KEY` for the
+`litellm-pool` container and `LITELLM_API_KEY` in the runner env,
+restart both, verify `GET /health/liveliness` + authenticated
+`GET /v1/models`.
 
 Normal login: admin session is a normal dashboard session with
 `role:"admin"` (`GET /auth/me`). Dashboard settings use
