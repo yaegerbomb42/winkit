@@ -30,6 +30,7 @@ import { latestPlan, planSummary, type PlanItem } from "@/lib/planCard";
 import { changedFilesSummary, type ChangedFilesSummary } from "@/lib/changedFiles";
 import { REUSE_EVENT, collapseLabel, copyLabel, reuseDetail, shouldCollapse, type CopyState } from "@/lib/promptActions";
 import { isNearBottom, pillState } from "@/lib/scrollPill";
+import { stepToolTime, toolDurationChip } from "@/lib/toolDuration";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -827,6 +828,7 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal 
   // Long tool output compresses to head+tail with the suppressed middle
   // counted; the full text stays one expand (or copy) away.
   const comp = isCompressibleKind(e.kind) ? compressToolOutput(e.text) : null;
+  const dur = toolDurationChip(e);
   const compressed = !!comp?.compressed;
 
   // Text replies (and legacy "thought" entries from older sessions) render as prose,
@@ -963,6 +965,14 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal 
             {e.detail.length > 140 && !detailOpen && <span className="text-[#ffc43d]/70"> · expand</span>}
           </button>
         )}
+        {dur && (
+          <span
+            className={`mt-0.5 inline-block rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums ${dur.slow ? "border-[#ffc43d]/35 text-[#ffc43d]/90" : "border-white/[0.08] text-white/35"}`}
+            title="Measured tool wall time, call to result"
+          >
+            {dur.label}
+          </span>
+        )}
         {e.loopBreaker && e.tag !== "loop-breaker" && !shouldHideInlineLoopBreaker(e.loopBreaker, loopJournal) && (
           <div className="mt-1.5">
             <LoopBreakerCard meta={e.loopBreaker} />
@@ -985,6 +995,7 @@ function Step({ entries, isRunActive, onRestored, loopJournal = [] }: { entries:
   const [open, setOpen] = useState(false);
   const { title, detail, icon } = stepSummary(entries);
   const suppressed = outputTotals(entries);
+  const stepTime = stepToolTime(entries);
   return (
     <li className="rise px-3 py-1">
       <button
@@ -995,6 +1006,11 @@ function Step({ entries, isRunActive, onRestored, loopJournal = [] }: { entries:
         <ChevronRight size={11} className={`shrink-0 text-white/25 transition-transform duration-150 ${open ? "rotate-90" : ""}`} />
         <span className="shrink-0 text-white/35">{icon}</span>
         <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/60">{title}</span>
+        {stepTime && (
+          <span className="shrink-0 rounded-full border border-white/[0.08] px-1.5 py-px font-mono text-[9px] tabular-nums text-white/40" title={`Sum of measured tool wall time across ${stepTime.measured} of ${entries.length} calls in this step`}>
+            {stepTime.label}
+          </span>
+        )}
         {suppressed.suppressedLines > 0 && (
           <span className="shrink-0 rounded-full border border-[#ffc43d]/25 px-1.5 py-px font-mono text-[9px] tabular-nums text-[#ffc43d]/80" title={`${suppressed.compressed} long outputs compressed in view — expand the step, then the output, for the full text`}>
             −{suppressed.suppressedLines.toLocaleString("en-US")} lines hidden
