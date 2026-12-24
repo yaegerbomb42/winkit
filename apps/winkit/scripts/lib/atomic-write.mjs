@@ -34,8 +34,9 @@ function fsyncDirSync(dir) {
   try {
     fd = fs.openSync(dir, "r");
     fs.fsyncSync(fd);
+    return true;
   } catch {
-    // durability is best-effort on filesystems without directory fsync
+    return false; // durability is best-effort without directory fsync
   } finally {
     if (fd !== null) bestEffortSync(() => fs.closeSync(fd));
   }
