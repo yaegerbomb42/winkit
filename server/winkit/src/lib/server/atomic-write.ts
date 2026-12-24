@@ -27,13 +27,14 @@ function bestEffortSync(fn: () => void): boolean {
  * loss can roll back the directory entry and resurrect the previous file
  * despite the temp fsync. Best-effort: some filesystems/platforms refuse
  * directory fsync and the rename has already landed. */
-function fsyncDirSync(dir: string): void {
+function fsyncDirSync(dir: string): boolean {
   let fd: number | null = null;
   try {
     fd = fs.openSync(dir, "r");
     fs.fsyncSync(fd);
+    return true;
   } catch {
-    // durability is best-effort on filesystems without directory fsync
+    return false; // durability is best-effort without directory fsync
   } finally {
     if (fd !== null) bestEffortSync(() => fs.closeSync(fd as number));
   }
