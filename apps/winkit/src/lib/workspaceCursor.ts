@@ -157,7 +157,7 @@ export const EVIDENCE_PLACEHOLDER: Record<Exclude<EvidenceState, "retained">, st
 export type MobileSurface = "task" | "computer" | "mind";
 export const MOBILE_SURFACES: { id: MobileSurface; label: string }[] = [
   { id: "task", label: "Task" },
-  { id: "computer", label: "Computer" },
+  { id: "computer", label: "VM" },
   { id: "mind", label: "Mind" },
 ];
 
