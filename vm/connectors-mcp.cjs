@@ -48,6 +48,7 @@ const PROVIDERS_BY_PREFIX = {
   repo: ["github"],
   issue: ["github"],
   pr: ["github"],
+  actions: ["github"],
 };
 
 /** tool name -> [connector, action]. Connector may be overridden per call (provider arg). */
@@ -71,6 +72,12 @@ const TOOL_MAP = {
   pr_list: ["github", "pr.list"],
   pr_create: ["github", "pr.create"],
   pr_merge: ["github", "pr.merge"],
+  repo_list: ["github", "repo.list"],
+  pr_read: ["github", "pr.read"],
+  pr_checks: ["github", "pr.checks"],
+  issue_read: ["github", "issue.read"],
+  issue_comment: ["github", "issue.comment"],
+  actions_list: ["github", "actions.list"],
 };
 
 const providerProp = { type: "string", enum: ["gmail", "gcal", "gdrive", "imap", "caldav", "github"], description: "Which connected account to use (default: the Google one for this tool; use imap/caldav for non-Google, github for GitHub)." };
@@ -100,6 +107,12 @@ const TOOLS = [
   tool("issue_create", "Create a GitHub issue. APPROVAL REQUIRED.", { owner: str("Repository owner"), repo: str("Repository name"), title: str("Issue title"), body: str("Issue body") }, ["owner", "repo", "title"]),
   tool("pr_list", "List pull requests in a GitHub repository (default: open).", { owner: str("Repository owner"), repo: str("Repository name"), state: { type: "string", enum: ["open", "closed", "all"], description: "PR state (default open)" }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["owner", "repo"]),
   tool("pr_create", "Create a GitHub pull request. APPROVAL REQUIRED.", { owner: str("Repository owner"), repo: str("Repository name"), title: str("PR title"), body: str("PR body"), head: str("Source branch"), base: str("Target branch") }, ["owner", "repo", "title", "head", "base"]),
+  tool("repo_list", "List your GitHub repositories (repo picker), most recently updated first. Returns full_name, private, default_branch, language, open_issues_count.", { limit: { type: "integer", minimum: 1, maximum: 100 } }),
+  tool("pr_read", "Read one GitHub pull request: state, mergeable, diff stats, head/base refs and SHAs.", { owner: str("Repository owner"), repo: str("Repository name"), pr: { type: "integer", description: "Pull request number" } }, ["owner", "repo", "pr"]),
+  tool("pr_checks", "CI verdict for a pull request: check-runs + commit statuses summarized as passing/failing/pending/none with counts. Use before claiming a PR is green or merging.", { owner: str("Repository owner"), repo: str("Repository name"), pr: { type: "integer", description: "Pull request number" } }, ["owner", "repo", "pr"]),
+  tool("issue_read", "Read one GitHub issue including body and labels.", { owner: str("Repository owner"), repo: str("Repository name"), issue: { type: "integer", description: "Issue number" } }, ["owner", "repo", "issue"]),
+  tool("issue_comment", "Comment on a GitHub issue or pull request. APPROVAL REQUIRED.", { owner: str("Repository owner"), repo: str("Repository name"), issue: { type: "integer", description: "Issue or PR number" }, body: str("Comment body (markdown)") }, ["owner", "repo", "issue", "body"]),
+  tool("actions_list", "List recent GitHub Actions workflow runs for a repository (deploy/CI status).", { owner: str("Repository owner"), repo: str("Repository name"), branch: str("Filter by branch"), limit: { type: "integer", minimum: 1, maximum: 50 } }, ["owner", "repo"]),
   tool("pr_merge", "Merge a GitHub pull request. APPROVAL REQUIRED.", { owner: str("Repository owner"), repo: str("Repository name"), pr: { type: "integer", description: "Pull request number" }, commit_title: str("Merge commit title") }, ["owner", "repo", "pr"]),
 ];
 

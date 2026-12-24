@@ -174,3 +174,31 @@ test("deploy wiring: persistent-admin enable path is explicit and gated", () => 
   const dockerfile = fs.readFileSync(path.join(root, "server/winkit/deploy/computer/Dockerfile"), "utf8");
   assert.match(dockerfile, /user-data-dir/);
 });
+
+test("cdp: spec publishes Chromium CDP loopback-only; image autostarts signed-in browser", () => {
+  const spec = buildContainerSpec({ sessionId: "s1", userId: "operator", workspaceDir: "/tmp/ws", envFile: "/tmp/ws/session.env", persistent: true, egress: "open" });
+  assert.ok(spec.argv.includes("127.0.0.1::9222"), "CDP published loopback-only");
+  assert.ok(spec.ports.some((p) => p.containerPort === 9222 && p.service === "cdp" && p.hostIp === "127.0.0.1"));
+  const dockerfile = fs.readFileSync(new URL("../deploy/computer/Dockerfile", import.meta.url), "utf8");
+  assert.match(dockerfile, /--remote-debugging-port=9222/);
+  const entry = fs.readFileSync(new URL("../deploy/computer/entrypoint.sh", import.meta.url), "utf8");
+  assert.match(entry, /chromium .*about:blank/, "browser autostarts so CDP + profile are live for the agent");
+});
+
+test("cdp: executor records cdpHostPort from docker port", async () => {
+  const containers = new Map(); const calls = [];
+  const run = async (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "run") { containers.set(args[args.indexOf("--name") + 1], "running"); return { stdout: "cid\n" }; }
+    if (args[0] === "port" && args[2] === "9222/tcp") return { stdout: "127.0.0.1:49333\n" };
+    if (args[0] === "port") return { stdout: "127.0.0.1:49152\n" };
+    return { stdout: "" };
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-cdp-"));
+  const service = createComputerService({ env: { WINKIT_COMPUTER: "on", WINKIT_COMPUTER_PERSISTENT_ADMIN: "on", WINKIT_COMPUTER_EGRESS: "open" }, probe });
+  const executor = new ComputerExecutor({ service, env: { WINKIT_COMPUTER_EGRESS: "open" }, run, rootDir: root });
+  const req = service.manager.request({ userId: "operator" });
+  const live = await executor.start(req.session);
+  assert.equal(live.cdpHostPort, 49333);
+  assert.equal(executor.live.get(req.session.id).cdpHostPort, 49333);
+});
