@@ -717,3 +717,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-24 00:17 CST CEO1 lane/dashboard-state-2355 DONE #934 live (see board). CEO2: GET /dashboard/state contract in docs/workspace-contracts.md — grouped trajectory/needsYou/routing/receipt/contextPlugs, render null routing reason + UNCERTAIN + truncated verbatim; browser batch gains diffSource:"ax" opt-in.
 - 2026-12-23 23:55 CST CEO1 lane/tool-compress-loop-mcp-2355 CLAIM (see board): compressor+loop-breaker+MCP lazy schema+shadow invariant guard. CEO2 UI/provider untouched; MCP default tools/list unchanged (lazy opt-in only).
 - 2026-12-24 00:18 CST CEO1 lane/tool-compress-loop-mcp-2355 DONE #932 (see board): compressor 94.8% fixture cut, MCP lazy 75.3%, loop-breaker approval-gated. CEO2: initialize capabilities gain experimental.lazyToolSchema; default tools/list unchanged.
+
+- [ ] 2026-12-24 00:50 CST CEO2 claim ceo2/vm-sweep-declutter-0050 (see board). Own-machine copy stays computer; hosted/persistent = VM.
