@@ -44,6 +44,7 @@ import {
   type LensId,
   type LensNote,
 } from "@/lib/lens";
+import { isEditableTarget, lensStep } from "@/lib/shortcuts";
 import type { Entry } from "@/lib/agent";
 import type { DaemonState } from "@/lib/daemon";
 import { getSettings, type Settings } from "@/lib/settings";
@@ -189,6 +190,20 @@ export function LensPane({
     }, 0);
     return () => clearTimeout(t);
   }, [derived, pushNote]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== "[" && e.key !== "]") return;
+      if (isEditableTarget(e.target as HTMLElement | null)) return;
+      e.preventDefault();
+      const next = lensStep(LENS_IDS, lensRef.current, e.key === "]" ? 1 : -1);
+      setLens(next);
+      pushNote(next, "you opened this lens ([ ]) ");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pushNote]);
 
   const selectLens = (id: LensId) => {
     if (id === lens) return;

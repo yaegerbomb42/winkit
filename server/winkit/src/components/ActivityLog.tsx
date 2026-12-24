@@ -691,7 +691,7 @@ function EmptyState({ starters, onStarter }: { starters: Starter[]; onStarter?: 
     <div className="flex h-full min-h-0 items-center justify-center overflow-y-auto px-4 py-6">
       <div className="w-full max-w-sm">
         <div className="text-center text-[13px] font-medium text-white/70">Start something</div>
-        <p className="mb-4 mt-1 text-center text-[11px] leading-relaxed text-white/30">Describe a task below, or pick a starter.</p>
+        <p className="mb-4 mt-1 text-center text-[11px] leading-relaxed text-white/30">Describe a task below (type + Enter), or pick a starter — 1 click to first run. ⌘K commands · ? shortcuts.</p>
         <div className="grid gap-1.5">
           {starters.map((s) => (
             <button

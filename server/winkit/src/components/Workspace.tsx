@@ -26,7 +26,7 @@ import { TimeTravelBar } from "./TimeTravelBar";
 import { AuthModal } from "./AuthModal";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
 import { ShortcutsOverlay } from "./ShortcutsOverlay";
-import { buildShortcuts, isEditableTarget, isShortcutsToggle } from "@/lib/shortcuts";
+import { buildShortcuts, escAction, isCmdEnter, isEditableTarget, isShortcutsToggle } from "@/lib/shortcuts";
 import { updateRouting, useSettingsV2 } from "@/lib/settingsV2";
 import { ATTRIBUTE_CONTROLS, controlOptionValues } from "@/lib/attributePlane";
 import { ATTRIBUTE_NAMES } from "@/lib/agentConfigCompiler";
@@ -736,6 +736,16 @@ export default function Workspace() {
         setMindOpen((o) => !o);
         return;
       }
+      if (isCmdEnter(e)) {
+        e.preventDefault();
+        inputRef.current?.focus();
+        return;
+      }
+      if (e.key === "Escape") {
+        const act = escAction({ overlayOpen: paletteOpen || shortcutsOpen || mindOpen || historyOpen || runsOpen || accountOpen, running: agent.running });
+        if (act === "stop") { e.preventDefault(); agent.stop(); return; }
+        if (act === "close") return; // overlay owns Esc
+      }
       if (isShortcutsToggle(e, isEditableTarget(e.target as HTMLElement | null))) {
         e.preventDefault();
         setPaletteOpen(false);
@@ -762,7 +772,7 @@ export default function Workspace() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [agent, wide, simple, pickInspector]);
+  }, [agent, wide, simple, pickInspector, paletteOpen, shortcutsOpen, mindOpen, historyOpen, runsOpen, accountOpen]);
 
   /* ── error banners ── */
   const autoStatus =
