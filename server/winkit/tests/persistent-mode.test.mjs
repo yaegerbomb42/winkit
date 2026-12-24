@@ -393,3 +393,47 @@ test("step58: restored run keeps deadline+cost envelope mid-chain (restart conti
   assert.equal(final.state, "budget-exhausted");
   assert.match(final.reason, /governor budget cutoff \(budget-time\)/);
 });
+
+test("park durability: pause/stop/resume intent checkpoints immediately (boot never resurrects)", async () => {
+  // Daemon death between a pause/stop request and the loop parking must not
+  // leave a "running" checkpoint on disk: persistentBoot auto-resumes
+  // running/sleeping/queued, so a user-parked 24/7 run would resurrect.
+  const dir = tmp("winkit-persist-park-");
+  let now = 1_700_000_000_000;
+  const journal = new RunJournal("persist-park", { dir, now: () => now, meta: { workspaceId: "ws1", persistent: true } });
+  const checkpoints = [];
+  let releaseChain;
+  const gate = new Promise((r) => { releaseChain = r; });
+  const engine = new PersistentRunEngine({
+    persistentId: "persist-park", workspaceId: "ws1", spec: spec(), journal,
+    now: () => now, ...noTimers,
+    onCheckpoint: (cp) => checkpoints.push(cp),
+    executeChain: async ({ chainIndex }) => {
+      if (chainIndex === 0) await gate; // long chain in flight when user acts
+      return { runId: `run-${chainIndex}`, status: "completed", tokens: 1, costUsd: 0,
+        text: "progress\nNEXT: more\nPERSISTENT_STATUS: CONTINUE" };
+    },
+  });
+  const loop = engine.start();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(engine.state, "running");
+  engine.pause("user parked it");
+  // Mid-chain, before the loop can park: durable checkpoint already paused.
+  assert.equal(checkpoints.at(-1).state, "paused");
+  assert.equal(checkpoints.at(-1).reason, "user parked it");
+  assert.equal(reducePersistentEvents(journal.readDisk(0)).state, "paused");
+  engine.resume();
+  assert.equal(checkpoints.at(-1).state, "running");
+  engine.pause("park again");
+  assert.equal(checkpoints.at(-1).state, "paused");
+  releaseChain();
+  while (engine.state !== "paused") await new Promise((r) => setImmediate(r));
+  engine.resume();
+  assert.equal(checkpoints.at(-1).state, "running"); // resume intent durable before loop wakes
+  engine.stop("user stopped it");
+  assert.equal(checkpoints.at(-1).state, "stopped");
+  assert.equal(checkpoints.at(-1).reason, "user stopped it");
+  const final = await loop;
+  assert.equal(final.state, "stopped");
+  assert.equal(reducePersistentEvents(journal.readDisk(0)).state, "stopped");
+});
