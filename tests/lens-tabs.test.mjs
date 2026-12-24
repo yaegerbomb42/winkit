@@ -13,7 +13,7 @@ const workspace = read("apps/winkit/src/components/Workspace.tsx");
 // The five lenses, in order, with the design labels.
 for (const id of ["computer", "browser", "files", "builds", "output"])
   assert.ok(lib.includes(`"${id}"`), `lens.ts missing lens id ${id}`);
-for (const label of ["Computer", "Browser", "Files", "Builds", "Output"])
+for (const label of ["VM", "Browser", "Files", "Builds", "Output"])
   assert.ok(lib.includes(`: "${label}"`), `lens.ts missing label ${label}`);
 
 // Auto-switch is driven by the trajectory derivation and journaled; pinning

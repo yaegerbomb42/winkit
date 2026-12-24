@@ -740,7 +740,7 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
           {!frameLoaded && <div className="absolute inset-0 grid place-items-center rounded-[10px] bg-[#0a0a09] text-center"><div><div className="text-[13px] font-medium text-white/85">Desktop starting…</div><div className="mt-1 text-[11.5px] text-white/45">VM is on; the screen appears when the first frame arrives.</div></div></div>}
         </div>
       )}
-      {!screenSrc && view.state === "on" && <div className="mt-2.5 grid aspect-[4/3] place-items-center rounded-[10px] border border-white/[0.08] bg-black/40 text-center"><div><div className="text-[13px] font-medium text-white/85">Desktop starting…</div><div className="mt-1 text-[11.5px] text-white/45">VM is on, no desktop frame yet — not showing a fake screen.</div></div></div>}
+      {!screenSrc && view.state === "on" && <div className="mt-2.5 grid aspect-[4/3] place-items-center rounded-[10px] border border-white/[0.08] bg-black/40 text-center"><div><div className="text-[13px] font-medium text-white/85">Desktop starting…</div><div className="mt-1 text-[11.5px] text-white/45">VM is on, no desktop frame yet — showing nothing until it arrives.</div></div></div>}
       {d.access === "denied" ? null : view.state !== "denied" && view.state !== "off" && (
         <div className="mt-2.5 flex flex-wrap gap-1.5">
           {(view.state === "no-session" || view.state === "crashed") && (
