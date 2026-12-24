@@ -697,12 +697,12 @@ function PlanCard({ items, running }: { items: PlanItem[]; running: boolean }) {
  *  file-edit tool events in this trajectory. +/- are payload line diffs;
  *  full-file writes show lines written (prior content unknown, never a
  *  removal count). Renders only when an edit was reported. */
-function ChangedFilesCard({ summary }: { summary: ChangedFilesSummary }) {
-  const [open, setOpen] = useState(true);
+function ChangedFilesCard({ summary, defaultOpen = true }: { summary: ChangedFilesSummary; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
   const shown = summary.files.slice(0, 8);
   const more = summary.files.length - shown.length;
   return (
-    <section className="flex-none border-b border-white/[0.05] px-3 py-2" aria-label={`Changed files, ${summary.headline}`}>
+    <section className="flex-none max-h-[42%] overflow-y-auto border-b border-white/[0.05] px-3 py-2" aria-label={`Changed files, ${summary.headline}`}>
       <div className="rounded-[10px] border border-white/[0.08] bg-white/[0.02] px-3 py-2">
         <button
           type="button"
@@ -1636,7 +1636,7 @@ export function ActivityLog({
       <PhaseRail entries={entries} running={running} />
       <FormlessStatus entries={entries} running={running} />
       {planItems && <PlanCard items={planItems} running={running} />}
-      {changedFiles && <ChangedFilesCard summary={changedFiles} />}
+      {changedFiles && <ChangedFilesCard summary={changedFiles} defaultOpen={!planItems} />}
       <WatchdogBadge verdict={watchdogVerdict} />
       <SculptingProgress />
       <div
