@@ -2,6 +2,7 @@
 
 import {
   ArrowUp,
+  AtSign,
   FileText,
   Gauge,
   GitBranch,
@@ -48,6 +49,8 @@ import {
   shouldAutoSend,
   type QueuedPrompt,
 } from "@/lib/composerQueue";
+import { applyMention, mentionAt, rankFiles, type MentionFile } from "@/lib/fileMention";
+import { fetchWorkspaceFiles } from "@/lib/daemon";
 import { getSettings, providerOf, useSettings } from "@/lib/settings";
 import {
   cancelSpeech,
@@ -122,6 +125,14 @@ export function InputBar({
   const [drag, setDrag] = useState(false);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
+  // @file mention: typing @ lists real workspace files from the daemon;
+  // picking one inserts @path into the prompt. Offline = honest empty.
+  const [caret, setCaret] = useState(0);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionFiles, setMentionFiles] = useState<MentionFile[] | null>(null);
+  const [mentionState, setMentionState] = useState<"idle" | "ready" | "error">("idle");
+  const [mentionTruncated, setMentionTruncated] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
   const imgIn = useRef<HTMLInputElement>(null);
   const fileIn = useRef<HTMLInputElement>(null);
@@ -497,6 +508,36 @@ export function InputBar({
   const activeSlash = Math.min(slashIndex, Math.max(0, slashCmds.length - 1));
   const slashOpen = slashQuery !== null && !slashDismissed && slashCmds.length > 0;
 
+  const mention = slashOpen || mentionDismissed ? null : mentionAt(text, caret);
+  const mentionPicks = mention ? rankFiles(mentionFiles ?? [], mention.query) : [];
+  const activeMention = Math.min(mentionIndex, Math.max(0, mentionPicks.length - 1));
+  const mentionOpen = mention !== null;
+
+  useEffect(() => {
+    if (!mentionOpen || mentionState !== "idle") return;
+    fetchWorkspaceFiles(getSettings())
+      .then((r) => {
+        setMentionFiles(r.files);
+        setMentionTruncated(r.truncated);
+        setMentionState("ready");
+      })
+      .catch(() => setMentionState("error"));
+  }, [mentionOpen, mentionState]);
+
+  const pickMention = (f: MentionFile) => {
+    if (!mention) return;
+    const r = applyMention(text, mention, f.path);
+    setText(r.text);
+    setCaret(r.caret);
+    setMentionIndex(0);
+    setMentionState("idle"); // refetch next open so new files appear
+    requestAnimationFrame(() => {
+      ta.current?.focus();
+      ta.current?.setSelectionRange(r.caret, r.caret);
+      fitTextarea();
+    });
+  };
+
   const runSlash = (cmd: SlashCommand) => {
     switch (cmd.id) {
       case "attach":
@@ -590,6 +631,58 @@ export function InputBar({
               </button>
             );
           })}
+        </div>
+      )}
+
+      {mentionOpen && (
+        <div
+          className="menu rise absolute bottom-[calc(100%+8px)] left-0 right-0 z-30 max-h-[300px] overflow-y-auto p-1 scroll"
+          role="listbox"
+          aria-label="Mention a workspace file"
+        >
+          <div className="px-2 pb-1 pt-1.5 text-[10.5px] font-medium uppercase tracking-wide text-white/35">
+            Mention a workspace file
+          </div>
+          {mentionState === "idle" ? (
+            <div className="px-2 py-2 text-[12px] text-white/45">Loading workspace files…</div>
+          ) : mentionState === "error" ? (
+            <div className="px-2 py-2 text-[12px] text-amber-200/80">
+              Couldn&rsquo;t list workspace files — is the daemon paired and running?
+            </div>
+          ) : mentionPicks.length === 0 ? (
+            <div className="px-2 py-2 text-[12px] text-white/45">
+              {mentionFiles && mentionFiles.length === 0
+                ? "No workspace files yet — files the agent creates will appear here."
+                : `No files match "@${mention.query}".`}
+            </div>
+          ) : (
+            mentionPicks.map((f, i) => (
+              <button
+                key={f.path}
+                type="button"
+                role="option"
+                aria-selected={i === activeMention}
+                aria-label={`Mention ${f.path}`}
+                onMouseEnter={() => setMentionIndex(i)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pickMention(f)}
+                className={`flex w-full items-center gap-2.5 rounded-[10px] px-2 py-1.5 text-left transition-colors duration-150 motion-reduce:transition-none ${
+                  i === activeMention ? "bg-white/[0.07]" : "hover:bg-white/[0.04]"
+                }`}
+              >
+                <span className="flex h-7 w-7 flex-none items-center justify-center rounded-[8px] border border-[#ffc43d]/25 bg-[#ffc43d]/[0.06] text-[#ffc43d]/90">
+                  <AtSign size={13} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-mono text-[12px] text-white/85">{f.path}</span>
+                  <span className="block text-[10.5px] text-white/35">{f.kind}</span>
+                </span>
+              </button>
+            ))
+          )}
+          {mentionState === "ready" && mentionTruncated && (
+            <div className="px-2 py-1 text-[10.5px] text-amber-200/60">Listing truncated — newest files only.</div>
+          )}
         </div>
       )}
 
@@ -830,15 +923,43 @@ export function InputBar({
           rows={1}
           aria-label="Prompt"
           aria-haspopup="listbox"
-          onBlur={() => setSlashDismissed(true)}
+          onBlur={() => {
+            setSlashDismissed(true);
+            setMentionDismissed(true);
+          }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
           onChange={(e) => {
             setText(e.target.value);
+            setCaret(e.target.selectionStart ?? e.target.value.length);
             setSlashDismissed(false);
             setSlashIndex(0);
+            setMentionDismissed(false);
+            setMentionIndex(0);
             e.target.style.height = "auto";
             e.target.style.height = Math.min(160, e.target.scrollHeight) + "px";
           }}
           onKeyDown={(e) => {
+            if (mentionOpen) {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setMentionDismissed(true);
+                setMentionState("idle");
+                return;
+              }
+              if (mentionPicks.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+                e.preventDefault();
+                const delta = e.key === "ArrowDown" ? 1 : -1;
+                setMentionIndex((i) => (i + delta + mentionPicks.length) % mentionPicks.length);
+                return;
+              }
+              if (mentionPicks.length > 0 && ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab")) {
+                if (!e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  pickMention(mentionPicks[activeMention]);
+                  return;
+                }
+              }
+            }
             if (slashOpen) {
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
@@ -871,7 +992,7 @@ export function InputBar({
               addFiles(f);
             }
           }}
-          placeholder={autoPrefs.enabled ? "24/7 objective — runs in cycles until complete…" : running ? "Queue a follow-up — sends when this run finishes…" : "Ask winkit to build, fix, or explain…"}
+          placeholder={autoPrefs.enabled ? "24/7 objective — runs in cycles until complete…" : running ? "Queue a follow-up — sends when this run finishes…" : "Ask winkit to build, fix, or explain… (@ mentions a file)"}
           className="scroll block max-h-40 min-h-11 w-full resize-none bg-transparent px-1.5 py-1 text-[14.5px] leading-[22px] text-white outline-none placeholder:text-white/30"
         />
       </div>
@@ -891,6 +1012,28 @@ export function InputBar({
             title="Quick actions (/)"
           >
             /
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const at = ta.current?.selectionStart ?? text.length;
+              const needsSpace = at > 0 && !/\s/.test(text[at - 1]);
+              const insert = needsSpace ? " @" : "@";
+              const next = text.slice(0, at) + insert + text.slice(at);
+              setText(next);
+              setCaret(at + insert.length);
+              setMentionDismissed(false);
+              setMentionIndex(0);
+              requestAnimationFrame(() => {
+                ta.current?.focus();
+                ta.current?.setSelectionRange(at + insert.length, at + insert.length);
+              });
+            }}
+            className="icon-btn h-8 w-8"
+            aria-label="Mention a workspace file"
+            title="Mention a workspace file (@)"
+          >
+            <AtSign size={16} />
           </button>
           <button type="button" onClick={() => imgIn.current?.click()} className="icon-btn h-8 w-8" aria-label="Attach image" title="Attach image">
             <ImageIcon size={16} />
