@@ -65,6 +65,7 @@ import { Telemetry } from "./Telemetry";
 import { TopBar, type SettingsTab } from "./TopBar";
 import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
+import { LensPane } from "./LensPane";
 import { Onboarding } from "./Onboarding";
 import { OnboardingChecklist } from "./OnboardingChecklist";
 import { STARTER_OBJECTIVES } from "@/lib/ignition";
@@ -653,7 +654,7 @@ export default function Workspace() {
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const settings: { id: SettingsTab; label: string; hint: string; icon: ReactNode }[] = [
       { id: "model", label: "Model & providers", hint: "Profiles, keys, routing", icon: <Cpu size={12} /> },
-      { id: "compute", label: "Compute & VM", hint: "Paired machine, limits, workspace", icon: <Monitor size={12} /> },
+      { id: "compute", label: "Compute & computer", hint: "Paired machine, limits, workspace", icon: <Monitor size={12} /> },
       { id: "tools", label: "Tools & connectors", hint: "MCP servers, connectors, catalog", icon: <Globe size={12} /> },
       { id: "account", label: "Account", hint: "Sign in, profile, workspace", icon: <Settings2 size={12} /> },
     ];
@@ -676,7 +677,7 @@ export default function Workspace() {
         id: "view-mode",
         group: "View",
         label: simple ? "Switch to full view" : "Switch to simple view",
-        hint: simple ? "Telemetry, context and attributes" : "VM screen, composer and log only",
+        hint: simple ? "Telemetry, context and attributes" : "Computer, composer and log only",
         icon: <Layers size={12} />,
         run: () => updateSettings({ uiMode: simple ? "full" : "simple" }),
       },
@@ -686,7 +687,7 @@ export default function Workspace() {
               id: "toggle-log",
               group: "View",
               label: logCollapsed ? "Expand conversation log" : "Collapse conversation log",
-              hint: "More room for the VM stage",
+              hint: "More room for the computer stage",
               icon: <PanelLeftOpen size={12} />,
               run: toggleLog,
             },
@@ -702,8 +703,8 @@ export default function Workspace() {
         run: () => pickInspector(t.id),
       })),
       state?.vm === "running"
-        ? { id: "vm-stop", group: "Compute", label: "Stop VM", hint: "Shut down the running workspace VM", icon: <Square size={12} />, run: () => void stopVm() }
-        : { id: "vm-start", group: "Compute", label: "Start VM", hint: "Boot the workspace VM", icon: <Play size={12} />, run: () => void bootVm() },
+        ? { id: "vm-stop", group: "Compute", label: "Stop computer", hint: "Shut down the running workspace computer", icon: <Square size={12} />, run: () => void stopVm() }
+        : { id: "vm-start", group: "Compute", label: "Start computer", hint: "Boot the workspace computer", icon: <Play size={12} />, run: () => void bootVm() },
       { id: "vm-settings", group: "Compute", label: "Compute settings", hint: "Resource limits and paired machine", icon: <Gauge size={12} />, run: () => setTab("compute") },
       ...STARTERS.map((st) => ({
         id: `starter-${st.label}`,
@@ -881,9 +882,14 @@ export default function Workspace() {
               )}
               {!simple && (
                 <div
-                  className={`relative min-h-0 min-w-0 overflow-hidden max-lg:mt-3 max-lg:h-[420px] max-lg:flex-none lg:flex-none ${mobileSurface !== "context" ? "max-lg:hidden" : ""}`}
+                  className={`relative min-h-0 min-w-0 overflow-hidden max-lg:mt-3 max-lg:h-[680px] max-lg:flex-none lg:flex-none ${mobileSurface !== "context" ? "max-lg:hidden" : ""}`}
                   style={wide ? { width: layout.grid } : undefined}
                 >
+                  <div className="flex h-full min-h-0 flex-col gap-2">
+                    <div className="min-h-[190px] flex-[0.85] max-lg:min-h-[250px]">
+                      <LensPane entries={agent.entries} running={agent.running} state={state} settings={s} />
+                    </div>
+                    <div className="flex min-h-0 flex-1 flex-col [&>section]:min-h-0 [&>section]:flex-1">
                   <Inspector
                     tab={inspector}
                     setTab={pickInspector}
@@ -899,6 +905,8 @@ export default function Workspace() {
                     persistMeasured={measuredFromTotals(agent.stats)}
                     settings={s}
                   />
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

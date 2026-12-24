@@ -1,4 +1,5 @@
 "use client";
+import { apiPath } from "./apiBase";
 
 /**
  * Browser client for /api/checkpoints. When Postgres is not configured the
@@ -19,11 +20,11 @@ export type CheckpointsResult =
   | { kind: "auth" };
 
 export async function fetchCheckpoints(sessionId: string): Promise<CheckpointsResult> {
-  const r = await fetch("/api/checkpoints?sessionId=" + encodeURIComponent(sessionId), {
+  const r = await fetch(apiPath("/api/checkpoints?sessionId=" + encodeURIComponent(sessionId)), {
     credentials: "same-origin",
     cache: "no-store",
-  }).catch(() => null);
-  if (!r || r.status === 503) return { kind: "offline" };
+  }).catch((e) => { console.warn("winkit: checkpoints fetch failed, offline", e); return null; });
+  if (!r || r.status === 503 || r.status === 404) return { kind: "offline" }; // static export has no /api: quiet honest empty, not red
   if (r.status === 401 || r.status === 403) return { kind: "auth" };
   if (!r.ok) throw new Error(`checkpoints unavailable (${r.status})`);
   const j = (await r.json().catch(() => ({}))) as { checkpoints?: CheckpointTurn[] };
@@ -43,7 +44,7 @@ export async function authorizeCheckpointRollback(
   checkpointId: string,
   target: RollbackTarget,
 ): Promise<RollbackAuthorization> {
-  const r = await fetch("/api/checkpoints/" + encodeURIComponent(checkpointId) + "/rollback", {
+  const r = await fetch(apiPath("/api/checkpoints/" + encodeURIComponent(checkpointId) + "/rollback"), {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },

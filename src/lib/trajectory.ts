@@ -601,7 +601,8 @@ export class TrajectoryProjector {
       } else if (name === "verify") {
         add(0, { kind: "status", tag: "verify", text: `Verify ${String(ev.status ?? "unknown")}${ev.command ? `: ${oneLineP(String(ev.command), 120)}` : ""}`, ...(ev.status === "failed" ? { err: true } : {}) });
       } else if (name === "approval" || name === "approval:requested" || name === "approval:pending" || name === "approval:flagged" || name === "approval:resolved") {
-        add(0, { kind: "status", tag: "approval", text: oneLineP(String(ev.text ?? `${name} ${String(ev.tool ?? "")} ${String(ev.decision ?? ev.status ?? "")}`.trim())) });
+        const approvalId = String(ev.approvalId ?? ev.id ?? "");
+        add(0, { kind: "status", tag: "approval", text: oneLineP(String(ev.text ?? `${name} ${String(ev.tool ?? "")} ${String(ev.decision ?? ev.status ?? "")}`.trim())), ...(approvalId ? { approval: { approvalId, tool: String(ev.tool ?? ""), status: String(ev.decision ?? ev.status ?? (name.endsWith("resolved") ? "resolved" : "pending")) } } : {}) });
       } else if (name === "exit") {
         const code = ev.code === null || ev.code === undefined ? null : Number(ev.code);
         if (code !== 0) {

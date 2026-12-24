@@ -1,3 +1,4 @@
+import { apiPath } from "./apiBase";
 /**
  * Metacognitive Focus Watchdog — real-time self-regulation for interactive
  * agent runs. The 24/7 daemon already has a cycle-level Focus Supervisor
@@ -816,7 +817,7 @@ export async function recordDeadEnd(sessionId: string, entry: GraveyardEntry): P
     /* storage unavailable */
   }
   try {
-    await fetch("/api/taste/watchdog", {
+    await fetch(apiPath("/api/taste/watchdog"), {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
@@ -837,7 +838,7 @@ export async function loadGraveyard(sessionId: string): Promise<GraveyardEntry[]
   const local = localGraveyard(sessionId);
   if (!sessionId) return local;
   try {
-    const response = await fetch(`/api/taste/watchdog?${new URLSearchParams({ sessionId })}`, { credentials: "same-origin" });
+    const response = await fetch(apiPath(`/api/taste/watchdog?${new URLSearchParams({ sessionId })}`), { credentials: "same-origin" });
     if (!response.ok) return local;
     const data: unknown = (await response.json()).graveyard;
     if (!Array.isArray(data)) return local;

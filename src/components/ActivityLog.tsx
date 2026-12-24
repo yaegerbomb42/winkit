@@ -4,7 +4,7 @@ import { BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, Download, FileTex
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
 import { useAutonomousStatus } from "@/lib/autonomous";
-import { fetchAdapterAudit, fetchWorkspaceDiff, rollbackWorkspace, type AdapterAuditEvent, type DiffFile, type WorkspaceDiff } from "@/lib/daemon";
+import { fetchAdapterAudit, fetchWorkspaceDiff, resolveApproval, rollbackWorkspace, type AdapterAuditEvent, type DiffFile, type WorkspaceDiff } from "@/lib/daemon";
 import { auditItemsInWindow, filterAuditItems, mergeAuditIntoBlocks, normalizeAuditEvents, type AuditTimelineItem } from "@/lib/auditTimeline";
 import { getSettings } from "@/lib/settings";
 import { depthBadge, normalizeDepthLevel, scoreLabel, targetScoreFor } from "@/lib/sculptor";
@@ -21,6 +21,7 @@ import { distillProcedure, saveCapturedProcedure } from "@/lib/procedureCapture"
 import { cancelSpeech, sanitizeForSpeech, speakText, speechSupported } from "@/lib/voice";
 import { buildRunReceipt, formatRunDuration, formatTokens, receiptText } from "@/lib/runReceipt";
 import { formatUsd } from "@/lib/modelRouter";
+import { PHASES, derivePhase, receiptVerdict } from "@/lib/trajectoryPhase";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -340,7 +341,7 @@ function inlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
     const key = `${keyPrefix}-${i++}`;
     if (tok.startsWith("`")) {
       parts.push(
-        <code key={key} className="rounded bg-white/[0.07] px-1 py-px font-mono text-[11.5px] text-teal-100/90">
+        <code key={key} className="rounded bg-white/[0.07] px-1 py-px font-mono text-[11.5px] text-amber-100/90">
           {tok.slice(1, -1)}
         </code>,
       );
@@ -524,6 +525,58 @@ function ThinkingRow({ e }: { e: Entry }) {
   );
 }
 
+/** Slim Plan → Work → Checkpoint → Proof rail, derived from entry kinds. */
+function PhaseRail({ entries, running }: { entries: Entry[]; running: boolean }) {
+  const cur = PHASES.indexOf(derivePhase(entries, running));
+  return (
+    <div className="flex flex-none items-center gap-1 border-b border-white/[0.05] px-4 py-1.5" aria-label={`Phase ${PHASES[cur]}`}>
+      {PHASES.map((ph, i) => (
+        <span key={ph} className="flex items-center gap-1">
+          <span className={`font-mono text-[9.5px] uppercase tracking-[0.12em] ${i === cur ? "text-[#ffc43d]" : i < cur ? "text-white/55" : "text-white/25"}`}>{ph}</span>
+          {i < PHASES.length - 1 && <span className={`h-px w-4 ${i < cur ? "bg-white/35" : "bg-white/[0.08]"}`} aria-hidden />}
+        </span>
+      ))}
+      <span className="ml-auto font-mono text-[9.5px] text-white/30">{entries.length === 0 ? "no run yet — start a task" : running ? "working" : "idle"}</span>
+    </div>
+  );
+}
+
+/** Inline approval: exact tool + payload summary, Approve/Deny in place. */
+function ApprovalCard({ e }: { e: Entry }) {
+  const [state, setState] = useState(e.approval?.status ?? "pending");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const id = e.approval?.approvalId;
+  const decide = async (decision: "approve" | "deny") => {
+    if (!id) return;
+    setBusy(true); setError("");
+    try { const r = await resolveApproval(getSettings(), id, decision); setState(r.status); }
+    catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  };
+  const pending = state === "pending";
+  return (
+    <li className="rise px-3 py-1.5">
+      <div className={`rounded-[10px] border px-3 py-2 ${pending ? "border-[#ffc43d]/30 bg-[#ffc43d]/[0.05]" : "border-white/[0.07] bg-white/[0.02]"}`} role="group" aria-label={`Approval ${state}`}>
+        <div className="flex items-center gap-2">
+          <ShieldAlert size={13} className={pending ? "text-[#ffc43d]" : "text-white/35"} />
+          <span className="font-mono text-[9.5px] uppercase tracking-[0.12em] text-white/50">Approval · {state}</span>
+          {e.approval?.tool && <span className="truncate font-mono text-[11px] text-white/80">{e.approval.tool}</span>}
+        </div>
+        <div className="mt-1 break-words font-mono text-[11px] leading-[1.5] text-white/65">{e.text}</div>
+        {pending && id && (
+          <div className="mt-2 flex gap-1.5">
+            <button disabled={busy} onClick={() => decide("approve")} className="min-h-[36px] rounded-lg bg-[#ffc43d] px-3 text-[11.5px] font-medium text-black disabled:opacity-40">Approve</button>
+            <button disabled={busy} onClick={() => decide("deny")} className="min-h-[36px] rounded-lg border border-white/[0.12] px-3 text-[11.5px] text-white/75 disabled:opacity-40">Deny</button>
+          </div>
+        )}
+        {pending && !id && <div className="mt-1 font-mono text-[10px] text-white/35">Resolve in approvals — no id on this frame.</div>}
+        {error && <div className="mt-1 font-mono text-[10.5px] text-red-300/85">{error}</div>}
+      </div>
+    </li>
+  );
+}
+
 function Row({ e, isRunActive, onRestored, nested = false }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; nested?: boolean }) {
   const [open, setOpen] = useState(false);
   const c = COLOR[e.kind];
@@ -535,6 +588,7 @@ function Row({ e, isRunActive, onRestored, nested = false }: { e: Entry; isRunAc
   // never as a thought badge; extended thinking gets its own quiet disclosure.
   if (e.kind === "assistant" || e.kind === "thought") return <AssistantRow e={e} />;
   if (e.kind === "thinking") return <ThinkingRow e={e} />;
+  if (e.tag === "approval") return <ApprovalCard e={e} />;
   // A checkpoint that changed nothing is noise: keep the pill for real file changes only.
   if (e.kind === "checkpoint" && !(e.checkpoint?.filesChanged)) return null;
 
@@ -645,7 +699,7 @@ function EmptyState({ starters, onStarter }: { starters: Starter[]; onStarter?: 
               onClick={() => onStarter?.(s.prompt)}
               className="group flex items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2.5 text-left transition hover:border-white/[0.14] hover:bg-white/[0.045]"
             >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-white/40 transition group-hover:text-teal-100/80">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-white/40 transition group-hover:text-amber-100/80">
                 {s.icon}
               </span>
               <span className="min-w-0 flex-1">
@@ -681,7 +735,7 @@ function GradientStrip({ gradient }: { gradient: GradientStatus }) {
             </span>
           </span>
         ))}
-        <span className="font-mono tabular-nums text-teal-100/80" title="Weighted composite vs baseline">
+        <span className="font-mono tabular-nums text-amber-100/80" title="Weighted composite vs baseline">
           composite {fmtPct(gradient.compositePct)}
         </span>
         {gradient.plateau && <span className="text-amber-300/80">plateau</span>}
@@ -767,7 +821,7 @@ function SculptingProgress() {
   return (
     <div className="flex-none border-b border-white/[0.05] px-4 py-2 text-[11px]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="rounded-full border border-teal-300/20 bg-teal-300/[0.06] px-2 py-0.5 text-[10.5px] text-teal-100/90">{depthBadge(sculpt)}</span>
+        <span className="rounded-full border border-amber-300/20 bg-amber-300/[0.06] px-2 py-0.5 text-[10.5px] text-amber-100/90">{depthBadge(sculpt)}</span>
         <span className="font-mono tabular-nums text-white/70" title="Critic score / target">
           {scoreLabel(sculpt.score, targetScore)}
         </span>
@@ -803,7 +857,7 @@ function SculptingProgress() {
               </ul>
               <div className="mb-1 mt-2 uppercase tracking-[0.12em] text-white/30">Level gates</div>
               {(["1", "2", "3", "4"] as const).map((l) => (
-                <div key={l} className={Number(l) === target ? "text-teal-200/80" : ""}>
+                <div key={l} className={Number(l) === target ? "text-amber-200/80" : ""}>
                   L{l}: {rubric.levels?.[l]?.pass ?? "–"} · {rubric.levels?.[l]?.verify ?? "–"}
                 </div>
               ))}
@@ -904,7 +958,7 @@ function RunReceiptCard({ entries, running, showCost, now }: { entries: Entry[];
     <div className="mx-3 mb-3 mt-3 rounded-xl border border-white/[0.06] bg-black/20 p-3" aria-label={running ? "Run receipt so far" : "Last run receipt"}>
       <div className="flex items-baseline justify-between gap-2">
         <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-white/30">
-          {running ? "Run so far" : "Last run receipt"}{clock ? ` · ${clock}` : ""}
+          {running ? "Run so far" : "Last run receipt"}{clock ? ` · ${clock}` : ""} · <span className={receiptVerdict(entries, running) === "Verified" ? "text-emerald-300/90" : receiptVerdict(entries, running) === "Failed" ? "text-red-300/90" : "text-amber-200/85"}>{receiptVerdict(entries, running)}</span>
         </span>
         <button
           type="button"
@@ -913,7 +967,7 @@ function RunReceiptCard({ entries, running, showCost, now }: { entries: Entry[];
           title="Copy receipt"
           className="flex items-center gap-1 rounded-md px-1 py-0.5 font-mono text-[9.5px] text-white/30 transition hover:text-white/75"
         >
-          {copied ? <Check size={10} className="text-teal-200/80" /> : <Copy size={10} />}
+          {copied ? <Check size={10} className="text-amber-200/80" /> : <Copy size={10} />}
           {copied ? "copied" : "copy"}
         </button>
       </div>
@@ -954,7 +1008,7 @@ function RunReceiptCard({ entries, running, showCost, now }: { entries: Entry[];
               </span>
             </div>
             <div className="mt-1 h-[3px] overflow-hidden rounded-full bg-white/[0.06]" aria-hidden>
-              <div className="h-full rounded-full bg-teal-300/45" style={{ width: `${Math.max(2, row.sharePct)}%` }} />
+              <div className="h-full rounded-full bg-amber-300/45" style={{ width: `${Math.max(2, row.sharePct)}%` }} />
             </div>
           </div>
         ))}
@@ -988,7 +1042,7 @@ function AuditRow({ item }: { item: AuditTimelineItem }) {
   return (
     <li className="rise px-4 py-[5px]" data-audit-id={item.id}>
       <div className={`flex gap-2.5 rounded-lg border px-2.5 py-1.5 ${bad ? "border-red-300/20 bg-red-400/[0.05]" : "border-white/[0.05] bg-white/[0.015]"}`}>
-        <span className={`mt-[1px] shrink-0 ${bad ? "text-red-300/80" : "text-teal-200/50"}`} aria-hidden>
+        <span className={`mt-[1px] shrink-0 ${bad ? "text-red-300/80" : "text-amber-200/50"}`} aria-hidden>
           {bad ? <ShieldAlert size={12} /> : <ShieldCheck size={12} />}
         </span>
         <div className="min-w-0 flex-1">
@@ -1196,7 +1250,7 @@ export function ActivityLog({
       }
     >
       {captureNotice && (
-        <div className="border-b border-white/[0.05] px-3 py-1.5 font-mono text-[10px] text-teal-200/80" role="status">
+        <div className="border-b border-white/[0.05] px-3 py-1.5 font-mono text-[10px] text-amber-200/80" role="status">
           {captureNotice}
         </div>
       )}
@@ -1211,23 +1265,24 @@ export function ActivityLog({
             <button type="button" aria-pressed={showAudit}
               onClick={() => setShowAudit((v) => { try { localStorage.setItem("winkit:audit-in-log", v ? "0" : "1"); } catch (e) { console.warn("winkit: audit-in-log preference not persisted", e); } return !v; })}
               title={replaying ? "Adapter audit events in this session (hidden during replay)" : "Adapter audit events recorded by the daemon during this session, interleaved in the trajectory"}
-              className={`rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums ${showAudit ? "border-teal-300/30 text-teal-100/90" : "border-white/[0.08] text-white/35"}`}>audit {windowAudit.length}</button>
+              className={`rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums ${showAudit ? "border-amber-300/30 text-amber-100/90" : "border-white/[0.08] text-white/35"}`}>audit {windowAudit.length}</button>
           )}
           <span className="font-mono text-[9px] tabular-nums text-white/25" title={[...audit.violations, ...audit.gaps].join("\n") || "Sequence integrity verified"}>
             {filtered.length}/{entries.length}{audit.violations.length ? ` · ⚠ ${audit.violations.length}` : " · ✓"}
           </span>
           {replaying ? (
-            <span className="flex items-center gap-1 font-mono text-[9px] text-teal-200/70">
+            <span className="flex items-center gap-1 font-mono text-[9px] text-amber-200/70">
               <button type="button" aria-label="Replay previous" onClick={() => setCursor(stepReplay(cur, entries, -1))}>‹</button>
               <span className="tabular-nums">{replayPos + 1}/{entries.length}</span>
               <button type="button" aria-label="Replay next" onClick={() => setCursor(stepReplay(cur, entries, 1))}>›</button>
-              <button type="button" onClick={() => setCursor(returnToLive(cur))} className="text-teal-100/80 hover:text-white">Return to live</button>
+              <button type="button" onClick={() => setCursor(returnToLive(cur))} className="text-amber-100/80 hover:text-white">Return to live</button>
             </span>
           ) : (
             <button type="button" onClick={() => entries[0] && setCursor(enterReplay(cur, sessionId, entries[0]))} className="rounded-full border border-white/[0.08] px-1.5 py-px font-mono text-[9px] text-white/35 hover:text-white/80">replay</button>
           )}
         </div>
       )}
+      <PhaseRail entries={entries} running={running} />
       <WatchdogBadge verdict={watchdogVerdict} />
       <SculptingProgress />
       <div
@@ -1247,7 +1302,7 @@ export function ActivityLog({
               const e = b.entry;
               return (
                 <div key={e.id} data-entry-id={e.id} onClick={() => selectEntry(e)}
-                  className={cur.seq !== null && e.seq === cur.seq && (e.blockIndex ?? 0) === cur.blockIndex ? "rounded-lg bg-teal-300/[0.05] outline outline-1 outline-teal-300/20" : undefined} tabIndex={0} role="button" aria-label={`Select step ${e.tag}`} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectEntry(e); } if (replaying && ev.key === "ArrowDown") setCursor(stepReplay(cur, entries, 1)); if (replaying && ev.key === "ArrowUp") setCursor(stepReplay(cur, entries, -1)); }}>
+                  className={cur.seq !== null && e.seq === cur.seq && (e.blockIndex ?? 0) === cur.blockIndex ? "rounded-lg bg-amber-300/[0.05] outline outline-1 outline-amber-300/20" : undefined} tabIndex={0} role="button" aria-label={`Select step ${e.tag}`} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectEntry(e); } if (replaying && ev.key === "ArrowDown") setCursor(stepReplay(cur, entries, 1)); if (replaying && ev.key === "ArrowUp") setCursor(stepReplay(cur, entries, -1)); }}>
                   <Row e={e} isRunActive={running} onRestored={restored} />
                 </div>
               );

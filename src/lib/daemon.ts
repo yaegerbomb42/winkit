@@ -1,4 +1,5 @@
 "use client";
+import { apiPath, isHosted, HOSTED_DAEMON_BASE } from "./apiBase";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { pickComputeSettings, type AppliedCompute, type ComputeCapabilities, type RecommendedCompute, type Settings } from "./settings";
@@ -306,6 +307,120 @@ export async function fetchWorkspaceFileBlob(s: Settings, path: string, preview 
   return r.blob();
 }
 
+/* ───────────── right-pane lenses (docs/workspace-contracts.md §1/§5) ─────────────
+ * Lens fetchers never throw: they return the HTTP status so the pane can
+ * render the honest state (401 sign-in, 403 denied, 404 older daemon /
+ * service off, 0 unreachable) instead of a fabricated "live" surface. */
+
+export type LensFetch<T> = { status: number; data: T | null; error: string };
+
+export type ComputerStateView = {
+  ok?: boolean;
+  enabled?: boolean;
+  mode?: string | null;
+  adminOnly?: boolean;
+  persistent?: boolean;
+  label?: string;
+  access?: string;
+  feasibility?: { verdict?: string; isolation?: string | null; reasons?: string[] };
+  stats?: { slots?: number; active?: number; queued?: number; byState?: Record<string, number> };
+  egress?: { policy?: string; allowlist?: string[] };
+  quota?: { limitBytes?: number | null };
+  adapters?: unknown[];
+  session?: {
+    id?: string;
+    state?: string;
+    quota?: { bytes?: number; limitBytes?: number; over?: boolean; complete?: boolean; reason?: string };
+    evidence?: { claimed?: string; container?: string; verified?: boolean; degraded?: boolean; detail?: string };
+    screen?: { novncPath?: string; error?: string; detail?: string } | null;
+  } | null;
+  setup?: ComputerSetupView | null;
+  durable?: { phase?: string; journalSeq?: number; journalCorruptAt?: string | null; checkpoint?: string | null } | null;
+  error?: string;
+  detail?: string | null;
+};
+
+export type BrowserStatusView = {
+  available?: boolean;
+  reason?: string | null;
+  profilePersisted?: boolean;
+  session?: { id?: string; url?: string | null; title?: string | null; startedAt?: string } | null;
+  lastUrl?: string | null;
+  lastTitle?: string | null;
+  hitl?: boolean;
+  error?: string;
+};
+
+export type DeliverableItem = {
+  id: string;
+  kind: string;
+  title: string;
+  fileName: string;
+  bytes: number;
+  sha256?: string;
+  runId?: string | null;
+  createdAt: string;
+  downloadUrl: string;
+};
+
+async function lensGet<T>(s: Settings, path: string): Promise<LensFetch<T>> {
+  try {
+    const r = await fetch(`${daemonBase(s)}${path}`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
+    const j = (await r.json().catch(() => ({}))) as T & { error?: string };
+    if (!r.ok) return { status: r.status, data: null, error: j.error || `${path} failed (${r.status})` };
+    return { status: r.status, data: j, error: "" };
+  } catch (e) {
+    return { status: 0, data: null, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** GET /computer/state (persistent-admin computer; contract §1). */
+export const fetchComputerState = (s: Settings): Promise<LensFetch<ComputerStateView>> => lensGet<ComputerStateView>(s, "/computer/state");
+
+export type ComputerSetupView = {
+  kind?: string; state?: string; headline?: string; label?: string;
+  install?: { command?: string; label?: string; permissions?: string[]; limits?: string[] } | null;
+  choices?: unknown[];
+};
+
+/** GET /computer/setup (BYOC card contract; admin=vps-persistent, user=local-byoc). */
+export const fetchComputerSetup = (s: Settings): Promise<LensFetch<{ setup: ComputerSetupView }>> =>
+  lensGet<{ setup: ComputerSetupView }>(s, "/computer/setup");
+
+/** POST computer control (ensure/kill/pause/resume); never throws, status carries honesty. */
+export async function computerAction(s: Settings, action: "ensure" | "kill" | "pause" | "resume", sessionId?: string): Promise<LensFetch<ComputerStateView>> {
+  const path = action === "ensure" ? "/computer/ensure"
+    : action === "kill" ? "/computer/kill"
+    : `/computer/sessions/${encodeURIComponent(sessionId ?? "")}/${action}`;
+  try {
+    const r = await fetch(`${daemonBase(s)}${path}`, { method: "POST", headers: daemonHeaders(s), credentials: "include", body: "{}" });
+    const j = (await r.json().catch(() => ({}))) as ComputerStateView;
+    return { status: r.status, data: r.ok ? j : null, error: r.ok ? "" : j.error || `${path} failed (${r.status})` };
+  } catch (e) {
+    return { status: 0, data: null, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** GET /browser/status (signed-in browser operator; contract §5 rank 1). */
+export const fetchBrowserStatus = (s: Settings): Promise<LensFetch<BrowserStatusView>> => lensGet<BrowserStatusView>(s, "/browser/status");
+
+/** GET /deliverables (generated briefs/docs/decks with download links). */
+export async function fetchDeliverables(s: Settings): Promise<LensFetch<{ deliverables: DeliverableItem[] }>> {
+  const r = await lensGet<{ deliverables: DeliverableItem[] }>(s, "/deliverables");
+  if (!r.data) return r;
+  return { ...r, data: { deliverables: Array.isArray(r.data.deliverables) ? r.data.deliverables : [] } };
+}
+
+/** Downloads one deliverable as a Blob (daemon-relative downloadUrl, auth headers). */
+export async function fetchDeliverableBlob(s: Settings, d: DeliverableItem): Promise<Blob> {
+  const r = await fetch(`${daemonBase(s)}${d.downloadUrl}`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
+  if (!r.ok) {
+    const j = (await r.json().catch(() => ({}))) as { error?: string };
+    throw new Error(j.error || `deliverable download failed (${r.status})`);
+  }
+  return r.blob();
+}
+
 export const post = (s: Settings, path: string, body: unknown = {}) =>
   fetch(`${daemonBase(s)}${path}`, { method: "POST", headers: daemonHeaders(s), body: JSON.stringify(body) }).catch(() => null);
 export function runRequest(s: Settings, body: unknown, signal: AbortSignal) {
@@ -341,7 +456,7 @@ export const VPS_PROXY_PATH = "/api/compute/vps";
 
 /** Pure routing rule: local mode talks to the user's daemon URL; VPS mode talks to the same-origin proxy. */
 export function computeBaseUrl(mode: "local" | "vps", daemonUrl: string, origin: string): string {
-  if (mode === "vps") return origin.replace(/\/+$/, "") + VPS_PROXY_PATH;
+  if (mode === "vps") { const hosted = !/\/\/(localhost|127\.|\[::1\])/.test(origin); return origin.replace(/\/+$/, "") + (hosted ? "/winkit" : "") + VPS_PROXY_PATH; }
   return daemonUrl.replace(/\/+$/, "");
 }
 
@@ -351,6 +466,8 @@ export function computeBaseUrl(mode: "local" | "vps", daemonUrl: string, origin:
  */
 export function daemonBase(s: Settings): string {
   if (computeRoute === "vps" && typeof window !== "undefined") return computeBaseUrl("vps", s.daemonUrl, window.location.origin);
+  // Hosted dashboard: never probe a loopback daemon the user did not pair.
+  if (isHosted() && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/.test(s.daemonUrl)) return HOSTED_DAEMON_BASE;
   return base(s);
 }
 
@@ -361,7 +478,8 @@ export type LocalPairResult = { available: boolean; token?: string; reason?: str
  * host-only secret. Only succeeds when the app is served from this machine in local dev.
  */
 export async function requestLocalAutoPair(): Promise<LocalPairResult> {
-  const r = await fetch("/api/daemon/local-pair", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}", cache: "no-store" }).catch(() => null);
+  if (isHosted()) return { available: false, reason: "hosted dashboard uses the server daemon; local pairing is opt-in" };
+  const r = await fetch(apiPath("/api/daemon/local-pair"), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}", cache: "no-store" }).catch(() => null);
   if (!r) return { available: false, reason: "app server unreachable" };
   const j = (await r.json().catch(() => ({}))) as LocalPairResult;
   if (!r.ok || !j.available || !j.token) {
@@ -375,13 +493,13 @@ export async function requestLocalAutoPair(): Promise<LocalPairResult> {
 export type ComputeModeInfo = { mode: "local" | "vps"; preferred: "local" | "vps"; adminOnly?: boolean; vpsAllowed: boolean; vpsConfigured: boolean; vpsHost: string; reason?: string; hostedSlots?: HostedSlotStatus };
 
 export async function fetchComputeMode(): Promise<ComputeModeInfo | null> {
-  const r = await fetch("/api/compute/mode", { credentials: "same-origin", cache: "no-store" }).catch(() => null);
+  const r = await fetch(apiPath("/api/compute/mode"), { credentials: "same-origin", cache: "no-store" }).catch(() => null);
   if (!r || !r.ok) return null;
   return (await r.json()) as ComputeModeInfo;
 }
 
 export async function chooseComputeMode(mode: "local" | "vps", workspaceId?: string): Promise<ComputeModeInfo & { error?: string }> {
-  const r = await fetch("/api/compute/mode", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode, workspaceId }) });
+  const r = await fetch(apiPath("/api/compute/mode"), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode, workspaceId }) });
   const j = (await r.json().catch(() => ({}))) as ComputeModeInfo & { error?: string };
   if (!r.ok) return { ...j, error: j.error || "could not change compute mode" };
   setComputeRoute(j.mode);
@@ -682,7 +800,7 @@ export async function fetchLibraryState(s: Settings): Promise<LibraryState | nul
 /** Custom (installed) skills with bodies, for JIT skill injection. Empty on any failure. */
 export async function fetchCustomSkills(s: Settings): Promise<SkillDef[]> {
   try {
-    const r = await fetch(`/api/skills?workspaceId=${encodeURIComponent(s.workspaceId || "default")}`, { credentials: "include", cache: "no-store" });
+    const r = await fetch(apiPath(`/api/skills?workspaceId=${encodeURIComponent(s.workspaceId || "default")}`), { credentials: "include", cache: "no-store" });
     if (!r.ok) return [];
     const j = (await r.json()) as { custom?: SkillDef[] };
     return Array.isArray(j.custom) ? j.custom : [];
