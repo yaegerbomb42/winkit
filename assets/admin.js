@@ -144,6 +144,7 @@ function bulkReportLines(r) {
   if (r.unknown?.length) lines.push("Ignored unrecognized: " + r.unknown.join(", "));
   for (const a of r.ambiguous || []) lines.push("? " + a.question);
   if (r.tempDeleted) lines.push("Temp upload securely deleted.");
+  for (const h of r.hints || []) lines.push("Hint: " + h);
   return lines;
 }
 $("bulk-import").addEventListener("click", async () => {

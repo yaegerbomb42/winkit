@@ -246,3 +246,22 @@ test("server LiteLLM pool: daemon env -> vault, masked, admin-only, missing hone
   assert.match(missing.note, /never print/);
   await assert.rejects(() => daemon.configureServerPool({ owner: "tenant-x", validate: false }, { home, env: { LITELLM_API_KEY: fake } }), /admin-only/);
 });
+
+test("live shape: GOOGLE_API_KEY_N + numbered suffixes recognized, cloudflare hint", async () => {
+  const text = [
+    "GOOGLE_API_KEY=fake-google-1-0123456789abcdef",
+    "GOOGLE_API_KEY_2=fake-google-2-0123456789abcdef",
+    "NVIDIA_API_KEY_23=fake-nvidia-23-0123456789abcdef",
+    "CLOUDFLARE_API_KEY=fake-cf-1-0123456789abcdef",
+    "CLOUDFLARE_API_KEY_2=fake-cf-2-0123456789abcdef",
+  ].join("\n");
+  const parsed = parseProviderKeyBulk(text);
+  assert.deepEqual(parsed.unknown, []);
+  assert.equal(parsed.entries.filter((e) => e.providerId === "gemini").length, 2);
+  const home = tmp("winkit-live-shape-");
+  const report = await daemon.importProviderText({ owner: "local", text, validate: false }, { home });
+  assert.deepEqual(report.unknown, []);
+  assert.equal(report.groups.find((g) => g.providerId === "gemini").backup, 1);
+  assert.equal(report.groups.find((g) => g.providerId === "cloudflare").backup, 1);
+  assert.match(report.hints.join(" "), /CLOUDFLARE_ACCOUNT_ID/);
+});

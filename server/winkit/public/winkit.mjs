@@ -17314,10 +17314,14 @@ export async function importProviderKeys({ owner = "local", entries = [], unknow
       writeProfilesFile(data, home);
     }
   }
+  const hints = [];
+  if (entries.some((e) => e.providerId === "cloudflare" && !e.accountId)) {
+    hints.push("Cloudflare needs your account ID too: add CLOUDFLARE_ACCOUNT_ID=<id> (dash.cloudflare.com -> Workers & Pages -> Account ID) and re-import; keys already vaulted stay as backups.");
+  }
   const report = {
     ok: results.some((r) => r.ok),
     results, groups: groupImportResults(results),
-    unknown, ambiguous, duplicates,
+    unknown, ambiguous, duplicates, hints,
     audit: { source, owner, at: new Date().toISOString(), total: entries.length },
   };
   try {
