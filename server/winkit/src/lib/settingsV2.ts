@@ -1,4 +1,5 @@
 "use client";
+import { apiPath } from "./apiBase";
 
 import { useSyncExternalStore } from "react";
 import { DEFAULT_ROUTING, EMPTY_SETTINGS_V2, routeKey, type ModelRef, type ModelRoute, type ProviderProfile, type RoutingConfig, type RoutingHealth, type RoutingStrategy, type SettingsV2 } from "./providers/router";
@@ -141,7 +142,7 @@ export function useSettingsV2(): SettingsV2 {
 }
 
 const api = async (path: string, init?: RequestInit) => {
-  const r = await fetch(path, { ...init, credentials: "same-origin", headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
+  const r = await fetch(apiPath(path), { ...init, credentials: "same-origin", headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
   const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
   return { ok: r.ok, status: r.status, body };
 };

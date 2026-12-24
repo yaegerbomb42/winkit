@@ -1,4 +1,5 @@
 "use client";
+import { apiPath } from "@/lib/apiBase";
 import { useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -98,7 +99,7 @@ const fields = [
   ["effort", "Effort", Gauge],
 ] as const;
 const initLimits: Limits = { ram: 16, task: 0, daily: 0, provider: "OpenAI" };
-const path = "/api/missions/start";
+const path = apiPath("/api/missions/start");
 async function api(body: object) {
   const r = await fetch(path, {
     method: "POST",

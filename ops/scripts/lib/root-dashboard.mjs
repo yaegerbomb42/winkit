@@ -34,9 +34,29 @@ function injectAfterHead(html, snippet) {
   return html.slice(0, m.index + m[0].length) + snippet + html.slice(m.index + m[0].length);
 }
 
+
+/**
+ * Hosted API routing shim (James live bug 2026-12-23): committed dashboard
+ * export calls /api/* (no Next server on winkit.live -> 404) and probes
+ * 127.0.0.1:7777 (CORS spam). Daemon is proxied same-origin under /winkit.
+ * Rewrite both at runtime until the export is rebuilt from fixed source
+ * (apps/winkit/src/lib/apiBase.ts). Localhost untouched (local pairing).
+ */
+export const API_ROUTING_SCRIPT = "<script>(function(){if(/^(localhost|127\\.)/.test(location.hostname))return;" +
+  "function rw(u){try{if(typeof u==='string'){if(u.indexOf('/api/')===0)return '/winkit'+u;" +
+  "var m=u.match(/^https?:\\/\\/(127\\.0\\.0\\.1|localhost|\\[::1\\]):7777(\\/.*)?$/);if(m)return '/winkit'+(m[2]||'/');}}catch(e){}return u;}" +
+  "var f=window.fetch;window.fetch=function(u,o){return f(rw(u),o);};" +
+  "if(navigator.sendBeacon){var b=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=function(u,d){return b(rw(u),d);};}})();</script>";
+
+export function dashboardHtml(dashboardExportHtml) {
+  let html = requireMarkers(dashboardExportHtml, DASHBOARD_ROOT_MARKERS, "dashboard");
+  if (!html.includes("'/winkit'+u")) html = injectAfterHead(html, API_ROUTING_SCRIPT);
+  return html;
+}
+
 /** Dashboard export -> root document (canonical/OG for / only). */
-export function rootDashboardHtml(dashboardHtml) {
-  let html = requireMarkers(dashboardHtml, DASHBOARD_ROOT_MARKERS, "dashboard");
+export function rootDashboardHtml(dashboardExportHtml) {
+  let html = dashboardHtml(dashboardExportHtml);
   if (!/rel="canonical"/.test(html)) {
     html = injectAfterHead(html,
       '<link rel="canonical" href="https://winkit.live/"/>' +

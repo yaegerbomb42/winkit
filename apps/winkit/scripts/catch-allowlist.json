@@ -3333,6 +3333,38 @@
       "tier": "MEDIUM",
       "contextLabel": "copyHome",
       "fpVersion": 2
+    },
+    {
+      "fingerprint": "461cd4a315d91004e1ba06b3abc643f4f1610884d6ee9f1bb9fc1f4927e13fdd",
+      "file": "src/lib/agent.ts",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "beacon",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "885ab896be1241ebbc5dd4aceb05ccf8e641f68f3a16749a70596d9c23fc2f96",
+      "file": "src/lib/daemon.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "routing",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ee3b7e36f74b7dae8b576b257b1784679cc4d06b2839cc3ac404c88ba00416bf",
+      "file": "src/lib/daemon.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "routing",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "e5709fcd6debe70cc88eec05d65faeef4f3b4b707a3cf9c4e32e0d1b0a5af471",
+      "file": "src/lib/storage.ts",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "beacon",
+      "fpVersion": 2
     }
   ]
 }

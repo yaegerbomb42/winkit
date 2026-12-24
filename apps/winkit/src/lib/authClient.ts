@@ -1,4 +1,5 @@
 "use client";
+import { apiPath } from "./apiBase";
 
 import { useCallback, useEffect, useState } from "react";
 
@@ -27,7 +28,7 @@ const emit = () => listeners.forEach((l) => l());
 
 export async function refreshAccount(): Promise<AccountState> {
   try {
-    const r = await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" });
+    const r = await fetch(apiPath("/api/auth/me"), { credentials: "same-origin", cache: "no-store" });
     const j = (await r.json()) as Partial<AccountState>;
     cache = { ...EMPTY, ...j, compute: { ...EMPTY.compute, ...(j.compute ?? {}) }, loaded: true };
   } catch {
@@ -38,7 +39,7 @@ export async function refreshAccount(): Promise<AccountState> {
 }
 
 async function postJson(path: string, body?: unknown) {
-  const r = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  const r = await fetch(apiPath(path), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
   const j = (await r.json().catch(() => ({}))) as { error?: string };
   return { ok: r.ok, error: j.error };
 }

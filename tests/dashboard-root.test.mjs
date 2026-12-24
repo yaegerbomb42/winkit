@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { rootDashboardHtml, welcomeHtml, DASHBOARD_ROOT_MARKERS } from "../ops/scripts/lib/root-dashboard.mjs";
+import { rootDashboardHtml, welcomeHtml, dashboardHtml, DASHBOARD_ROOT_MARKERS } from "../ops/scripts/lib/root-dashboard.mjs";
 import { missingRootMarkers, ROOT_UI_MARKERS } from "../ops/scripts/lib/release-core.mjs";
 
 const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
@@ -87,4 +87,15 @@ test("backend contracts dashboard consumes exist (admin/providers/computer)", ()
   const doc = read("docs/dashboard-root.md");
   for (const s of ["/admin/status", "/admin/providers", "/admin/providers/import", "/computer/state", "/welcome/", "#pair="])
     assert.ok(doc.includes(s), `contract doc ${s}`);
+});
+
+test("hosted API routing shim: /api and loopback daemon rewrite to /winkit", () => {
+  for (const html of [rootDashboardHtml(dash), dashboardHtml(dash)]) {
+    assert.ok(html.includes("'/winkit'+u"), "api prefix rewrite");
+    assert.ok(html.includes("7777"), "loopback daemon rewrite");
+    assert.ok(html.includes("sendBeacon"), "beacon rewrite");
+  }
+  assert.equal(dashboardHtml(dashboardHtml(dash)).match(/sendBeacon=function/g).length, 1, "idempotent");
+  assert.match(read("apps/winkit/src/lib/apiBase.ts"), /\/winkit/);
+  assert.match(read("apps/winkit/src/lib/authClient.ts"), /apiPath\("\/api\/auth\/me"\)/);
 });

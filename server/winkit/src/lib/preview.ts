@@ -1,3 +1,4 @@
+import { apiPath } from "./apiBase";
 /**
  * Live Preview + Interactive Artifacts — pure, shared logic.
  *
@@ -128,7 +129,7 @@ export function validateProxyTarget(
  */
 export function previewProxyUrl(workspaceId: string, port: number, path = "/"): string {
   const clean = path.startsWith("/") ? path : "/" + path;
-  return `/api/preview/proxy/${encodeURIComponent(workspaceId)}/${port}${clean === "/" ? "/" : clean}`;
+  return apiPath(`/api/preview/proxy/${encodeURIComponent(workspaceId)}/${port}${clean === "/" ? "/" : clean}`);
 }
 
 /**

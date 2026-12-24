@@ -37,7 +37,7 @@ import {
 } from "./lib/release-core.mjs";
 import { VERDICT } from "./lib/proof-core.mjs";
 import { auditVps, formatAudit } from "./lib/vps-audit-core.mjs";
-import { rootDashboardHtml, welcomeHtml } from "./lib/root-dashboard.mjs";
+import { rootDashboardHtml, welcomeHtml, dashboardHtml } from "./lib/root-dashboard.mjs";
 
 const OPS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(OPS_DIR, "..");
@@ -440,9 +440,11 @@ function deployOne(id, opts) {
       // Lane D root promotion: / serves the apps/winkit dashboard export,
       // previous root preserved at /welcome/. Transform is pure + fail-closed
       // (lib/root-dashboard.mjs); source index.html files are untouched.
-      let rootHtml, welcomeDoc;
+      let rootHtml, welcomeDoc, dashHtml;
       try {
-        rootHtml = rootDashboardHtml(readFileSync(join(REPO_ROOT, "apps/winkit/index.html"), "utf8"));
+        const dashExport = readFileSync(join(REPO_ROOT, "apps/winkit/index.html"), "utf8");
+        rootHtml = rootDashboardHtml(dashExport);
+        dashHtml = dashboardHtml(dashExport);
         welcomeDoc = welcomeHtml(readFileSync(join(REPO_ROOT, "index.html"), "utf8"));
       } catch (e) {
         return { status: 1, stdout: "", stderr: `root promotion transform failed: ${e.message}\n` };
@@ -451,12 +453,15 @@ function deployOne(id, opts) {
       try {
         writeFileSync(join(tmp, "index.html"), rootHtml);
         writeFileSync(join(tmp, "welcome.html"), welcomeDoc);
+        writeFileSync(join(tmp, "dash.html"), dashHtml);
         const mk = ssh(`mkdir -p ${SITE_STAGE}/welcome`);
         if (mk.status !== 0) return mk;
         const r1 = rsync(join(tmp, "index.html"), `${SITE_STAGE}/index.html`);
         if (r1.status !== 0) return r1;
         const r2 = rsync(join(tmp, "welcome.html"), `${SITE_STAGE}/welcome/index.html`);
         if (r2.status !== 0) return r2;
+        const r3 = rsync(join(tmp, "dash.html"), `${SITE_STAGE}/apps/winkit/index.html`);
+        if (r3.status !== 0) return r3;
       } finally { rmSync(tmp, { recursive: true, force: true }); }
       return { status: 0, stdout: `staged ${SITE_PATHS.length} static paths + dashboard at / + welcome at /welcome/` };
     });

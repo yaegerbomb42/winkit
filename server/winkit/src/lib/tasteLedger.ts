@@ -1,3 +1,4 @@
+import { apiPath } from "./apiBase";
 /**
  * Implicit Taste Ledger — the app-layer counterpart of the 24/7 daemon's
  * TASTE.md (public/winkit.mjs). The daemon distills taste for autonomous
@@ -458,7 +459,7 @@ export class TasteClient {
 
   private async api(path: string, init?: RequestInit): Promise<{ status: number; body: Record<string, unknown> } | null> {
     try {
-      const r = await fetch(path, { ...init, credentials: "same-origin", headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
+      const r = await fetch(apiPath(path), { ...init, credentials: "same-origin", headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
       const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       if (r.status === 503 && body.mode === "offline") this.mode = "indexeddb";
       else if (r.ok) this.mode = "postgres";
