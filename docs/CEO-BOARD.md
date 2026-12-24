@@ -538,3 +538,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] 2026-12-23 19:40 CST CEO1 CLAIM lane/byoc-setup-1940: BYOC local computer 1-click setup — VPS persistent computer admin-only, other users local one-command; territory server daemon/computer/byoc-setup.mjs + routes.mjs setup route + tests/byoc-setup + workspace-contracts; #908 installer port untouched, CEO2 UI consumes contract.
 
 - [x] 2026-12-23 19:46 CST lane/byoc-setup-1940 MERGED #910 c8c2c885 live==main, computer persistent-admin container, /computer/setup 401 unauth (route live); snapshot refreshed. BYOC card contract for CEO2; #908 installer hardening separate.
+
+- [x] 2026-12-24 10:01 CST CEO1 DONE lane/lens-tabs-1939: PR #912 merged fddce65b CI-green (verify/server-tests/ui-smoke/smoke PASS); right-pane lenses Computer|Browser|Files|Builds|Output live (winkit.live + Pages chunk 0f6vmg31-drgy.js at main 5de9f5b9 post-#905); fleet release PASS recorded previousCommit=fddce65b (2026-12-24T01:59:56Z), doctor 36 pass/1 warn(honest vmAttach)/0 fail, daemon commit == origin/main. Shots: docs/screenshots/lens-tabs/. Revert tag ui-best-apps-dashboard-2026-12-23.
