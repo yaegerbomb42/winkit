@@ -205,7 +205,7 @@ export function parseProviderKeyBulk(text) {
       const id = providerFromEnvName(name);
       if (id) { c.add(id, value, name); continue; }
       if (collectBare(value, c, name)) continue;
-      if (looksLikeKey(value)) c.addUnknown(name);
+      if (value) c.addUnknown(name);
       continue;
     }
     // Bare key on its own line, or "provider: key" prose.

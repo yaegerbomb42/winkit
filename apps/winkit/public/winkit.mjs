@@ -11048,7 +11048,7 @@ export function runnerMcpServers(mcpServers = {}, { workspaceDir, proxyPort, vmD
     if (Array.isArray(next.args)) {
       next.args = next.args.map((a) => (typeof a === "string" && a.startsWith("/opt/winkit/") && vmDir ? path.join(vmDir, path.basename(a)) : a));
     }
-    if (name === "winkit-connectors") {
+    if (name === "winkit-connectors" || name === "winkit-models") {
       // Runner mode has no VM secret-bridge to inject the proxy token, so
       // connectors-mcp must present it itself or every call 401s. Reference
       // the agent-held proxy token (ANTHROPIC_API_KEY) by name: Claude Code

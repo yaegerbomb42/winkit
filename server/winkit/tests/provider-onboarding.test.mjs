@@ -104,7 +104,7 @@ test("import card + rate limiter", () => {
 });
 
 test("MCP tools: add/import/card/file tools exist, results masked", () => {
-  const mcp = require("../../vm/models-mcp.cjs");
+  const mcp = require("../vm/models-mcp.cjs");
   const names = mcp.TOOLS.map((t) => t.name);
   for (const n of ["add_provider_key", "import_provider_keys", "import_provider_file", "request_provider_import_card"]) {
     assert.ok(names.includes(n), n);
