@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen, History, ListChecks, PanelLeftClose, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, Square, Terminal, Volume2 } from "lucide-react";
+import { ArrowDown, BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen, History, ListChecks, PanelLeftClose, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, Square, Terminal, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
 import { useAutonomousStatus } from "@/lib/autonomous";
@@ -36,6 +36,7 @@ import { copyableThinking, thinkingTotal } from "@/lib/thinkingActions";
 import { copyableReply, replyMeta } from "@/lib/replyActions";
 import { codeBlockMeta, copyableCode } from "@/lib/codeBlock";
 import { copyableOutput, outputCopyMeta } from "@/lib/outputCopy";
+import { searchBarState, trajectoryErrorCount } from "@/lib/searchBar";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -1668,6 +1669,8 @@ export function ActivityLog({
   const replaying = cur.mode === "replay";
   const audit = useMemo(() => auditActionLog(entries), [entries]);
   const filtered = useMemo(() => filterActionLog(entries, { query, errorsOnly }), [entries, query, errorsOnly]);
+  const bar = searchBarState({ query, errorsOnly, filtered: filtered.length, total: entries.length, errorCount: trajectoryErrorCount(entries) });
+  const clearSearch = () => { setQuery(""); setErrorsOnly(false); };
   // Replay prefix is by identity over the FULL list; the filter only hides rows.
   const visible = useMemo(() => {
     const prefix = replayPrefix(cur, entries);
@@ -1816,10 +1819,18 @@ export function ActivityLog({
       {has && (
         <div className="flex items-center gap-1.5 border-b border-white/[0.05] px-3 py-1.5">
           <Search size={11} className="shrink-0 text-white/25" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search trajectory (text, model, file…)"
+          <input value={query} onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); setQuery(""); } }}
+            placeholder="Search trajectory (text, model, file…)"
             aria-label="Search trajectory" className="min-w-0 flex-1 bg-transparent font-mono text-[10.5px] text-white/70 outline-none placeholder:text-white/20" />
+          {bar.showClear && (
+            <button type="button" onClick={clearSearch} aria-label={bar.clearLabel} title={`${bar.clearLabel} (Esc clears the query)`}
+              className="flex shrink-0 items-center gap-0.5 rounded-full border border-amber-300/30 px-1.5 py-px font-mono text-[9px] text-amber-100/90 hover:text-white">
+              <X size={9} /> clear
+            </button>
+          )}
           <button type="button" aria-pressed={errorsOnly} onClick={() => setErrorsOnly((v) => !v)}
-            className={`rounded-full border px-1.5 py-px font-mono text-[9px] ${errorsOnly ? "border-red-300/30 text-red-200" : "border-white/[0.08] text-white/35"}`}>errors</button>
+            className={`rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums ${errorsOnly ? "border-red-300/30 text-red-200" : "border-white/[0.08] text-white/35"}`}>{bar.errorsLabel}</button>
           {windowAudit.length > 0 && (
             <button type="button" aria-pressed={showAudit}
               onClick={() => setShowAudit((v) => { try { localStorage.setItem("winkit:audit-in-log", v ? "0" : "1"); } catch (e) { console.warn("winkit: audit-in-log preference not persisted", e); } return !v; })}
@@ -1827,7 +1838,7 @@ export function ActivityLog({
               className={`rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums ${showAudit ? "border-amber-300/30 text-amber-100/90" : "border-white/[0.08] text-white/35"}`}>audit {windowAudit.length}</button>
           )}
           <span className="font-mono text-[9px] tabular-nums text-white/25" title={[...audit.violations, ...audit.gaps].join("\n") || "Sequence integrity verified"}>
-            {filtered.length}/{entries.length}{audit.violations.length ? ` · ⚠ ${audit.violations.length}` : " · ✓"}
+            {bar.countLabel}{audit.violations.length ? ` · ⚠ ${audit.violations.length}` : " · ✓"}
           </span>
           {replaying ? (
             <span className="flex items-center gap-1 font-mono text-[9px] text-amber-200/70">
@@ -1875,7 +1886,12 @@ export function ActivityLog({
                 </div>
               );
             })}
-            {has && !visible.length && !visibleAudit.length && <li className="px-4 py-3 font-mono text-[10.5px] text-white/25">No trajectory entries match.</li>}
+            {has && !visible.length && !visibleAudit.length && (
+              <li className="flex items-center gap-2 px-4 py-3 font-mono text-[10.5px] text-white/25">
+                No trajectory entries match.
+                {bar.showClear && <button type="button" onClick={clearSearch} className="rounded-full border border-amber-300/30 px-1.5 py-px text-[9px] text-amber-100/90 hover:text-white">clear search</button>}
+              </li>
+            )}
           </ul>
         ) : (
           <EmptyState starters={starters} onStarter={onStarter} />
