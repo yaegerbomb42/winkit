@@ -288,6 +288,8 @@ export function providerImportCard() {
       { providerId: "openrouter", label: "OpenRouter", note: "Free :free models; good first key." },
     ],
     accepts: ["file", "env", "json", "csv"],
+    ways: ["catalog-get-key", "secure-file-import", "agent-paste-all", "manual-per-provider"],
+    catalog: providerSetupCatalog(),
     uploadEndpoint: "/providers/import-upload",
     importEndpoint: "/providers/import",
     agentTool: "import_provider_file",
@@ -329,4 +331,46 @@ export function groupImportResults(results) {
     else g.invalid++;
   }
   return [...groups.values()];
+}
+
+/**
+ * One-click sign-in / get-key deep links per provider (verified
+ * 2026-12-23 against provider docs/pages). UI renders these as
+ * "Get a key" buttons next to manual per-provider entry; the other
+ * ways in are secure file import and consented agent paste-all.
+ * litellm-pool is self-hosted (no public key page).
+ */
+export const PROVIDER_KEY_LINKS = {
+  "litellm-pool": null,
+  groq: "https://console.groq.com/keys",
+  mistral: "https://console.mistral.ai/api-keys",
+  nvidia: "https://build.nvidia.com/settings/api-keys",
+  openrouter: "https://openrouter.ai/settings/keys",
+  gemini: "https://aistudio.google.com/apikey",
+  zai: "https://z.ai/manage-apikey/apikey-list",
+  siliconflow: "https://cloud.siliconflow.com/account/ak",
+  cloudflare: "https://dash.cloudflare.com/profile/api-tokens",
+  bedrock: "https://console.aws.amazon.com/bedrock/home#/api-keys",
+  crusoe: "https://console.crusoecloud.com",
+  radium: "https://deploy.radium.cloud/keys",
+  newsapi: "https://newsapi.org/account",
+  cerebras: "https://cloud.cerebras.ai",
+  anthropic: "https://console.anthropic.com/settings/keys",
+  openai: "https://platform.openai.com/api-keys",
+};
+export function providerKeyLink(providerId) {
+  return PROVIDER_KEY_LINKS[String(providerId || "").toLowerCase()] ?? null;
+}
+/** Catalog rows for the sleek multi-way setup UI (CEO2 S4). */
+export function providerSetupCatalog() {
+  const rows = [
+    ...ADMIN_PROVIDER_DEFAULTS.map((p) => ({ providerId: p.id, label: p.label, kind: "chat", note: p.note })),
+    ...ADMIN_CONNECTOR_DEFAULTS.map((c) => ({ providerId: c.id, label: c.label, kind: "connector", note: c.note })),
+    ...ONBOARDING_EXTRA_PROVIDERS.map((p) => ({ providerId: p.id, label: p.label, kind: p.kind, note: "" })),
+  ];
+  return rows.map((r) => ({
+    ...r,
+    keyUrl: providerKeyLink(r.providerId),
+    ways: ["get-key-link", "manual", "secure-file-import", "agent-paste-all"],
+  }));
 }
