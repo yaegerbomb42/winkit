@@ -20,6 +20,12 @@
 // @eN refs resolve for click/type. The approval gate is unchanged and sees
 // inside batches via batchGate() — consequential steps still need the same
 // payload-bound pending approval at the route layer.
+//
+// Mini-Skydive (2026-12-23): action "ax" returns the real CDP accessibility
+// tree (Accessibility.getFullAXTree) with the same diff contract; screenshot
+// attaches only as fallback when AX cannot ground (empty/canvas). The agent
+// MCP path (vm/browser-mcp.cjs) adds persistent-CDP reuse + backendNodeId
+// actuation; see docs/MINI-SKYDIVE.md for licenses/measurements.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -56,7 +62,7 @@ export function isConsequentialBrowserAction(action, elementLabel = "") {
   return false;
 }
 
-const ACTIONS = new Set(["navigate", "click", "type", "key", "scroll", "screenshot", "dom", "batch"]);
+const ACTIONS = new Set(["navigate", "click", "type", "key", "scroll", "screenshot", "dom", "batch", "ax"]);
 const BATCH_ACTIONS = new Set(["navigate", "click", "type", "key", "scroll", "wait"]);
 export const MAX_BATCH_STEPS = 25;
 const REF_RE = /^@e\d{1,4}$/;
@@ -96,6 +102,31 @@ export function diffDomSnapshots(prev, next) {
     if (!after.has(k)) removed.push({ ref: e.ref, role: e.role || "", label: e.label || "" });
   }
   return { diffable: true, unchanged, changed, added, removed };
+}
+
+const AX_INTERACTIVE = new Set(["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "slider", "spinbutton", "textbox", "searchbox", "combobox", "listbox", "treeitem", "gridcell"]);
+
+// CDP Accessibility.getFullAXTree nodes -> operator element shape (@eN ref,
+// role, label, backendNodeId; selector empty — AX refs actuate by node id in
+// the VM MCP path, and here they ground/diff). Masked values never echo.
+export function normalizeAxNodes(nodes, maxElements = 150) {
+  const out = [];
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (!node || node.ignored || out.length >= maxElements) continue;
+    const role = String(node.role?.value || "");
+    if (!AX_INTERACTIVE.has(role) || !Number.isFinite(node.backendDOMNodeId)) continue;
+    let value = node.value?.value != null ? String(node.value.value) : undefined;
+    if (value !== undefined && /^[\u2022*\u25cf]+$/.test(value.trim())) value = "[sensitive]";
+    out.push({
+      ref: "@e" + (out.length + 1),
+      selector: "",
+      label: String(node.name?.value || "").replace(/\s+/g, " ").trim().slice(0, 120),
+      role,
+      backendNodeId: node.backendDOMNodeId,
+      ...(value ? { value: value.slice(0, 120) } : {}),
+    });
+  }
+  return out;
 }
 
 // Validate + normalize batch steps up front, so an invalid/SSRF step refuses
@@ -151,7 +182,9 @@ export class BrowserOperator {
     this.chromiumBin = chromiumBin === undefined ? findChromium(env) : chromiumBin;
     this.driver = null;
     this.session = null;
-    this.lastDom = null; // last full snapshot, the diff base + @ref table
+    this.lastDom = null;
+    this.lastAx = null; // last full snapshot, the diff base + @ref table
+    this.lastAx = null; // last AX snapshot, its own diff base
     this.engaged = false; // morph event fires on first act after start
   }
 
@@ -193,6 +226,7 @@ export class BrowserOperator {
       : await createCdpDriver({ chromiumBin: this.chromiumBin, profileDir: this.profileDir });
     this.session = { id: "browser-" + this.workspaceId, startedAt: new Date().toISOString(), url: this.readState()?.lastUrl || null, title: this.readState()?.lastTitle || null };
     this.lastDom = null;
+    this.lastAx = null;
     this.engaged = false;
     return this.status();
   }
@@ -202,6 +236,7 @@ export class BrowserOperator {
     this.driver = null;
     this.session = null;
     this.lastDom = null;
+    this.lastAx = null;
     this.engaged = false;
     return this.status();
   }
@@ -289,6 +324,35 @@ export class BrowserOperator {
     };
   }
 
+  // AX snapshot (mini-Skydive): same diff contract as dom, source:"ax".
+  // Screenshot fallback only when AX cannot ground (empty, or canvas with
+  // <3 controls) and screenshot:"auto" (default) — pixels are the fallback,
+  // not the loop. Returns {ax, screenshot?}.
+  async snapshotAx(diffWanted, screenshotMode = "auto") {
+    const raw = await this.driver.ax();
+    const elements = normalizeAxNodes(raw?.nodes);
+    const full = { url: raw?.url || null, title: raw?.title || null, text: "", elements };
+    const prev = this.lastAx;
+    this.lastAx = full;
+    let ax;
+    if (!diffWanted || !prev || prev.url !== full.url) {
+      ax = { url: full.url, title: full.title, source: "ax", diff: false, count: elements.length, elements };
+    } else {
+      const d = diffDomSnapshots(
+        { url: prev.url, elements: prev.elements.map((e) => ({ ...e, selector: String(e.backendNodeId) })) },
+        { url: full.url, elements: elements.map((e) => ({ ...e, selector: String(e.backendNodeId) })) },
+      );
+      ax = { url: full.url, title: full.title, source: "ax", diff: true, count: elements.length, unchanged: d.unchanged, changed: d.changed, added: d.added, removed: d.removed, elements: [...d.changed, ...d.added] };
+    }
+    const canvas = Number(raw?.canvas) || 0;
+    const fallback = elements.length === 0 ? "empty" : canvas > 0 && elements.length < 3 ? "canvas" : null;
+    if (fallback && screenshotMode !== "never" && typeof this.driver.screenshot === "function") {
+      const shot = await this.driver.screenshot();
+      return { ax: { ...ax, fallback }, screenshot: { mime: shot.mime || "image/png", dataUrl: "data:" + (shot.mime || "image/png") + ";base64," + shot.data } };
+    }
+    return { ax };
+  }
+
   async executeStep(step) {
     if (step.action === "navigate") return this.driver.navigate(step.url);
     if (step.action === "click") return this.driver.click(step.selector ? this.resolveSelector(step.selector) : "", step.x, step.y);
@@ -363,13 +427,16 @@ export class BrowserOperator {
     } else if (action === "screenshot") {
       const shot = await this.driver.screenshot();
       result = { screenshot: { mime: shot.mime || "image/png", dataUrl: "data:" + (shot.mime || "image/png") + ";base64," + shot.data } };
+    } else if (action === "ax") {
+      if (typeof this.driver.ax !== "function") throw new BrowserOperatorError("AX snapshot unavailable on this driver", 503);
+      result = await this.snapshotAx(input.diff === true, input.screenshot === "never" ? "never" : "auto");
     } else if (action === "batch") {
       result = await this.runBatch(input.steps);
     } else {
       result = { dom: await this.snapshotDom(input.diff === true) };
     }
-    const url = result?.url || result?.dom?.url || this.session?.url || null;
-    const title = result?.title || result?.dom?.title || this.session?.title || null;
+    const url = result?.url || result?.dom?.url || result?.ax?.url || this.session?.url || null;
+    const title = result?.title || result?.dom?.title || result?.ax?.title || this.session?.title || null;
     if (this.session) { this.session.url = url; this.session.title = title; }
     this.writeState({ lastUrl: url, lastTitle: title, lastActionAt: new Date().toISOString() });
     // Formless morph: the agent has taken browser-operator form. Reported
@@ -379,6 +446,7 @@ export class BrowserOperator {
     return {
       ok: result?.ok !== false, action, url, title,
       ...(result?.dom ? { dom: result.dom } : {}),
+      ...(result?.ax ? { ax: result.ax } : {}),
       ...(result?.steps ? { steps: result.steps } : {}),
       ...(result?.domError ? { domError: result.domError } : {}),
       ...(result?.screenshot ? { screenshot: result.screenshot } : {}),
@@ -467,6 +535,14 @@ export async function createCdpDriver({ chromiumBin, profileDir, spawnImpl = spa
         });
         return { url: location.href, title: document.title, text: (document.body?.innerText || "").slice(0, 12000), elements: els };
       })()`);
+    },
+    async ax() {
+      await page("Accessibility.enable");
+      const [tree, info] = await Promise.all([
+        page("Accessibility.getFullAXTree"),
+        evaluate("({url: location.href, title: document.title, canvas: document.querySelectorAll('canvas').length})"),
+      ]);
+      return { url: info.url, title: info.title, canvas: info.canvas, nodes: tree.nodes || [] };
     },
     async screenshot() {
       const r = await page("Page.captureScreenshot", { format: "png" });

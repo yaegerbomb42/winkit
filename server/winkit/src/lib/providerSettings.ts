@@ -17,8 +17,11 @@ export type ProviderRow = {
   ways?: string[];
   configured?: boolean;
   backupCount?: number;
+  profileId?: string | null;
+  mainModel?: string | null;
+  isMain?: boolean;
 };
-export type ProviderSettings = { role: string; catalog: ProviderRow[] };
+export type ProviderSettings = { role: string; catalog: ProviderRow[]; mainProfileId?: string | null };
 export type Me = { authenticated: boolean; role: string; isAdmin: boolean; user?: { email?: string } | null };
 
 const ENV_NAMES: Record<string, string> = {
@@ -78,6 +81,9 @@ export const loginDashboard = (s: Settings, email: string, password: string) =>
   post(s, "/admin/login", { email, password });
 export const configureProvider = (s: Settings, providerId: string, apiKey: string, accountId?: string) =>
   post(s, "/providers/settings/configure", { providerId, apiKey, accountId: accountId || undefined });
+/** Priority: make a saved provider the main model route. */
+export const activateProvider = (s: Settings, providerId: string) =>
+  post(s, "/providers/settings/activate", { providerId });
 export const importProviders = (s: Settings, text: string) => post(s, "/providers/import", { text });
 export const serverPool = (s: Settings) => post(s, "/providers/server-pool", {});
 export async function importProviderFile(s: Settings, filename: string, content: string) {
