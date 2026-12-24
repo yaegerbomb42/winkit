@@ -131,6 +131,10 @@ export { normalizePersistentSpec, reducePersistentEvents };
 import { transition, queueStatus, QUEUE_FINAL_STATUS } from "../daemon/runs/scheduler.mjs";
 import { createRecurringTask, addTask as addRecurringTask, getTask as getRecurringTask, removeTask as removeRecurringTask, pauseTask as pauseRecurringTask, resumeTask as resumeRecurringTask } from "../daemon/runs/recurring.mjs";
 import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
+import { IntakeStore, IntakeError, verifyIntakeSignature } from "../daemon/runs/intake.mjs";
+import { DeliverableStore, DeliverableError, runOutputText } from "../daemon/runs/deliverables.mjs";
+import { saveSkill, listSavedSkills, renderSkillPrompt, SkillError } from "../daemon/runs/skill-save.mjs";
+import { BrowserOperator, BrowserOperatorError, isConsequentialBrowserAction } from "../daemon/computer/browser-operator.mjs";
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
 import { AdmissionGate, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeDeadlineAt, normalizeUsageLedger, pendingCount, pruneQueue, queueAdmission, queueCandidates, queueWaitStats, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
@@ -2558,6 +2562,27 @@ try {
 // expiring + revocable; the public route below is rate-limited per client.
 const shareStore = new ShareStore({ dir: RUNS_DIR });
 const shareLimiter = new RateLimiter({ limit: 60, windowMs: MINUTE });
+const intakeLimiter = new RateLimiter({ limit: 120, windowMs: MINUTE });
+let intakeStoreInstance = null;
+function intakeStore() {
+  if (!intakeStoreInstance) intakeStoreInstance = new IntakeStore(path.join(HOME, "intake.json"));
+  return intakeStoreInstance;
+}
+const browserOperators = new Map();
+function browserOperatorFor(workspaceId) {
+  let op = browserOperators.get(workspaceId);
+  if (!op) {
+    op = new BrowserOperator({ root: path.join(HOME, "browser-profiles"), workspaceId });
+    browserOperators.set(workspaceId, op);
+  }
+  return op;
+}
+// Browser consequential-action approvals: pending payload hashes live only
+// in daemon memory (minted by the act route), so a forged approval file on
+// the VM bind mount can never authorize a click. Resolution rides the
+// existing authenticated /approvals/resolve; consumption is one-time and
+// bound to the exact action payload hash.
+const browserPendingApprovals = new Map();
 // Public anonymous metrics: per-address cap, address used only as limiter key, never stored.
 const publicMetricsLimiter = new RateLimiter({ limit: 60, windowMs: MINUTE });
 const vmLock = new KeyedMutex();
@@ -12396,7 +12421,7 @@ function normalizeRunRequest(src = {}) {
     repeatSafe: input.repeatSafe === true,
     dedupeKey: typeof input.dedupeKey === "string" && input.dedupeKey ? input.dedupeKey.slice(0, 120) : null,
     // Provenance tag (e.g. "channel:telegram"); allowlisted shape only.
-    source: typeof input.source === "string" && /^channel:[a-z]{1,24}$/.test(input.source) ? input.source : null,
+    source: typeof input.source === "string" && /^(channel|intake|skill|deliverable|pr-loop):[a-z]{1,24}$/.test(input.source) ? input.source : null,
   };
 }
 
@@ -12715,7 +12740,7 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       tokenCap: Math.round(normCap(q.tokenCap, 1e12)),
       spendCapUsd: normCap(q.spendCapUsd, 1e6),
       dedupeKey: typeof q.dedupeKey === "string" ? q.dedupeKey.slice(0, 120) : null,
-      source: typeof q.source === "string" && /^channel:[a-z]{1,24}$/.test(q.source) ? q.source : null,
+      source: typeof q.source === "string" && /^(channel|intake|skill|deliverable|pr-loop):[a-z]{1,24}$/.test(q.source) ? q.source : null,
       kind: ["run", "one-off", "autonomous", "swarm-lane"].includes(q.kind) ? q.kind : "run",
       priority: Math.max(-10, Math.min(10, Math.round(Number(q.priority) || 0))),
       deadlineAt: normalizeDeadlineAt(q.deadlineAt, now),
@@ -20987,6 +21012,39 @@ const server = http.createServer(async (req, res) => {
         }
       }
     }
+    // Inbound intake (parity: event triggers). The HMAC signature is the
+    // credential; unknown/disabled endpoints are uniform 404, bad signature
+    // 401. Delivery reserves before enqueue, dedupes by idempotency key,
+    // and UNCERTAIN never re-acts (daemon/runs/intake.mjs).
+    const intakeMatch = p.match(/^\/intake\/(in-[0-9a-f]{16})$/);
+    if (intakeMatch && req.method === "POST") {
+      const rl = intakeLimiter.hit(clientAddressForRateLimit(req));
+      if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+      const raw = await readBody(req, 64 * 1024);
+      const ep = intakeStore().endpointById(intakeMatch[1]);
+      if (!ep || !ep.enabled) return json(res, 404, { error: "intake endpoint not found" });
+      if (!verifyIntakeSignature(ep.secret, raw, req.headers["x-winkit-signature"])) {
+        return json(res, 401, { error: "invalid intake signature" });
+      }
+      const payload = safeJson(raw);
+      if (!payload || typeof payload !== "object") return json(res, 400, { error: "intake payload must be a JSON object" });
+      const idempotencyKey = String(req.headers["idempotency-key"] || payload.id || payload.eventId || payload.messageId || "").slice(0, 200) || null;
+      try {
+        const out = intakeStore().deliver(ep.id, {
+          payload, idempotencyKey,
+          enqueue: (prompt, endpoint) => enqueueManualRun(endpoint.workspaceId, {
+            prompt, name: "intake:" + endpoint.name, source: "intake:" + endpoint.kind,
+            spendCapUsd: endpoint.spendCapUsd || undefined, tokenCap: endpoint.tokenCap || undefined,
+            dedupeKey: idempotencyKey ? "intake:" + endpoint.id + ":" + idempotencyKey : undefined,
+          }),
+        });
+        if (out.status === "queued") void pumpWorkspaceQueue(ws(ep.workspaceId)).catch((e) => { logCatch("intake:pump", e); });
+        return json(res, out.status === "queued" ? 202 : 200, out);
+      } catch (e) {
+        if (e instanceof IntakeError || e instanceof HttpError) return json(res, e.status || 400, { error: String(e.message || e) });
+        throw e;
+      }
+    }
     if (p === "/waitlist" || p.startsWith("/account/")) {
       const cap = p === "/waitlist" ? 4 * 1024 : 64 * 1024;
       const body = (req.method === "POST" || req.method === "DELETE")
@@ -21693,6 +21751,164 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, schedulerSnapshot(readSchedulerStore(), target.id));
     }
 
+    if (sub === "/browser/status" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, { ...browserOperatorFor(target.id).status(), hitl: hitlStatus(target).locked });
+    }
+    if (sub === "/browser/session/start" && req.method === "POST") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      try { return json(res, 200, await browserOperatorFor(target.id).start()); }
+      catch (e) { if (e instanceof BrowserOperatorError) return json(res, e.status, { error: e.message }); throw e; }
+    }
+    if (sub === "/browser/session/stop" && req.method === "POST") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, await browserOperatorFor(target.id).stop());
+    }
+    if (sub === "/browser/act" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      if (hitlStatus(target).locked) return json(res, 409, { error: "human has taken over; browser operator paused", status: "hitl" });
+      const op = browserOperatorFor(target.id);
+      try {
+        if (!op.status().available) throw new BrowserOperatorError(op.status().reason, 503);
+        if (body.action === "click" && body.selector) await op.start();
+        const label = body.action === "click" && body.selector ? await op.labelFor(String(body.selector)) : "";
+        if (isConsequentialBrowserAction(body, label)) {
+          const payload = JSON.stringify({ action: body.action, selector: body.selector || null, x: body.x ?? null, y: body.y ?? null, label });
+          const payloadSha256 = crypto.createHash("sha256").update(payload).digest("hex");
+          const approvalId = typeof body.approvalId === "string" ? body.approvalId : null;
+          const pending = approvalId ? browserPendingApprovals.get(approvalId) : null;
+          const rec = approvalId && /^[0-9a-f]{16}$/.test(approvalId)
+            ? readJsonFile(path.join(approvalsDir(target), approvalId + ".json")) : null;
+          if (!pending || pending.workspaceId !== target.id || pending.payloadSha256 !== payloadSha256
+              || !rec || rec.status !== "approved") {
+            const id = crypto.randomBytes(8).toString("hex");
+            fs.mkdirSync(approvalsDir(target), { recursive: true });
+            atomicWrite(path.join(approvalsDir(target), id + ".json"), JSON.stringify({
+              id, status: "pending", tool: "browser.act", input: payload, inputSha256: payloadSha256,
+              runId: null, createdAt: new Date().toISOString(),
+            }));
+            browserPendingApprovals.set(id, { workspaceId: target.id, payloadSha256, at: Date.now() });
+            return json(res, 202, { status: "pending_approval", approvalId: id, payloadSha256, label });
+          }
+          browserPendingApprovals.delete(approvalId);
+          atomicWrite(path.join(approvalsDir(target), approvalId + ".json"),
+            JSON.stringify({ ...rec, status: "consumed", consumedAt: new Date().toISOString() }));
+        }
+        return json(res, 200, await op.act(body));
+      } catch (e) {
+        if (e instanceof BrowserOperatorError) return json(res, e.status, { error: e.message });
+        throw e;
+      }
+    }
+    if (sub === "/skills/saved" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, { skills: listSavedSkills(target.work) });
+    }
+    if (sub === "/skills/save" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const input = { ...body };
+      if (input.runId && !input.prompt) {
+        if (!namespaceAllows(effectiveNamespace(auth, req.headers), runWorkspaceId(String(input.runId)))) return json(res, 404, { error: "run not found" });
+        const journal = journalFor(String(input.runId));
+        if (!journal || !journal.meta || !journal.meta.prompt) return json(res, 404, { error: "run not found" });
+        input.prompt = String(journal.meta.prompt);
+        input.sourceRunId = String(input.runId);
+      }
+      try {
+        return json(res, 201, { skill: saveSkill(target.work, input) });
+      } catch (e) {
+        if (e instanceof SkillError) return json(res, e.status, { error: e.message });
+        throw e;
+      }
+    }
+    const skillRun = sub.match(/^\/skills\/([a-z0-9][a-z0-9-]{1,59})\/run$/);
+    if (skillRun && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      try {
+        const prompt = renderSkillPrompt(target.work, skillRun[1], body.params || {});
+        const item = enqueueManualRun(target.id, {
+          prompt, name: "skill:" + skillRun[1], source: "skill:rerun",
+          spendCapUsd: body.spendCapUsd, tokenCap: body.tokenCap,
+          idempotencyKey: req.headers["idempotency-key"] ?? body.idempotencyKey,
+        });
+        void pumpWorkspaceQueue(target).catch((e) => { logCatch("skill:pump", e); });
+        return json(res, 202, { queueId: item.id, skill: skillRun[1] });
+      } catch (e) {
+        if (e instanceof SkillError || e instanceof HttpError) return json(res, e.status || 400, { error: String(e.message || e) });
+        throw e;
+      }
+    }
+    if (sub === "/deliverables" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, { deliverables: new DeliverableStore(target.work).list() });
+    }
+    if (sub === "/deliverables" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const input = { ...body };
+      if (input.runId && !input.content && !input.sections && !input.rows) {
+        // Generate from run output; unknown/foreign run is honest 404,
+        // never a fabricated deliverable.
+        if (!namespaceAllows(effectiveNamespace(auth, req.headers), runWorkspaceId(String(input.runId)))) return json(res, 404, { error: "run not found" });
+        const journal = journalFor(String(input.runId));
+        if (!journal) return json(res, 404, { error: "run not found" });
+        input.content = runOutputText(journal.readDiskDetailed(0).frames);
+        if (!input.content) return json(res, 409, { error: "run has no output text yet", status: "uncertain" });
+      }
+      try {
+        return json(res, 201, { deliverable: new DeliverableStore(target.work).create(input) });
+      } catch (e) {
+        if (e instanceof DeliverableError) return json(res, e.status, { error: e.message });
+        throw e;
+      }
+    }
+    const delivDl = sub.match(/^\/deliverables\/(dv-[0-9a-f]{16})\/download$/);
+    if (delivDl && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const store = new DeliverableStore(target.work);
+      const d = store.get(delivDl[1]);
+      if (!d) return json(res, 404, { error: "deliverable not found" });
+      let data;
+      try { data = fs.readFileSync(store.filePath(d)); } catch { return json(res, 404, { error: "deliverable file missing" }); }
+      res.writeHead(200, {
+        "content-type": d.mime, "content-length": data.length,
+        "content-disposition": 'attachment; filename="' + d.fileName + '"',
+        "cache-control": "private, no-store", "x-content-type-options": "nosniff",
+      });
+      return res.end(data);
+    }
+    if (sub === "/intake/endpoints" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, { endpoints: intakeStore().listEndpoints(target.id) });
+    }
+    if (sub === "/intake/endpoints" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      try {
+        const { endpoint, secret } = intakeStore().createEndpoint({ ...body, workspaceId: target.id });
+        return json(res, 201, { endpoint, secretOnce: secret, url: "/intake/" + endpoint.id });
+      } catch (e) {
+        if (e instanceof IntakeError) return json(res, e.status, { error: e.message });
+        throw e;
+      }
+    }
+    const intakeAdmin = sub.match(/^\/intake\/endpoints\/(in-[0-9a-f]{16})(?:\/(disable|enable|deliveries))?$/);
+    if (intakeAdmin) {
+      const target = w || workspaceFrom(req, url, null, auth);
+      try {
+        if (intakeAdmin[2] === "deliveries" && req.method === "GET") return json(res, 200, { deliveries: intakeStore().deliveriesFor(target.id, intakeAdmin[1]) });
+        if (intakeAdmin[2] === "disable" && req.method === "POST") return json(res, 200, { endpoint: intakeStore().setEnabled(target.id, intakeAdmin[1], false) });
+        if (intakeAdmin[2] === "enable" && req.method === "POST") return json(res, 200, { endpoint: intakeStore().setEnabled(target.id, intakeAdmin[1], true) });
+        if (!intakeAdmin[2] && req.method === "DELETE") return json(res, 200, intakeStore().deleteEndpoint(target.id, intakeAdmin[1]));
+      } catch (e) {
+        if (e instanceof IntakeError) return json(res, e.status, { error: e.message });
+        throw e;
+      }
+      return json(res, 405, { error: "method not allowed" });
+    }
     if (sub === "/recurring" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       const store = recurringPump().reload();
