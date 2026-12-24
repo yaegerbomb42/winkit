@@ -21392,7 +21392,7 @@ const server = http.createServer(async (req, res) => {
       const preAuth = authenticate(req);
       return json(res, 200, { ...adminStatus({ home: HOME }), authenticated: !!(preAuth && (preAuth.scope === "admin" || preAuth.kind === "operator")) });
     }
-    if ((p === "/admin/setup" || p === "/admin/login") && req.method === "POST") {
+    if ((p === "/admin/setup" || p === "/admin/login" || p === "/api/auth/login") && req.method === "POST") {
       const rl = adminLimiter.hit(clientAddressForRateLimit(req));
       if (!rl.ok) return json(res, 429, { error: "too many admin attempts, try again later" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
       const body = safeJson(await readBody(req, 16 * 1024)) || {};
@@ -21410,6 +21410,32 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return json(res, e instanceof AdminAuthError ? e.status : 500, { error: String(e?.message || e) });
       }
+    }
+    // Dashboard auth aliases (2026-12-23 login bug): the static-export
+    // dashboard posts /api/auth/*, which hosted rewrites to /winkit/api/auth/*.
+    // There is no Next server hosted, so these must land on the daemon admin
+    // session — otherwise the auth gate 401s correct credentials identically
+    // to a nonexistent path. Keeps already-cached dashboard chunks working.
+    if (p === "/api/auth/me" && req.method === "GET") {
+      const preAuth = authenticate(req);
+      const isAdmin = !!(preAuth && (preAuth.scope === "admin" || preAuth.kind === "operator"));
+      const adminUser = preAuth?.userId ? adminUserById({ home: HOME, id: preAuth.userId }) : null;
+      return json(res, 200, {
+        authenticated: !!preAuth, role: isAdmin ? "admin" : "user", isAdmin,
+        user: adminUser || (preAuth ? { id: preAuth.userId || "operator", email: "", role: isAdmin ? "admin" : "user", tier: isAdmin ? "paid" : "free", computeMode: "vps" } : null),
+        vpsAllowed: isAdmin, signupAllowed: false,
+        accountsExist: adminStatus({ home: HOME }).configured || !!adminUser,
+        compute: { vpsConfigured: true, vpsHost: "winkit.live", mode: "vps" },
+      });
+    }
+    if (p === "/api/auth/logout" && req.method === "POST") {
+      const t = bearer(req) || parseCookies(req.headers.cookie)[SESSION_COOKIE];
+      if (t) sessions.revoke(t);
+      res.setHeader("set-cookie", SESSION_COOKIE + "=; Path=/; HttpOnly; Max-Age=0; SameSite=Strict");
+      return json(res, 200, { ok: true });
+    }
+    if (p === "/api/auth/register" && req.method === "POST") {
+      return json(res, 403, { error: "Sign-up is closed on the hosted site. Sign in with the admin account." });
     }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
@@ -21706,7 +21732,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (computerRoutes && (p === "/computer" || p.startsWith("/computer/"))) {
-      const body = req.method === "POST" ? (safeJson(await readBody(req)) || {}) : {};
+      // GET carries its inputs in the query (setup selected/probe, #919):
+      // merge them into body so the card actually sees the preference.
+      const body = req.method === "POST" ? (safeJson(await readBody(req)) || {})
+        : Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : v]));
       const r = await computerRoutes.handle({
         method: req.method, pathname: p, body,
         userId: auth.namespace || "operator",

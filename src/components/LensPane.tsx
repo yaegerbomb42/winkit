@@ -26,7 +26,7 @@ import {
   type LensFetch,
   type WorkspaceFile,
 } from "@/lib/daemon";
-import { computerChoices, deriveComputerLens, screenPath, setupCard, setupSteps, takeoverBanner } from "@/lib/computerLens";
+import { computerChoices, deriveComputerLens, loadComputerChoice, saveComputerChoice, screenPath, setupCard, setupSteps, takeoverBanner, twoComputers, type ComputerChoiceId } from "@/lib/computerLens";
 import { daemonBase, fetchHitl, resumeAgent } from "@/lib/daemon";
 import {
   LENS_IDS,
@@ -220,7 +220,9 @@ export function LensPane({
 
   /* ── contract polls (10s; ports 6s while the VM runs) ── */
   const loadAll = useCallback(async () => {
-    const [c, b, d, su] = await Promise.all([fetchComputerState(settings), fetchBrowserStatus(settings), fetchDeliverables(settings), fetchComputerSetup(settings)]);
+    let storedChoice: ComputerChoiceId | null = null;
+    try { storedChoice = loadComputerChoice(localStorage); } catch (e) { void e; }
+    const [c, b, d, su] = await Promise.all([fetchComputerState(settings), fetchBrowserStatus(settings), fetchDeliverables(settings), fetchComputerSetup(settings, storedChoice)]);
     setComputer(c);
     setSetup(su.data?.setup ?? c.data?.setup ?? null);
     try { setHumanControl((await fetchHitl(settings)).locked === true); } catch (e) { void e; }
@@ -312,6 +314,11 @@ export function LensPane({
     void loadAll();
   };
 
+  const pickComputer = useCallback((id: ComputerChoiceId) => {
+    try { saveComputerChoice(localStorage, id); } catch (e) { void e; }
+    void loadAll();
+  }, [loadAll]);
+
   const badges = lensBadges({ files: files?.length, ports: shownPorts.length, deliverables: deliverables?.data?.deliverables.length });
   const activity = useMemo(() => lensActivity(entries), [entries]);
   const builds = useMemo(() => recentBuildEntries(entries), [entries]);
@@ -373,7 +380,7 @@ export function LensPane({
         {lens === "computer" && (
           <ComputerLens data={computer} setup={setup} humanControl={humanControl} busyKey={busyKey} ctlError={ctlError}
             screenSrc={(() => { const sp = screenPath(computer?.data?.session); return sp ? `${daemonBase(settings)}${sp}` : null; })()}
-            onAction={(a) => void actComputer(a)} onHandBack={() => void handBack()} />
+            onAction={(a) => void actComputer(a)} onHandBack={() => void handBack()} onPickComputer={pickComputer} />
         )}
         {lens === "browser" && <BrowserLens data={browser} onHandBack={() => void handBack()} busy={busyKey === "handback"} />}
         {lens === "files" && (
@@ -525,14 +532,130 @@ function TakeoverBanner({ surface, onHandBack, busy }: { surface: string; onHand
   );
 }
 
-function YourComputerCard({ setup, access, enabled, sessionState }: {
+function YourComputerCard({ setup, access, enabled, sessionState, onPickComputer }: {
   setup: unknown; access?: string; enabled?: boolean; sessionState?: string;
+  onPickComputer?: (id: ComputerChoiceId) => void;
 }) {
   const card = setupCard(setup as Parameters<typeof setupCard>[0]);
   const choices = computerChoices({ access, enabled, sessionState, setup: setup as Parameters<typeof setupCard>[0] });
   const steps = setupSteps(setup as Parameters<typeof setupCard>[0]);
+  const model = twoComputers(setup as Parameters<typeof twoComputers>[0]);
   const [picked, setPicked] = useState<"server" | "local">(access === "denied" || enabled === false ? "local" : "server");
+  const [pickedId, setPickedId] = useState<ComputerChoiceId | null>(null);
   const [copied, setCopied] = useState(false);
+  const copyCommand = (command: string) => {
+    void navigator.clipboard?.writeText(command);
+    setCopied(true);
+  };
+
+  /* Admin: both computers exist and stay available (#919). Selected is the
+     preference, active is where work runs now — badged distinctly, and the
+     daemon's choiceNote carries the fallback honesty verbatim. */
+  if (model) {
+    const selectedId = pickedId ?? model.selected;
+    const detail = model.cards.find((c) => c.id === selectedId) ?? model.cards[0];
+    return (
+      <div className="mt-2.5 min-w-0 rounded-[10px] border border-white/[0.1] bg-white/[0.02] px-3 py-3">
+        <div className="text-[12.5px] font-medium text-white/90">Where should the agent work?</div>
+        {model.choiceNote && (
+          <div className="mt-0.5 text-[11px] leading-relaxed text-white/45" aria-live="polite">{model.choiceNote}</div>
+        )}
+        <div className="mt-2.5 grid gap-1.5" role="radiogroup" aria-label="Computer choice">
+          {model.cards.map((c) => {
+            const isSelected = c.id === selectedId;
+            return (
+              <button key={c.id} type="button" role="radio" aria-checked={isSelected}
+                onClick={() => { setPickedId(c.id); setCopied(false); onPickComputer?.(c.id); }}
+                className={`min-w-0 rounded-[10px] border px-3 py-2.5 text-left motion-safe:transition ${isSelected ? "border-[#ffc43d]/50 bg-[#ffc43d]/[0.06]" : "border-white/[0.08] hover:border-white/[0.16]"}`}>
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <i className={`h-2 w-2 flex-none rounded-full ${isSelected ? "bg-[#ffc43d]" : "bg-white/20"}`} />
+                  <span className="text-[12px] font-medium text-white/90">{c.title}</span>
+                  {isSelected && (
+                    <span className="rounded-full border border-[#ffc43d]/50 px-1.5 py-px font-mono text-[9px] text-[#ffc43d]">Selected</span>
+                  )}
+                  {c.active && (
+                    <span className="rounded-full border border-white/25 px-1.5 py-px font-mono text-[9px] text-white/70">Work runs here</span>
+                  )}
+                  {isSelected && !c.active && (
+                    <span className="rounded-full border border-white/15 px-1.5 py-px font-mono text-[9px] text-white/45">Not online yet</span>
+                  )}
+                  <span className="ml-auto font-mono text-[9.5px] text-white/40">{c.state}</span>
+                </span>
+                {c.headline && <span className="mt-1 block pl-4 text-[11px] leading-relaxed text-white/50">{c.headline}</span>}
+                {c.recommendedFor && <span className="mt-0.5 block pl-4 text-[10.5px] leading-relaxed text-white/40">{c.recommendedFor}</span>}
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-2.5">
+          {detail.steps.map((step, i) => (
+            <div key={i} className="flex gap-2 py-0.5 text-[11.5px] leading-relaxed text-white/60">
+              <span className="flex h-4 w-4 flex-none items-center justify-center rounded-full bg-[#ffc43d]/15 font-mono text-[9px] text-[#ffc43d]">{i + 1}</span>
+              <span>{step}</span>
+            </div>
+          ))}
+          {detail.command ? (
+            <>
+              <pre className="scroll mt-2 overflow-x-auto rounded-[8px] bg-black/40 px-2.5 py-2 font-mono text-[10.5px] text-white/75">{detail.command}</pre>
+              <button onClick={() => copyCommand(detail.command ?? "")}
+                className="mt-2 h-9 w-full rounded-[8px] bg-[#ffc43d] px-3 text-[12.5px] font-semibold text-[#0a0a09]">
+                {copied ? "Copied — paste it in your terminal" : "Copy command — one click"}
+              </button>
+            </>
+          ) : detail.id === "vps-persistent" ? (
+            <div className="mt-1 text-[11px] leading-relaxed text-white/45">
+              Nothing to install. Use Start computer above — the live screen appears in this lens, and you can take over any time.
+            </div>
+          ) : (
+            <div className="mt-1 text-[11px] leading-relaxed text-white/40">No one-command install for this system yet — the steps above are the honest path.</div>
+          )}
+          {[...detail.permissions, ...detail.limits].map((n, i) => (
+            <div key={i} className="pt-1 text-[10.5px] leading-relaxed text-white/40">{n}</div>
+          ))}
+          {detail.honestLabel && (
+            <div className="pt-1 text-[10.5px] leading-relaxed text-white/35">{detail.honestLabel}</div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  /* Non-admin: exactly one local choice — no selector, just the setup. */
+  const setupObj = setup && typeof setup === "object" ? (setup as { choices?: unknown[] }) : null;
+  if (card && Array.isArray(setupObj?.choices) && setupObj.choices.length === 1) {
+    return (
+      <div className="mt-2.5 min-w-0 rounded-[10px] border border-white/[0.1] bg-white/[0.02] px-3 py-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[12.5px] font-medium text-white/90">On this computer</span>
+          <span className="ml-auto font-mono text-[9.5px] text-white/40">{card.state}</span>
+        </div>
+        <div className="mt-0.5 text-[11px] leading-relaxed text-white/45">{card.headline}</div>
+        <div className="mt-2">
+          {steps.map((step, i) => (
+            <div key={i} className="flex gap-2 py-0.5 text-[11.5px] leading-relaxed text-white/60">
+              <span className="flex h-4 w-4 flex-none items-center justify-center rounded-full bg-[#ffc43d]/15 font-mono text-[9px] text-[#ffc43d]">{i + 1}</span>
+              <span>{step}</span>
+            </div>
+          ))}
+          {card.command ? (
+            <>
+              <pre className="scroll mt-2 overflow-x-auto rounded-[8px] bg-black/40 px-2.5 py-2 font-mono text-[10.5px] text-white/75">{card.command}</pre>
+              <button onClick={() => copyCommand(card.command ?? "")}
+                className="mt-2 h-9 w-full rounded-[8px] bg-[#ffc43d] px-3 text-[12.5px] font-semibold text-[#0a0a09]">
+                {copied ? "Copied — paste it in your terminal" : "Copy command — one click"}
+              </button>
+            </>
+          ) : (
+            <div className="mt-1 text-[11px] leading-relaxed text-white/40">No one-command install for this system yet — the steps above are the honest path.</div>
+          )}
+          {card.notes.map((n, i) => (
+            <div key={i} className="pt-1 text-[10.5px] leading-relaxed text-white/40">{n}</div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="mt-2.5 rounded-[10px] border border-white/[0.1] bg-white/[0.02] px-3 py-3">
       <div className="text-[12.5px] font-medium text-white/90">Where should the agent work?</div>
@@ -541,7 +664,7 @@ function YourComputerCard({ setup, access, enabled, sessionState }: {
         {choices.map((c) => (
           <button key={c.id} type="button" role="radio" aria-checked={picked === c.id}
             onClick={() => setPicked(c.id)}
-            className={`rounded-[10px] border px-3 py-2.5 text-left transition ${picked === c.id ? "border-[#ffc43d]/50 bg-[#ffc43d]/[0.06]" : "border-white/[0.08] hover:border-white/[0.16]"}`}>
+            className={`rounded-[10px] border px-3 py-2.5 text-left motion-safe:transition ${picked === c.id ? "border-[#ffc43d]/50 bg-[#ffc43d]/[0.06]" : "border-white/[0.08] hover:border-white/[0.16]"}`}>
             <span className="flex items-center gap-2">
               <i className={`h-2 w-2 flex-none rounded-full ${picked === c.id ? "bg-[#ffc43d]" : "bg-white/20"}`} />
               <span className="text-[12px] font-medium text-white/90">{c.title}</span>
@@ -562,7 +685,7 @@ function YourComputerCard({ setup, access, enabled, sessionState }: {
           {card?.command ? (
             <>
               <pre className="scroll mt-2 overflow-x-auto rounded-[8px] bg-black/40 px-2.5 py-2 font-mono text-[10.5px] text-white/75">{card.command}</pre>
-              <button onClick={() => { void navigator.clipboard?.writeText(card?.command ?? ""); setCopied(true); }}
+              <button onClick={() => copyCommand(card?.command ?? "")}
                 className="mt-2 h-9 w-full rounded-[8px] bg-[#ffc43d] px-3 text-[12.5px] font-semibold text-[#0a0a09]">
                 {copied ? "Copied — paste it in your terminal" : "Copy command — one click"}
               </button>
@@ -586,14 +709,15 @@ function YourComputerCard({ setup, access, enabled, sessionState }: {
   );
 }
 
-function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc, onAction, onHandBack }: {
+function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc, onAction, onHandBack, onPickComputer }: {
   data: LensFetch<ComputerStateView> | null; setup: unknown; humanControl: boolean;
   busyKey: string; ctlError: string; screenSrc: string | null;
   onAction: (a: "ensure" | "kill" | "pause" | "resume") => void; onHandBack: () => void;
+  onPickComputer?: (id: ComputerChoiceId) => void;
 }) {
   if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking computer…</div>;
   const off = fetchOffCopy(data.status, "computer");
-  if (off) return <><OffState {...off} /><YourComputerCard setup={setup} enabled={false} /></>;
+  if (off) return <><OffState {...off} /><YourComputerCard setup={setup} enabled={false} onPickComputer={onPickComputer} /></>;
   const d = data.data;
   if (!d) return <OffState title="No computer state" body="The daemon answered without a state body." />;
   const view = deriveComputerLens({ status: data.status, enabled: d.enabled, access: d.access, session: d.session, humanControl });
@@ -637,7 +761,7 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
         {d.egress ? <Row k="egress" v={`${d.egress.policy ?? "—"} · ${(d.egress.allowlist ?? []).length} hosts`} /> : null}
         {d.durable?.phase ? <Row k="durable" v={`${d.durable.phase}${d.durable.journalSeq ? ` · seq ${d.durable.journalSeq}` : ""}`} /> : null}
       </div>
-      <YourComputerCard setup={setup} access={d.access} enabled={d.enabled} sessionState={session?.state} />
+      <YourComputerCard setup={setup} access={d.access} enabled={d.enabled} sessionState={session?.state} onPickComputer={onPickComputer} />
     </div>
   );
 }
