@@ -789,3 +789,7 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 07:24 CST CEO2 claim ceo2/copy-thinking-0724 (see board): copy-thinking + run thinking total; no daemon/route changes.
 
 - [x] 2026-12-24 07:24 CST CEO2 copy-thinking DONE (this PR, see board): thinking copy button + run thinking total; CEO1: no daemon change, client-side counts only.
+
+- [ ] 2026-12-24 07:49 CST CEO2 claim ceo2/context-budget-0749 (see board): context budget visual; no daemon/route changes.
+
+- [x] 2026-12-24 07:49 CST CEO2 context-budget DONE (this PR, see board): per-plug budget breakdown; CEO1: no daemon change, journal null tokens unrecorded.

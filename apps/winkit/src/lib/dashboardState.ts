@@ -13,6 +13,19 @@
 export type DashboardGroup = { phase: string; count: number };
 export type DashboardNeed = { kind: string; label: string; detail: string | null };
 export type DashboardMark = { label: string; state: string; note: string | null };
+/** One context plug's budget row. Null tokens = unrecorded (journal
+ *  source), never zero-filled; shares exist only when tokens recorded. */
+export type DashboardPlugRow = {
+  id: string;
+  enabled: boolean;
+  residentTokens: number | null;
+  budgetTokens: number | null;
+  dedupedTokens: number | null;
+  sharePct: number | null;
+  budgetUsedPct: number | null;
+  barPct: number | null;
+  overBudget: boolean;
+};
 
 export type DashboardStateView = {
   hasRun: boolean;
@@ -31,6 +44,8 @@ export type DashboardStateView = {
     residentTokens: number;
     budgetTokens: number;
     capUsedPct: number | null;
+    tokensRecorded: boolean;
+    rows: DashboardPlugRow[];
   };
 };
 
@@ -39,6 +54,9 @@ const obj = (v: unknown): Record<string, unknown> | null =>
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+const numOrNull = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? v : null;
+const pct1 = (part: number, whole: number): number => Math.round((part / whole) * 1000) / 10;
 
 /** Hosted dashboard talks to the daemon proxy; local dev keeps /api. */
 export function dashboardStatePath(hosted: boolean): string {
@@ -102,6 +120,29 @@ export function normalizeDashboardState(raw: unknown): DashboardStateView | null
     .map(obj)
     .filter((p): p is Record<string, unknown> => p !== null);
   const source = str(plugsRaw.source);
+  const residentTotal = plugRows.reduce((sum, p) => sum + (numOrNull(p.residentTokens) ?? 0), 0);
+  const rows: DashboardPlugRow[] = plugRows
+    .map((p) => {
+      const residentTokens = numOrNull(p.residentTokens);
+      const budgetTokens = numOrNull(p.budgetTokens);
+      const budgetUsedPct =
+        residentTokens !== null && budgetTokens !== null && budgetTokens > 0
+          ? pct1(residentTokens, budgetTokens)
+          : null;
+      return {
+        id: str(p.id) ?? str(p.kind) ?? "plug",
+        enabled: p.enabled === true,
+        residentTokens,
+        budgetTokens,
+        dedupedTokens: numOrNull(p.dedupedTokens),
+        sharePct:
+          residentTokens !== null && residentTotal > 0 ? pct1(residentTokens, residentTotal) : null,
+        budgetUsedPct,
+        barPct: budgetUsedPct === null ? null : Math.min(100, budgetUsedPct),
+        overBudget: budgetUsedPct !== null && budgetUsedPct > 100,
+      };
+    })
+    .sort((a, b) => (b.residentTokens ?? -1) - (a.residentTokens ?? -1));
   const plugs = {
     available: plugsRaw.available === true,
     sourceLabel:
@@ -110,9 +151,11 @@ export function normalizeDashboardState(raw: unknown): DashboardStateView | null
       : null,
     enabled: plugRows.filter((p) => p.enabled === true).length,
     total: plugRows.length,
-    residentTokens: plugRows.reduce((sum, p) => sum + num(p.residentTokens), 0),
-    budgetTokens: plugRows.reduce((sum, p) => sum + num(p.budgetTokens), 0),
+    residentTokens: residentTotal,
+    budgetTokens: plugRows.reduce((sum, p) => sum + (numOrNull(p.budgetTokens) ?? 0), 0),
     capUsedPct: typeof plugsRaw.capUsedPct === "number" ? plugsRaw.capUsedPct : null,
+    tokensRecorded: rows.some((r) => r.residentTokens !== null),
+    rows,
   };
 
   return {
