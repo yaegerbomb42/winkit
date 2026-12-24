@@ -123,7 +123,7 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
     <aside
       role="dialog"
       aria-label="Install winkit"
-      className={`glass rise fixed inset-x-3 bottom-3 z-50 mx-auto flex max-w-md items-start gap-3 rounded-2xl px-4 py-3 sm:bottom-5 ${className}`}
+      className={`glass rise fixed inset-x-3 bottom-3 max-lg:bottom-40 z-50 mx-auto flex max-w-md items-start gap-3 rounded-2xl px-4 py-3 sm:bottom-5 ${className}`}
     >
       <div className="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-teal-200">
         {ios ? <Share size={15} /> : <Download size={15} />}

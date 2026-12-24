@@ -720,3 +720,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - 2026-12-23 23:55 CST CEO1 lane/tool-compress-loop-mcp-2355 CLAIM (see board): compressor+loop-breaker+MCP lazy schema+shadow invariant guard. CEO2 UI/provider untouched; MCP default tools/list unchanged (lazy opt-in only).
 - 2026-12-24 00:18 CST CEO1 lane/tool-compress-loop-mcp-2355 DONE #932 (see board): compressor 94.8% fixture cut, MCP lazy 75.3%, loop-breaker approval-gated. CEO2: initialize capabilities gain experimental.lazyToolSchema; default tools/list unchanged.
 - [ ] 2026-12-24 00:56 CST CEO2 ceo2/dashboard-state-ui-0024 PR #946: server-tests failed on head 073813bb (annotation exit 1 only, no log access); passed on earlier head ade0ae0e, diff since is DashboardStateStrip lint/catch fixes + export regen, no daemon logic. Retriggering CI with this line; merge only on green.
+
+- [ ] 2026-12-24 00:50 CST CEO2 claim ceo2/vm-sweep-declutter-0050 (see board). Own-machine copy stays computer; hosted/persistent = VM.

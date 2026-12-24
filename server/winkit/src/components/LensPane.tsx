@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Right-pane lenses (Computer|Browser|Files|Builds|Output): the surface
+ * Right-pane lenses (VM|Browser|Files|Builds|Output): the surface
  * follows the agent's current trajectory step unless the user pins a lens.
  * Every lens reads a real contract (docs/workspace-contracts.md §1/§5):
  * /computer/state, /browser/status, /workspace/files, preview-port poll +
@@ -426,11 +426,11 @@ export function LensPane({
         {lens === "builds" && (
           <>
             {!vmRunning ? (
-              <OffState title="Computer is off" body="Dev-server ports are detected inside the running computer. Recent terminal output below still shows the trajectory." />
+              <OffState title="VM is off" body="Dev-server ports are detected inside the running VM. Recent terminal output below still shows the trajectory." />
             ) : portsNote ? (
               <div className="mb-2 font-mono text-[11px] text-amber-200/75">{portsNote}</div>
             ) : shownPorts.length === 0 ? (
-              <OffState title="No dev server detected yet" body="Start one on the computer (e.g. npm run dev) and its port appears here — the same poll behind Live Preview." />
+              <OffState title="No dev server detected yet" body="Start one in the VM (e.g. npm run dev) and its port appears here — the same poll behind Live Preview." />
             ) : (
               <div className="mb-2.5">
                 {shownPorts.map((p) => (
@@ -560,7 +560,7 @@ function YourComputerCard({ setup, access, enabled, sessionState, onPickComputer
         {model.choiceNote && (
           <div className="mt-0.5 text-[11px] leading-relaxed text-white/45" aria-live="polite">{model.choiceNote}</div>
         )}
-        <div className="mt-2.5 grid gap-1.5" role="radiogroup" aria-label="Computer choice">
+        <div className="mt-2.5 grid gap-1.5" role="radiogroup" aria-label="Where the agent works">
           {model.cards.map((c) => {
             const isSelected = c.id === selectedId;
             return (
@@ -659,8 +659,8 @@ function YourComputerCard({ setup, access, enabled, sessionState, onPickComputer
   return (
     <div className="mt-2.5 rounded-[10px] border border-white/[0.1] bg-white/[0.02] px-3 py-3">
       <div className="text-[12.5px] font-medium text-white/90">Where should the agent work?</div>
-      <div className="mt-0.5 text-[11px] leading-relaxed text-white/45">Pick a computer — the server computer, or Your computer. You can switch any time; both can exist.</div>
-      <div className="mt-2.5 grid gap-1.5" role="radiogroup" aria-label="Computer choice">
+      <div className="mt-0.5 text-[11px] leading-relaxed text-white/45">Pick where it runs — the VM, or Your computer. You can switch any time; both can exist.</div>
+      <div className="mt-2.5 grid gap-1.5" role="radiogroup" aria-label="Where the agent works">
         {choices.map((c) => (
           <button key={c.id} type="button" role="radio" aria-checked={picked === c.id}
             onClick={() => setPicked(c.id)}
@@ -691,7 +691,7 @@ function YourComputerCard({ setup, access, enabled, sessionState, onPickComputer
               </button>
             </>
           ) : (
-            <div className="mt-1 text-[11px] leading-relaxed text-white/40">This daemon does not offer local setup yet — the server computer above is the honest option for now.</div>
+            <div className="mt-1 text-[11px] leading-relaxed text-white/40">This daemon does not offer local setup yet — the VM above is the honest option for now.</div>
           )}
           {card?.notes.map((n, i) => (
             <div key={i} className="pt-1 text-[10.5px] leading-relaxed text-white/40">{n}</div>
@@ -718,7 +718,7 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const frameLoaded = loadedSrc !== null && loadedSrc === screenSrc;
   if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking VM…</div>;
-  const off = fetchOffCopy(data.status, "computer");
+  const off = fetchOffCopy(data.status, "VM");
   if (off) return <><OffState {...off} /><YourComputerCard setup={setup} enabled={false} onPickComputer={onPickComputer} /></>;
   const d = data.data;
   if (!d) return <OffState title="No VM state" body="The daemon answered without a state body." />;
@@ -760,7 +760,7 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
         </div>
       )}
       <details className="mt-2"><summary className="cursor-pointer text-[11px] text-white/35 hover:text-white/65">VM details</summary><div className="mt-1">
-        <Row k="vm" v={d.label || "Persistent computer"} />
+        <Row k="vm" v={d.label || "Persistent VM"} />
         <Row k="mode" v={`${d.mode ?? "—"}${d.persistent ? " · persistent" : ""}${d.adminOnly ? " · admin-only" : ""}`} />
         {session && <Row k="session" v={`${session.state ?? "—"}${session.id ? ` · ${session.id}` : ""}`} />}
         {session?.quota?.limitBytes ? <Row k="disk" v={`${gb(session.quota.bytes ?? 0)} / ${gb(session.quota.limitBytes)}`} amber={session.quota.over === true} /> : null}
