@@ -162,5 +162,5 @@ test("decision log records and caps", () => {
   const log = mr.getRoutingDecisions();
   assert.equal(log.length, Math.min(before + 1, mr.DECISION_LOG_MAX));
   assert.ok(log[log.length - 1].promptPreview.length <= 120);
-  assert.match(mr.routingDecisionLine(log[log.length - 1]), /router: grunt tier/);
+  assert.match(mr.routingDecisionLine(log[log.length - 1]), /^Working · deepseek-chat$/);
 });
