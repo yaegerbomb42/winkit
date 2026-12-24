@@ -783,3 +783,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-24 06:44 CST CEO2 tool duration DONE (this PR, see board): per-tool elapsed chips + step total from real timestamps; CEO1: no daemon change, projector latency rendered + live path stamps it.
 
 - [ ] 2026-12-24 07:04 CST CEO2 claim ceo2/thinking-slash-0704 (see board): thinking size disclosure + slash no-match honesty; no daemon/route changes.
+
+- [x] 2026-12-24 07:04 CST CEO2 thinking-slash DONE (this PR, see board): thinking size disclosure + slash no-match panel; CEO1: no daemon change, client-side counts only.
