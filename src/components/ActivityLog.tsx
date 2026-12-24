@@ -23,6 +23,8 @@ import { buildRunReceipt, formatRunDuration, formatTokens, receiptText } from "@
 import { formatUsd } from "@/lib/modelRouter";
 import { PHASES, derivePhase, receiptVerdict } from "@/lib/trajectoryPhase";
 import { verbStatus } from "@/lib/formlessStatus";
+import { humanizeRunError, humanRoutingLine, isInternalEntry } from "@/lib/runError";
+import { collapseRepeatedLines, compressToolOutput, isCompressibleKind, outputTotals } from "@/lib/toolOutput";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -600,12 +602,18 @@ function ApprovalCard({ e }: { e: Entry }) {
   );
 }
 
-function Row({ e, isRunActive, onRestored, nested = false }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; nested?: boolean }) {
+function Row({ e, isRunActive, onRestored, onRetry, nested = false }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; onRetry?: () => void; nested?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
   const c = COLOR[e.kind];
   const dim = e.kind === "thinking" || e.kind === "status";
   const long = e.text.length > 220 || e.text.split("\n").length > 4;
   const pad = nested ? "px-2 py-1" : "px-4 py-[7px]";
+  // Long tool output compresses to head+tail with the suppressed middle
+  // counted; the full text stays one expand (or copy) away.
+  const comp = isCompressibleKind(e.kind) ? compressToolOutput(e.text) : null;
+  const compressed = !!comp?.compressed;
 
   // Text replies (and legacy "thought" entries from older sessions) render as prose,
   // never as a thought badge; extended thinking gets its own quiet disclosure.
@@ -626,17 +634,35 @@ function Row({ e, isRunActive, onRestored, nested = false }: { e: Entry; isRunAc
   }
 
   if (e.kind === "error") {
+    const h = humanizeRunError(e.detail ? `${e.text} ${e.detail}` : e.text, e.tag);
     return (
       <li className="rise px-4 py-1.5">
-        <div className="flex gap-2.5 rounded-xl border border-red-300/20 bg-red-400/[0.07] px-2.5 py-1.5">
+        <div className="flex gap-2.5 rounded-xl border border-red-300/20 bg-red-400/[0.07] px-3 py-2.5">
           <i className="dot mt-[6px]" style={{ color: "rgb(248 113 113 / 0.9)" }} />
           <div className="min-w-0 flex-1">
-            <div className="flex items-baseline gap-2">
-              <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.12em] text-red-200/60">{e.tag}</span>
-              <span className="min-w-0 flex-1 break-words font-mono text-[11.5px] leading-[1.55] text-red-100/90">{e.text}</span>
+            <div className="text-[13px] font-medium text-red-100">{h.title}</div>
+            <div className="mt-0.5 text-[12px] leading-relaxed text-white/60">{h.next}</div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {onRetry && !isRunActive && <button type="button" onClick={onRetry} className="neo-btn h-8 rounded-full px-3.5 text-[12px]">Retry</button>}
+              {h.raw && h.raw !== h.title && (
+                <details className="min-w-0">
+                  <summary className="cursor-pointer text-[11px] text-white/40 hover:text-white/70">Technical details</summary>
+                  <div className="mt-1 max-w-full break-words font-mono text-[10.5px] leading-relaxed text-red-300/60">{h.raw}</div>
+                </details>
+              )}
             </div>
-            {e.detail && <div className="mt-0.5 truncate font-mono text-[10.5px] text-red-300/50">↳ {e.detail}</div>}
           </div>
+        </div>
+      </li>
+    );
+  }
+  if (e.kind === "status" && e.tag === "router") {
+    return (
+      <li className="rise flex gap-2.5 px-4 py-[7px]">
+        <i className="dot mt-[7px]" style={{ color: `rgb(${c} / 0.5)` }} />
+        <div className="min-w-0 flex-1 text-[11.5px] text-white/50">{humanRoutingLine(e.text)}
+          <details className="inline-block ml-2"><summary className="cursor-pointer text-[10.5px] text-white/30 hover:text-white/60">Technical details</summary>
+          <span className="block break-words font-mono text-[10.5px] text-white/35">{e.text}</span></details>
         </div>
       </li>
     );
@@ -647,19 +673,79 @@ function Row({ e, isRunActive, onRestored, nested = false }: { e: Entry; isRunAc
       <i className="dot mt-[7px]" style={{ color: `rgb(${c} / ${dim ? 0.3 : 0.95})` }} />
       <div className="min-w-0 flex-1">
         <div
-          onClick={() => long && setOpen((o) => !o)}
-          className={`break-words font-mono text-[11.5px] leading-[1.55] ${long ? "cursor-pointer" : ""}`}
+          onClick={() => long && !compressed && setOpen((o) => !o)}
+          className={`break-words font-mono text-[11.5px] leading-[1.55] ${long && !compressed ? "cursor-pointer" : ""}`}
           style={{ color: "rgb(255 255 255 / 0.78)" }}
         >
           <span className="mr-2 text-[9.5px] uppercase tracking-[0.12em]" style={{ color: `rgb(${c} / ${dim ? 0.45 : 0.8})` }}>
             {e.tag}
           </span>
-          <span className={long && !open ? "line-clamp-4 whitespace-pre-wrap" : "whitespace-pre-wrap"}>{e.text}</span>
+          {compressed && comp && !open ? (
+            <span className="whitespace-pre-wrap">
+              {collapseRepeatedLines(comp.head).map((line, i) => (
+                <span key={i} className="block">
+                  {line.text}
+                  {line.count > 1 && <span className="ml-2 rounded-full border border-[#ffc43d]/25 px-1.5 py-px text-[9px] tabular-nums text-[#ffc43d]/80">×{line.count}</span>}
+                </span>
+              ))}
+              <button
+                type="button"
+                aria-expanded={false}
+                onClick={() => setOpen(true)}
+                className="my-1 flex w-full items-center gap-2 rounded-md border border-[#ffc43d]/20 bg-[#ffc43d]/[0.04] px-2 py-1 text-left text-[10.5px] tabular-nums text-[#ffc43d]/85 transition hover:bg-[#ffc43d]/[0.09]"
+                title="Full output is kept — this only hides the middle in view"
+              >
+                <ChevronRight size={11} className="shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{comp.label}</span>
+                {comp.repeatedCollapsed > 0 && <span className="shrink-0 text-white/35">{comp.repeatedCollapsed} repeats folded</span>}
+              </button>
+              {collapseRepeatedLines(comp.tail).map((line, i) => (
+                <span key={i} className="block">
+                  {line.text}
+                  {line.count > 1 && <span className="ml-2 rounded-full border border-[#ffc43d]/25 px-1.5 py-px text-[9px] tabular-nums text-[#ffc43d]/80">×{line.count}</span>}
+                </span>
+              ))}
+            </span>
+          ) : (
+            <span className={long && !open ? "line-clamp-4 whitespace-pre-wrap" : "whitespace-pre-wrap"}>{e.text}</span>
+          )}
         </div>
-        {e.detail && (
-          <div className="mt-0.5 truncate font-mono text-[10.5px]" style={{ color: e.err ? "rgb(248 113 113 / 0.8)" : "rgb(255 255 255 / 0.3)" }}>
-            ↳ {e.detail}
+        {compressed && comp && (
+          <div className="mt-1 flex items-center gap-2 font-mono text-[10px] tabular-nums text-white/35">
+            <span>
+              {comp.totalLines.toLocaleString("en-US")} lines · {comp.totalChars.toLocaleString("en-US")} chars
+            </span>
+            {open && (
+              <button type="button" aria-expanded={true} onClick={() => setOpen(false)} className="rounded-full border border-white/10 px-2 py-px text-white/55 transition hover:bg-white/[0.05] hover:text-white/85">
+                collapse output
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(e.text).then(() => {
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1600);
+                }).catch(() => setCopied(false));
+              }}
+              className="rounded-full border border-white/10 px-2 py-px text-white/55 transition hover:bg-white/[0.05] hover:text-white/85"
+            >
+              {copied ? "copied full output" : "copy full output"}
+            </button>
           </div>
+        )}
+        {e.detail && (
+          <button
+            type="button"
+            aria-expanded={detailOpen}
+            onClick={() => e.detail!.length > 140 && setDetailOpen((o) => !o)}
+            title={e.detail}
+            className={`mt-0.5 block max-w-full text-left font-mono text-[10.5px] ${detailOpen ? "whitespace-pre-wrap break-words" : "truncate"} ${e.detail.length > 140 ? "cursor-pointer" : "cursor-default"}`}
+            style={{ color: e.err ? "rgb(248 113 113 / 0.8)" : "rgb(255 255 255 / 0.3)" }}
+          >
+            ↳ {e.detail}
+            {e.detail.length > 140 && !detailOpen && <span className="text-[#ffc43d]/70"> · expand</span>}
+          </button>
         )}
         {e.turn && <TurnCaption turn={e.turn} />}
         {e.kind === "checkpoint" && e.checkpoint && <CheckpointRow cp={e.checkpoint} isRunActive={isRunActive} onRestored={onRestored} />}
@@ -677,6 +763,7 @@ function Row({ e, isRunActive, onRestored, nested = false }: { e: Entry; isRunAc
 function Step({ entries, isRunActive, onRestored }: { entries: Entry[]; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void }) {
   const [open, setOpen] = useState(false);
   const { title, detail, icon } = stepSummary(entries);
+  const suppressed = outputTotals(entries);
   return (
     <li className="rise px-3 py-1">
       <button
@@ -687,6 +774,11 @@ function Step({ entries, isRunActive, onRestored }: { entries: Entry[]; isRunAct
         <ChevronRight size={11} className={`shrink-0 text-white/25 transition-transform duration-150 ${open ? "rotate-90" : ""}`} />
         <span className="shrink-0 text-white/35">{icon}</span>
         <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/60">{title}</span>
+        {suppressed.suppressedLines > 0 && (
+          <span className="shrink-0 rounded-full border border-[#ffc43d]/25 px-1.5 py-px font-mono text-[9px] tabular-nums text-[#ffc43d]/80" title={`${suppressed.compressed} long outputs compressed in view — expand the step, then the output, for the full text`}>
+            −{suppressed.suppressedLines.toLocaleString("en-US")} lines hidden
+          </span>
+        )}
         <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-white/20">{entries.length}</span>
       </button>
       {!open && detail && <div className="ml-[31px] truncate font-mono text-[10px] text-white/20">{detail}</div>}
@@ -1096,6 +1188,7 @@ export function ActivityLog({
   onSessions,
   starters = [],
   onStarter,
+  onRetry,
   watchdogVerdict = null,
   cursor,
   onCursor,
@@ -1114,6 +1207,8 @@ export function ActivityLog({
   /** First-run starter prompts shown while the conversation is empty. */
   starters?: Starter[];
   onStarter?: (prompt: string) => void;
+  /** Resend the last user prompt after a failed run. */
+  onRetry?: () => void;
   /** Latest Focus Watchdog verdict for the live run (badge when not CONTINUE). */
   watchdogVerdict?: WatchdogVerdict | null;
   /** Workspace-owned selection identity; filtering never moves it. */
@@ -1131,7 +1226,7 @@ export function ActivityLog({
   // session's window only). Toggle persisted; replay hides them because the
   // replay prefix is entry-identity based and audit rows have no seq.
   const [showAudit, setShowAudit] = useState(() => {
-    try { return localStorage.getItem("winkit:audit-in-log") !== "0"; } catch { return true; }
+    try { return localStorage.getItem("winkit:audit-in-log") === "1"; } catch { return true; }
   });
   const [auditEvents, setAuditEvents] = useState<AdapterAuditEvent[]>([]);
   const [auditFetchedAt, setAuditFetchedAt] = useState(0);
@@ -1158,7 +1253,7 @@ export function ActivityLog({
   // Replay prefix is by identity over the FULL list; the filter only hides rows.
   const visible = useMemo(() => {
     const prefix = replayPrefix(cur, entries);
-    return filtered.filter((e) => prefix.includes(e));
+    return filtered.filter((e) => prefix.includes(e) && !(isInternalEntry(e) && e.tag !== "router"));
   }, [cur, entries, filtered]);
   const replayPos = replaying ? cursorIndex(cur, entries) : -1;
   const windowAudit = useMemo(
@@ -1327,7 +1422,7 @@ export function ActivityLog({
               return (
                 <div key={e.id} data-entry-id={e.id} onClick={() => selectEntry(e)}
                   className={cur.seq !== null && e.seq === cur.seq && (e.blockIndex ?? 0) === cur.blockIndex ? "rounded-lg bg-amber-300/[0.05] outline outline-1 outline-amber-300/20" : undefined} tabIndex={0} role="button" aria-label={`Select step ${e.tag}`} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectEntry(e); } if (replaying && ev.key === "ArrowDown") setCursor(stepReplay(cur, entries, 1)); if (replaying && ev.key === "ArrowUp") setCursor(stepReplay(cur, entries, -1)); }}>
-                  <Row e={e} isRunActive={running} onRestored={restored} />
+                  <Row e={e} isRunActive={running} onRestored={restored} onRetry={onRetry} />
                 </div>
               );
             })}

@@ -15,7 +15,7 @@ export type LensId = "computer" | "browser" | "files" | "builds" | "output";
 export const LENS_IDS: readonly LensId[] = ["computer", "browser", "files", "builds", "output"];
 
 export const LENS_LABELS: Record<LensId, string> = {
-  computer: "Computer",
+  computer: "VM",
   browser: "Browser",
   files: "Files",
   builds: "Builds",
