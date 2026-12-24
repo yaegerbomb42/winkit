@@ -14,6 +14,7 @@ import { SkillsContent, ToolsConnectorsContent } from "./LibraryPanes";
 import { ComputePanel } from "./ComputePanel";
 import { ComputeModeToggle } from "./ComputeModeToggle";
 import { ProviderProfilesPanel } from "./ProviderProfilesPanel";
+import { ProviderSettingsPanel } from "./ProviderSettingsPanel";
 import { SchedulerPanel } from "./SchedulerPanel";
 import { BusinessPanel } from "./BusinessPanel";
 import { FeedbackPanel } from "./FeedbackPanel";
@@ -95,6 +96,7 @@ function ModelTab({ s }: { s: Settings }) {
   const p = providerOf(s.provider);
   return (
     <div className="space-y-4">
+      <ProviderSettingsPanel s={s} />
       <ProviderProfilesPanel />
       <Section title="Genome archive" hint="Darwin · MAP-Elites">
         <GenomePanel workspaceId={s.workspaceId} />

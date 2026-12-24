@@ -66,6 +66,7 @@ import { TopBar, type SettingsTab } from "./TopBar";
 import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
 import { LensPane } from "./LensPane";
+import { MindDrawer } from "./MindDrawer";
 import { Onboarding } from "./Onboarding";
 import { OnboardingChecklist } from "./OnboardingChecklist";
 import { STARTER_OBJECTIVES } from "@/lib/ignition";
@@ -371,6 +372,7 @@ export default function Workspace() {
   const [dismissedLink, setDismissedLink] = useState("");
   const [inspector, setInspector] = useState<InspectorTab>("context");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [mindOpen, setMindOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
@@ -496,6 +498,15 @@ export default function Workspace() {
     if (link !== "online") return;
     void refreshConnectors(getSettings()).then((state) => (state ? migrateLegacyConnectorSecrets(getSettings()) : 0));
   }, [link]);
+
+  // Deep link from legacy /admin: /?settings=model opens provider settings.
+  useEffect(() => {
+    const id = setTimeout(() => {
+      const t = new URLSearchParams(window.location.search).get("settings");
+      if (t === "model" || t === "compute" || t === "tools" || t === "account") setTab(t);
+    }, 0);
+    return () => clearTimeout(id);
+  }, []);
 
   // pairing link from the daemon: /#pair=<token>
   useEffect(() => {
@@ -724,6 +735,11 @@ export default function Workspace() {
       if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((o) => !o);
+        return;
+      }
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        setMindOpen((o) => !o);
         return;
       }
       if (isShortcutsToggle(e, isEditableTarget(e.target as HTMLElement | null))) {
@@ -963,6 +979,7 @@ export default function Workspace() {
           onOpenCompute={() => setTab("compute")}
           settings={s}
         />
+        {mindOpen && <MindDrawer entries={agent.entries} running={agent.running} sessionId={agent.sessionId} ctx={agent.ctx} state={state} onClose={() => setMindOpen(false)} />}
         {tab && <SettingsDrawer s={s} tab={tab} setTab={setTab} onClose={() => setTab(null)} link={link} state={state} refresh={refresh} used={agent.used} onPlaybookLaunch={onPlaybookLaunch} />}
       </div>
     </>
