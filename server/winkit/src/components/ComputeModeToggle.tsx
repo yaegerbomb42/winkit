@@ -178,7 +178,7 @@ function MachineFleetSection({ onSwitch }: { onSwitch: () => void }) {
           const st = statuses[m.id];
           const isActive = active?.id === m.id;
           return (
-            <div key={m.id} className={`rounded-2xl border p-3.5 transition ${isActive ? "border-teal-300/[0.28] bg-teal-300/[0.04] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]" : "border-white/[0.06] bg-black/20 hover:border-white/[0.11]"}`}>
+            <div key={m.id} className={`rounded-2xl border p-3.5 transition ${isActive ? "border-amber-300/[0.28] bg-amber-300/[0.04] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]" : "border-white/[0.06] bg-black/20 hover:border-white/[0.11]"}`}>
               <div className="flex items-center justify-between gap-2">
                 <span className="flex min-w-0 items-center gap-2">
                   <i className={`dot shrink-0 ${st?.link === "online" ? "dot-live text-emerald-300" : st?.link === "auth" ? "text-amber-300" : "text-white/30"}`} />
@@ -196,7 +196,7 @@ function MachineFleetSection({ onSwitch }: { onSwitch: () => void }) {
                     />
                   ) : (
                     <button
-                      className="truncate text-left text-[13px] font-medium tracking-[-0.01em] text-white/90 transition hover:text-white"
+                      className="break-words text-left text-[13px] font-medium tracking-[-0.01em] text-white/90 transition hover:text-white"
                       title="Rename"
                       onClick={() => {
                         setRenaming(m.id);
@@ -207,7 +207,7 @@ function MachineFleetSection({ onSwitch }: { onSwitch: () => void }) {
                     </button>
                   )}
                   <span className="shrink-0 rounded-full border border-white/[0.07] bg-black/25 px-2 py-0.5 font-mono text-[10.5px] text-white/45">{machineOsLabel(m.os)}</span>
-                  {isActive && <span className="flex shrink-0 items-center gap-1 rounded-full bg-teal-300/[0.14] px-2 py-0.5 font-mono text-[10px] font-medium text-teal-200"><Check size={10} />active</span>}
+                  {isActive && <span className="flex shrink-0 items-center gap-1 rounded-full bg-amber-300/[0.14] px-2 py-0.5 font-mono text-[10px] font-medium text-amber-200"><Check size={10} />active</span>}
                 </span>
                 <span className="flex shrink-0 gap-1">
                   {!isActive && (
@@ -348,7 +348,7 @@ function ConnectWizard({ onDone }: { onDone: (m: MachineProfile) => void }) {
               key={step}
               className={`h-1.5 rounded-full transition-all ${
                 wiz.step === step || (wiz.step === "checking" && step === "command") || (wiz.step === "error" && step === "command")
-                  ? "w-5 bg-teal-300"
+                  ? "w-5 bg-amber-300"
                   : "w-1.5 bg-white/[0.16]"
               }`}
             />
@@ -373,7 +373,7 @@ function ConnectWizard({ onDone }: { onDone: (m: MachineProfile) => void }) {
         <>
           <div className="max-w-[52ch] text-[12px] leading-relaxed text-white/50">{setupHint(wiz.os)}</div>
           <div className="flex items-start gap-2">
-            <code className="scroll min-w-0 flex-1 overflow-x-auto rounded-xl border border-white/[0.06] bg-black/50 p-3 font-mono text-[11px] leading-relaxed text-teal-100/90">{command}</code>
+            <code className="scroll min-w-0 flex-1 overflow-x-auto rounded-xl border border-white/[0.06] bg-black/50 p-3 font-mono text-[11px] leading-relaxed text-amber-100/90">{command}</code>
             <button className="neo-btn flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium" onClick={copy}>
               {copied ? <Check size={13} className="text-emerald-300" /> : <Copy size={13} />}
               {copied ? "Copied" : "Copy"}
@@ -401,7 +401,7 @@ function ConnectWizard({ onDone }: { onDone: (m: MachineProfile) => void }) {
         </>
       )}
 
-      {wiz.step === "checking" && <div className="flex items-center gap-2.5 text-[12.5px] text-white/55"><span className="spin h-4 w-4 rounded-full border-2 border-white/10 border-t-teal-300" />Checking daemon + Docker reachability…</div>}
+      {wiz.step === "checking" && <div className="flex items-center gap-2.5 text-[12.5px] text-white/55"><span className="spin h-4 w-4 rounded-full border-2 border-white/10 border-t-amber-300" />Checking daemon + Docker reachability…</div>}
 
       {wiz.step === "pair" && (
         <>

@@ -5,6 +5,7 @@
  * preview is env NAMES only, reports are counts/status only.
  */
 import { daemonBase, daemonHeaders } from "./daemon";
+import { HOSTED_DAEMON_BASE, isHosted } from "./apiBase";
 import type { Settings } from "./settings";
 
 export type ProviderRow = {
@@ -52,7 +53,10 @@ export function groupedReport(j: Record<string, unknown> | null): string {
 }
 
 async function call(s: Settings, path: string, init?: RequestInit): Promise<{ status: number; j: Record<string, unknown> | null }> {
-  const r = await fetch(`${daemonBase(s)}${path}`, {
+  // Admin/provider routes live on the daemon root; VPS compute proxy base
+  // (/winkit/api/compute/vps) 404s them — hosted always uses /winkit.
+  const base = isHosted() ? HOSTED_DAEMON_BASE : daemonBase(s);
+  const r = await fetch(`${base}${path}`, {
     ...init, headers: daemonHeaders(s), credentials: "include", cache: "no-store",
   }).then((res) => res, (e: unknown) => e instanceof Error ? e : new Error("daemon unreachable"));
   if (r instanceof Error) return { status: 0, j: { error: r.message } };

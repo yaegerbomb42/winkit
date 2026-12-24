@@ -536,6 +536,7 @@ function PhaseRail({ entries, running }: { entries: Entry[]; running: boolean })
           {i < PHASES.length - 1 && <span className={`h-px w-4 ${i < cur ? "bg-white/35" : "bg-white/[0.08]"}`} aria-hidden />}
         </span>
       ))}
+      <span className="ml-3 font-mono text-[9.5px] text-white/35" title="Formless role, derived from phase">{["Architect","Engineer","Critic","Validator"][cur]}</span>
       <span className="ml-auto font-mono text-[9.5px] text-white/30">{entries.length === 0 ? "no run yet — start a task" : running ? "working" : "idle"}</span>
     </div>
   );

@@ -300,7 +300,7 @@ export function ProviderProfilesPanel() {
               >
                 {saved && <Check size={11} className="text-emerald-300" />}
                 {p.label}
-                {isFreePath(p.id) && <span className="font-mono text-[9px] uppercase tracking-wide text-teal-200/60">free</span>}
+                {isFreePath(p.id) && <span className="font-mono text-[9px] uppercase tracking-wide text-amber-200/60">free</span>}
               </button>
             );
           })}
@@ -362,7 +362,7 @@ export function ProviderProfilesPanel() {
       </details>
 
       {draft && (
-        <div className="space-y-2 rounded-xl border border-teal-200/15 bg-teal-300/[0.04] p-3">
+        <div className="space-y-2 rounded-xl border border-amber-200/15 bg-amber-300/[0.04] p-3">
           <div className="grid grid-cols-2 gap-2">
             <label className="block">
               <div className="label mb-1">Label</div>
@@ -422,7 +422,7 @@ export function ProviderProfilesPanel() {
         {profiles.length === 0 && (
           <div className="rounded-xl border border-white/[0.05] bg-white/[0.02] px-3 py-2.5 text-[12px] leading-relaxed text-white/40">
             <span className="text-white/65">{emptyStateFor("profiles").title}.</span> {emptyStateFor("profiles").hint}{" "}
-            <span className="text-teal-100/70">{emptyStateFor("profiles").action}.</span>
+            <span className="text-amber-100/70">{emptyStateFor("profiles").action}.</span>
           </div>
         )}
         <div className="space-y-1.5">
