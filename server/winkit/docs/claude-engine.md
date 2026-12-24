@@ -38,3 +38,28 @@ The bridge launcher starts a per-run translation process, so startup will
 fail honestly if the executable, configuration, or upstream is unavailable.
 This adapter does not manage a shared bridge lifecycle; that needs a separate
 daemon integration.
+
+## Run local with Ollama (auto model, 64K)
+
+Set `WINKIT_OLLAMA_AUTO=1` (or `WINKIT_OLLAMA_MODEL=auto`) on the daemon and
+Claude Code runs directly against Ollama's native Anthropic API
+(Ollama >= 0.14, `http://127.0.0.1:11434` unless `WINKIT_OLLAMA_HOST` says
+otherwise; https required for non-loopback hosts). Before each run the
+daemon probes `/api/version` + `/api/tags`, picks the largest installed
+catalog model with native tool calling and a >=64K window that fits the
+machine, and derives a `<model>-winkit64k` variant with `num_ctx=65536`
+via `/api/create` so the 64K window is enforced server-side (no weights
+copied). `WINKIT_OLLAMA_MODEL=<id>` pins a specific model instead.
+
+If Ollama is down, too old, or the fitting model is not downloaded, the
+run is refused with `503` + a `nextStep` (nothing is downloaded silently).
+One-click pull: `POST /claude/ollama/pull {"model":"qwen3:8b"}` (catalog
+ids with native tools + 64K only), then poll `GET /claude/state`
+(`ollama.pulls`) until `done`. A stored Claude session id that no longer
+exists locally retries once as a fresh session (`session-reset` journal
+record) instead of failing every run; takeover pause/resume/stop are
+idempotent and report `runState`.
+
+One-click local VM/container: `npm run local:vm` (host daemon + web,
+Docker/Colima engine ensured; the web app auto-boots the VM container).
+Nothing is auto-installed; Podman-only machines get explicit guidance.
