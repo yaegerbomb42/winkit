@@ -739,3 +739,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 02:33 CST CEO2 claim ceo2/left-rail-0233 (see board): desktop left rail, real session recents, no daemon/route changes.
 
 - [x] 2026-12-24 02:33 CST CEO2 left rail DONE (this PR, see board): desktop session rail live in workspace; CEO1: no daemon change, recents read existing persistence store.
+
+- [ ] 2026-12-24 03:00 CST CEO2 claim ceo2/why-timeline-0300 (see board): Why tab consumes existing /dashboard/state; no daemon/route changes.
