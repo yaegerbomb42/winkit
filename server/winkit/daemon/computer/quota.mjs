@@ -21,7 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 export const DEFAULT_QUOTA_BYTES = 2 * 1024 ** 3; // 2 GiB
-export const MAX_QUOTA_BYTES = 20 * 1024 ** 3;
+export const MAX_QUOTA_BYTES = 5 * 1024 ** 3; // James 2026-12-23: 20 GiB too much; env clamped to 5
 
 export function quotaBytes(env = process.env) {
   const n = Number(env.WINKIT_COMPUTER_DISK_GIB);
