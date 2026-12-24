@@ -32,6 +32,7 @@ import { REUSE_EVENT, collapseLabel, copyLabel, reuseDetail, shouldCollapse, typ
 import { isNearBottom, pillState } from "@/lib/scrollPill";
 import { stepToolTime, toolDurationChip } from "@/lib/toolDuration";
 import { thinkingMeta } from "@/lib/disclosureMeta";
+import { copyableThinking, thinkingTotal } from "@/lib/thinkingActions";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -513,29 +514,54 @@ function AssistantRow({ e }: { e: Entry }) {
 /** Extended thinking: a quiet, collapsible aside that never reads as a reply. */
 function ThinkingRow({ e }: { e: Entry }) {
   const [open, setOpen] = useState(false);
+  const [copy, setCopy] = useState<CopyState>("idle");
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
   const meta = thinkingMeta(e.text);
   const preview = meta?.preview ?? "";
+  const doCopy = async () => {
+    const text = copyableThinking(e.text);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopy("copied");
+    } catch {
+      setCopy("failed");
+    }
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopy("idle"), 1600);
+  };
   return (
     <li className="rise px-4 py-0.5">
-      <button
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="flex w-full items-start gap-1.5 rounded-lg px-1 py-1 text-left transition hover:bg-white/[0.025]"
-      >
-        <ChevronRight size={10} className={`mt-[5px] shrink-0 text-white/20 transition-transform duration-150 ${open ? "rotate-90" : ""}`} />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2">
-            <span className="text-[9.5px] uppercase tracking-[0.14em] text-white/25">Thinking</span>
-            {meta && <span className="font-mono text-[9.5px] tabular-nums text-white/30" title="Exact size of the hidden thinking text">{meta.label}</span>}
-            <span className="ml-auto font-mono text-[9.5px] text-white/30">{open ? "Hide" : "Show"}</span>
+      <div className="flex items-start rounded-lg transition hover:bg-white/[0.025]">
+        <button
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-start gap-1.5 px-1 py-1 text-left"
+        >
+          <ChevronRight size={10} className={`mt-[5px] shrink-0 text-white/20 transition-transform duration-150 ${open ? "rotate-90" : ""}`} />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline gap-2">
+              <span className="text-[9.5px] uppercase tracking-[0.14em] text-white/25">Thinking</span>
+              {meta && <span className="font-mono text-[9.5px] tabular-nums text-white/30" title="Exact size of the hidden thinking text">{meta.label}</span>}
+              <span className="ml-auto font-mono text-[9.5px] text-white/30">{open ? "Hide" : "Show"}</span>
+            </span>
+            {open ? (
+              <span className="mt-1 block whitespace-pre-wrap text-[11.5px] italic leading-[1.6] text-white/45">{e.text}</span>
+            ) : (
+              <span className="mt-0.5 block truncate text-[11.5px] italic leading-relaxed text-white/30">{preview}</span>
+            )}
           </span>
-          {open ? (
-            <span className="mt-1 block whitespace-pre-wrap text-[11.5px] italic leading-[1.6] text-white/45">{e.text}</span>
-          ) : (
-            <span className="mt-0.5 block truncate text-[11.5px] italic leading-relaxed text-white/30">{preview}</span>
-          )}
-        </span>
-      </button>
+        </button>
+        {meta && (
+          <button type="button" onClick={() => void doCopy()} aria-label="Copy this thinking"
+            title="Copy the exact thinking text"
+            className={`mt-1 flex shrink-0 items-center gap-1 px-1.5 py-0.5 font-mono text-[9.5px] hover:text-white/70 ${copy === "failed" ? "text-red-300/80" : "text-white/30"}`}>
+            {copy === "copied" ? <Check size={10} /> : <Copy size={10} />}
+            {copyLabel(copy)}
+          </button>
+        )}
+      </div>
     </li>
   );
 }
@@ -543,6 +569,7 @@ function ThinkingRow({ e }: { e: Entry }) {
 /** Slim Plan → Work → Checkpoint → Proof rail, derived from entry kinds. */
 function PhaseRail({ entries, running }: { entries: Entry[]; running: boolean }) {
   const cur = PHASES.indexOf(derivePhase(entries, running));
+  const thinkTotal = thinkingTotal(entries);
   return (
     <div className="flex flex-none items-center gap-1 border-b border-white/[0.05] px-4 py-1.5" aria-label={`Phase ${PHASES[cur]}`}>
       {PHASES.map((ph, i) => (
@@ -552,6 +579,11 @@ function PhaseRail({ entries, running }: { entries: Entry[]; running: boolean })
         </span>
       ))}
       <span className="ml-3 font-mono text-[9.5px] text-white/35" title="Formless role, derived from phase">{["Architect","Engineer","Critic","Validator"][cur]}</span>
+      {thinkTotal && (
+        <span className="ml-3 hidden font-mono text-[9.5px] tabular-nums text-white/30 sm:inline" title={`Exact summed size of ${thinkTotal.blocks} thinking blocks in this run (${thinkTotal.lines} lines) — chars, not a token estimate`}>
+          {thinkTotal.label}
+        </span>
+      )}
       <span className="ml-auto font-mono text-[9.5px] text-white/30">{entries.length === 0 ? "no run yet — start a task" : running ? "working" : "idle"}</span>
     </div>
   );
