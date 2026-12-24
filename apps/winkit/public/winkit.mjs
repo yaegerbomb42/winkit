@@ -11129,7 +11129,7 @@ function normalizeRunRequest(src = {}) {
     repeatSafe: input.repeatSafe === true,
     dedupeKey: typeof input.dedupeKey === "string" && input.dedupeKey ? input.dedupeKey.slice(0, 120) : null,
     // Provenance tag (e.g. "channel:telegram"); allowlisted shape only.
-    source: typeof input.source === "string" && /^channel:[a-z]{1,24}$/.test(input.source) ? input.source : null,
+    source: typeof input.source === "string" && /^(channel|intake|skill|deliverable|pr-loop):[a-z]{1,24}$/.test(input.source) ? input.source : null,
   };
 }
 
@@ -11448,7 +11448,7 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       tokenCap: Math.round(normCap(q.tokenCap, 1e12)),
       spendCapUsd: normCap(q.spendCapUsd, 1e6),
       dedupeKey: typeof q.dedupeKey === "string" ? q.dedupeKey.slice(0, 120) : null,
-      source: typeof q.source === "string" && /^channel:[a-z]{1,24}$/.test(q.source) ? q.source : null,
+      source: typeof q.source === "string" && /^(channel|intake|skill|deliverable|pr-loop):[a-z]{1,24}$/.test(q.source) ? q.source : null,
       kind: ["run", "one-off", "autonomous", "swarm-lane"].includes(q.kind) ? q.kind : "run",
       priority: Math.max(-10, Math.min(10, Math.round(Number(q.priority) || 0))),
       deadlineAt: normalizeDeadlineAt(q.deadlineAt, now),

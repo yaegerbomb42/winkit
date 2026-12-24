@@ -11,7 +11,7 @@ install→runtime-ready, first-task success, cost per successful task.
 
 ## Data source (existing code)
 Allowlisted anonymous events only (`server/winkit/shared/metrics.mjs`):
-visit/connect/first_run/second_task/second_task_qualified/
+visit/connect/first_run/second_task/first_task_qualified/second_task_qualified/
 run_finished/waitlist/paid/client_error + UTM
 source/medium/campaign. No task text, prompts, keys, emails, IPs.
 Aggregation is pure/deterministic; empty input = honest zeros (`empty:true`).
@@ -24,6 +24,15 @@ aggregated as `qualifiedSecondTask7dUsers` / `qualifiedRate` — that is the
 quotable ST7, since `second_task` alone does not prove success/distinctness.
 Both rates stay null until a first-task user is eligible; counts remain zero
 until James enables metrics flags and users opt in.
+2026-12-23 (18:31 growth lane): qualified ST7 anchors on
+`first_task_qualified` (first qualified completion — the definition's first
+successful task), emitted by the root client through the same consent gate.
+Previously it anchored on `first_run` (first run start, which may fail), so a
+qualified pair whose first success landed late fell outside the server window
+and users with no forwarded `first_run` never entered the denominator.
+`st7.qualifiedEligibleFirstTaskUsers` / `qualifiedImmatureFirstTaskUsers`
+carry the qualified denominator; legacy events without the anchor fall back
+to `first_run`. Plain rate unchanged (first_run-anchored).
 2026-12-23: consent-gated `client_error` events (category only:
 script_error/unhandled_rejection/resource_error) are aggregated as
 `clientErrors` {total, users, categories, rateFromVisit} in the summary,
@@ -38,8 +47,13 @@ users and visit->second_task could not join across surfaces.
 Assume export table `metric_events(anon_id, type, ts_ms, utm_source, outcome)`.
 ```sql
 WITH firsts AS (
-  SELECT anon_id, MIN(ts_ms) AS first_ts
-  FROM metric_events WHERE type = 'first_run' GROUP BY anon_id
+  -- Anchor = first qualified completion; legacy rows without it fall back
+  -- to first_run (matches aggregateMetrics qualifiedAnchor).
+  SELECT anon_id,
+         COALESCE(MIN(CASE WHEN type = 'first_task_qualified' THEN ts_ms END),
+                  MIN(CASE WHEN type = 'first_run' THEN ts_ms END)) AS first_ts
+  FROM metric_events
+  WHERE type IN ('first_task_qualified', 'first_run') GROUP BY anon_id
 ), eligible AS (
   SELECT * FROM firsts
   WHERE first_ts <= (strftime('%s','now')*1000 - 7*24*3600*1000)

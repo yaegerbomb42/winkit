@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { tmp } from "./helpers.mjs";
-import { aggregateMetrics, deleteMetricEventsForAnon, METRICS_RETENTION_DAYS, pruneMetricEvents, sanitizeMetricBatch, sanitizeMetricEvent, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
+import { aggregateMetrics, deleteMetricEventsForAnon, METRICS_RETENTION_DAYS, pruneMetricEvents, PUBLIC_METRIC_EVENT_TYPES, sanitizeMetricBatch, sanitizeMetricEvent, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification, validateNotifyEmail, validatePushSubscription } from "../shared/notify-hooks.mjs";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -240,7 +240,7 @@ test("daemon feedback: text requires consent, keys redacted, corrupt fails close
 
 test("public ingestion: funnel-only types, small batch, spoofed outcomes rejected", async () => {
   const { sanitizePublicMetricBatch, PUBLIC_METRIC_EVENT_TYPES } = await import("../shared/metrics.mjs");
-  assert.deepEqual(PUBLIC_METRIC_EVENT_TYPES, ["visit", "connect", "first_run", "second_task", "second_task_qualified", "landing_vote", "waitlist", "client_error"]);
+  assert.deepEqual(PUBLIC_METRIC_EVENT_TYPES, ["visit", "connect", "first_run", "second_task", "first_task_qualified", "second_task_qualified", "landing_vote", "waitlist", "client_error"]);
   const batch = sanitizePublicMetricBatch([
     ev("visit", "anon-aaaaaaaa", NOW, { utmSource: "hn", prompt: "strip" }),
     ev("run_finished", "anon-aaaaaaaa", NOW, { outcome: "success" }), // spoofable: auth-only
@@ -308,12 +308,43 @@ test("aggregate: ST7 mature denominator, 7d window, immature excluded", () => {
     ev("second_task", "anon-eeeeeeee", t0 - DAY), ev("first_run", "anon-eeeeeeee", t0),
   ];
   const s = aggregateMetrics(events, NOW);
-  assert.deepEqual(s.st7, { eligibleFirstTaskUsers: 4, secondTask7dUsers: 1, qualifiedSecondTask7dUsers: 1, immatureFirstTaskUsers: 1, rate: 0.25, qualifiedRate: 0.25 });
+  assert.deepEqual(s.st7, { eligibleFirstTaskUsers: 4, secondTask7dUsers: 1, qualifiedEligibleFirstTaskUsers: 4, qualifiedSecondTask7dUsers: 1, immatureFirstTaskUsers: 1, qualifiedImmatureFirstTaskUsers: 1, rate: 0.25, qualifiedRate: 0.25 });
   assert.equal(s.northStar.users, 4); // legacy any-time count unchanged
   const young = aggregateMetrics([ev("first_run", "anon-aaaaaaaa", NOW - DAY)], NOW);
   assert.equal(young.st7.rate, null); // unknown, never 0%
   assert.equal(aggregateMetrics([], NOW).st7.rate, null);
   assert.equal(aggregateMetrics([], NOW).st7.qualifiedRate, null); // unknown, never 0%
+});
+
+test("aggregate: qualified ST7 anchors on first qualified completion, not first run start", () => {
+  const t0 = NOW - 20 * DAY;
+  const events = [
+    // f: first run started t0 (failed), first qualified completion t0+6d,
+    // second qualified t0+8d = within 7d of first qualified, outside 7d of
+    // first_run. Client emits second_task_qualified; server must count it.
+    ev("first_run", "anon-ffffffff", t0),
+    ev("first_task_qualified", "anon-ffffffff", t0 + 6 * DAY),
+    ev("second_task_qualified", "anon-ffffffff", t0 + 8 * DAY),
+    // g: no forwarded first_run (consent enabled later); qualified pair
+    // alone must enter denominator + numerator.
+    ev("first_task_qualified", "anon-gggggggg", t0),
+    ev("second_task_qualified", "anon-gggggggg", t0 + 3 * DAY),
+    // h: first qualified 2d ago -> qualified-immature, excluded not failure.
+    ev("first_task_qualified", "anon-hhhhhhhh", NOW - 2 * DAY),
+    ev("second_task_qualified", "anon-hhhhhhhh", NOW - DAY),
+    // i: second qualified >7d after first qualified -> eligible, no count.
+    ev("first_task_qualified", "anon-iiiiiiii", t0),
+    ev("second_task_qualified", "anon-iiiiiiii", t0 + 8 * DAY),
+  ];
+  const s = aggregateMetrics(events, NOW);
+  assert.equal(s.st7.qualifiedEligibleFirstTaskUsers, 3);
+  assert.equal(s.st7.qualifiedSecondTask7dUsers, 2);
+  assert.equal(s.st7.qualifiedImmatureFirstTaskUsers, 1);
+  assert.equal(s.st7.qualifiedRate, 0.6667);
+  // Public ingestion accepts the new anchor event (consent-gated client).
+  const pub = sanitizePublicMetricBatch([ev("first_task_qualified", "anon-ffffffff", NOW)], NOW);
+  assert.equal(pub.accepted.length, 1);
+  assert.ok(PUBLIC_METRIC_EVENT_TYPES.includes("first_task_qualified"));
 });
 
 test("privacy: consent opt-out signal is never stored", () => {

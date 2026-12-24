@@ -26,7 +26,7 @@ COPY entrypoint.sh /usr/local/bin/winkit-computer-entrypoint
 # Chromium's own sandbox needs privileges the session spec drops
 # (cap-drop ALL + no-new-privileges); the container is the boundary.
 RUN chmod 0755 /usr/local/bin/winkit-computer-entrypoint \
-  && printf '#!/bin/sh\nexec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage "$@"\n' \
+  && printf '#!/bin/sh\nexec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage --user-data-dir="${WINKIT_BROWSER_PROFILE:-$HOME/workspace/.winkit-computer/browser-profile}" "$@"\n' \
        > /usr/local/bin/chromium \
   && chmod 0755 /usr/local/bin/chromium
 
