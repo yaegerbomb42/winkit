@@ -12,7 +12,9 @@
 import { Download, File, FileCode2, FileImage, FileOutput, FileText, FolderOpen, Globe, Hammer, Monitor, Pin, PinOff, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  computerAction,
   fetchBrowserStatus,
+  fetchComputerSetup,
   fetchComputerState,
   fetchDeliverableBlob,
   fetchDeliverables,
@@ -24,6 +26,8 @@ import {
   type LensFetch,
   type WorkspaceFile,
 } from "@/lib/daemon";
+import { deriveComputerLens, screenPath, setupCard, takeoverBanner } from "@/lib/computerLens";
+import { daemonBase, fetchHitl, resumeAgent } from "@/lib/daemon";
 import {
   LENS_IDS,
   LENS_LABELS,
@@ -128,6 +132,10 @@ export function LensPane({
   const [ports, setPorts] = useState<PreviewPort[]>([]);
   const [portsNote, setPortsNote] = useState("");
   const [busyKey, setBusyKey] = useState("");
+  const [setup, setSetup] = useState<unknown>(null);
+  const [humanControl, setHumanControl] = useState(false);
+  const [showNotes, setShowNotes] = useState(false);
+  const [ctlError, setCtlError] = useState("");
 
   const lensRef = useRef(lens);
   const pinnedRef = useRef(pinned);
@@ -197,8 +205,10 @@ export function LensPane({
 
   /* ── contract polls (10s; ports 6s while the VM runs) ── */
   const loadAll = useCallback(async () => {
-    const [c, b, d] = await Promise.all([fetchComputerState(settings), fetchBrowserStatus(settings), fetchDeliverables(settings)]);
+    const [c, b, d, su] = await Promise.all([fetchComputerState(settings), fetchBrowserStatus(settings), fetchDeliverables(settings), fetchComputerSetup(settings)]);
     setComputer(c);
+    setSetup(su.data?.setup ?? c.data?.setup ?? null);
+    try { setHumanControl((await fetchHitl(settings)).locked === true); } catch (e) { void e; }
     setBrowser(b);
     setDeliverables(d);
     try {
@@ -273,6 +283,20 @@ export function LensPane({
     }
   };
 
+  const actComputer = async (action: "ensure" | "kill" | "pause" | "resume") => {
+    setBusyKey(action); setCtlError("");
+    const r = await computerAction(settings, action, computer?.data?.session?.id);
+    if (r.error) setCtlError(r.error);
+    setBusyKey("");
+    void loadAll();
+  };
+  const handBack = async () => {
+    setBusyKey("handback"); setCtlError("");
+    try { await resumeAgent(settings, "handed back from lens"); } catch (e) { setCtlError((e as Error).message); }
+    setBusyKey("");
+    void loadAll();
+  };
+
   const badges = lensBadges({ files: files?.length, ports: shownPorts.length, deliverables: deliverables?.data?.deliverables.length });
   const activity = useMemo(() => lensActivity(entries), [entries]);
   const builds = useMemo(() => recentBuildEntries(entries), [entries]);
@@ -331,8 +355,12 @@ export function LensPane({
       </header>
 
       <div className="scroll min-h-0 flex-1 overflow-y-auto px-3 py-2.5">
-        {lens === "computer" && <ComputerLens data={computer} vm={state?.vm ?? null} />}
-        {lens === "browser" && <BrowserLens data={browser} />}
+        {lens === "computer" && (
+          <ComputerLens data={computer} setup={setup} humanControl={humanControl} busyKey={busyKey} ctlError={ctlError}
+            screenSrc={(() => { const sp = screenPath(computer?.data?.session); return sp ? `${daemonBase(settings)}${sp}` : null; })()}
+            onAction={(a) => void actComputer(a)} onHandBack={() => void handBack()} />
+        )}
+        {lens === "browser" && <BrowserLens data={browser} onHandBack={() => void handBack()} busy={busyKey === "handback"} />}
         {lens === "files" && (
           <>
             {filesError && <ErrLine msg={filesError} />}
@@ -376,7 +404,7 @@ export function LensPane({
         {lens === "builds" && (
           <>
             {!vmRunning ? (
-              <OffState title="VM is off" body="Dev-server ports are detected inside the running computer. Recent terminal output below still shows the trajectory." />
+              <OffState title="Computer is off" body="Dev-server ports are detected inside the running computer. Recent terminal output below still shows the trajectory." />
             ) : portsNote ? (
               <div className="mb-2 font-mono text-[11px] text-amber-200/75">{portsNote}</div>
             ) : shownPorts.length === 0 ? (
@@ -440,6 +468,13 @@ export function LensPane({
         )}
       </div>
 
+      {showNotes && notes.length > 0 && (
+        <ul className="flex-none border-t border-white/[0.07] px-2.5 py-1.5 font-mono text-[10.5px] text-white/40">
+          {notes.map((n, i) => (
+            <li key={i} className="truncate py-px">{formatLensNote(n)} · {lensNoteTime(n.at)}</li>
+          ))}
+        </ul>
+      )}
       <footer className="flex flex-none items-center gap-1.5 truncate border-t border-white/[0.07] px-2.5 py-1.5 font-mono text-[10.5px] text-white/40" aria-live="polite">
         <i className={`dot ${pinned ? "text-[#ffc43d]" : running ? "dot-live text-[#ffc43d]" : "text-white/25"}`} />
         <span className="truncate" title={latestNote ? formatLensNote(latestNote) : undefined}>
@@ -451,53 +486,114 @@ export function LensPane({
                 ? `Following the agent · ${derived.reason}`
                 : "Following the agent — start a task and this pane follows its surface"}
         </span>
+        {notes.length > 1 && (
+          <button onClick={() => setShowNotes(!showNotes)} className="flex-none text-white/45 hover:text-white" aria-expanded={showNotes}>
+            {showNotes ? "hide" : `history ${notes.length}`}
+          </button>
+        )}
       </footer>
     </section>
   );
 }
 
-function ComputerLens({ data, vm }: { data: LensFetch<ComputerStateView> | null; vm: string | null }) {
-  if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking computer…</div>;
-  const off = fetchOffCopy(data.status, "computer");
-  if (off) return <OffState {...off} />;
-  const d = data.data;
-  if (!d) return <OffState title="No computer state" body="The daemon answered without a state body." />;
-  if (d.access === "denied") {
-    return <OffState title="Persistent computer is admin-only" body={d.label || "Sign in with the admin account to use the persistent computer. Your own workspace still runs headless."} />;
-  }
-  const session = d.session ?? null;
-  const verdict = d.feasibility?.verdict ?? "unknown";
+function TakeoverBanner({ surface, onHandBack, busy }: { surface: string; onHandBack: () => void; busy: boolean }) {
+  const b = takeoverBanner(true, surface);
+  if (!b) return null;
   return (
-    <div>
-      <Row k="computer" v={d.label || "Persistent computer"} />
-      <Row k="mode" v={`${d.mode ?? "—"}${d.persistent ? " · persistent" : ""}${d.adminOnly ? " · admin-only" : ""}`} />
-      <Row k="vm stage" v={vm ?? "unknown"} />
-      <Row k="feasibility" v={`${verdict}${d.feasibility?.isolation ? ` · ${d.feasibility.isolation}` : ""}`} amber={verdict === "unavailable"} />
-      {(d.feasibility?.reasons ?? []).slice(0, 3).map((r, i) => (
-        <div key={i} className="py-0.5 pl-1 font-mono text-[10.5px] leading-relaxed text-white/40">{r}</div>
-      ))}
-      {session ? (
-        <>
-          <Row k="session" v={`${session.state ?? "—"}${session.id ? ` · ${session.id}` : ""}`} />
-          {session.quota?.limitBytes ? (
-            <Row k="disk" v={`${gb(session.quota.bytes ?? 0)} / ${gb(session.quota.limitBytes)}`} amber={session.quota.over === true} />
-          ) : null}
-          {session.evidence?.degraded ? <Row k="evidence" v={session.evidence.detail || "degraded — claimed state not container-verified"} amber /> : null}
-        </>
-      ) : (
-        <Row k="session" v="none live" />
-      )}
-      {d.egress ? <Row k="egress" v={`${d.egress.policy ?? "—"} · ${(d.egress.allowlist ?? []).length} hosts`} /> : null}
-      {d.adapters ? <Row k="adapters" v={`${d.adapters.length} wired`} /> : null}
-      {d.durable?.phase ? <Row k="durable" v={`${d.durable.phase}${d.durable.journalSeq ? ` · seq ${d.durable.journalSeq}` : ""}`} /> : null}
-      <div className="pt-2 text-[11px] leading-relaxed text-white/40">
-        The live screen is the center stage (VM Screen). This lens is status: session, feasibility and quota — computer steps land in the trajectory.
-      </div>
+    <div className="mb-2.5 rounded-[10px] border border-[#ffc43d]/40 bg-[#ffc43d]/[0.08] px-3 py-2.5" role="alert">
+      <div className="text-[12px] font-semibold text-[#ffc43d]">{b.title} — capture paused</div>
+      <div className="mt-0.5 text-[11.5px] leading-relaxed text-white/60">{b.body}</div>
+      <button onClick={onHandBack} disabled={busy} className="mt-2 h-8 rounded-[8px] bg-[#ffc43d] px-3 text-[12px] font-semibold text-[#0a0a09] disabled:opacity-40">
+        {busy ? "Handing back…" : "Hand back to agent"}
+      </button>
     </div>
   );
 }
 
-function BrowserLens({ data }: { data: LensFetch<BrowserStatusView> | null }) {
+function YourComputerCard({ setup }: { setup: unknown }) {
+  const card = setupCard(setup as Parameters<typeof setupCard>[0]);
+  const [copied, setCopied] = useState(false);
+  if (!card) return null;
+  return (
+    <div className="mt-2.5 rounded-[10px] border border-white/[0.1] bg-white/[0.02] px-3 py-3">
+      <div className="text-[12px] font-medium text-white/85">Your computer</div>
+      <div className="mt-1 text-[11.5px] leading-relaxed text-white/50">{card.headline}</div>
+      <Row k="state" v={card.state} amber={card.state !== "online"} />
+      {card.command && (
+        <>
+          <pre className="scroll mt-2 overflow-x-auto rounded-[8px] bg-black/40 px-2.5 py-2 font-mono text-[10.5px] text-white/70">{card.command}</pre>
+          <button
+            onClick={() => { void navigator.clipboard?.writeText(card.command ?? ""); setCopied(true); }}
+            className="mt-2 h-8 rounded-[8px] bg-[#ffc43d] px-3 text-[12px] font-semibold text-[#0a0a09]"
+          >
+            {copied ? "Copied" : "Copy command"}
+          </button>
+        </>
+      )}
+      {card.notes.map((n, i) => (
+        <div key={i} className="pt-1 text-[10.5px] leading-relaxed text-white/40">{n}</div>
+      ))}
+    </div>
+  );
+}
+
+function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc, onAction, onHandBack }: {
+  data: LensFetch<ComputerStateView> | null; setup: unknown; humanControl: boolean;
+  busyKey: string; ctlError: string; screenSrc: string | null;
+  onAction: (a: "ensure" | "kill" | "pause" | "resume") => void; onHandBack: () => void;
+}) {
+  if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking computer…</div>;
+  const off = fetchOffCopy(data.status, "computer");
+  if (off) return <><OffState {...off} /><YourComputerCard setup={setup} /></>;
+  const d = data.data;
+  if (!d) return <OffState title="No computer state" body="The daemon answered without a state body." />;
+  const view = deriveComputerLens({ status: data.status, enabled: d.enabled, access: d.access, session: d.session, humanControl });
+  const session = d.session ?? null;
+  const btn = "h-8 rounded-[8px] px-3 text-[12px] font-medium disabled:opacity-40";
+  return (
+    <div>
+      {humanControl && <TakeoverBanner surface="computer" onHandBack={onHandBack} busy={busyKey === "handback"} />}
+      {ctlError && <ErrLine msg={ctlError} />}
+      <div className="flex items-center gap-2">
+        <i className={`dot ${view.state === "on" ? "dot-live text-[#ffc43d]" : view.state === "paused-by-human" ? "text-[#ffc43d]" : "text-white/25"}`} />
+        <span className="text-[12.5px] font-medium text-white/85">{view.label}</span>
+      </div>
+      <div className="mt-1 text-[11.5px] leading-relaxed text-white/45">{view.detail}</div>
+      {screenSrc && view.state !== "paused" && (
+        <iframe title="Computer screen" src={screenSrc} className="mt-2.5 aspect-[4/3] w-full rounded-[10px] border border-white/[0.1] bg-black" />
+      )}
+      {d.access === "denied" ? null : view.state !== "denied" && view.state !== "off" && (
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          {(view.state === "no-session" || view.state === "crashed") && (
+            <button onClick={() => onAction("ensure")} disabled={!!busyKey} className={`${btn} bg-[#ffc43d] font-semibold text-[#0a0a09]`}>
+              {busyKey === "ensure" ? "Starting…" : "Start computer"}
+            </button>
+          )}
+          {view.state === "paused" && (
+            <button onClick={() => onAction("resume")} disabled={!!busyKey} className={`${btn} bg-[#ffc43d] font-semibold text-[#0a0a09]`}>Resume</button>
+          )}
+          {view.state === "on" && (
+            <button onClick={() => onAction("pause")} disabled={!!busyKey} className={`${btn} neo-btn`}>Pause</button>
+          )}
+          {session && view.state !== "crashed" && (
+            <button onClick={() => onAction("kill")} disabled={!!busyKey} className={`${btn} border border-red-300/25 text-red-200/85`}>Kill switch</button>
+          )}
+        </div>
+      )}
+      <div className="mt-2">
+        <Row k="computer" v={d.label || "Persistent computer"} />
+        <Row k="mode" v={`${d.mode ?? "—"}${d.persistent ? " · persistent" : ""}${d.adminOnly ? " · admin-only" : ""}`} />
+        {session && <Row k="session" v={`${session.state ?? "—"}${session.id ? ` · ${session.id}` : ""}`} />}
+        {session?.quota?.limitBytes ? <Row k="disk" v={`${gb(session.quota.bytes ?? 0)} / ${gb(session.quota.limitBytes)}`} amber={session.quota.over === true} /> : null}
+        {d.egress ? <Row k="egress" v={`${d.egress.policy ?? "—"} · ${(d.egress.allowlist ?? []).length} hosts`} /> : null}
+        {d.durable?.phase ? <Row k="durable" v={`${d.durable.phase}${d.durable.journalSeq ? ` · seq ${d.durable.journalSeq}` : ""}`} /> : null}
+      </div>
+      <YourComputerCard setup={setup} />
+    </div>
+  );
+}
+
+function BrowserLens({ data, onHandBack, busy }: { data: LensFetch<BrowserStatusView> | null; onHandBack: () => void; busy: boolean }) {
   if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking browser…</div>;
   const off = fetchOffCopy(data.status, "browser operator");
   if (off) return <OffState {...off} />;
@@ -516,6 +612,7 @@ function BrowserLens({ data }: { data: LensFetch<BrowserStatusView> | null }) {
   const session = d.session ?? null;
   return (
     <div>
+      {d.hitl && <TakeoverBanner surface="browser" onHandBack={onHandBack} busy={busy} />}
       <Row k="operator" v="available" />
       <Row k="saved profile" v={d.profilePersisted ? "present (sign-ins persist)" : "none yet"} />
       {session ? (

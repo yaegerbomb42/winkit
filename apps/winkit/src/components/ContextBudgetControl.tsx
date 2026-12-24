@@ -57,7 +57,7 @@ export function ContextBudgetControl({ s, compiled }: { s: Settings; compiled?: 
               />
             ))
         ) : (
-          <div className="h-full bg-teal-200/40" style={{ width: `${pct}%` }} />
+          <div className="h-full bg-amber-200/40" style={{ width: `${pct}%` }} />
         )}
       </div>
       <div className="mt-1.5 flex items-center justify-between text-[9.5px] text-white/30">

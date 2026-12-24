@@ -306,7 +306,7 @@ function DaemonSheet({ stats, offline, busy, compact, onClose }: { stats: Contex
               {stats.masked} masked · {stats.images.archived} frames archived
               {stats.lastCompaction ? ` · ${new Date(stats.lastCompaction.at).toLocaleTimeString()}` : ""}
             </span>
-            <button type="button" className="text-teal-100/70 transition hover:text-white disabled:opacity-40" disabled={busy} onClick={() => void compact()}>
+            <button type="button" className="text-amber-100/70 transition hover:text-white disabled:opacity-40" disabled={busy} onClick={() => void compact()}>
               Compact
             </button>
           </div>
@@ -569,7 +569,7 @@ function BucketSheet({
             className={`rounded-full border px-2 py-0.5 hover:text-white/80 ${control?.pinned ? "border-amber-300/30 text-amber-100" : "border-white/[0.08]"}`}>Pin first</button>
           <label className="ml-auto flex items-center gap-1">weight
             <input type="range" min={0.1} max={4} step={0.1} value={control?.weight ?? 1} aria-label={`${bucket.label} weight`}
-              onChange={(e) => onControl({ weight: Number(e.target.value) })} className="w-20 accent-teal-300" />
+              onChange={(e) => onControl({ weight: Number(e.target.value) })} className="w-20 accent-amber-300" />
             <span className="tabular-nums">{(control?.weight ?? 1).toFixed(1)}×</span>
           </label>
         </div>
@@ -743,12 +743,12 @@ export function ContextPanel({
       <div className="flex items-center gap-1" role="group" aria-label="Context profile">
         {CONTEXT_PROFILES.map((p) => (
           <button key={p.id} type="button" title={p.hint} aria-pressed={profile.id === p.id} onClick={() => setProfile(p.id)}
-            className={`rounded-full border px-2 py-0.5 font-mono text-[9px] transition ${profile.id === p.id ? "border-teal-300/30 bg-teal-300/10 text-teal-100" : "border-white/[0.07] text-white/35 hover:text-white/70"}`}>
+            className={`rounded-full border px-2 py-0.5 font-mono text-[9px] transition ${profile.id === p.id ? "border-amber-300/30 bg-amber-300/10 text-amber-100" : "border-white/[0.07] text-white/35 hover:text-white/70"}`}>
             {p.label}
           </button>
         ))}
         <span className="ml-auto font-mono text-[9px] tabular-nums" title={identity.length ? identity.join("; ") : "Receipt badge: Sent verified only when the gateway-dispatched digest equals the compiled digest"}>
-          {identity.length ? <span className="text-red-300/80">1:1 ✗ {identity.length}</span> : <span className={badge === "Sent verified" ? "text-teal-200/80" : badge === "Changed" ? "text-red-300/80" : "text-white/35"}>{badge}</span>}
+          {identity.length ? <span className="text-red-300/80">1:1 ✗ {identity.length}</span> : <span className={badge === "Sent verified" ? "text-amber-200/80" : badge === "Changed" ? "text-red-300/80" : "text-white/35"}>{badge}</span>}
         </span>
       </div>
       <div className="grid grid-cols-2 gap-1.5">

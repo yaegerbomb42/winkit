@@ -1,0 +1,87 @@
+/**
+ * Computer lens honest-state derivation (S3, contracts §1 + BYOC §).
+ * Pure: session/setup/hitl shapes in, render model out. Never invents a
+ * live screen — the noVNC path is accepted only in its exact daemon form.
+ */
+
+export type ComputerLensState =
+  | "off" | "denied" | "starting" | "on" | "paused" | "paused-by-human"
+  | "crashed" | "uncertain" | "no-session";
+
+export type ComputerSessionLike = {
+  id?: string;
+  state?: string;
+  screen?: unknown;
+  evidence?: { degraded?: boolean; detail?: string };
+} | null | undefined;
+
+export type ComputerSetupLike = {
+  kind?: string;
+  state?: string;
+  headline?: string;
+  label?: string;
+  install?: { command?: string; label?: string; permissions?: string[]; limits?: string[] } | null;
+  choices?: unknown[];
+} | null | undefined;
+
+/** Exact daemon noVNC path; anything else (absolute URL, other route) → null. */
+export function screenPath(session: ComputerSessionLike): string | null {
+  const screen = session?.screen as { novncPath?: unknown } | null | undefined;
+  const p = screen?.novncPath;
+  if (typeof p !== "string") return null;
+  return /^\/computer\/sessions\/[^/?#]+\/screen\/view\?ticket=[^&#]+$/.test(p) ? p : null;
+}
+
+export function deriveComputerLens(input: {
+  status: number;
+  enabled?: boolean;
+  access?: string;
+  session?: ComputerSessionLike;
+  humanControl?: boolean;
+}): { state: ComputerLensState; label: string; detail: string } {
+  if (input.status !== 200 || input.enabled === false)
+    return { state: "off", label: "Computer off", detail: "No computer service on this daemon yet." };
+  if (input.access === "denied")
+    return { state: "denied", label: "Your computer runs locally", detail: "The shared persistent computer is admin-only; set up your own below." };
+  const s = input.session;
+  if (!s) return { state: "no-session", label: "Computer not started", detail: "Start it and the live screen appears here." };
+  if (input.humanControl)
+    return { state: "paused-by-human", label: "Paused by you", detail: "You have control — the agent is paused and will re-observe before acting." };
+  switch (s.state) {
+    case "running":
+      return s.evidence?.degraded
+        ? { state: "uncertain", label: "Running — unverified", detail: s.evidence.detail || "Claimed state is not container-verified." }
+        : { state: "on", label: "Computer on", detail: "Live screen below. Opening it shares control with you." };
+    case "queued": case "starting": case "snapshotting":
+      return { state: "starting", label: "Computer starting", detail: `Session is ${s.state}; the screen appears when it is running.` };
+    case "paused": case "yielded":
+      return { state: "paused", label: "Computer paused", detail: "Resume to view and let the agent continue." };
+    case "failed": case "stopped":
+      return { state: "crashed", label: "Computer stopped", detail: "The session ended. Start again — the workspace persists." };
+    default:
+      return { state: "uncertain", label: "Computer state uncertain", detail: `Daemon reports "${s.state ?? "unknown"}"; not guessing beyond that.` };
+  }
+}
+
+/** Takeover banner model for computer/browser lenses (P0 competitor pattern). */
+export function takeoverBanner(humanControl: boolean, surface: string): { title: string; body: string } | null {
+  if (!humanControl) return null;
+  return {
+    title: "You have control",
+    body: `Agent paused on the ${surface}; capture paused for gated actions. Hand back and it re-observes before acting.`,
+  };
+}
+
+/** BYOC "Your computer" card model from GET /computer/setup, verbatim fields. */
+export function setupCard(setup: ComputerSetupLike): {
+  headline: string; state: string; command: string | null; notes: string[];
+} | null {
+  if (!setup || setup.kind !== "local-byoc") return null;
+  const notes = [...(setup.install?.permissions ?? []), ...(setup.install?.limits ?? [])].slice(0, 4);
+  return {
+    headline: setup.headline || "Your agent's computer runs on your machine. One click.",
+    state: setup.state || "not-installed",
+    command: setup.install?.command || null,
+    notes,
+  };
+}
