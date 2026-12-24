@@ -10,12 +10,188 @@ export { CONTEXT_OS_TOOLS, dispatchContextTool, joinContextChild }
   from "./context-os-tools.mjs";
 export { MultiContextManager, benchmarkMultiContext, resolveTurnCap,
   TURN_CAP } from "./multi-context.mjs";
-import { MultiContextManager } from "./multi-context.mjs";
+import { MultiContextManager, compactSummary } from "./multi-context.mjs";
 /** Plug/play multi-context manager under one hard per-turn cap (32k
  *  default, 64k ceiling). WINKIT_CONTEXT_OS=off => null (legacy). */
 export function createMultiContext({ turnCapTokens = 32_000, env = process.env } = {}) {
   if (!contextOsEnabled(env)) return null;
   return new MultiContextManager({ turnCapTokens });
+}
+
+// ---------- 0. Real plugs + stale elision + stable prefix (lane B) ----------
+// Clean-room patterns: Claude Code orders requests stable-first
+// (system/tools/project, then volatile conversation) because prompt
+// caching matches exact prefixes, and clears re-fetchable tool results;
+// OpenCode compaction summarizes older history while keeping ~15k recent
+// tokens verbatim, and prunes tool output only when the reclaimable bulk
+// is large. Winkit's own code below; no competitor code/text copied.
+
+const sha256Hex = (t) => crypto.createHash("sha256").update(String(t)).digest("hex");
+
+const RUN_PLUGS = Object.freeze([
+  // [id, kind, priority, budgetTokens, default page kind]
+  ["task", "task", 10, 8_000, "goal"],
+  ["tools", "tools", 9, 8_000, "system"],
+  ["memory", "memory", 9, 16_000, "fact"],
+  ["repo", "repo", 8, 32_000, "code"],
+  ["chat", "chat", 7, 16_000, "journal"],
+  ["docs", "docs", 6, 16_000, "file"],
+]);
+
+/**
+ * Really plug the run's context sources into the manager (the manager
+ * previously existed with zero plug() calls outside tests, so the view
+ * was always honestly empty). Idempotent per workspace: re-plugging an
+ * existing id ingests into it (global dedupe makes repeats free).
+ * Sources: string | string[] | [{kind,text,key}] per plug id. Returns
+ * the manager view (no bodies), or null when the manager is off.
+ */
+export function plugRunContexts(manager, sources = {}) {
+  if (!manager) return null;
+  for (const [id, kind, priority, budgetTokens, pageKind] of RUN_PLUGS) {
+    const raw = sources?.[id];
+    if (raw == null || raw === "") continue;
+    try {
+      manager.plug({ id, kind, priority, budgetTokens });
+    } catch (e) {
+      if (e?.code !== "EXISTS") throw e;
+    }
+    const items = (Array.isArray(raw) ? raw : [raw])
+      .map((item) => typeof item === "string"
+        ? { kind: pageKind, text: item, key: id }
+        : { kind: item?.kind ?? pageKind, text: item?.text ?? item?.content ?? "",
+            key: item?.key ?? id, pinned: item?.pinned ?? null,
+            source: item?.source ?? id })
+      .filter((item) => String(item.text).trim());
+    if (items.length) manager.ingest(id, items);
+  }
+  return manager.view();
+}
+
+/** Deterministic summary stub for one stale tool result. Protected
+ *  lines (errors/exit codes/test totals) survive verbatim; the rest is
+ *  an extractive compactSummary under a hard budget. Same bytes in =>
+ *  same stub out, every later turn (cache-stable after the batch). */
+export function staleToolResultStub(text, { maxTokens = 160 } = {}) {
+  const raw = String(text ?? "");
+  const protectedLines = [...new Set(raw.split("\n").filter(isProtectedLine))]
+    .slice(0, 6);
+  const summary = compactSummary(raw, Math.max(32, maxTokens - 48));
+  const stub = `[pillar2 stale tool result elided: ~${estimateTokens(raw)} tokens, `
+    + `sha256:${sha256Hex(raw).slice(0, 12)}; older than the recent tail — `
+    + `re-run/re-read for exact bytes]\n${summary}`
+    + (protectedLines.length ? "\n" + protectedLines.join("\n") : "");
+  return stub;
+}
+
+/**
+ * Batch elision of stale tool results (history-level, above the
+ * per-result slicer): results older than the recent tail
+ * (keepRecentTokens of history, OpenCode's ~15k) collapse to summary
+ * stubs, but ONLY when the reclaimable bulk clears minSavedTokens —
+ * eliding one result per turn would churn the cached prefix every
+ * turn; a rare batch pays one cache rebuild for a large saving.
+ * Recent tail, small results, and already-elided stubs ride verbatim.
+ * Provider-bound copy only; identity return when nothing elides.
+ */
+export function elideStaleToolResults(req, {
+  keepRecentTokens = Number(process.env.WINKIT_STALE_KEEP_RECENT_TOKENS) > 0
+    ? Number(process.env.WINKIT_STALE_KEEP_RECENT_TOKENS) : 15_000,
+  minResultTokens = 512,
+  minSavedTokens = Number(process.env.WINKIT_STALE_MIN_SAVED_TOKENS) > 0
+    ? Number(process.env.WINKIT_STALE_MIN_SAVED_TOKENS) : 8_192,
+} = {}) {
+  const none = { req, staleElided: 0, savedTokens: 0 };
+  if (!req || !Array.isArray(req.messages)) return none;
+  // Walk backwards: everything inside the recent-token tail is hot.
+  let tail = 0;
+  const hot = new Set();
+  for (let i = req.messages.length - 1; i >= 0 && tail < keepRecentTokens; i--) {
+    hot.add(i);
+    for (const b of req.messages[i].content || [])
+      tail += estimateTokens(b.text || JSON.stringify(b.input || ""));
+  }
+  const candidates = [];
+  let reclaimable = 0;
+  req.messages.forEach((m, i) => {
+    if (hot.has(i)) return;
+    (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.includes("[pillar2 stale tool result elided:")) return;
+      const rawTokens = estimateTokens(b.text);
+      if (rawTokens <= minResultTokens) return;
+      const stub = staleToolResultStub(b.text);
+      const saved = rawTokens - estimateTokens(stub);
+      if (saved <= 0 || estimateTokens(stub) >= rawTokens / 2) return;
+      candidates.push({ i, j, stub, saved });
+      reclaimable += saved;
+    });
+  });
+  if (!candidates.length || reclaimable < minSavedTokens) return none;
+  const messages = req.messages.slice();
+  for (const c of candidates) {
+    if (messages[c.i] === req.messages[c.i])
+      messages[c.i] = { ...req.messages[c.i],
+        content: req.messages[c.i].content.slice() };
+    messages[c.i].content[c.j] = { ...messages[c.i].content[c.j], text: c.stub };
+  }
+  return { req: { ...req, messages }, staleElided: candidates.length,
+    savedTokens: reclaimable };
+}
+
+const canonicalKeys = (value, depth = 0) => {
+  if (!value || typeof value !== "object" || depth > 24) return value;
+  if (Array.isArray(value)) return value.map((v) => canonicalKeys(v, depth + 1));
+  return Object.fromEntries(Object.keys(value).sort()
+    .map((k) => [k, canonicalKeys(value[k], depth + 1)]));
+};
+
+/**
+ * Prompt-cache-friendly stable prefix: deterministic tool order (by
+ * name) + canonical schema key order, and volatile system blocks
+ * (per-turn brain context, run-correlation tag) moved after every
+ * stable layer. Returns the prefix hash/tokens over tools + stable
+ * system so callers/tests can prove two turns share a cache prefix
+ * even when the volatile tail differs. Identity when already stable.
+ */
+export function stablePrefixRequest(req) {
+  if (!req || typeof req !== "object")
+    return { req, toolsReordered: 0, systemReordered: 0, prefixHash: null, prefixTokens: 0 };
+  let tools = Array.isArray(req.tools) ? req.tools : null;
+  let toolsReordered = 0;
+  if (tools && tools.length) {
+    const sorted = tools.map((t) => t && typeof t === "object"
+      ? { ...t, ...(t.inputSchema ? { inputSchema: canonicalKeys(t.inputSchema) } : {}) }
+      : t).sort((a, b) => String(a?.name ?? "").localeCompare(String(b?.name ?? "")));
+    if (JSON.stringify(sorted) !== JSON.stringify(tools)) {
+      tools = sorted;
+      toolsReordered = 1;
+    } else tools = req.tools;
+  }
+  let system = typeof req.system === "string" ? req.system : null;
+  let systemReordered = 0;
+  let stableSystem = system ?? "";
+  if (system) {
+    const volatile = [];
+    let rest = system.replace(
+      /\n*<winkit_brain_context>[\s\S]*?<\/winkit_brain_context>/g,
+      (m) => { volatile.push(m.trim()); return ""; });
+    rest = rest.replace(/\n*<winkit_run:[^>\s]+>/g,
+      (m) => { volatile.push(m.trim()); return ""; });
+    rest = rest.replace(/\n{3,}/g, "\n\n").trimEnd();
+    stableSystem = rest;
+    const next = volatile.length ? rest + "\n\n" + volatile.join("\n\n") : system;
+    if (next !== system) { system = next; systemReordered = 1; }
+  }
+  const prefixText = JSON.stringify(tools ?? []) + "\n" + stableSystem;
+  const changed = toolsReordered || systemReordered;
+  return {
+    req: changed ? { ...req, ...(tools ? { tools } : {}),
+      ...(system != null ? { system } : {}) } : req,
+    toolsReordered, systemReordered,
+    prefixHash: sha256Hex(prefixText),
+    prefixTokens: estimateTokens(prefixText),
+  };
 }
 
 export const pillarEnabled = (n, env = process.env) =>
@@ -206,7 +382,8 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       pytestFactored: 0, dockerFactored: 0, systemdFactored: 0,
       lsFactored: 0, psFactored: 0, topFactored: 0, netstatFactored: 0,
       lsofFactored: 0, timersFactored: 0, iptablesFactored: 0,
-      tarFactored: 0,
+      tarFactored: 0, staleElided: 0, prefixStable: 0,
+      prefixHash: null, prefixTokens: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
@@ -218,7 +395,8 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     pytestFactored = 0, dockerFactored = 0, systemdFactored = 0,
     lsFactored = 0, psFactored = 0, topFactored = 0, netstatFactored = 0,
     lsofFactored = 0, timersFactored = 0, iptablesFactored = 0,
-    tarFactored = 0,
+    tarFactored = 0, staleElided = 0, prefixStable = 0,
+    prefixHash = null, prefixTokens = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -3526,7 +3704,24 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       }
     }
   }
-  return { req: messages ? { ...req, messages } : req, sliced, deduped,
+  // 5. Stale tool-result batch elision + 6. stable prefix (lane B):
+  // history-level summarization of results older than the recent tail
+  // (batch-gated, see elideStaleToolResults), then deterministic tool
+  // order / schema keys / volatile-tail placement so the provider
+  // prompt-cache prefix is byte-stable across turns.
+  let finalReq = messages ? { ...req, messages } : req;
+  const stale = elideStaleToolResults(finalReq);
+  if (stale.staleElided) {
+    finalReq = stale.req;
+    staleElided = stale.staleElided;
+    savedTokens += stale.savedTokens;
+  }
+  const stable = stablePrefixRequest(finalReq);
+  finalReq = stable.req;
+  prefixStable = stable.toolsReordered + stable.systemReordered;
+  prefixHash = stable.prefixHash;
+  prefixTokens = stable.prefixTokens;
+  return { req: finalReq, sliced, deduped,
     inputElided, imagesElided, jsonMinified, ansiStripped,
     base64Elided, repeatCollapsed, pathPrefixFactored, linePrefixFactored,
     dictFactored, templateFactored, wsCollapsed, jsonKeysFactored,
@@ -3535,6 +3730,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     pyReprFactored, cargoFactored, pytestFactored, dockerFactored,
     systemdFactored, lsFactored, psFactored, topFactored, netstatFactored,
     lsofFactored, timersFactored, iptablesFactored, tarFactored,
+    staleElided, prefixStable, prefixHash, prefixTokens,
     savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */

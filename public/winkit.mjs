@@ -74,8 +74,8 @@ import { PersistentRunEngine } from "../daemon/runs/persistent.mjs";
 import { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, RecoveryDebtBarrier, ActiveClock } from "../daemon/runs/pillar1.mjs";
 export { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, RecoveryDebtBarrier, ActiveClock };
 import { TokenLedger, ToolEconomy, sliceToolResult, pillar2Enabled } from "../daemon/runs/pillar2.mjs";
-import { pillarEnabled, executeViaLedger, connectorVerifyReceipt, sliceRequestToolResults, compileSessionContext, providerPacingRates, createMultiContext } from "../daemon/runs/wiring.mjs";
-export { executeViaLedger, sliceRequestToolResults };
+import { pillarEnabled, executeViaLedger, connectorVerifyReceipt, sliceRequestToolResults, compileSessionContext, providerPacingRates, createMultiContext, plugRunContexts } from "../daemon/runs/wiring.mjs";
+export { executeViaLedger, sliceRequestToolResults, plugRunContexts };
 export { TokenLedger, ToolEconomy, sliceToolResult };
 import { Router as Pillar3Router, DualPacer as Pillar3Pacer, Breaker as Pillar3Breaker } from "../daemon/runs/pillar3.mjs";
 export { Pillar3Router };
@@ -6863,12 +6863,15 @@ export function assembleSystemPromptParts({ safeMcpServers = {}, purposes = {}, 
     systemPrompt += "\n\n" + ltm;
     runtimeBlocks.push({ id: "memory:long-term", bucket: "memory", source: "workspace long-term memory (" + LTM_FILE + ")", text: ltm });
   }
-  const brain = brainContextPromptBlock(brainContext);
-  if (brain) systemPrompt += "\n\n" + brain;
+  // Stable layers before volatile ones (prompt-cache prefix): runtime
+  // policy is stable for a plan, brain context is compiled per turn —
+  // brain goes last so it cannot invalidate the policy prefix.
   if (plan && plan.runtimePolicy) {
     systemPrompt += "\n\n" + plan.runtimePolicy;
     runtimeBlocks.push({ id: "runtime:policy", bucket: "runtime", source: "runtime policy + tool guidance", text: plan.runtimePolicy });
   }
+  const brain = brainContextPromptBlock(brainContext);
+  if (brain) systemPrompt += "\n\n" + brain;
   return { systemPrompt, runtimeBlocks };
 }
 
@@ -7663,6 +7666,33 @@ async function startRun(w, req, res, body, opts = {}) {
     });
     // Isolated runs share a proxy. Put the correlation tag after cacheable text.
     const systemPrompt = assembledParts.systemPrompt + (isolation.kind === "worktree" ? `\n\n<winkit_run:${runId}>` : "");
+    // Real multi-context plugs (lane B): task/repo/docs/chat/tools/memory
+    // sources plug into the per-workspace manager and assemble one capped
+    // turn for telemetry/view. The prompt sections above remain the
+    // model-facing copy (no duplicate injection); plugs make dedupe,
+    // compaction and per-plug token accounting real instead of empty.
+    try {
+      const manager = multiContextFor(w);
+      if (manager) {
+        const contextEntries = contextsIndex?.contexts || [];
+        plugRunContexts(manager, {
+          task: String(body.prompt || ""),
+          repo: contextEntries.filter((c) => c.kind === "repo")
+            .map((c) => ({ kind: "code", key: c.id, text: `${c.name} ${c.description || ""} ${c.source || ""}` })),
+          docs: contextEntries.filter((c) => c.kind === "context" || c.kind === "file")
+            .map((c) => ({ kind: "file", key: c.id, text: `${c.name} ${c.description || ""} ${c.source || ""}` })),
+          chat: brainContext?.text ? [brainContext.text] : [],
+          tools: [Object.keys(effectiveMcpServers || {}).join(" ")].filter(Boolean),
+          memory: [standingMemory.block, ltm].filter(Boolean),
+        });
+        const turn = manager.assembleTurn(String(body.prompt || ""));
+        send({ type: "winkit", event: "run:multi_context", runId,
+          plugs: manager.view().plugs.map((p) => p.id),
+          turnTokens: turn.tokens, capTokens: turn.capTokens,
+          omittedRelevant: turn.omittedRelevant,
+          protectedOverflow: turn.protectedOverflow });
+      }
+    } catch (e) { logCatch("multi-context:plug", e); }
     if (brainContext || standingMemory.block) {
       const assembled = assembledContextReceipt(brainContext, assembledParts.runtimeBlocks, runId);
       run.contextReceipts = { compiled: brainContext.receipt || null, assembled };
@@ -20077,7 +20107,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       const query = (lastUser?.content || []).filter((b) => b.type === "text")
         .map((b) => b.text).join(" ").slice(0, 200);
       const sliced = sliceRequestToolResults(canonicalBase, { economy, query });
-      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified || sliced.ansiStripped || sliced.base64Elided || sliced.repeatCollapsed || sliced.pathPrefixFactored || sliced.linePrefixFactored || sliced.dictFactored || sliced.templateFactored || sliced.wsCollapsed || sliced.jsonKeysFactored || sliced.jsonValuesFactored || sliced.hexdumpFactored || sliced.lineNumbersFactored || sliced.ndjsonFactored || sliced.csvFactored || sliced.markupFactored || sliced.formFactored || sliced.sqlFactored || sliced.pyReprFactored || sliced.cargoFactored || sliced.pytestFactored || sliced.dockerFactored || sliced.systemdFactored || sliced.lsFactored || sliced.psFactored || sliced.topFactored || sliced.netstatFactored || sliced.lsofFactored || sliced.timersFactored || sliced.iptablesFactored || sliced.tarFactored) {
+      if (sliced.sliced || sliced.deduped || sliced.inputElided || sliced.imagesElided || sliced.jsonMinified || sliced.ansiStripped || sliced.base64Elided || sliced.repeatCollapsed || sliced.pathPrefixFactored || sliced.linePrefixFactored || sliced.dictFactored || sliced.templateFactored || sliced.wsCollapsed || sliced.jsonKeysFactored || sliced.jsonValuesFactored || sliced.hexdumpFactored || sliced.lineNumbersFactored || sliced.ndjsonFactored || sliced.csvFactored || sliced.markupFactored || sliced.formFactored || sliced.sqlFactored || sliced.pyReprFactored || sliced.cargoFactored || sliced.pytestFactored || sliced.dockerFactored || sliced.systemdFactored || sliced.lsFactored || sliced.psFactored || sliced.topFactored || sliced.netstatFactored || sliced.lsofFactored || sliced.timersFactored || sliced.iptablesFactored || sliced.tarFactored || sliced.staleElided || sliced.prefixStable) {
         canonicalReq = sliced.req;
         journalCompaction(owner?.runId, { reason: "pillar2-slice",
           toolResults: sliced.sliced, deduped: sliced.deduped || 0,
@@ -20114,6 +20144,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
           timersFactored: sliced.timersFactored || 0,
           iptablesFactored: sliced.iptablesFactored || 0,
           tarFactored: sliced.tarFactored || 0,
+          staleElided: sliced.staleElided || 0,
+          prefixStable: sliced.prefixStable || 0,
+          prefixTokens: sliced.prefixTokens || 0,
           savedTokens: sliced.savedTokens });
       }
     } catch { canonicalReq = canonicalBase; }
