@@ -138,7 +138,8 @@ export function LensPane({
   const [humanControl, setHumanControl] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
   const [ctlError, setCtlError] = useState("");
-  const [latency, setLatency] = useState<LatencySample[]>([]);
+  const [latencyChipState, setLatencyChipState] = useState<ReturnType<typeof latencyChip>>(null);
+  const latencyRef = useRef<LatencySample[]>([]);
 
   const lensRef = useRef(lens);
   const pinnedRef = useRef(pinned);
@@ -226,7 +227,8 @@ export function LensPane({
     try { storedChoice = loadComputerChoice(localStorage); } catch (e) { void e; }
     const t0 = performance.now();
     const computerP = fetchComputerState(settings).then((c) => {
-      setLatency((cur) => [...cur, { ms: performance.now() - t0, at: Date.now() }].slice(-5));
+      latencyRef.current = [...latencyRef.current, { ms: performance.now() - t0, at: Date.now() }].slice(-5);
+      setLatencyChipState(latencyChip(latencyRef.current, Date.now()));
       return c;
     });
     const [c, b, d, su] = await Promise.all([computerP, fetchBrowserStatus(settings), fetchDeliverables(settings), fetchComputerSetup(settings, storedChoice)]);
@@ -393,7 +395,7 @@ export function LensPane({
         {lens === "computer" && (
           <ComputerLens data={computer} setup={setup} humanControl={humanControl} busyKey={busyKey} ctlError={ctlError}
             screenSrc={(() => { const sp = screenPath(computer?.data?.session); return sp ? `${daemonBase(settings)}${sp}` : null; })()}
-            latency={latency} onTakeControl={() => void takeControl()}
+            latency={latencyChipState} onTakeControl={() => void takeControl()}
             onAction={(a) => void actComputer(a)} onHandBack={() => void handBack()} onPickComputer={pickComputer} />
         )}
         {lens === "browser" && <BrowserLens data={browser} onHandBack={() => void handBack()} busy={busyKey === "handback"} />}
@@ -725,7 +727,7 @@ function YourComputerCard({ setup, access, enabled, sessionState, onPickComputer
 
 function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc, latency, onAction, onTakeControl, onHandBack, onPickComputer }: {
   data: LensFetch<ComputerStateView> | null; setup: unknown; humanControl: boolean;
-  busyKey: string; ctlError: string; screenSrc: string | null; latency: LatencySample[];
+  busyKey: string; ctlError: string; screenSrc: string | null; latency: ReturnType<typeof latencyChip>;
   onAction: (a: "ensure" | "kill" | "pause" | "resume") => void; onTakeControl: () => void; onHandBack: () => void;
   onPickComputer?: (id: ComputerChoiceId) => void;
 }) {
@@ -734,7 +736,7 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
   const [ripples, setRipples] = useState<Ripple[]>([]);
   const frameLoaded = loadedSrc !== null && loadedSrc === screenSrc;
   const stage = stageMode({ hasScreen: !!screenSrc, frameLoaded, humanControl });
-  const chip = latencyChip(latency, Date.now());
+  const chip = latency;
   if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking VM…</div>;
   const off = fetchOffCopy(data.status, "VM");
   if (off) return <><OffState {...off} /><YourComputerCard setup={setup} enabled={false} onPickComputer={onPickComputer} /></>;
@@ -774,10 +776,10 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
             </div>
           )}
           <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-1.5 bg-gradient-to-b from-black/70 to-transparent px-2.5 pb-4 pt-2">
-            <span className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${stage.mode === "controlling" ? "bg-[#ffc43d] font-semibold text-[#0a0a09]" : "bg-black/60 text-white/85"}`}>{stage.chip}</span>
-            {chip && <span className="rounded-full bg-black/60 px-2 py-0.5 font-mono text-[10px] tabular-nums text-white/60" title={chip.note}>{chip.label}</span>}
+            <span className={`whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px] ${stage.mode === "controlling" ? "bg-[#ffc43d] font-semibold text-[#0a0a09]" : "bg-black/60 text-white/85"}`}>{stage.chip}</span>
+            {chip && <span className="whitespace-nowrap rounded-full bg-black/60 px-2 py-0.5 font-mono text-[10px] tabular-nums text-white/60 max-[420px]:hidden" title={chip.note}>{chip.label}</span>}
             {stage.mode === "watching" && (
-              <button onClick={onTakeControl} disabled={busyKey === "takeover"} className="pointer-events-auto ml-auto h-8 rounded-[8px] bg-[#ffc43d] px-3 text-[12px] font-semibold text-[#0a0a09] disabled:opacity-40">
+              <button onClick={onTakeControl} disabled={busyKey === "takeover"} className="pointer-events-auto ml-auto h-8 whitespace-nowrap rounded-[8px] bg-[#ffc43d] px-2.5 text-[12px] font-semibold text-[#0a0a09] disabled:opacity-40">
                 {busyKey === "takeover" ? "Diving in…" : "Dive in — take control"}
               </button>
             )}
