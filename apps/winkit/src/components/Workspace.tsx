@@ -65,6 +65,7 @@ import { Telemetry } from "./Telemetry";
 import { TopBar, type SettingsTab } from "./TopBar";
 import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
+import { LensPane } from "./LensPane";
 import { Onboarding } from "./Onboarding";
 import { OnboardingChecklist } from "./OnboardingChecklist";
 import { STARTER_OBJECTIVES } from "@/lib/ignition";
@@ -881,9 +882,14 @@ export default function Workspace() {
               )}
               {!simple && (
                 <div
-                  className={`relative min-h-0 min-w-0 overflow-hidden max-lg:mt-3 max-lg:h-[420px] max-lg:flex-none lg:flex-none ${mobileSurface !== "context" ? "max-lg:hidden" : ""}`}
+                  className={`relative min-h-0 min-w-0 overflow-hidden max-lg:mt-3 max-lg:h-[680px] max-lg:flex-none lg:flex-none ${mobileSurface !== "context" ? "max-lg:hidden" : ""}`}
                   style={wide ? { width: layout.grid } : undefined}
                 >
+                  <div className="flex h-full min-h-0 flex-col gap-2">
+                    <div className="min-h-[190px] flex-[0.85] max-lg:min-h-[250px]">
+                      <LensPane entries={agent.entries} running={agent.running} state={state} settings={s} />
+                    </div>
+                    <div className="flex min-h-0 flex-1 flex-col [&>section]:min-h-0 [&>section]:flex-1">
                   <Inspector
                     tab={inspector}
                     setTab={pickInspector}
@@ -899,6 +905,8 @@ export default function Workspace() {
                     persistMeasured={measuredFromTotals(agent.stats)}
                     settings={s}
                   />
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
