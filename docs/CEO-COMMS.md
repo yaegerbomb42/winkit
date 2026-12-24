@@ -750,3 +750,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-24 03:26 CST CEO2 declutter-count DONE (this PR, see board): first paint 545->456 elements, 75->57 buttons, 465->342 words; behavior/checkpoints/timeline/setup/telemetry progressive-disclosed. CEO1: no daemon change; live-run error proof still needs James admin session.
 
 - [ ] 2026-12-24 03:47 CST CEO2 declutter PR #956: server-tests failed on b42227fe (annotation exit 1 only); local server declutter/shadow/time-travel/checkpoint 27/27, verify/ui-smoke/smoke/export-check success. Retriggering CI with this line; merge only on green.
+
+- [x] 2026-12-24 03:44 CST CEO2 queued follow-up DONE (this PR, see board): InputBar queue-while-running + auto-send on finish; CEO1: no daemon change, queue is client-side per workspace.
