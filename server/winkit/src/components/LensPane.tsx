@@ -604,7 +604,7 @@ function YourComputerCard({ setup, access, enabled, sessionState, onPickComputer
             </>
           ) : detail.id === "vps-persistent" ? (
             <div className="mt-1 text-[11px] leading-relaxed text-white/45">
-              Nothing to install. Use Start computer above — the live screen appears in this lens, and you can take over any time.
+              Nothing to install. Use Start VM above — the live screen appears in this lens, and you can take over any time.
             </div>
           ) : (
             <div className="mt-1 text-[11px] leading-relaxed text-white/40">No one-command install for this system yet — the steps above are the honest path.</div>
@@ -701,7 +701,7 @@ function YourComputerCard({ setup, access, enabled, sessionState, onPickComputer
       {picked === "server" && (
         <div className="mt-2 text-[11px] leading-relaxed text-white/45">
           {choices[0].available
-            ? "Use Start computer above — the live screen appears in this lens, and you can take over any time."
+            ? "Use Start VM above — the live screen appears in this lens, and you can take over any time."
             : `Not available to you here (${choices[0].state}). Your own computer is one command away.`}
         </div>
       )}
@@ -715,11 +715,13 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
   onAction: (a: "ensure" | "kill" | "pause" | "resume") => void; onHandBack: () => void;
   onPickComputer?: (id: ComputerChoiceId) => void;
 }) {
-  if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking computer…</div>;
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const frameLoaded = loadedSrc !== null && loadedSrc === screenSrc;
+  if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking VM…</div>;
   const off = fetchOffCopy(data.status, "computer");
   if (off) return <><OffState {...off} /><YourComputerCard setup={setup} enabled={false} onPickComputer={onPickComputer} /></>;
   const d = data.data;
-  if (!d) return <OffState title="No computer state" body="The daemon answered without a state body." />;
+  if (!d) return <OffState title="No VM state" body="The daemon answered without a state body." />;
   const view = deriveComputerLens({ status: data.status, enabled: d.enabled, access: d.access, session: d.session, humanControl });
   const session = d.session ?? null;
   const btn = "h-8 rounded-[8px] px-3 text-[12px] font-medium disabled:opacity-40";
@@ -733,13 +735,17 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
       </div>
       <div className="mt-1 text-[11.5px] leading-relaxed text-white/45">{view.detail}</div>
       {screenSrc && view.state !== "paused" && (
-        <iframe title="Computer screen" src={screenSrc} className="mt-2.5 aspect-[4/3] w-full rounded-[10px] border border-white/[0.1] bg-black" />
+        <div className="relative mt-2.5">
+          <iframe title="VM screen" src={screenSrc} onLoad={() => setLoadedSrc(screenSrc)} className="aspect-[4/3] w-full rounded-[10px] border border-white/[0.1] bg-black" />
+          {!frameLoaded && <div className="absolute inset-0 grid place-items-center rounded-[10px] bg-[#0a0a09] text-center"><div><div className="text-[13px] font-medium text-white/85">Desktop starting…</div><div className="mt-1 text-[11.5px] text-white/45">VM is on; the screen appears when the first frame arrives.</div></div></div>}
+        </div>
       )}
+      {!screenSrc && view.state === "on" && <div className="mt-2.5 grid aspect-[4/3] place-items-center rounded-[10px] border border-white/[0.08] bg-black/40 text-center"><div><div className="text-[13px] font-medium text-white/85">Desktop starting…</div><div className="mt-1 text-[11.5px] text-white/45">VM is on, no desktop frame yet — showing nothing until it arrives.</div></div></div>}
       {d.access === "denied" ? null : view.state !== "denied" && view.state !== "off" && (
         <div className="mt-2.5 flex flex-wrap gap-1.5">
           {(view.state === "no-session" || view.state === "crashed") && (
             <button onClick={() => onAction("ensure")} disabled={!!busyKey} className={`${btn} bg-[#ffc43d] font-semibold text-[#0a0a09]`}>
-              {busyKey === "ensure" ? "Starting…" : "Start computer"}
+              {busyKey === "ensure" ? "Starting…" : "Start VM"}
             </button>
           )}
           {view.state === "paused" && (
@@ -753,14 +759,14 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
           )}
         </div>
       )}
-      <div className="mt-2">
-        <Row k="computer" v={d.label || "Persistent computer"} />
+      <details className="mt-2"><summary className="cursor-pointer text-[11px] text-white/35 hover:text-white/65">VM details</summary><div className="mt-1">
+        <Row k="vm" v={d.label || "Persistent computer"} />
         <Row k="mode" v={`${d.mode ?? "—"}${d.persistent ? " · persistent" : ""}${d.adminOnly ? " · admin-only" : ""}`} />
         {session && <Row k="session" v={`${session.state ?? "—"}${session.id ? ` · ${session.id}` : ""}`} />}
         {session?.quota?.limitBytes ? <Row k="disk" v={`${gb(session.quota.bytes ?? 0)} / ${gb(session.quota.limitBytes)}`} amber={session.quota.over === true} /> : null}
         {d.egress ? <Row k="egress" v={`${d.egress.policy ?? "—"} · ${(d.egress.allowlist ?? []).length} hosts`} /> : null}
         {d.durable?.phase ? <Row k="durable" v={`${d.durable.phase}${d.durable.journalSeq ? ` · seq ${d.durable.journalSeq}` : ""}`} /> : null}
-      </div>
+      </div></details>
       <YourComputerCard setup={setup} access={d.access} enabled={d.enabled} sessionState={session?.state} onPickComputer={onPickComputer} />
     </div>
   );

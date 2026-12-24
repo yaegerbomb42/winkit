@@ -17,11 +17,11 @@ function status(s: Settings, link: Link, state: DaemonState | null): { tone: Ton
   if (link === "auth") return { tone: "warn", label: "Re-pair", detail: "The pairing token expired" };
   if (link === "offline") return { tone: "off", label: "Offline", detail: `Daemon unreachable at ${s.daemonUrl}` };
   const vm = state?.vm ?? "off";
-  if (vm === "running") return { tone: "on", label: "Computer running", detail: machine };
+  if (vm === "running") return { tone: "on", label: "VM running", detail: machine };
   if (vm === "paused") return { tone: "warn", label: "Computer paused", detail: machine };
   if (vm === "building") return { tone: "warn", label: "Building computer", detail: state?.build || machine };
   if (vm === "starting") return { tone: "warn", label: "Starting computer", detail: machine };
-  return { tone: "off", label: "Computer off", detail: machine };
+  return { tone: "off", label: "VM off", detail: machine };
 }
 
 function BrandMark() {
