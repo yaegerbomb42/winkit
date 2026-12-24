@@ -461,6 +461,7 @@ export class BrowserOperator {
       ...(result?.ax ? { ax: result.ax } : {}),
       ...(result?.steps ? { steps: result.steps } : {}),
       ...(result?.domError ? { domError: result.domError } : {}),
+      ...(result?.axError ? { axError: result.axError } : {}),
       ...(result?.screenshot ? { screenshot: result.screenshot } : {}),
       ...(morph ? { morph } : {}),
     };

@@ -241,7 +241,7 @@ test("batch diffSource ax: one trailing AX diff, no DOM dump (lane G gap)", asyn
     steps: [{ action: "key", key: "Tab" }, { action: "wait", ms: 1 }],
   });
   assert.equal(r.ok, true);
-  assert.equal(r.dom, null, "AX trailer replaces the DOM dump");
+  assert.equal(r.dom, undefined, "AX trailer replaces the DOM dump");
   assert.equal(r.ax.source, "ax");
   assert.equal(r.ax.diff, true);
   assert.equal(r.ax.changed.length, 1);
