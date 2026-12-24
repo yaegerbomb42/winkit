@@ -1578,17 +1578,19 @@ export function ActivityLog({
 
   useEffect(() => {
     const el = box.current;
-    if (el && stick.current) {
-      el.scrollTop = el.scrollHeight;
-      setSeenCount(entries.length);
-    }
-  }, [entries, visibleAudit.length]);
-  // A new session starts at the latest: reset the pill bookkeeping.
-  useEffect(() => {
-    stick.current = true;
+    if (el && (stick.current || nearBottom)) el.scrollTop = el.scrollHeight;
+  }, [entries, visibleAudit.length, nearBottom]);
+  // A new session starts at the latest: reset the pill bookkeeping
+  // (render-phase adjust, the React-endorsed reset-on-prop-change).
+  const [pillSession, setPillSession] = useState(sessionId);
+  if (pillSession !== sessionId) {
+    setPillSession(sessionId);
     setNearBottom(true);
     setSeenCount(0);
-  }, [sessionId]);
+  }
+  useEffect(() => {
+    if (nearBottom) stick.current = true;
+  }, [nearBottom]);
   const pill = pillState({ nearBottom, seenCount, totalCount: entries.length });
   const jumpToLatest = () => {
     const el = box.current;
@@ -1716,9 +1718,11 @@ export function ActivityLog({
         onScroll={(e) => {
           const el = e.currentTarget;
           const near = isNearBottom(el);
+          // Leaving the bottom freezes the seen total; entries that
+          // arrive after this moment are the pill's honest count.
+          if (!near && stick.current) setSeenCount(entries.length);
           stick.current = near;
           setNearBottom(near);
-          if (near) setSeenCount(entries.length);
         }}
         className="scroll min-h-0 flex-1 overflow-y-auto pb-2"
       >
