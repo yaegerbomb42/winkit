@@ -31,6 +31,13 @@ test("extra container or public NPM admin fails, never silently passes", () => {
   assert.equal(auditVps({ ...CLEAN, proxyConfs: "60.conf\n61.conf" }).verdict, VERDICT.FAIL);
 });
 
+test("persistent admin computer containers sanctioned; two sessions fail", () => {
+  const base = "winkit-runner\ntraffic-controller\nlitellm-pool";
+  assert.equal(evaluateContainers(base + "\nwinkit-computer-cs-1-abc\nwinkit-egress-proxy").verdict, VERDICT.PASS);
+  assert.equal(evaluateContainers(base + "\nwinkit-computer-cs-1-abc\nwinkit-computer-cs-2-def\nwinkit-egress-proxy").verdict, VERDICT.FAIL);
+  assert.equal(evaluateContainers(base + "\nwinkit-computer-evil").verdict, VERDICT.FAIL);
+});
+
 test("deploy workflow: main push, pinned host, auto-rollback, no fake green", () => {
   const wf = readFileSync(new URL("../../.github/workflows/deploy-vps.yml", import.meta.url), "utf8");
   assert.match(wf, /push:\s*\n\s+branches: \[main\]/);

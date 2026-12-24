@@ -9,12 +9,16 @@ import { pickModelTier, ollamaClaudeEnv, ollamaVersionOk, containerPlan,
   CheckpointStore } from "../daemon/runs/local-first.mjs";
 
 test("model tiers + 64K + ollama env", () => {
-  assert.equal(pickModelTier({ vramGiB: 24 }).model, "qwen3.8:27b");
-  assert.equal(pickModelTier({ ramGiB: 16 }).model, "qwen3.5:9b");
+  // Catalog-real, native tools, >=64K only (32K coder models excluded).
+  assert.equal(pickModelTier({ ramGiB: 32, vramGiB: 24 }).model, "qwen3-coder:30b");
+  assert.equal(pickModelTier({ ramGiB: 16 }).model, "qwen3:8b");
+  assert.equal(pickModelTier({ ramGiB: 16, installed: ["qwen3:4b", "qwen3:8b"] }).installed, true);
+  assert.equal(pickModelTier({ ramGiB: 16, installed: ["qwen3:4b"] }).model, "qwen3:4b", "installed beats download");
+  assert.equal(pickModelTier({ ramGiB: 4 }).model, null);
   assert.ok(pickModelTier({ ramGiB: 4 }).warn);
   assert.equal(ollamaVersionOk("0.14.0"), true);
   assert.equal(ollamaVersionOk("0.13.9"), false);
-  const env = ollamaClaudeEnv({ model: "qwen3.5:9b", version: "0.40.0" });
+  const env = ollamaClaudeEnv({ model: "qwen3:8b", version: "0.40.0" });
   assert.equal(env.ANTHROPIC_BASE_URL, "http://127.0.0.1:11434");
   assert.equal(env.OLLAMA_CONTEXT_LENGTH, "65536");
   assert.throws(() => ollamaClaudeEnv({ model: "x", version: "0.10.0" }));

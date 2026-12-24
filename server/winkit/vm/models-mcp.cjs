@@ -100,6 +100,73 @@ function setProviderKey(args = {}) {
   return { queued: true, profileId: cmd.profileId || "(new profile)", providerId: cmd.providerId || "(existing)", appliesTo: "the next model request", note: "The key was queued for the host vault; it is consumed and deleted by the gateway. Never echo it back." };
 }
 
+/* ── provider onboarding tools ──
+ * Secure default: request_provider_import_card + import_provider_file
+ * (upload goes direct to daemon; agent never sees values).
+ * Agent-visible add/import require the user's explicit per-import
+ * consent, enforced daemon-side from the run request. */
+function resolveProxyBase(raw) {
+  const value = String(raw || "").trim();
+  try {
+    const u = new URL(value || "http://127.0.0.1:8787");
+    const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (u.protocol !== "http:" || !["localhost", "127.0.0.1", "::1"].includes(host) || u.username || u.password) {
+      return "http://127.0.0.1:8787";
+    }
+    return u.origin;
+  } catch { return "http://127.0.0.1:8787"; }
+}
+const PROXY_BASE = resolveProxyBase(process.env.WINKIT_PROXY_BASE);
+async function providerAction(action, args, fetchImpl = fetch) {
+  let res;
+  try {
+    res = await fetchImpl(PROXY_BASE + "/providers/action", {
+      method: "POST",
+      headers: { "content-type": "application/json",
+        ...(process.env.WINKIT_PROXY_TOKEN ? { "x-winkit-proxy-token": process.env.WINKIT_PROXY_TOKEN } : {}) },
+      body: JSON.stringify({ action, args }),
+      signal: AbortSignal.timeout(120_000),
+      redirect: "error",
+    });
+  } catch (e) {
+    throw new Error("provider import bridge unreachable (" + String((e && e.name) || "network error") + ")");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    throw new Error(String(data.error || ("HTTP " + res.status))
+      .replace(/\b(?:gsk_|sk-or-|sk-ant-|nvapi-|csk-)[A-Za-z0-9_-]+|\bAIza[0-9A-Za-z_-]+/g, "[redacted]").slice(0, 400));
+  }
+  return data.result;
+}
+function requestProviderImportCard() {
+  return {
+    card: {
+      kind: "provider-import",
+      title: "Set up providers and keys",
+      copy: "Add one bootstrap key first (Gemini or OpenRouter), then upload/paste all keys in the secure card. "
+        + "Keys go straight to the encrypted vault; the agent never sees values and nothing is saved in chat/trajectory.",
+      bootstrap: [{ providerId: "gemini", label: "Google Gemini" }, { providerId: "openrouter", label: "OpenRouter" }],
+      accepts: ["file", "env", "json", "csv"],
+      uploadEndpoint: "/providers/import-upload",
+      agentTool: "import_provider_file",
+    },
+    instruction: "Show the 'Set up providers and keys' card. After the user uploads, call import_provider_file with the uploadId and confirm the masked grouped report.",
+  };
+}
+const addProviderKey = (args = {}) => providerAction("add_key", {
+  providerId: args.providerId, apiKey: args.apiKey, accountId: args.accountId,
+  replaceActive: args.replaceActive === true, validate: args.validate !== false,
+});
+const importProviderKeysTool = (args = {}) => providerAction("import_keys", {
+  text: args.text || args.envText || "", validate: args.validate !== false,
+});
+const importProviderFile = (args = {}) => providerAction("import_file", {
+  uploadId: args.uploadId, validate: args.validate !== false,
+});
+const configureServerPool = (args = {}) => providerAction("server_pool", {
+  validate: args.validate !== false,
+});
+
 const TOOLS = [
   {
     name: "list_models",
@@ -132,9 +199,37 @@ const TOOLS = [
   },
 ];
 
+TOOLS.push(
+  {
+    name: "request_provider_import_card",
+    description: "Offer the secure 'Set up providers and keys' card (preferred): one bootstrap key (Gemini/OpenRouter) first, then the user uploads/pastes all keys direct to the daemon. You never see key values; nothing is saved in chat/trajectory.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "import_provider_file",
+    description: "Import a keys file the user uploaded to the daemon (uploadId from the secure card). Daemon parses/validates/vault-stores and securely deletes the temp file. Returns a masked grouped report (active/backup/invalid per provider). You never see key values.",
+    inputSchema: { type: "object", properties: { uploadId: { type: "string" }, validate: { type: "boolean" } }, required: ["uploadId"], additionalProperties: false },
+  },
+  {
+    name: "configure_server_pool",
+    description: "Use the server LiteLLM pool: daemon reads the pool key from its own VPS env/config, vaults it to the admin account, validates, masked report. Admin-only. You never see or print the key — never ask the user to paste it if this works.",
+    inputSchema: { type: "object", properties: { validate: { type: "boolean" } }, additionalProperties: false },
+  },
+  {
+    name: "add_provider_key",
+    description: "Agent setup from paste (explicit user opt-in per import only): add ONE provider key the user pasted in chat. Validated and vault-stored; one active per provider, extras inactive backups. Never echo the key. Without consent the daemon refuses — offer the secure card instead.",
+    inputSchema: { type: "object", properties: { providerId: { type: "string" }, apiKey: { type: "string" }, accountId: { type: "string" }, replaceActive: { type: "boolean" }, validate: { type: "boolean" } }, required: ["providerId", "apiKey"], additionalProperties: false },
+  },
+  {
+    name: "import_provider_keys",
+    description: "Agent setup from paste (explicit user opt-in per import only): import a whole pasted key block (.env/JSON/CSV/messy). Daemon validates each, one active per provider, extras inactive backups, masked grouped report. Never echo key values.",
+    inputSchema: { type: "object", properties: { text: { type: "string" }, envText: { type: "string" }, validate: { type: "boolean" } }, additionalProperties: false },
+  },
+);
+
 const SUPPORTED = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: "2.0" }, m)) + "\n");
-function handle(msg) {
+async function handle(msg) {
   if (msg.id === undefined || msg.id === null) return;
   const id = msg.id;
   if (msg.method === "initialize") return out({ id, result: { protocolVersion: SUPPORTED.includes(msg.params && msg.params.protocolVersion) ? msg.params.protocolVersion : SUPPORTED[SUPPORTED.length - 1], capabilities: { tools: {} }, serverInfo: { name: "winkit-models", version: "1.0.0" } } });
@@ -148,6 +243,11 @@ function handle(msg) {
       if (p.name === "list_models") r = listModels(a);
       else if (p.name === "switch_model") r = switchModel(a);
       else if (p.name === "set_provider_key") r = setProviderKey(a);
+      else if (p.name === "request_provider_import_card") r = requestProviderImportCard();
+      else if (p.name === "import_provider_file") r = await importProviderFile(a);
+      else if (p.name === "configure_server_pool") r = await configureServerPool(a);
+      else if (p.name === "add_provider_key") r = await addProviderKey(a);
+      else if (p.name === "import_provider_keys") r = await importProviderKeysTool(a);
       else throw new Error("unknown tool " + p.name);
       return out({ id, result: { content: [{ type: "text", text: JSON.stringify(r) }] } });
     } catch (e) {
@@ -164,8 +264,8 @@ if (require.main === module) process.stdin.on("data", (d) => {
   while ((i = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, i).trim();
     buf = buf.slice(i + 1);
-    if (line) { try { handle(JSON.parse(line)); } catch (e) {} }
+    if (line) { try { void handle(JSON.parse(line)); } catch (e) {} }
   }
 });
 
-module.exports = { listModels, switchModel, setProviderKey, handle, TOOLS, MODELS_FILE, COMMAND_FILE };
+module.exports = { listModels, switchModel, setProviderKey, requestProviderImportCard, addProviderKey, importProviderKeysTool, importProviderFile, configureServerPool, handle, TOOLS, MODELS_FILE, COMMAND_FILE };

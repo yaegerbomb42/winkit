@@ -58,10 +58,16 @@ async function loadProviders() {
   const opts = providers.map((p) => `<option value="${esc(p.id)}"${p.configured ? "" : " disabled"}>${esc(p.label)}${p.configured ? "" : " (no key yet)"}</option>`).join("");
   $("task-provider").innerHTML = opts;
   $("persistent-provider").innerHTML = opts;
+  const badgeText = (p) => {
+    if (!p.configured) return "no key";
+    let t = "key saved · " + (p.fingerprint || "");
+    if (p.backupCount) t += " · " + p.backupCount + " inactive backup" + (p.backupCount === 1 ? "" : "s");
+    return t;
+  };
   $("provider-list").innerHTML = providers.map((p) => `
     <div class="provider" data-provider="${esc(p.id)}">
-      <h3>${esc(p.label)}<span class="badge ${p.configured ? "ok" : ""}">${p.configured ? "key saved · " + esc(p.fingerprint || "") : "no key"}</span></h3>
-      <p class="note">${esc(p.note || "")}</p>
+      <h3>${esc(p.label)}<span class="badge ${p.configured ? "ok" : ""}">${esc(badgeText(p))}</span></h3>
+      <p class="note">${esc(p.note || "")}${p.keyUrl ? ' <a href="' + esc(p.keyUrl) + '" target="_blank" rel="noopener noreferrer">Get a key ↗</a>' : ""}</p>
       <div class="row">
         <div><label>API key</label><input type="password" autocomplete="off" data-field="apiKey" placeholder="${p.configured ? "paste to replace" : "paste key once"}"></div>
         <div><label>Model</label><input data-field="model" value="${esc(p.configuredModel || p.defaultModel)}"></div>
@@ -129,16 +135,48 @@ function bulkPreview() {
   $("bulk-preview").textContent = seen.length ? "Detected: " + seen.join(" · ") : "";
 }
 $("bulk-env").addEventListener("input", bulkPreview);
+function bulkReportLines(r) {
+  const lines = (r.groups || []).map((g) =>
+    g.label + ": " + g.active + " active, " + g.backup + " backup, " + g.invalid + " invalid"
+    + (g.duplicate ? ", " + g.duplicate + " duplicate" : ""));
+  for (const x of (r.results || []).filter((y) => !y.ok)) lines.push("✗ " + x.label + " — " + x.error);
+  if (r.duplicates) lines.push(r.duplicates + " identical duplicate(s) skipped.");
+  if (r.unknown?.length) lines.push("Ignored unrecognized: " + r.unknown.join(", "));
+  for (const a of r.ambiguous || []) lines.push("? " + a.question);
+  if (r.tempDeleted) lines.push("Temp upload securely deleted.");
+  for (const h of r.hints || []) lines.push("Hint: " + h);
+  return lines;
+}
 $("bulk-import").addEventListener("click", async () => {
   const btn = $("bulk-import");
   btn.disabled = true;
   try {
-    const r = await call("/admin/providers/import", { method: "POST", body: { envText: $("bulk-env").value } });
-    $("bulk-env").value = "";
-    bulkPreview();
-    const lines = r.results.map((x) => (x.ok ? "✓ " : "✗ ") + x.label + " — " + (x.ok ? (x.note || "saved") : x.error));
-    if (r.unknown?.length) lines.push("Ignored unrecognized: " + r.unknown.join(", "));
-    msg("bulk-msg", lines.join("\n"), r.results.every((x) => x.ok));
+    const file = $("bulk-file").files && $("bulk-file").files[0];
+    let r;
+    if (file) {
+      const content = await file.text();
+      const up = await call("/admin/providers/import-upload", { method: "POST", body: { filename: file.name, content } });
+      msg("bulk-msg", "Uploaded masked preview: " + up.preview.total + " key(s) detected. Validating…", true);
+      r = await call("/admin/providers/import-upload/" + up.uploadId + "/import", { method: "POST", body: {} });
+      $("bulk-file").value = "";
+    } else {
+      r = await call("/admin/providers/import", { method: "POST", body: { envText: $("bulk-env").value } });
+      $("bulk-env").value = "";
+      bulkPreview();
+    }
+    msg("bulk-msg", bulkReportLines(r).join("\n"), (r.results || []).every((x) => x.ok));
+    await loadProviders();
+  } catch (e) {
+    msg("bulk-msg", String(e.message || e));
+  } finally { btn.disabled = false; }
+});
+
+$("server-pool").addEventListener("click", async () => {
+  const btn = $("server-pool");
+  btn.disabled = true;
+  try {
+    const r = await call("/admin/providers/server-pool", { method: "POST", body: {} });
+    msg("bulk-msg", r.configured ? "LiteLLM Pool configured from server (" + r.source + ").\n" + bulkReportLines(r).join("\n") : r.note, !!r.ok);
     await loadProviders();
   } catch (e) {
     msg("bulk-msg", String(e.message || e));

@@ -410,3 +410,30 @@ inputs + data contracts only — no UI duplication here.
   (UI S1–S5, paused) coordinate via `docs/CEO-COMMS.md`; contracts
   changes land here first, then wiring, then UI consumption.
   Shared-file merges sequential with #891/#890/#888.
+
+## BYOC local computer setup (2026-12-23 19:40 CST)
+
+Model: VPS persistent computer = admin/James only. Other users run
+their agent's computer locally (BYOC), one command.
+
+- `GET /computer/setup` **[exists, lane/byoc-setup-1940]** (auth) →
+  `{ok, setup}`. Admin in persistent-admin mode:
+  `setup.kind:"vps-persistent"`, `state:"ready"`, `install:null`,
+  honest container-not-VM label. Everyone else:
+  `setup.kind:"local-byoc"`, headline "Your agent's computer runs on
+  your machine. One click.", `state` one of
+  `not-installed|installing|offline|online` (client-reported via
+  dashboard loopback probe; server cannot see the machine),
+  `install:{os,label,command,shell,steps,permissions,limits}` —
+  macOS/Linux one `curl …/winkit-source/scripts/install.sh | bash -s -- --helper`,
+  Windows PowerShell `install.ps1 -Helper` then WSL2 (two pastes,
+  disclosed), unknown OS returns 3 `choices`. Pairing via installer
+  opening `https://winkit.live/#pair=<code>`, manual fallback.
+  OS permission prompts (macOS TCC, WSL2 admin) disclosed in
+  `install.permissions`; unsigned-installer limit in `install.limits`.
+- Tenant `GET /computer/state` denied body now also carries
+  `setup` (local-byoc card); computer actions stay 403
+  `computer_admin_only` for non-admins.
+- CEO2 UI: render "Your computer" card from `setup` exactly; copy
+  button for `install.command`; poll local daemon for state; never
+  claim VM for the VPS container or local daemon.
