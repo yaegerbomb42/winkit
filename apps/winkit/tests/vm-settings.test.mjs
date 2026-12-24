@@ -13,7 +13,7 @@ import {
 } from "../src/lib/vmSettings.ts";
 import { pickComputeSettings } from "../src/lib/settings.ts";
 
-const OWNED = ["src/components/ComputeModeToggle.tsx", "src/components/ComputePanel.tsx", "src/components/VmScreen.tsx"];
+const OWNED = ["src/components/ComputeModeToggle.tsx", "src/components/ComputePanel.tsx"];
 const source = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
 test("removed copy never renders from owned components", () => {

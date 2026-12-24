@@ -131,9 +131,9 @@ test("timelineFromSessionTimeline maps local frames, stats and lineage (children
   assert.deepEqual(t.lineage.children, [{ sessionId: "sess-grandchild", forkedFromStep: 1 }]);
 });
 
-test("bar is wired into PreviewPane and lineage into SessionHistory", () => {
-  const preview = source("src/components/PreviewPane.tsx");
-  assert.ok(preview.includes("<TimeTravelBar sessionId={sessionId} onOpenSession={onOpenSession} />"));
+test("bar is wired into Workspace stage and lineage into SessionHistory", () => {
+  const preview = source("src/components/Workspace.tsx");
+  assert.ok(preview.includes("<TimeTravelBar sessionId={agent.sessionId}"));
   const history = source("src/components/SessionHistory.tsx");
   assert.ok(history.includes("forkBadge("));
   const bar = source("src/components/TimeTravelBar.tsx");

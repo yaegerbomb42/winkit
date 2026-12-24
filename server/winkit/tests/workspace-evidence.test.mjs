@@ -61,10 +61,10 @@ test("viewer messages bound to iframe instance + origin; reconnect bounded", () 
   assert.equal(c.shouldReconnectViewer(c.MAX_VIEWER_RECONNECTS), false);
 });
 
-test("evidence placeholders honest; mobile attention forces work surface", () => {
+test("evidence placeholders honest; mobile attention forces computer surface", () => {
   assert.match(c.EVIDENCE_PLACEHOLDER.expired, /expired/);
   assert.match(c.EVIDENCE_PLACEHOLDER["human-control"], /human control/);
-  assert.equal(c.mobileSurfaceFor("context", true), "work");
-  assert.equal(c.mobileSurfaceFor("context", false), "context");
-  assert.deepEqual(c.MOBILE_SURFACES.map((m) => m.id), ["conversation", "work", "context"]);
+  assert.equal(c.mobileSurfaceFor("mind", true), "computer");
+  assert.equal(c.mobileSurfaceFor("mind", false), "mind");
+  assert.deepEqual(c.MOBILE_SURFACES.map((m) => m.id), ["task", "computer", "mind"]);
 });
