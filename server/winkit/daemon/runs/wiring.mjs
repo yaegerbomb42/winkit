@@ -188,6 +188,9 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
   iptablesMinSavedTokens =
     Number(process.env.WINKIT_IPTABLES_MIN_SAVED_TOKENS) > 0
       ? Number(process.env.WINKIT_IPTABLES_MIN_SAVED_TOKENS) : 64,
+  tarMinSavedTokens =
+    Number(process.env.WINKIT_TAR_MIN_SAVED_TOKENS) > 0
+      ? Number(process.env.WINKIT_TAR_MIN_SAVED_TOKENS) : 64,
   imageKeepRecent = Number.isFinite(Number(process.env.WINKIT_IMAGE_KEEP_RECENT))
     && process.env.WINKIT_IMAGE_KEEP_RECENT !== undefined
     && Number(process.env.WINKIT_IMAGE_KEEP_RECENT) >= 0
@@ -203,6 +206,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
       pytestFactored: 0, dockerFactored: 0, systemdFactored: 0,
       lsFactored: 0, psFactored: 0, topFactored: 0, netstatFactored: 0,
       lsofFactored: 0, timersFactored: 0, iptablesFactored: 0,
+      tarFactored: 0,
       savedTokens: 0 };
   let sliced = 0, deduped = 0, inputElided = 0, imagesElided = 0,
     jsonMinified = 0, ansiStripped = 0, base64Elided = 0, repeatCollapsed = 0,
@@ -214,6 +218,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     pytestFactored = 0, dockerFactored = 0, systemdFactored = 0,
     lsFactored = 0, psFactored = 0, topFactored = 0, netstatFactored = 0,
     lsofFactored = 0, timersFactored = 0, iptablesFactored = 0,
+    tarFactored = 0,
     savedTokens = 0, messages = null;
   const replaceBlock = (i, j, text) => {
     if (!messages) messages = req.messages.slice();
@@ -3229,6 +3234,133 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     if (factoredReq) req = { ...req, messages: factoredReq };
   }
 
+  // 0ad. tar -tvf legend factoring. Measured 2026-12-23:
+  // tar -tvf 50 varied rows = 1,031 tok resent verbatim
+  // every turn; steps 0a-0ac saved 0 (largest saved-0
+  // probe: mount 680/0, md5sum 723/0, env 641/0; ss-tan
+  // 899 saved only 141). Mode+pad, owner/group+pad,
+  // date+pad and the path directory prefix repeat as
+  // infixes. Rename them to $v1..$vn under one legend
+  // header -- lossless, each $vn expands to its exact
+  // bytes; size, time and file name verbatim. >=8 tar
+  // rows (strict mode owner/group size ISO-date time
+  // path shape), fenced/pure-JSON lines verbatim,
+  // existing $vn refs refuse (no collisions). Narrow
+  // protected carve-out (ls/iptables precedent): the
+  // diff-prefix rule (^[-+]) marks every regular-file
+  // row, so the mode char is neutralized for the
+  // protected check; any other marker (error-named
+  // file, exit code) keeps the whole row verbatim.
+  // Runs last of the 0x steps so earlier steps keep
+  // their wins, before dedupe. Deterministic (gain
+  // order, value tie-break; cache-stable prefix),
+  // provider-bound copy only; under the min-savings
+  // floor the result rides verbatim.
+  const parseTarLine = (line) => {
+    const m = /^([bcdlps-][rwxStTs-]{9}[@+.]?\s+)(\S+\/\S+\s+)(\d+\s+)(\d{4}-\d{2}-\d{2}\s+)(\d{2}:\d{2}(?::\d{2})?\s+)(\S.*)$/d
+      .exec(line);
+    if (!m) return null;
+    const spans = [1, 2, 4].map((g) => ({ start: m.indices[g][0],
+      end: m.indices[g][1], value: m[g] }));
+    const pathAt = m.indices[6][0];
+    const dir = /^\/?(?:[^/\s]+\/){1,2}/.exec(m[6]);
+    if (dir && dir[0].length < m[6].length)
+      spans.push({ start: pathAt, end: pathAt + dir[0].length,
+        value: dir[0] });
+    for (const tail of [" -> ", " link to "]) {
+      const at = m[6].indexOf(tail);
+      if (at > 0) spans.push({ start: pathAt + at,
+        end: pathAt + at + tail.length, value: tail });
+    }
+    // A span immediately followed by a digit would make the
+    // ref ambiguous ($v7 + "3" reads as $v73): shed trailing
+    // whitespace so the separator stays in the output, then
+    // drop any span still digit-followed.
+    for (const t of spans) {
+      if (/\d/.test(line[t.end] || "") && /\s$/.test(t.value)) {
+        t.value = t.value.replace(/\s+$/, "");
+        t.end = t.start + t.value.length;
+      }
+    }
+    return spans.filter((t) => !/\d/.test(line[t.end] || ""));
+  };
+  const factorTar = (text) => {
+    if (/\$v\d/.test(text)) return null; // $vn refs would collide
+    const head = text.trimStart()[0];
+    if (head === "{" || head === "[") {
+      try { JSON.parse(text.trim()); return null; } catch { /* not JSON */ }
+    }
+    const lines = text.split("\n");
+    const parsed = new Array(lines.length).fill(null);
+    let inFence = false, tarLines = 0;
+    lines.forEach((line, idx) => {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence || line.startsWith("[pillar2 ")) return;
+      if (isProtectedLine(line.replace(/^[bcdlps-]/, "x")))
+        return; // protected for a reason beyond the mode char
+      parsed[idx] = parseTarLine(line);
+      if (parsed[idx]) tarLines++;
+    });
+    if (tarLines < 8) return null;
+    const counts = new Map();
+    for (const spans of parsed) if (spans)
+      for (const t of spans)
+        counts.set(t.value, (counts.get(t.value) || 0) + 1);
+    const entries = [...counts]
+      .filter(([, n]) => n >= 4)
+      .map(([value, n]) => ({ value, n,
+        gain: n * (value.length - 4)
+          - JSON.stringify(value).length - 6 }))
+      .filter((e) => e.gain > 0)
+      .sort((a, b) => b.gain - a.gain
+        || (a.value < b.value ? -1 : 1))
+      .slice(0, 32);
+    if (!entries.length) return null;
+    entries.forEach((e, k) => { e.ref = `$v${k + 1}`; });
+    const byValue = new Map(entries.map((e) => [e.value, e.ref]));
+    let factored = 0;
+    const out = lines.map((line, idx) => {
+      const spans = parsed[idx];
+      if (!spans) return line;
+      let result = line;
+      for (const t of [...spans].reverse()) {
+        const ref = byValue.get(t.value);
+        if (!ref) continue;
+        factored++;
+        result = result.slice(0, t.start) + ref
+          + result.slice(t.end);
+      }
+      return result;
+    });
+    if (!factored) return null;
+    const header = `[pillar2 tar factored: ${factored} `
+      + `occurrence(s) renamed via legend `
+      + entries.map((e) => `${e.ref}=${JSON.stringify(e.value)}`)
+        .join(" ")
+      + ` \u2014 each $vn expands to its exact bytes; `
+      + `other bytes verbatim]`;
+    return { out: header + "\n" + out.join("\n"), factored };
+  };
+  {
+    let factoredReq = null;
+    req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+      if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (b.text.length < 512) return;
+      const r = factorTar(b.text);
+      if (!r) return;
+      const saved = estimateTokens(b.text) - estimateTokens(r.out);
+      if (saved < tarMinSavedTokens) return; // must pay
+      if (!factoredReq) factoredReq = req.messages.slice();
+      if (factoredReq[i] === req.messages[i])
+        factoredReq[i] = { ...req.messages[i],
+          content: req.messages[i].content.slice() };
+      factoredReq[i].content[j] = { ...factoredReq[i].content[j],
+        text: r.out };
+      tarFactored += r.factored; savedTokens += saved;
+    }));
+    if (factoredReq) req = { ...req, messages: factoredReq };
+  }
+
   // 1. Lossless duplicate elision: agents re-read the same file / re-run
   // the same command and history resends every copy every turn. Keep the
   // LATEST copy verbatim (compaction elides oldest-first and protects
@@ -3402,7 +3534,7 @@ export function sliceRequestToolResults(req, { economy = null, query = "",
     ndjsonFactored, csvFactored, markupFactored, formFactored, sqlFactored,
     pyReprFactored, cargoFactored, pytestFactored, dockerFactored,
     systemdFactored, lsFactored, psFactored, topFactored, netstatFactored,
-    lsofFactored, timersFactored, iptablesFactored,
+    lsofFactored, timersFactored, iptablesFactored, tarFactored,
     savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
