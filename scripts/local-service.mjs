@@ -239,7 +239,7 @@ export async function startDaemon(ctx) {
   if (health.up) return { ok: true, already: true, detail: `daemon already running (${health.version || "version unknown"})` };
   if (await portOpen(ctx.daemonPort)) return { ok: false, detail: `port ${ctx.daemonPort} is already used by another process` };
   if (!fs.existsSync(ctx.daemonScript)) return { ok: false, detail: `daemon not found at ${ctx.daemonScript}` };
-  const env = { WINKIT_HOME: ctx.prefix, WINKIT_PORT: String(ctx.daemonPort), WINKIT_HOST: "127.0.0.1", WINKIT_APP: ctx.webUrl, WINKIT_DOCKER_PROVIDER: process.env.WINKIT_DOCKER_PROVIDER || "", ...(ctx.runner ? { WINKIT_RUNNER: "1" } : {}) };
+  const env = { WINKIT_HOME: ctx.prefix, WINKIT_PORT: String(ctx.daemonPort), WINKIT_HOST: "127.0.0.1", WINKIT_APP: ctx.webUrl, WINKIT_VM_PERSIST: ctx.runner ? "0" : (ctx.cfg?.persist === false ? "0" : "1"), WINKIT_DOCKER_PROVIDER: process.env.WINKIT_DOCKER_PROVIDER || "", ...(ctx.runner ? { WINKIT_RUNNER: "1" } : {}) };
   if (!env.WINKIT_DOCKER_PROVIDER) delete env.WINKIT_DOCKER_PROVIDER;
   let pid;
   try { pid = spawnDetached(ctx, "daemon", ctx.daemonScript, ["--no-open"], env); }

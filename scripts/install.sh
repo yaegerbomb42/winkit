@@ -311,8 +311,11 @@ run_installer() {
   # repo so relative imports resolve.
   if want_helper "$@"; then
     fetch_install_file "$proto" "$base/helper.mjs" "$tmp/scripts/helper.mjs"
-    # helper.mjs imports lib/helper.mjs (fetched above) + shared/hardware.mjs (fetched above) + lib/service-unit.mjs.
+    # helper.mjs imports lib/helper.mjs + shared/hardware.mjs (fetched above),
+    # lib/service-unit.mjs, lib/runtime.mjs and shared/runtime-matrix.mjs.
     fetch_install_file "$proto" "$base/lib/service-unit.mjs" "$tmp/scripts/lib/service-unit.mjs"
+    fetch_install_file "$proto" "$base/lib/runtime.mjs" "$tmp/scripts/lib/runtime.mjs"
+    fetch_install_file "$proto" "${base%/scripts}/shared/runtime-matrix.mjs" "$tmp/shared/runtime-matrix.mjs"
   fi
 
   entry="$tmp/scripts/install.mjs"

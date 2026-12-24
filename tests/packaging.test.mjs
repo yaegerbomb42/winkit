@@ -562,6 +562,8 @@ test("piped install.sh --helper also fetches helper.mjs and lib/service-unit.mjs
     '  */lib/atomic-write.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/atomic-write.mjs";;',
     '  */lib/timing.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/timing.mjs";;',
     '  */lib/service-unit.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/service-unit.mjs";;',
+    '  */lib/runtime.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/runtime.mjs";;',
+    '  */shared/runtime-matrix.mjs) src="$WINKIT_TEST_ROOT/shared/runtime-matrix.mjs";;',
     '  */shared/hardware.mjs) src="$WINKIT_TEST_ROOT/shared/hardware.mjs";;',
     '  */shared/ollama-catalog.mjs) src="$WINKIT_TEST_ROOT/shared/ollama-catalog.mjs";;',
     '  */local-service.mjs) src="$WINKIT_TEST_ROOT/scripts/local-service.mjs";;',

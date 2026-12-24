@@ -46,6 +46,11 @@ function dockerInfo() {
   return { cpus: Number(cpus) || 0, memBytes: Number(mem) || 0, name: name || "", context: String(sh("docker", ["context", "show"]).stdout || "").trim() };
 }
 function portOwners(port) {
+  if (process.platform === "linux") {
+    const r = sh("ss", ["-ltnp", `sport = :${port}`]);
+    const pids = [...new Set([...String(r.stdout || "").matchAll(/pid=(\d+)/g)].map((m) => m[1]))];
+    return pids.map((pid) => ({ pid, cmd: String(sh("ps", ["-p", pid, "-o", "command="]).stdout || "").trim() }));
+  }
   if (process.platform === "darwin") {
     const r = sh("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"]);
     const pids = [...new Set(String(r.stdout || "").split(/\s+/).map((s) => s.trim()).filter(Boolean))];
@@ -103,7 +108,10 @@ async function ensureDocker({ required }) {
   } else if (sh("which", ["colima"]).status === 0) {
     spawnSync("colima", ["start"], { stdio: "inherit", timeout: 300000 });
   } else {
-    console.error("No Docker engine found. Install Docker Desktop or Colima, then re-run.");
+    const podman = sh("which", ["podman"]).status === 0;
+    console.error(podman
+      ? "Podman found, but the Winkit VM drives a Docker-compatible engine. Start its Docker socket (podman machine start + podman system service / DOCKER_HOST), or install Colima/Docker, then re-run. Nothing was auto-installed."
+      : "No Docker engine found. Install Colima (macOS, license-clean) or Docker, then re-run. Nothing was auto-installed.");
     process.exit(1);
   }
   const deadline = Date.now() + 240_000;
