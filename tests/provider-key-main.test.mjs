@@ -11,7 +11,7 @@ for(const w of ["mainModel","isMain","mainProfileId"]) assert.ok(daemon.includes
 // routing panel profiles alias on daemon (hosted has no Next /api)
 assert.ok(daemon.includes('"/api/providers/profiles"'),"daemon profiles alias missing");
 // UI: main badge + model + priority control wired
-for(const w of ["main model","Make main","priority"]) assert.ok(panel.toLowerCase().includes(w),`panel missing ${w}`);
+for(const w of ["main model","make main","priority"]) assert.ok(panel.toLowerCase().includes(w),`panel missing ${w}`);
 assert.ok(lib.includes("activateProvider"),"activateProvider missing");
 for(const rel of ["src/lib/providerSettings.ts","src/components/ProviderSettingsPanel.tsx"])
   assert.equal(read(`apps/winkit/${rel}`),read(`server/winkit/${rel}`),`mirror ${rel}`);
