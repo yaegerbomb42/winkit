@@ -1,6 +1,6 @@
 "use client";
 
-import { BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen, History, ListChecks, PanelLeftClose, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, Square, Terminal, Volume2 } from "lucide-react";
+import { ArrowDown, BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen, History, ListChecks, PanelLeftClose, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, Square, Terminal, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
 import { useAutonomousStatus } from "@/lib/autonomous";
@@ -29,6 +29,7 @@ import { loopBreakerCard, shouldHideInlineLoopBreaker, type LoopBreakerMeta } fr
 import { latestPlan, planSummary, type PlanItem } from "@/lib/planCard";
 import { changedFilesSummary, type ChangedFilesSummary } from "@/lib/changedFiles";
 import { REUSE_EVENT, collapseLabel, copyLabel, reuseDetail, shouldCollapse, type CopyState } from "@/lib/promptActions";
+import { isNearBottom, pillState } from "@/lib/scrollPill";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -1496,6 +1497,10 @@ export function ActivityLog({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // Jump-to-latest pill: while scrolled up reading history, count the
+  // entries that arrive so returning is one click, not a manual scroll.
+  const [nearBottom, setNearBottom] = useState(true);
+  const [seenCount, setSeenCount] = useState(0);
   const [now, setNow] = useState<number | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -1573,8 +1578,28 @@ export function ActivityLog({
 
   useEffect(() => {
     const el = box.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [entries, visibleAudit.length]);
+    if (el && (stick.current || nearBottom)) el.scrollTop = el.scrollHeight;
+  }, [entries, visibleAudit.length, nearBottom]);
+  // A new session starts at the latest: reset the pill bookkeeping
+  // (render-phase adjust, the React-endorsed reset-on-prop-change).
+  const [pillSession, setPillSession] = useState(sessionId);
+  if (pillSession !== sessionId) {
+    setPillSession(sessionId);
+    setNearBottom(true);
+    setSeenCount(0);
+  }
+  useEffect(() => {
+    if (nearBottom) stick.current = true;
+  }, [nearBottom]);
+  const pill = pillState({ nearBottom, seenCount, totalCount: entries.length });
+  const jumpToLatest = () => {
+    const el = box.current;
+    if (!el) return;
+    stick.current = true;
+    el.scrollTop = el.scrollHeight;
+    setNearBottom(true);
+    setSeenCount(entries.length);
+  };
 
   const tok = stats.tokens >= 1000 ? `${(stats.tokens / 1000).toFixed(1)}k` : String(stats.tokens);
   const has = entries.length > 0;
@@ -1687,11 +1712,17 @@ export function ActivityLog({
       {changedFiles && <ChangedFilesCard summary={changedFiles} defaultOpen={!planItems} />}
       <WatchdogBadge verdict={watchdogVerdict} />
       <SculptingProgress />
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={box}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          const near = isNearBottom(el);
+          // Leaving the bottom freezes the seen total; entries that
+          // arrive after this moment are the pill's honest count.
+          if (!near && stick.current) setSeenCount(entries.length);
+          stick.current = near;
+          setNearBottom(near);
         }}
         className="scroll min-h-0 flex-1 overflow-y-auto pb-2"
       >
@@ -1717,6 +1748,18 @@ export function ActivityLog({
         {has && !query && !errorsOnly && !replaying && (
           <RunReceiptCard entries={entries} running={running} showCost={showCost} now={now} />
         )}
+      </div>
+      {pill.visible && (
+        <button
+          type="button"
+          onClick={jumpToLatest}
+          aria-label="Jump to latest"
+          className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-amber-300/30 bg-[#171512]/95 px-3 py-1.5 font-mono text-[10.5px] text-amber-100/90 shadow-lg shadow-black/50 transition-colors hover:border-amber-300/60 hover:text-white"
+        >
+          <ArrowDown size={11} />
+          {pill.label}
+        </button>
+      )}
       </div>
       {filesOpen && <FilesDrawer onClose={() => setFilesOpen(false)} />}
       {(has || running) && (
