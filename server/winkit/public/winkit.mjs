@@ -7730,7 +7730,10 @@ async function startRun(w, req, res, body, opts = {}) {
       "--append-system-prompt", systemPrompt,
     ];
     if (plan) claudeArgs.push("--max-turns", String(plan.limits.maxTurns));
-    if (body.sessionId) claudeArgs.push("--resume", String(body.sessionId));
+    // Never pass a masked/invalid resume id (journal redaction once turned
+    // session_id into bullets, which the dashboard sent back): fresh session instead.
+    if (typeof body.sessionId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$/.test(body.sessionId)) claudeArgs.push("--resume", body.sessionId);
+    else if (body.sessionId) send({ type: "winkit", event: "run:session_reset", text: "Previous session could not be resumed — starting fresh." });
     // Final cancellation check immediately before spawn (H2): a stop that
     // landed during the long setup above must not launch the agent.
     assertNotStopped();

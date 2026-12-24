@@ -876,7 +876,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         return;
       }
       if (ev.type === "system" && ev.subtype === "init") {
-        session.current = ev.session_id ?? session.current;
+        if (typeof ev.session_id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$/.test(ev.session_id)) session.current = ev.session_id;
         const m = (ev.mcp_servers ?? []) as { name: string; status: string }[];
         setMcpStatus(m);
         for (const x of m) if (x.status !== "connected") add({ kind: "error", tag: "mcp", text: `${x.name} ${x.status}`, err: true });
@@ -955,12 +955,12 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         return;
       }
       if (ev.type === "result") {
-        session.current = ev.session_id ?? session.current;
+        if (typeof ev.session_id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$/.test(ev.session_id)) session.current = ev.session_id;
         if (ev.is_error) add({ kind: "error", tag: "error", text: oneLine(String(ev.result ?? ev.subtype ?? "failed"), 300), err: true });
         return;
       }
       if (ev.type === "winkit") {
-        if (ev.event === "stderr" && ev.text) add({ kind: "error", tag: "error", text: oneLine(String(ev.text), 300), err: true });
+        if (ev.event === "stderr" && ev.text) add({ kind: "error", tag: "error", text: /--resume|session/i.test(String(ev.text)) ? "Couldn't resume the previous session — send again to start fresh." : oneLine(String(ev.text), 300), err: true });
         if (ev.event === "checkpoint") {
           const cp = checkpointEntry(ev);
           if (cp) {
@@ -1416,7 +1416,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       if (bundle) {
         titleRef.current = bundle.session.title || SESSION_TITLE_DEFAULT;
         setSessionTitle(titleRef.current);
-        if (bundle.session.claudeSessionId) session.current = bundle.session.claudeSessionId;
+        if (bundle.session.claudeSessionId && /^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$/.test(bundle.session.claudeSessionId)) session.current = bundle.session.claudeSessionId;
         // Same pure projection as live streaming: identity, daemon timestamps,
         // tool resolution, checkpoints, approvals, computer evidence. No
         // learning side effects run during hydration.

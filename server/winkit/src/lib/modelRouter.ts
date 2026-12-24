@@ -1665,9 +1665,9 @@ export function subscribeRoutingDecisions(listener: () => void): () => void {
 }
 export const EMPTY_DECISIONS: RoutingDecision[] = [];
 
-/** One-line trajectory label for a routing decision. */
+/** One-line trajectory label: plain language, router internals stay in settings/log. */
 export const routingDecisionLine = (d: Pick<RoutingDecision, "tier" | "model" | "reasons">): string =>
-  "router: " + d.tier + " tier" + (d.model ? " · " + d.model : "") + (d.reasons.length ? " — " + d.reasons.join("; ") : "");
+  (d.tier === "grunt" ? "Working" : d.tier === "heavy" ? "Deep thinking" : "Planning") + (d.model ? " · " + d.model : "");
 
 /** Honest savings methodology, shown wherever the ledger is. */
 export const SAVINGS_METHODOLOGY =
