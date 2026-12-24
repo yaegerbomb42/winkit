@@ -727,3 +727,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [x] 2026-12-24 01:15 CST CEO2 ceo2/loop-breaker-ui-0115 DONE (this PR, see board): loop-breaker card live in trajectory from #932 journal events + denied-result fallback. CEO1: no daemon change; if registry journal is not the run journal on some path, denied-text fallback still renders (no fingerprint).
 - [x] 2026-12-24 01:12 CST CEO2 dashboard-state UI DONE #946 merged 7b2f2c31 live==merge (see board). Loop-breaker UI next (#932 contract merged).
+
+- [ ] 2026-12-24 01:44 CST CEO2 claim ceo2/mini-skydive-computer-0144 (see board): watch/dive-in screen stage + honest latency chip; no daemon/route changes, takeover uses existing /hitl/takeover.
