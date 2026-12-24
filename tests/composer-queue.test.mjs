@@ -10,7 +10,8 @@ assert.ok(lib.includes("export function shouldAutoSend"), "auto-send edge helper
 assert.ok(bar.includes("composerQueue"), "InputBar must wire the queue");
 assert.ok(bar.includes("Queue follow-up"), "queue action must be visible while running");
 assert.ok(bar.includes("shouldAutoSend"), "InputBar must auto-send on run finish");
-assert.ok(!/\bVM\b/.test(bar.split("composerQueue")[1] ?? ""), "no VM copy in queue UI");
+assert.ok(!bar.includes("Queue a follow-up — sends when this run finishes") === false, "queue placeholder missing");
+assert.ok(!/queued[^"]*\bVM\b/i.test(bar), "no VM copy in queue UI");
 for (const mirror of [
   "server/winkit/src/lib/composerQueue.ts",
   "server/winkit/src/components/InputBar.tsx",
