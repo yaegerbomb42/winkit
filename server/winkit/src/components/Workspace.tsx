@@ -63,6 +63,7 @@ import { SessionHistory } from "./SessionHistory";
 import { SplitHandle } from "./SplitHandle";
 import { Telemetry } from "./Telemetry";
 import { TopBar, type SettingsTab } from "./TopBar";
+import { LeftRail } from "./LeftRail";
 import { LensPane } from "./LensPane";
 import { MindDrawer } from "./MindDrawer";
 import { Onboarding } from "./Onboarding";
@@ -835,6 +836,19 @@ export default function Workspace() {
             const next = order[Math.min(2, Math.max(0, i + (x1 < x0 ? 1 : -1)))];
             if (next === "mind") setMindOpen(true); else { setMindOpen(false); setMobileSurface(next); }
           }}>
+          {!simple && (
+            <LeftRail
+              currentSessionId={agent.sessionId}
+              activeSessionIds={(state?.runs ?? []).map((r) => r.sessionId)}
+              running={agent.running}
+              onNewTask={agent.reset}
+              onOpenSession={(id) => void agent.switchSession(id)}
+              onMind={() => setMindOpen(true)}
+              onRuns={() => setRunsOpen(true)}
+              onHistory={() => setHistoryOpen(true)}
+              onSettings={() => setTab("model")}
+            />
+          )}
           <main className={`flex min-h-0 min-w-0 flex-1 flex-col ${mobileSurface !== "task" ? "max-lg:hidden" : ""}`} aria-label="Task stage">
             {!simple && <Telemetry state={state} link={link} hist={hist} rate={rate} persistence={s.vmPersistence} />}
             <div className="mt-2"><DashboardStateStrip running={agent.running} /></div>

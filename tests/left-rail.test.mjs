@@ -11,7 +11,7 @@ assert.ok(lib.includes("RAIL_KEY"), "persist key missing");
 assert.ok(rail.includes("listSessions"), "rail must read real persisted sessions");
 assert.ok(rail.includes("No sessions yet"), "honest empty state missing");
 assert.ok(rail.includes("New task"), "new task action missing");
-assert.ok(rail.includes("max-lg:hidden") || rail.includes("hidden lg:"), "rail must hide on mobile");
+assert.ok(rail.includes("hidden") && rail.includes("lg:flex"), "rail must hide on mobile");
 assert.ok(!/\bVM\b/.test(rail), "no VM copy in rail");
 assert.ok(ws.includes("<LeftRail"), "Workspace does not mount the rail");
 assert.ok(ws.includes("MOBILE_SURFACES"), "mobile bottom nav must stay");
