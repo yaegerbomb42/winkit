@@ -15091,12 +15091,36 @@ export function appendJsonlCapped(file, text, { maxBytes = 1024 * 1024, keepLine
 
 // Exported for tests (atomic-files-chaos): a failed write/rename must not
 // leave the temp file behind — retries on a full disk would pile up copies.
+// Best-effort parent-directory fsync after rename: rename is atomic
+// against a process crash, not power loss — without this the directory
+// entry can roll back and resurrect the previous state file on reboot.
+// Best-effort because some filesystems/platforms refuse directory fsync
+// and the rename has already landed; failing the caller then would
+// report failure for state that is already committed.
+function fsyncDirSync(dir) {
+  let fd = null;
+  try {
+    fd = fs.openSync(dir, "r");
+    fs.fsyncSync(fd);
+  } catch (e) { logCatch("fsyncDirSync", e); }
+  finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch (e) { logCatch("fsyncDirSync:close", e); } }
+  }
+}
+
 export function atomicWrite(file, data) {
   const tmp = file + "." + process.pid + ".tmp";
+  let fd = null;
   try {
-    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fd = fs.openSync(tmp, "w", 0o600);
+    fs.writeFileSync(fd, data);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
     fs.renameSync(tmp, file);
+    fsyncDirSync(path.dirname(file));
   } catch (e) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch (e2) { logCatch("b1:atomicWrite:close", e2); } }
     try { fs.unlinkSync(tmp); } catch (e2) { logCatch("b1:atomicWrite", e2); }
     throw e;
   }

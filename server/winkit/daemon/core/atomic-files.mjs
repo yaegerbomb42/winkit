@@ -4,10 +4,25 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 /**
- * Write via temp file + rename in the same directory; fsync before rename.
+ * Write via temp file + rename in the same directory; fsync temp
+ * before rename and the parent directory after it (power-loss durable).
  * On any failure the temp file is removed: a daemon retrying saves on a
  * full disk must not leave a full-size copy behind per attempt.
  */
+// Best-effort parent-directory fsync after rename (see public
+// atomicWrite): without it a power loss can roll back the directory
+// entry and resurrect the previous file despite the temp fsync.
+function fsyncDirSync(dir) {
+  let fd = null;
+  let ok = true;
+  try {
+    fd = fs.openSync(dir, "r");
+    fs.fsyncSync(fd);
+  } catch { ok = false; }
+  if (fd !== null) { try { fs.closeSync(fd); } catch { ok = false; } }
+  return ok;
+}
+
 export function writeFileAtomicSync(file, data, { mode = 0o600 } = {}) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -25,7 +40,8 @@ export function writeFileAtomicSync(file, data, { mode = 0o600 } = {}) {
     finally { fs.closeSync(fd); fd = null; }
     try { fs.chmodSync(tmp, mode); } catch {}
     fs.renameSync(tmp, file);
-    tmp = null; // renamed into place; nothing to clean up
+    tmp = null;
+    fsyncDirSync(dir); // renamed into place; nothing to clean up
   } catch (e) {
     if (fd !== null) { try { fs.closeSync(fd); } catch {} }
     if (tmp) { try { fs.unlinkSync(tmp); } catch {} }
