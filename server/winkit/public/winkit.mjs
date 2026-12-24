@@ -62,6 +62,7 @@ import { resolveProviderQuota } from "../daemon/core/provider-quota-config.mjs";
 import { persistCalibrationRecord } from "../daemon/runs/intelligence/calibration-store.mjs";
 import { freeProvider, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
 import { AdminAuthError, ADMIN_CONNECTOR_DEFAULTS, adminProviderCatalog, parseAdminEnvImport, validateNewsApiKey, adminSessionStillValid, adminStatus, adminUserById, authenticateAdmin, buildAdminProviderProfile, seedAdminFromEnv, setupAdmin, validateAdminProviderKey } from "../daemon/admin-auth.mjs";
+import { parseProviderKeyBulk, extractProviderKeysFromPrompt, redactRunEventForJournal, providerImportCard, createImportRateLimiter, groupImportResults, onboardingProvider } from "../daemon/provider-onboarding.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
@@ -2065,7 +2066,7 @@ export function routeSecretRequest(method, rawUrl) {
 
 const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length"]);
 
-export function createSecretProxyHandler({ getSecrets, translator, workspace = null, takeNudges = null, log = () => {}, connectorAction = null, approvalGate = null }) {
+export function createSecretProxyHandler({ getSecrets, translator, workspace = null, takeNudges = null, log = () => {}, connectorAction = null, providerAction = null, approvalGate = null }) {
   return async function handle(req, res) {
     const fail = (status, message) => {
       if (res.headersSent) return res.end();
@@ -2109,6 +2110,22 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
         return res.end(JSON.stringify({ ok: true, result }));
       } catch (e) {
         return fail(400, String(e && e.message ? e.message : e).slice(0, 300));
+      }
+    }
+
+    // Provider onboarding action API: agent tools (add/import/card/file)
+    // executed host-side; owner derives from this workspace, reports masked.
+    if (providerAction && req.method === "POST" && /^\/providers\/action(\?|$)/.test(url)) {
+      const chunks = [];
+      let size = 0;
+      for await (const c of req) { size += c.length; if (size > 1536 * 1024) return fail(413, "request too large"); chunks.push(c); }
+      const payload = safeJson(Buffer.concat(chunks).toString("utf8")) || {};
+      try {
+        const result = await providerAction(payload);
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ ok: true, result }));
+      } catch (e) {
+        return fail(e && e.status ? e.status : 400, String(e && e.message ? e.message : e).slice(0, 300));
       }
     }
 
@@ -2877,6 +2894,7 @@ const secretHandlerFor = (w) =>
     takeNudges: () => drainNudgesForGateway(w),
     log: (m) => console.error(m),
     approvalGate: (action, targets, payload) => consumeApprovalGrant(w, action, Date.now(), process.env, targets, payload),
+    providerAction: (payload) => executeProviderAction(w, payload),
     connectorAction: (payload) =>
       executeConnectorAction({
         secrets: w.secrets || {},
@@ -4084,7 +4102,7 @@ export function runnerMcpServers(mcpServers = {}, { workspaceDir, proxyPort, vmD
     if (Array.isArray(next.args)) {
       next.args = next.args.map((a) => (typeof a === "string" && a.startsWith("/opt/winkit/") && vmDir ? path.join(vmDir, path.basename(a)) : a));
     }
-    if (name === "winkit-connectors") {
+    if (name === "winkit-connectors" || name === "winkit-models") {
       // Runner mode has no VM secret-bridge to inject the proxy token, so
       // connectors-mcp must present it itself or every call 401s. Reference
       // the agent-held proxy token (ANTHROPIC_API_KEY) by name: Claude Code
@@ -7003,6 +7021,39 @@ export function runProviderPreflight(provider, opts = {}) {
 async function startRun(w, req, res, body, opts = {}) {
   body = normalizeRunBody(body);
   if (!String(body.prompt || "").trim()) return json(res, 400, { error: "prompt required" });
+  // Provider onboarding, two paths. Default (secure): keys pasted into
+  // chat are intercepted here — before journal, model context, or
+  // trajectory — imported daemon-side, and replaced with masked
+  // placeholders. Opt-in (agent setup from paste): explicit per-import
+  // consent in the run request lets the agent see the paste and call
+  // add_provider_key per key; journal/trajectory still redact values.
+  const agentKeyImportConsent = body.agentKeyImportConsent === true;
+  let providerImportNote = "";
+  if (!agentKeyImportConsent) {
+    const extracted = extractProviderKeysFromPrompt(body.prompt);
+    if (extracted.found) {
+      const owner = callerOwnerForWorkspace(w.id);
+      const rl = providerImportLimiter.hit(owner);
+      if (!rl.ok) return json(res, 429, { error: "too many provider imports; retry later" });
+      try {
+        const report = await importProviderKeys({
+          owner, entries: extracted.entries, unknown: extracted.unknown,
+          ambiguous: extracted.ambiguous, duplicates: extracted.duplicates,
+          validate: body.validateProviderKeys !== false, source: "chat-intercept",
+        });
+        providerImportNote = "\n\n[provider-import] Keys you pasted were saved directly to your encrypted vault "
+          + "(never entered model context or the journal). Masked report: "
+          + report.groups.map((g) => g.label + " active=" + g.active + " backup=" + g.backup + " invalid=" + g.invalid).join(", ")
+          + (report.ambiguous.length ? ". Ambiguous keys need a provider name — ask, do not guess." : "")
+          + " Confirm this to the user without ever asking them to paste keys in chat again; offer 'Set up providers and keys' upload for bulk.";
+        body = { ...body, prompt: extracted.text };
+      } catch (e) {
+        body = { ...body, prompt: extracted.text };
+        providerImportNote = "\n\n[provider-import] Pasted keys were removed from this prompt but import failed: "
+          + String(e?.message || e) + ". Offer the secure 'Set up providers and keys' upload instead.";
+      }
+    }
+  }
   // Doomed-run preflight before reserve/journal/202: a config that cannot
   // reach any model fails here with what+next-step, not in-stream later.
   const plan = sanitizeRuntimePlan(body.runtimePlan);
@@ -7020,7 +7071,7 @@ async function startRun(w, req, res, body, opts = {}) {
   const turnId = body.turnId && /^[\w-]{1,64}$/.test(String(body.turnId)) ? String(body.turnId) : "turn-" + Date.now().toString(36) + "-" + (++turnSeq);
   const runId = crypto.randomUUID();
   const mode = computeModeFor(body);
-  const run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false, isolation, mode, sessionId: body.sessionId || null, scoped: null, providerFingerprint: null, providerKey: providerRequestKey(body, plan) };
+  const run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false, isolation, mode, sessionId: body.sessionId || null, scoped: null, providerFingerprint: null, providerKey: providerRequestKey(body, plan), agentKeyImportConsent };
   const reserved = registry.reserve(run);
   if (!reserved.ok) return json(res, 409, { error: reserved.error, code: reserved.code, runCount: registry.size, maxConcurrentRuns: registry.cap });
   w.run = registry.primary();
@@ -7041,7 +7092,7 @@ async function startRun(w, req, res, body, opts = {}) {
   let responseStarted = false;
   const rawSend = (o) => { if (attached && !clientGone && !res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
   // Attached NDJSON carries the journal-assigned seq/t, identical to replay.
-  const send = (o) => { attributeRunEvent(o, runId); if (journal) journal.append(o); else rawSend(o); recordRunTelemetry(w.id, o); };
+  const send = (o) => { attributeRunEvent(o, runId); const safe = redactRunEventForJournal(o); if (journal) journal.append(safe); else rawSend(safe); recordRunTelemetry(w.id, safe); };
   if (attached && res && typeof res.on === "function") {
     // A stop/disconnect during setup must prevent spawn (H2), not just kill
     // a process that may not exist yet.
@@ -7081,6 +7132,13 @@ async function startRun(w, req, res, body, opts = {}) {
     journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, model: body.provider && typeof body.provider.model === "string" ? body.provider.model.slice(0, 120) : null, providerKind: body.provider && typeof body.provider.kind === "string" ? body.provider.kind.slice(0, 40) : null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid, isolation: isolation.kind, cwd: isolation.cwd, label: isolation.label, mode, contract: body.contract } });
     if (body.contract) journal.append({ type: "winkit", event: "run:contract", runId, contract: body.contract });
     journals.set(runId, journal);
+    if (agentKeyImportConsent) {
+      journal.append({ type: "winkit", event: "provider-import:consent", runId,
+        text: "User explicitly opted in to agent setup from paste for this import: agent may see pasted key values; journal/trajectory/logs redact them (masked placeholders only)." });
+    }
+    if (providerImportNote) {
+      journal.append({ type: "winkit", event: "provider-import:intercepted", runId, text: providerImportNote.trim() });
+    }
     // App-adapter resolution for this run: prompt + explicit hints against
     // workspace adapters/policy/measured outcomes. Stamped onto every
     // gateway route outcome so measured surface resolution gets real data.
@@ -7312,8 +7370,11 @@ async function startRun(w, req, res, body, opts = {}) {
       mcpServers["winkit-connectors"] = { command: "node", args: ["/opt/winkit/connectors-mcp.cjs"], env: { WINKIT_PROXY_BASE: "http://127.0.0.1:" + SECRET_BRIDGE_PORT } };
     } else delete mcpServers["winkit-connectors"];
     // Agent-managed routing: expose live model/provider state and mid-trajectory switching.
-    if (agentManaged) mcpServers["winkit-models"] = { command: "node", args: ["/opt/winkit/models-mcp.cjs"], env: { WINKIT_WORKSPACE: "/workspace" } };
-    else delete mcpServers["winkit-models"];
+    // Always mounted: provider onboarding tools (secure card/upload +
+    // consented agent paste) must work in every run, not only
+    // agent-managed routing. switch_model/set_provider_key stay gated.
+    mcpServers["winkit-models"] = { command: "node", args: ["/opt/winkit/models-mcp.cjs"],
+      env: { WINKIT_WORKSPACE: "/workspace", WINKIT_PROXY_BASE: "http://127.0.0.1:" + SECRET_BRIDGE_PORT } };
     mcpServers.playwright = { command: "playwright-mcp", args: ["--cdp-endpoint", "http://127.0.0.1:9222"] };
     mcpServers.computer = { command: "node", args: ["/opt/winkit/computer-mcp.cjs"], env: { DISPLAY: ":1" } };
     // Service tokens never enter the VM: GitHub MCP is repointed at the host proxy and any
@@ -7349,7 +7410,13 @@ async function startRun(w, req, res, body, opts = {}) {
       effectiveMcpServers.computer = { command: "node", args: [path.join(VM_DIR, "computer-mcp.cjs")], env: { WINKIT_VM_SOCK: vmSocketPath(w) } };
     }
 
-    let prompt = String(body.prompt || "");
+    let prompt = String(body.prompt || "") + providerImportNote;
+    prompt += "\n\n[providers] Provider setup tools: request_provider_import_card + import_provider_file(uploadId) are the secure default "
+      + "(user uploads keys direct to daemon; you never see values). One bootstrap key first (Gemini/OpenRouter), then bulk upload. "
+      + "One active key per provider, extras inactive backups, never rotate keys to dodge rate limits."
+      + (agentKeyImportConsent
+        ? " The user explicitly opted in to agent setup from paste for this import: parse the pasted key block (messy formats ok) and call add_provider_key once per key (or import_provider_keys once for the block). Never echo key values in replies."
+        : " Do not ask the user to paste keys in chat; offer the 'Set up providers and keys' card/upload.");
     if (mode === "runner") {
       prompt += desktopAttach.attached
         ? "\n\n[runner] Headless runner with an explicitly attached local desktop: computer tools are available through the desktop broker. Observe with computer_observe({scene:true}) and prefer the verified computer_act envelope ({version:1, sceneId, desktopEpoch, action, expect}) so effects are proven, not assumed."
@@ -16939,9 +17006,9 @@ export function vaultGet(owner, name, home = HOME) {
 function readProfilesFile(home = HOME) {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(home, "providers.json"), "utf8"));
-    return { profiles: j.profiles || {}, active: j.active || {} };
+    return { profiles: j.profiles || {}, active: j.active || {}, keyBackups: j.keyBackups || {} };
   } catch {
-    return { profiles: {}, active: {} };
+    return { profiles: {}, active: {}, keyBackups: {} };
   }
 }
 
@@ -16949,7 +17016,7 @@ function writeProfilesFile(data, home = HOME) {
   const file = path.join(home, "providers.json");
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify({ v: 1, profiles: data.profiles || {}, active: data.active || {} }, null, 2), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ v: 1, profiles: data.profiles || {}, active: data.active || {}, keyBackups: data.keyBackups || {} }, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, file);
   try { fs.chmodSync(file, 0o600); } catch {}
 }
@@ -17022,7 +17089,7 @@ export async function configureFreeProvider({ providerId, apiKey = "", model = "
  * configureFreeProvider: profile in providers.json (no secret), key only
  * in the encrypted vault. Admin-session gated at the route.
  */
-async function configureAdminProvider({ providerId, apiKey = "", model = "", baseUrl = "", accountId = "", validate = true } = {}, deps = {}) {
+async function configureAdminProvider({ providerId, apiKey = "", model = "", baseUrl = "", accountId = "", validate = true, owner = "local" } = {}, deps = {}) {
   const home = deps.home || HOME;
   const key = String(apiKey || "").trim();
   let profile;
@@ -17035,9 +17102,11 @@ async function configureAdminProvider({ providerId, apiKey = "", model = "", bas
     if (!validation.ok) throw new HttpError(422, validation.error || profile.label + " key validation failed");
     if (validation.models.length) profile.models = [...new Set([profile.model, ...validation.models])].slice(0, 1000);
   }
+  profile.owner = owner;
+  if (owner !== "local") profile.id = owner + "-" + providerId;
   const data = readProfilesFile(home);
   data.profiles[profile.id] = profile;
-  data.active[profile.owner] = profile.id;
+  if (owner === "local" || !data.active[owner]) data.active[owner] = profile.id;
   writeProfilesFile(data, home);
   vaultSet(profile.owner, "profile:" + profile.id, key, home);
   return {
@@ -17047,41 +17116,363 @@ async function configureAdminProvider({ providerId, apiKey = "", model = "", bas
 }
 
 
+/* ───────────── agent-assisted provider onboarding + bulk intake ─────────────
+ * One active key per provider; extras are INACTIVE vault backups.
+ * No rotation/pooling: promoteProviderBackup runs only when the
+ * active key is proven revoked/invalid. Reports are masked/grouped;
+ * key values never enter results, audit, journal, or logs. */
+const providerImportLimiter = createImportRateLimiter({ limit: 20, windowMs: 10 * 60_000 });
+/** Account owner for provider vault writes: derived from auth, never body. */
+function accountOwnerForAuth(auth, headers = {}) {
+  if (auth && (auth.scope === "admin" || auth.kind === "operator") && !auth.namespace) {
+    const hinted = platformUserId(auth, headers);
+    return hinted === "operator" ? "local" : hinted;
+  }
+  return platformUserId(auth, headers);
+}
+
+function providerProfileIdFor(owner, providerId) {
+  return owner === "local" ? "admin-" + providerId : owner + "-" + providerId;
+}
+function existingActiveKey(owner, providerId, home) {
+  const data = readProfilesFile(home);
+  const p = data.profiles[providerProfileIdFor(owner, providerId)]
+    || Object.values(data.profiles).find((x) => x.owner === owner && x.providerId === providerId);
+  if (!p) return { profile: null, key: "" };
+  let key = "";
+  try { key = vaultGet(p.owner, "profile:" + p.id, home) || ""; } catch { key = ""; }
+  return { profile: p, key };
+}
+function backupIndex(data, owner, providerId) {
+  data.keyBackups = data.keyBackups || {};
+  data.keyBackups[owner] = data.keyBackups[owner] || {};
+  data.keyBackups[owner][providerId] = data.keyBackups[owner][providerId] || [];
+  return data.keyBackups[owner][providerId];
+}
+export function providerBackupCounts(owner = "local", home = HOME) {
+  const data = readProfilesFile(home);
+  const out = {};
+  for (const [providerId, rows] of Object.entries(data.keyBackups?.[owner] || {})) out[providerId] = rows.length;
+  return out;
+}
+function storeProviderBackup(owner, entry, home, source) {
+  const data = readProfilesFile(home);
+  const rows = backupIndex(data, owner, entry.providerId);
+  const id = crypto.randomBytes(8).toString("hex");
+  vaultSet(owner, "provider-backup:" + entry.providerId + ":" + id, entry.apiKey, home);
+  rows.push({
+    id, fingerprint: vaultFingerprint(home, entry.apiKey),
+    accountId: entry.accountId || undefined, source, createdAt: new Date().toISOString(),
+  });
+  writeProfilesFile(data, home);
+  return id;
+}
+async function validateOnboardingEntry(entry, deps) {
+  if (entry.kind === "connector") {
+    const v = await validateNewsApiKey(entry.apiKey, deps);
+    return { ok: v.ok, error: v.error, note: v.note };
+  }
+  if (entry.providerId === "cerebras" || entry.providerId === "anthropic" || entry.providerId === "openai") {
+    // No canonical admin default: validate via free catalog when present,
+    // else accept-shape only and say so honestly (never fake-verified).
+    if (entry.providerId === "cerebras") {
+      const v = await validateProviderKey("cerebras", entry.apiKey, deps);
+      return { ok: v.ok, error: v.error, note: v.note };
+    }
+    return { ok: true, note: "Stored without live validation (no canonical validator for this provider yet)." };
+  }
+  const v = await validateAdminProviderKey(entry.providerId, entry.apiKey, { ...deps, accountId: entry.accountId });
+  return { ok: v.ok, error: v.error, note: v.note };
+}
+async function configureOnboardingActive(owner, entry, validate, deps) {
+  const home = deps.home || HOME;
+  if (entry.kind === "connector") {
+    vaultSet(owner, "connector:" + entry.providerId, entry.apiKey, home);
+    return;
+  }
+  if (entry.providerId === "cerebras") {
+    await configureFreeProvider({ providerId: "cerebras", apiKey: entry.apiKey, owner, validate }, deps);
+    return;
+  }
+  if (entry.providerId === "anthropic" || entry.providerId === "openai") {
+    const isAnthropic = entry.providerId === "anthropic";
+    const data = readProfilesFile(home);
+    const id = providerProfileIdFor(owner, entry.providerId);
+    data.profiles[id] = {
+      id, owner, label: entry.label, providerId: entry.providerId,
+      protocol: isAnthropic ? "anthropic" : "openai-chat", authScheme: isAnthropic ? "header" : "bearer",
+      baseUrl: isAnthropic ? "https://api.anthropic.com" : "https://api.openai.com/v1",
+      model: isAnthropic ? "claude-sonnet-4-5" : "gpt-5-mini",
+      models: [isAnthropic ? "claude-sonnet-4-5" : "gpt-5-mini"], tierModels: {}, enabled: true,
+    };
+    if (!data.active[owner]) data.active[owner] = id;
+    writeProfilesFile(data, home);
+    vaultSet(owner, "profile:" + id, entry.apiKey, home);
+    return;
+  }
+  await configureAdminProvider(
+    { providerId: entry.providerId, apiKey: entry.apiKey, accountId: entry.accountId, validate, owner }, deps);
+}
+
+/**
+ * Import parsed entries for one account. Validates each (bounded
+ * parallel), first valid per provider becomes active only when no
+ * active key exists (or replaceActive for explicit single add);
+ * other valid keys become inactive backups. Invalid keys are not
+ * stored. Returns masked grouped report only.
+ */
+export async function importProviderKeys({ owner = "local", entries = [], unknown = [], ambiguous = [], duplicates = 0, validate = true, source = "card", replaceActive = false } = {}, deps = {}) {
+  const home = deps.home || HOME;
+  if (!entries.length && !unknown.length && !ambiguous.length) {
+    throw new HttpError(400, "no recognized provider keys found (expected .env, JSON, or CSV with provider names)");
+  }
+  // Validate all first (bounded parallel; 77 keys must not serialize).
+  const verdicts = new Array(entries.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(6, entries.length) }, async () => {
+    while (cursor < entries.length) {
+      const i = cursor++;
+      verdicts[i] = validate
+        ? await validateOnboardingEntry(entries[i], deps).catch((e) => ({ ok: false, error: String(e?.message || e) }))
+        : { ok: true, note: "Stored without validation." };
+    }
+  });
+  await Promise.all(workers);
+
+  const results = [];
+  const activeTaken = new Map(); // providerId -> fingerprint now active
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const v = verdicts[i];
+    const base = { providerId: entry.providerId, label: entry.label, kind: entry.kind };
+    if (!v.ok) {
+      results.push({ ...base, ok: false, status: "invalid", error: v.error || "validation failed" });
+      continue;
+    }
+    try {
+      const fp = vaultFingerprint(home, entry.apiKey);
+      const existing = existingActiveKey(owner, entry.providerId, home);
+      const existingFp = existing.key ? vaultFingerprint(home, existing.key) : null;
+      const data = readProfilesFile(home);
+      const backupFps = new Set((data.keyBackups?.[owner]?.[entry.providerId] || []).map((r) => r.fingerprint));
+      if (fp === existingFp || backupFps.has(fp) || activeTaken.get(entry.providerId) === fp) {
+        results.push({ ...base, ok: true, status: "duplicate", note: "Already in vault; skipped." });
+        continue;
+      }
+      const hasActive = !!existing.key || activeTaken.has(entry.providerId);
+      if (!hasActive || (replaceActive && !activeTaken.has(entry.providerId))) {
+        await configureOnboardingActive(owner, entry, false, deps);
+        activeTaken.set(entry.providerId, fp);
+        results.push({ ...base, ok: true, status: "active", note: v.note || "Active key saved to vault." });
+      } else {
+        storeProviderBackup(owner, entry, home, source);
+        results.push({ ...base, ok: true, status: "backup", note: "Valid; stored as inactive backup (one active key per provider, no rotation)." });
+      }
+    } catch (e) {
+      results.push({ ...base, ok: false, status: "invalid", error: String(e?.message || e) });
+    }
+  }
+  // Pool stays default route for the admin/local account.
+  if (owner === "local") {
+    const data = readProfilesFile(home);
+    if (data.profiles["admin-litellm-pool"] && existingActiveKey("local", "litellm-pool", home).key) {
+      data.active.local = "admin-litellm-pool";
+      writeProfilesFile(data, home);
+    }
+  }
+  const report = {
+    ok: results.some((r) => r.ok),
+    results, groups: groupImportResults(results),
+    unknown, ambiguous, duplicates,
+    audit: { source, owner, at: new Date().toISOString(), total: entries.length },
+  };
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(path.join(home, "provider-import-audit.jsonl"),
+      JSON.stringify({ ...report.audit, groups: report.groups, unknown, ambiguous: ambiguous.map((a) => a.name) }) + "\n",
+      { mode: 0o600 });
+  } catch {}
+  return report;
+}
+
+export async function importProviderText({ owner = "local", text = "", validate = true, source = "card", replaceActive = false } = {}, deps = {}) {
+  const parsed = parseProviderKeyBulk(text);
+  return importProviderKeys({ owner, ...parsed, validate, source, replaceActive }, deps);
+}
+
+/**
+ * Failover: active key proven revoked/invalid -> promote first valid
+ * backup. Never called for rate limits/quota. Returns masked note.
+ */
+export async function promoteProviderBackup({ owner = "local", providerId, reason = "active key invalid" } = {}, deps = {}) {
+  const home = deps.home || HOME;
+  const data = readProfilesFile(home);
+  const rows = [...(data.keyBackups?.[owner]?.[providerId] || [])];
+  for (const row of rows) {
+    let key = "";
+    try { key = vaultGet(owner, "provider-backup:" + providerId + ":" + row.id, home) || ""; } catch { key = ""; }
+    if (!key) continue;
+    const provider = onboardingProvider(providerId);
+    const entry = { providerId, label: provider?.label || providerId, kind: provider?.kind || "chat", apiKey: key, accountId: row.accountId || "" };
+    const v = deps.validate === false ? { ok: true } : await validateOnboardingEntry(entry, deps).catch(() => ({ ok: false }));
+    if (!v.ok) continue;
+    await configureOnboardingActive(owner, entry, false, deps);
+    const fresh = readProfilesFile(home);
+    const list = backupIndex(fresh, owner, providerId);
+    const idx = list.findIndex((r) => r.id === row.id);
+    if (idx >= 0) list.splice(idx, 1);
+    writeProfilesFile(fresh, home);
+    vaultDelete(owner, "provider-backup:" + providerId + ":" + row.id, home);
+    const note = "Provider failover: " + entry.label + " active key was " + reason
+      + "; promoted an inactive backup key. No rotation — backups only replace revoked/invalid keys.";
+    try {
+      fs.appendFileSync(path.join(home, "provider-import-audit.jsonl"),
+        JSON.stringify({ source: "failover", owner, providerId, at: new Date().toISOString(), note }) + "\n", { mode: 0o600 });
+    } catch {}
+    return { ok: true, providerId, label: entry.label, note };
+  }
+  return { ok: false, providerId, note: "No valid backup key available for " + providerId + "." };
+}
+const failoverInFlight = new Set();
+function scheduleProviderFailover(owner, providerId, workspace) {
+  const k = owner + ":" + providerId;
+  if (!providerId || failoverInFlight.has(k)) return;
+  failoverInFlight.add(k);
+  void promoteProviderBackup({ owner, providerId, reason: "rejected by the provider (401/403)" })
+    .then((r) => {
+      if (r.ok && workspace) {
+        for (const run of activeRuns(workspace)) {
+          const j = journals.get(run.runId);
+          if (j) { try { j.append({ type: "winkit", event: "provider:failover", runId: run.runId, providerId, text: r.note }); } catch {} }
+        }
+      }
+    })
+    .catch(() => {})
+    .finally(() => failoverInFlight.delete(k));
+}
+
+/* Secure upload store: content lives daemon-side (0600, outside any
+ * workspace), addressed by uploadId, owner-bound, short-lived, and
+ * securely deleted after import. The agent never sees the content. */
+const UPLOAD_TTL_MS = 30 * 60_000;
+function uploadDir(home = HOME) { return path.join(home, "provider-import-uploads"); }
+export function storeProviderImportUpload({ owner = "local", filename = "keys.txt", content = "" } = {}, deps = {}) {
+  const home = deps.home || HOME;
+  const text = String(content ?? "");
+  if (!text.trim()) throw new HttpError(400, "upload is empty");
+  if (text.length > 1024 * 1024) throw new HttpError(413, "keys file too large (1MB cap)");
+  const parsed = parseProviderKeyBulk(text);
+  const uploadId = "upl_" + crypto.randomBytes(12).toString("hex");
+  const dir = uploadDir(home);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, uploadId + ".txt");
+  fs.writeFileSync(file, text, { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, uploadId + ".json"), JSON.stringify({
+    owner, filename: String(filename).slice(0, 120), createdAt: Date.now(),
+  }), { mode: 0o600 });
+  const previewGroups = {};
+  for (const e of parsed.entries) previewGroups[e.providerId] = (previewGroups[e.providerId] || 0) + 1;
+  return {
+    uploadId,
+    preview: {
+      total: parsed.entries.length, byProvider: previewGroups,
+      unknown: parsed.unknown, ambiguous: parsed.ambiguous, duplicates: parsed.duplicates,
+    },
+    expiresAt: new Date(Date.now() + UPLOAD_TTL_MS).toISOString(),
+    next: "Call import_provider_file with this uploadId, or POST /providers/import-upload/" + uploadId + "/import.",
+  };
+}
+function secureDeleteFile(file) {
+  try {
+    const st = fs.statSync(file);
+    const fd = fs.openSync(file, "r+");
+    try { fs.writeSync(fd, Buffer.alloc(st.size, 0)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  } catch {}
+  try { fs.unlinkSync(file); } catch {}
+}
+export async function importProviderUpload({ owner = "local", uploadId, validate = true } = {}, deps = {}) {
+  const home = deps.home || HOME;
+  if (!/^upl_[a-f0-9]{24}$/.test(String(uploadId || ""))) throw new HttpError(404, "upload not found");
+  const dir = uploadDir(home);
+  const metaFile = path.join(dir, uploadId + ".json");
+  const file = path.join(dir, uploadId + ".txt");
+  let meta = null;
+  try { meta = JSON.parse(fs.readFileSync(metaFile, "utf8")); } catch { meta = null; }
+  // Cross-account uploads are invisible (404, not 403).
+  if (!meta || meta.owner !== owner) throw new HttpError(404, "upload not found");
+  if (Date.now() - meta.createdAt > UPLOAD_TTL_MS) {
+    secureDeleteFile(file); secureDeleteFile(metaFile);
+    throw new HttpError(410, "upload expired; upload the keys file again");
+  }
+  let text = "";
+  try { text = fs.readFileSync(file, "utf8"); } catch { throw new HttpError(404, "upload not found"); }
+  try {
+    const report = await importProviderText({ owner, text, validate, source: "upload" }, deps);
+    return { ...report, uploadId, tempDeleted: true };
+  } finally {
+    secureDeleteFile(file);
+    secureDeleteFile(metaFile);
+  }
+}
+
+/**
+ * Agent-tool executor (secret bridge, workspace-bound). Secure paths
+ * (import_file, import_card) never expose values to the agent.
+ * Agent-visible paths (add_key, import_keys) require the run's
+ * explicit per-import consent flag, set only from the run request
+ * body (UI toggle) — the agent cannot mint its own consent.
+ */
+export async function executeProviderAction(w, payload = {}) {
+  const owner = callerOwnerForWorkspace(w.id);
+  const action = String(payload.action || "");
+  const args = payload.args && typeof payload.args === "object" ? payload.args : {};
+  const audit = (report) => {
+    const entry = { type: "winkit", event: "provider-import", action, groups: report.groups || [], at: new Date().toISOString() };
+    emitWorkspace(w, entry);
+    for (const run of activeRuns(w)) {
+      const j = journals.get(run.runId);
+      if (j) { try { j.append({ ...entry, runId: run.runId }); } catch {} }
+    }
+  };
+  if (action === "import_card") return { card: providerImportCard() };
+  const rl = providerImportLimiter.hit(owner);
+  if (!rl.ok) throw new HttpError(429, "too many provider imports; retry later");
+  if (action === "import_file") {
+    const report = await importProviderUpload({ owner, uploadId: args.uploadId, validate: args.validate !== false });
+    audit(report);
+    return report;
+  }
+  if (action === "add_key" || action === "import_keys") {
+    const consented = activeRuns(w).some((r) => r.agentKeyImportConsent === true);
+    if (!consented) {
+      throw new HttpError(403, "agent-visible key import needs the user's explicit per-import consent (agent setup from paste toggle). "
+        + "Offer the secure 'Set up providers and keys' card/upload instead — keys then never enter model context.");
+    }
+    let report;
+    if (action === "add_key") {
+      const provider = onboardingProvider(args.providerId);
+      if (!provider) throw new HttpError(400, "unknown provider " + String(args.providerId || ""));
+      report = await importProviderKeys({
+        owner, validate: args.validate !== false, source: "agent-paste", replaceActive: args.replaceActive === true,
+        entries: [{ providerId: provider.id, label: provider.label, kind: provider.kind, apiKey: String(args.apiKey || ""), accountId: String(args.accountId || ""), sourceName: "agent", masked: "••••••••" }],
+      });
+    } else {
+      report = await importProviderText({ owner, text: args.text || args.envText || "", validate: args.validate !== false, source: "agent-paste" });
+    }
+    audit(report);
+    return report;
+  }
+  throw new HttpError(400, "unknown provider action " + action);
+}
+
 /**
  * Bulk .env import: one paste, every provider validated + configured
  * through the same path as single configure; NewsAPI lands in the
  * vault as connector:newsapi (not a chat profile). Per-row honest
  * results, secrets never echoed. Pool stays the active route.
  */
-async function importAdminEnv({ envText = "", validate = true } = {}, deps = {}) {
-  const home = deps.home || HOME;
-  const { entries, unknown } = parseAdminEnvImport(envText);
-  if (!entries.length) throw new HttpError(400, "no recognized provider keys in that paste (expected KEY=value lines like GROQ_API_KEY=...)");
-  const results = [];
-  for (const entry of entries) {
-    try {
-      if (entry.kind === "connector") {
-        let validation = null;
-        if (validate) {
-          validation = await validateNewsApiKey(entry.apiKey, deps);
-          if (!validation.ok) throw new HttpError(422, validation.error || "NewsAPI key validation failed");
-        }
-        vaultSet("local", "connector:" + entry.providerId, entry.apiKey, home);
-        results.push({ providerId: entry.providerId, label: entry.label, kind: entry.kind, ok: true, note: validation?.note || "Stored in vault without validation." });
-      } else {
-        const r = await configureAdminProvider({ providerId: entry.providerId, apiKey: entry.apiKey, accountId: entry.accountId, validate }, deps);
-        results.push({ providerId: entry.providerId, label: entry.label, kind: entry.kind, ok: true, note: r.validation?.note || "Saved to vault." });
-      }
-    } catch (e) {
-      results.push({ providerId: entry.providerId, label: entry.label, kind: entry.kind, ok: false, error: String(e?.message || e) });
-    }
-  }
-  const pool = results.find((r) => r.providerId === "litellm-pool" && r.ok);
-  if (pool) {
-    const data = readProfilesFile(home);
-    if (data.profiles["admin-litellm-pool"]) { data.active.local = "admin-litellm-pool"; writeProfilesFile(data, home); }
-  }
-  return { results, unknown };
+async function importAdminEnv({ envText = "", text = "", validate = true } = {}, deps = {}) {
+  return importProviderText({ owner: "local", text: text || envText, validate, source: "admin-card" }, deps);
 }
 
 function adminConnectorCatalog() {
@@ -19537,6 +19928,10 @@ export async function gatewayMessages(req, res, b, upstream, w) {
         acceptedLedger = ledgerHold;
         break;
       }
+      if ((r.status === 401 || r.status === 403) && cand.providerId && w) {
+        // Revoked/invalid active key only — never rate limits/quota.
+        scheduleProviderFailover(callerOwnerForWorkspace(w.id), cand.providerId, w);
+      }
       const text = (await readProviderBodyCapped(r, PROVIDER_ERROR_BODY_BYTES).then((c) => c.text, () => "")).slice(0, 2000);
       try { await ledgerHold?.finish?.({ usage: extractUsage(safeJson(text) || {}) }); } catch {}
       const ra = retryDelay(r.headers.get("retry-after"), Date.now());
@@ -20680,6 +21075,49 @@ const server = http.createServer(async (req, res) => {
     const auth = authenticate(req);
     if (!auth) return json(res, 401, { error: "unauthorized" });
 
+    // "Set up providers and keys": secure card + upload + import.
+    // Owner is derived from the session; keys go direct to the vault,
+    // never through model context, chat, trajectory, or journal.
+    if (p === "/providers/import-card" && req.method === "GET") {
+      return json(res, 200, { ok: true, card: providerImportCard() });
+    }
+    if (p === "/providers/import" && req.method === "POST") {
+      const owner = accountOwnerForAuth(auth, req.headers);
+      const rl = providerImportLimiter.hit(owner);
+      if (!rl.ok) return json(res, 429, { ok: false, error: "too many provider imports; retry later" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+      const body = safeJson(await readBody(req, 1536 * 1024)) || {};
+      try {
+        const report = await importProviderText({
+          owner, text: body.text || body.envText || body.content || "",
+          validate: body.validate !== false, source: "card",
+        });
+        return json(res, 200, report);
+      } catch (e) {
+        return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+      }
+    }
+    if (p === "/providers/import-upload" && req.method === "POST") {
+      const owner = accountOwnerForAuth(auth, req.headers);
+      const rl = providerImportLimiter.hit(owner);
+      if (!rl.ok) return json(res, 429, { ok: false, error: "too many provider imports; retry later" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+      const body = safeJson(await readBody(req, 1536 * 1024)) || {};
+      try {
+        return json(res, 201, { ok: true, ...storeProviderImportUpload({ owner, filename: body.filename, content: body.content }) });
+      } catch (e) {
+        return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+      }
+    }
+    const uploadImport = p.match(/^\/providers\/import-upload\/(upl_[a-f0-9]{24})\/import$/);
+    if (uploadImport && req.method === "POST") {
+      const owner = accountOwnerForAuth(auth, req.headers);
+      const body = safeJson(await readBody(req, 64 * 1024)) || {};
+      try {
+        return json(res, 200, await importProviderUpload({ owner, uploadId: uploadImport[1], validate: body.validate !== false }));
+      } catch (e) {
+        return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+      }
+    }
+
     if (p === "/admin" || p.startsWith("/admin/")) {
       if (!(auth.scope === "admin" || auth.kind === "operator")) return json(res, 403, { error: "admin session required" });
       const adminUser = auth.userId ? adminUserById({ home: HOME, id: auth.userId }) : null;
@@ -20691,13 +21129,35 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: true });
       }
       if (p === "/admin/providers" && req.method === "GET") {
-        return json(res, 200, { providers: adminProviderCatalog(listDaemonProfiles()), connectors: adminConnectorCatalog() });
+        const backups = providerBackupCounts("local");
+        return json(res, 200, {
+          providers: adminProviderCatalog(listDaemonProfiles()).map((p) => ({ ...p, backupCount: backups[p.id] || 0 })),
+          connectors: adminConnectorCatalog().map((c) => ({ ...c, backupCount: backups[c.id] || 0 })),
+          importCard: providerImportCard(),
+        });
       }
       if (p === "/admin/providers/import" && req.method === "POST") {
         const body = safeJson(await readBody(req, 256 * 1024)) || {};
         try {
           const result = await importAdminEnv({ envText: body.envText, validate: body.validate !== false });
           return json(res, 200, { ok: true, ...result });
+        } catch (e) {
+          return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+        }
+      }
+      if (p === "/admin/providers/import-upload" && req.method === "POST") {
+        const body = safeJson(await readBody(req, 1536 * 1024)) || {};
+        try {
+          return json(res, 201, { ok: true, ...storeProviderImportUpload({ owner: "local", filename: body.filename, content: body.content }) });
+        } catch (e) {
+          return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+        }
+      }
+      const adminUploadImport = p.match(/^\/admin\/providers\/import-upload\/(upl_[a-f0-9]{24})\/import$/);
+      if (adminUploadImport && req.method === "POST") {
+        const body = safeJson(await readBody(req, 64 * 1024)) || {};
+        try {
+          return json(res, 200, await importProviderUpload({ owner: "local", uploadId: adminUploadImport[1], validate: body.validate !== false }));
         } catch (e) {
           return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
         }
