@@ -91,11 +91,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <footer style={{ padding: "8px 16px", fontSize: 11, opacity: 0.55 }}>
           <a href="https://github.com/yaegerbomb42/winkit">Source on GitHub</a>
           {" · "}
-          <a href="/landing/">Landing</a>
+          <a href="https://winkit.live/landing/">Landing</a>
           {" · "}
-          <a href="/legal/privacy.html">Privacy</a>
+          <a href="https://winkit.live/legal/privacy.html">Privacy</a>
           {" · "}
-          <a href="/legal/terms.html">Terms</a>
+          <a href="https://winkit.live/legal/terms.html">Terms</a>
         </footer>
         <MobileInstallBanner />
       </body>
