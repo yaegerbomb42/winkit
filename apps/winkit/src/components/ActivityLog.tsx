@@ -33,6 +33,7 @@ import { isNearBottom, pillState } from "@/lib/scrollPill";
 import { stepToolTime, toolDurationChip } from "@/lib/toolDuration";
 import { thinkingMeta } from "@/lib/disclosureMeta";
 import { copyableThinking, thinkingTotal } from "@/lib/thinkingActions";
+import { copyableReply, replyMeta } from "@/lib/replyActions";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -476,6 +477,22 @@ function AssistantRow({ e }: { e: Entry }) {
   };
   const [draft, setDraft] = useState(e.text);
   const [error, setError] = useState("");
+  const [copy, setCopy] = useState<CopyState>("idle");
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
+  const meta = replyMeta(e.text);
+  const doCopy = async () => {
+    const text = copyableReply(e.text);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopy("copied");
+    } catch {
+      setCopy("failed");
+    }
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopy("idle"), 1600);
+  };
   const copyEdit = async () => {
     try {
       await navigator.clipboard.writeText(draft);
@@ -496,6 +513,14 @@ function AssistantRow({ e }: { e: Entry }) {
         <button type="button" onClick={() => setEditing(false)}>Cancel</button> {error && <span role="alert">{error}</span>}
       </div> : (
         <span className="mt-1 flex items-center gap-3">
+          {meta && (
+            <button type="button" onClick={() => void doCopy()} aria-label="Copy this reply"
+              title={`Copy the exact reply text (${meta.label})`}
+              className={`flex items-center gap-1 text-[10px] hover:text-white/70 ${copy === "failed" ? "text-red-300/80" : "text-white/30"}`}>
+              {copy === "copied" ? <Check size={10} /> : <Copy size={10} />}
+              {copyLabel(copy)}
+            </button>
+          )}
           <button type="button" onClick={() => { setDraft(e.text); setEditing(true); }} className="text-[10px] text-white/30 hover:text-white/70">Edit copy</button>
           {canSpeak && (
             <button type="button" onClick={toggleListen} aria-pressed={speaking} aria-label={speaking ? "Stop listening" : "Listen to this reply"}
