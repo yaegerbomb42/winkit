@@ -207,7 +207,7 @@ ${alts.length ? `<h2>Same model at other providers</h2><table><tr><th>Provider</
   }
   // Sitemap index + chunks (<=5000 URLs each), with honest lastmod
   // (catalog fetch date only when it is a real YYYY-MM-DD date).
-  const all = ["/", "/legal/privacy.html", "/legal/terms.html", "/legal/aup.html", "/status.html", ...urls];
+  const all = ["/", "/welcome/", "/legal/privacy.html", "/legal/terms.html", "/legal/aup.html", "/status.html", ...urls];
   const lastmod = /^\d{4}-\d{2}-\d{2}$/.test(fetched)
     && !Number.isNaN(Date.parse(`${fetched}T00:00:00Z`))
     && new Date(`${fetched}T00:00:00Z`).toISOString().slice(0, 10) === fetched

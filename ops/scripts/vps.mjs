@@ -37,6 +37,7 @@ import {
 } from "./lib/release-core.mjs";
 import { VERDICT } from "./lib/proof-core.mjs";
 import { auditVps, formatAudit } from "./lib/vps-audit-core.mjs";
+import { rootDashboardHtml, welcomeHtml } from "./lib/root-dashboard.mjs";
 
 const OPS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(OPS_DIR, "..");
@@ -183,6 +184,7 @@ const SITE_PUBLIC_PATHS = [
   "privacy/index.html", "terms/index.html", "security/index.html", "docs/index.html", "why/index.html",
   "trajectory-run-view.js", "trajectory-run-view.css",
   "assets/og-card.png", "og.png", "manifest.webmanifest", ".well-known/security.txt", "admin/index.html", "assets/admin.js",
+  "welcome/index.html", "apps/winkit/index.html",
 ];
 const SITE_STAGE = "~/winkit-site";
 const SITE_WEB_ROOT = "~/puck-battle-arena/npm-data/site";
@@ -307,8 +309,8 @@ async function cmdDoctor(argv) {
   else {
     const missing = missingRootMarkers(rootBody.text);
     checks.push(missing.length
-      ? check("site:root-ui", "fail", `OLD UI at root (missing: ${missing.join(", ")}); redeploy site from main`)
-      : check("site:root-ui", "pass", "root has current VM-UI markers"));
+      ? check("site:root-ui", "fail", `OLD UI at root, dashboard not promoted (missing: ${missing.join(", ")}); redeploy site from main`)
+      : check("site:root-ui", "pass", "root serves apps/winkit dashboard"));
   }
   const mission = evaluateMissionWorkspace([
     { path: "/mission-workspace/", response: missionRoot },
@@ -431,7 +433,28 @@ function deployOne(id, opts) {
         const r = rsync(local + (isDir ? "/" : ""), `${SITE_STAGE}/${p}${isDir ? "/" : ""}`);
         if (r.status !== 0) return r;
       }
-      return { status: 0, stdout: `staged ${SITE_PATHS.length} static paths` };
+      // Lane D root promotion: / serves the apps/winkit dashboard export,
+      // previous root preserved at /welcome/. Transform is pure + fail-closed
+      // (lib/root-dashboard.mjs); source index.html files are untouched.
+      let rootHtml, welcomeDoc;
+      try {
+        rootHtml = rootDashboardHtml(readFileSync(join(REPO_ROOT, "apps/winkit/index.html"), "utf8"));
+        welcomeDoc = welcomeHtml(readFileSync(join(REPO_ROOT, "index.html"), "utf8"));
+      } catch (e) {
+        return { status: 1, stdout: "", stderr: `root promotion transform failed: ${e.message}\n` };
+      }
+      const tmp = mkdtempSync(join(tmpdir(), "winkit-root-"));
+      try {
+        writeFileSync(join(tmp, "index.html"), rootHtml);
+        writeFileSync(join(tmp, "welcome.html"), welcomeDoc);
+        const mk = ssh(`mkdir -p ${SITE_STAGE}/welcome`);
+        if (mk.status !== 0) return mk;
+        const r1 = rsync(join(tmp, "index.html"), `${SITE_STAGE}/index.html`);
+        if (r1.status !== 0) return r1;
+        const r2 = rsync(join(tmp, "welcome.html"), `${SITE_STAGE}/welcome/index.html`);
+        if (r2.status !== 0) return r2;
+      } finally { rmSync(tmp, { recursive: true, force: true }); }
+      return { status: 0, stdout: `staged ${SITE_PATHS.length} static paths + dashboard at / + welcome at /welcome/` };
     });
     step("publish to NPM /data/site", () => ssh(`sudo rsync -a --delete ${SITE_STAGE}/ ${SITE_WEB_ROOT}/ && sudo chmod -R a+rX ${SITE_WEB_ROOT}`));
     step("nginx config test", () => ssh("docker exec traffic-controller nginx -t"));
