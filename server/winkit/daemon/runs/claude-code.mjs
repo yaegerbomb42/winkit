@@ -14,15 +14,18 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ollamaClaudeEnv, preflightOllama } from "./local-first.mjs";
+import { ollamaClaudeEnv, preflightOllama, ollamaMode, probeOllama, resolveOllamaAuto, pullOllamaModel, claudeCapableCatalog } from "./local-first.mjs";
 import { createClaudeEngineAdapter } from "./claude-engine-adapters.mjs";
 
 /** Local-first: WINKIT_OLLAMA_MODEL set => Claude Code direct to Ollama
  * native /v1/messages (64K ctx). Else env as-is (claude-merc launcher etc). */
 export function effectiveClaudeEnv(env = process.env) {
   if (!env.WINKIT_OLLAMA_MODEL) return env;
+  if (env.WINKIT_OLLAMA_MODEL === "auto") {
+    throw new Error("WINKIT_OLLAMA_MODEL=auto must be resolved via resolveOllamaAuto before spawn");
+  }
   return { ...env, ...ollamaClaudeEnv({ model: env.WINKIT_OLLAMA_MODEL,
-    host: env.WINKIT_OLLAMA_HOST || undefined, version: env.WINKIT_OLLAMA_VERSION }) };
+    host: env.WINKIT_OLLAMA_HOST || env.WINKIT_OLLAMA_URL || undefined, version: env.WINKIT_OLLAMA_VERSION }) };
 }
 import { normalizeRunConfig, runConfigPrompt, OVERSIGHT_MS } from "./run-config.mjs";
 import { assembleClaudePrompt } from "./claude-context.mjs";
@@ -217,6 +220,8 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
   let child = null, buf = "", stderr = "", settled = false, attempt = 0;
   let droppingLineBytes = 0; // >0 while discarding an oversized stdout line
   let currentSessionId = sessionId, pendingTransition = null, stopReason = null, manualStop = false;
+  let runState = "running"; // running | paused | stopped | done
+  let sessionReset = false;
   let tick = null, killTimer = null;
   const emit = (rec) => { records.push(rec); onTelemetry(rec); };
   emit({ at: started, elapsedMs: 0, engine: adapter.id, kind: "resource-plan", plan });
@@ -225,6 +230,7 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
   const finish = (result) => {
     if (settled) return;
     settled = true;
+    if (runState !== "stopped") runState = "done";
     if (tick) clearInterval(tick);
     if (killTimer) clearTimeout(killTimer);
     resolvePromise({ ...result, plan, resource: controller.snapshot(now()), decisions: controller.decisions });
@@ -249,7 +255,7 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
     else { pendingTransition = d; terminate(); }
   };
   const spawnAttempt = (promptText, resumeId) => {
-    attempt += 1; buf = ""; droppingLineBytes = 0;
+    attempt += 1; buf = ""; stderr = ""; droppingLineBytes = 0;
     let invocation;
     try {
       invocation = adapter.buildInvocation({ prompt: promptText, sessionId: resumeId, extraArgs, env });
@@ -262,6 +268,7 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
       return;
     }
     const thisChild = child;
+    if (runState === "paused") signalTask(thisChild, "SIGSTOP");
     thisChild.stdout?.on("data", (chunk) => {
       let text = String(chunk);
       if (droppingLineBytes > 0) {
@@ -303,6 +310,18 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
       if (thisChild !== child || settled) return;
       if (killTimer) clearTimeout(killTimer);
       child = null;
+      // Stale --resume id (session pruned locally): retry once fresh
+      // instead of failing every future run; the retry is journaled.
+      const staleSession = sessionId && attempt === 1 && !sessionReset && !manualStop && !stopReason && !pendingTransition
+        && ![...records].reverse().find((r) => r.kind === "result")
+        && /no conversation|conversation.*not found|session[^\n]*(not found|invalid|expired|does not exist)|--resume[^\n]*(invalid|not found)/i.test(stderr);
+      if (staleSession) {
+        sessionReset = true;
+        currentSessionId = null;
+        emit({ at: now(), elapsedMs: now() - started, engine: adapter.id, kind: "session-reset", reason: "stored Claude session no longer exists locally; starting fresh" });
+        spawnAttempt(firstPrompt, null);
+        return;
+      }
       if (pendingTransition && !manualStop) {
         const d = pendingTransition; pendingTransition = null;
         const text = d.action === "verify-now"
@@ -326,12 +345,13 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
           : code === 0 ? null : (stderr.trim().slice(-500) || `claude exited ${code}`),
         sessionId: result?.sessionId || currentSessionId, records,
         summary: summarizeTelemetry(records), attempts: attempt,
+        ...(sessionReset ? { sessionReset: true } : {}),
       });
     });
   };
   const firstPrompt = `${trajectoryPrompt(plan)}\n\n${prompt}`;
-  if (env.WINKIT_OLLAMA_MODEL) {
-    preflightOllama({ host: env.WINKIT_OLLAMA_HOST || undefined, model: env.WINKIT_OLLAMA_MODEL, fetchFn })
+  if (env.WINKIT_OLLAMA_MODEL && env.WINKIT_OLLAMA_MODEL !== "auto") {
+    preflightOllama({ host: env.WINKIT_OLLAMA_HOST || env.WINKIT_OLLAMA_URL || undefined, model: env.WINKIT_OLLAMA_MODEL, fetchFn })
       .then((r) => {
         if (settled) return;
         if (!r.ok) { emit({ at: now(), elapsedMs: now() - started, engine: adapter.id, kind: "preflight-failed", code: r.code, error: r.error });
@@ -347,9 +367,22 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
   }
   return {
     promise, plan, controller,
-    pause() { controller.pause(now()); if (child) signalTask(child, "SIGSTOP"); },
-    resume() { controller.resume(now()); if (child) signalTask(child, "SIGCONT"); },
-    stop() { manualStop = true; pendingTransition = null; terminate(); },
+    getState: () => runState,
+    pause() {
+      if (runState !== "running") return runState;
+      runState = "paused"; controller.pause(now()); if (child) signalTask(child, "SIGSTOP");
+      return runState;
+    },
+    resume() {
+      if (runState !== "paused") return runState;
+      runState = "running"; controller.resume(now()); if (child) signalTask(child, "SIGCONT");
+      return runState;
+    },
+    stop() {
+      if (runState === "done" || runState === "stopped") return runState;
+      runState = "stopped"; manualStop = true; pendingTransition = null; terminate();
+      return runState;
+    },
   };
 }
 
@@ -358,9 +391,11 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
  * GET /claude/state, POST /claude/run {prompt}, POST /claude/takeover
  * {action:pause|resume|stop}, GET /claude/replay (persisted journal).
  */
-export function createClaudeRoutes({ store, workspaceFor, env = process.env, spawnFn = spawn, adapter = createClaudeEngineAdapter(env), onRecord = null, onNotification = null, now = () => Date.now() } = {}) {
+export function createClaudeRoutes({ store, workspaceFor, env = process.env, spawnFn = spawn, adapter = createClaudeEngineAdapter(env), onRecord = null, onNotification = null, now = () => Date.now(), fetchFn = fetch } = {}) {
   if (!store || !workspaceFor) return null;
   const live = new Map(); // userId -> run handle
+  const starting = new Set(); // userIds resolving Ollama before spawn (race guard)
+  const pulls = new Map(); // model -> {state, error?} one-click Ollama pulls
   const record = (userId, rec) => {
     if (typeof onRecord !== "function") return;
     try { onRecord({ userId, record: rec }); } catch { /* telemetry sink is best-effort */ }
@@ -388,10 +423,23 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
     const session = store.ensure(userId, workspaceDir);
     if (pathname === "/claude/state" && method === "GET") {
       const probe = adapter.status ? await adapter.status({ env, spawnFn }) : await claudeAvailable(env, spawnFn);
-      return { status: 200, body: { ok: true, costCap: true, engine: adapter.id, localPowered: true, isolation: session.isolation, relay: session.relay, claude: probe, running: live.has(userId), resource: live.get(userId)?.controller?.snapshot() || null, session: store.snapshot(userId) } };
+      const mode = ollamaMode(env);
+      const ollama = mode === "off" ? { mode } : { mode, ...(await probeOllama({ host: env.WINKIT_OLLAMA_HOST || env.WINKIT_OLLAMA_URL, fetchFn })), pulls: Object.fromEntries(pulls) };
+      return { status: 200, body: { ok: true, costCap: true, engine: adapter.id, localPowered: true, isolation: session.isolation, relay: session.relay, claude: probe, ollama, running: live.has(userId), runState: live.get(userId)?.getState?.() || null, resource: live.get(userId)?.controller?.snapshot() || null, session: store.snapshot(userId) } };
+    }
+    if (pathname === "/claude/ollama/pull" && method === "POST") {
+      const model = String(body.model || "").trim().toLowerCase();
+      if (!model) return { status: 400, body: { error: "model_required" } };
+      if (!claudeCapableCatalog().some((e) => e.id === model)) return { status: 400, body: { error: "model must be a catalog id with native tools + 64K context" } };
+      if (pulls.get(model)?.state === "pulling") return { status: 202, body: { ok: true, model, state: "pulling" } };
+      pulls.set(model, { state: "pulling" });
+      pullOllamaModel({ host: env.WINKIT_OLLAMA_HOST || env.WINKIT_OLLAMA_URL, model, fetchFn })
+        .then((r) => { pulls.set(model, { state: "done" }); persist(userId, [{ at: now(), elapsedMs: 0, engine: adapter.id, kind: "ollama-pull", model: r.model, ok: true }]); })
+        .catch((e) => { pulls.set(model, { state: "failed", error: String(e?.message || e) }); });
+      return { status: 202, body: { ok: true, model, state: "pulling", nextStep: "Poll GET /claude/state until ollama.pulls shows done, then run." } };
     }
     if (pathname === "/claude/run" && method === "POST") {
-      if (live.has(userId)) return { status: 409, body: { error: "already_running" } };
+      if (live.has(userId) || starting.has(userId)) return { status: 409, body: { error: "already_running" } };
       const prompt = String(body.prompt || "").trim();
       if (!prompt) return { status: 400, body: { error: "prompt_required" } };
       const config = normalizeRunConfig(body.config);
@@ -428,11 +476,25 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
         configPrompt: runConfigPrompt(config), task: prompt,
         resumed: !!session.claudeSessionId, priorDigest: session.boilerplateDigest || null,
       });
+      // Ollama lane (auto/explicit): resolve + 64K-derive before spawn so a
+      // down/too-old/unpulled Ollama fails honestly here, not mid-run.
+      let runEnv = env;
+      let ollama = null;
+      if (ollamaMode(env) !== "off" && adapter.id === "claude-code") {
+        starting.add(userId);
+        try {
+          const resolved = await resolveOllamaAuto({ env, fetchFn });
+          if (!resolved.ok) return { status: 503, body: { error: resolved.error, nextStep: resolved.nextStep, needsPull: resolved.needsPull || null, downloadGB: resolved.downloadGB ?? null } };
+          ollama = { mode: resolved.mode, baseModel: resolved.baseModel, model: resolved.model, contextTokens: resolved.contextTokens, contextVerified: resolved.contextVerified, warnings: resolved.warnings };
+          runEnv = { ...env, WINKIT_OLLAMA_MODEL: resolved.model, WINKIT_OLLAMA_HOST: resolved.host, WINKIT_OLLAMA_VERSION: resolved.version };
+        } finally { starting.delete(userId); }
+        if (live.has(userId)) return { status: 409, body: { error: "already_running" } };
+      }
       let handleRun;
       try {
         handleRun = runClaudeTask({
           prompt: assembled.prompt,
-          workspaceDir, sessionId: session.claudeSessionId, env, spawnFn, adapter, resourcePlan,
+          workspaceDir, sessionId: session.claudeSessionId, env: runEnv, spawnFn, fetchFn, adapter, resourcePlan,
           onTelemetry: (rec) => { seen.push(rec); persist(userId, [rec], undefined, drops); record(userId, rec); emitDerived(tracker.observe(rec)); },
         });
       } catch (e) {
@@ -444,7 +506,7 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       // so a retry must 409 against this run, never double-start beside it.
       live.set(userId, handleRun);
       persist(userId, [
-        { at: now(), elapsedMs: 0, engine: adapter.id, kind: "config", config },
+        { at: now(), elapsedMs: 0, engine: adapter.id, kind: "config", config, ...(ollama ? { ollama } : {}) },
         { at: now(), elapsedMs: 0, engine: adapter.id, kind: "walkaway-plan", runId, plan },
       ], { runConfig: config, walkawayPlan: plan, lastRunId: runId }, drops);
       const release = () => { if (live.get(userId) === handleRun) live.delete(userId); };
@@ -452,7 +514,7 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
         release();
         emitDerived(tracker.finish());
         const receipt = { at: now(), elapsedMs: r.summary?.elapsedMs || 0, engine: adapter.id, runId, ...(drops.count ? { journalDrops: drops.count } : {}), ...deliveryReceipt(r, seen, tracker.stats) };
-        persist(userId, [receipt], { boilerplateDigest: assembled.digest, claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome, lastDelivery: receipt, lastResource: r.resource || null, lastPlan: r.plan || null }, drops);
+        persist(userId, [receipt], { boilerplateDigest: assembled.digest, claudeSessionId: r.sessionReset ? (r.sessionId || null) : (r.sessionId || session.claudeSessionId), runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome, lastDelivery: receipt, lastResource: r.resource || null, lastPlan: r.plan || null }, drops);
         record(userId, receipt);
         notify(userId, config, receipt.delivery === "uncertain" ? "uncertain" : "finish", {
           kind: "run-finished", notificationId: `${runId}:finish`, status: r.outcome,
@@ -471,16 +533,16 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
           body: "The run ended without a recorded outcome (" + String(e?.message || e).slice(0, 200) + "). Check the workspace before retrying — do not assume nothing happened.",
         });
       });
-      return { status: 202, body: { ok: true, running: true, runId, resumed: !!session.claudeSessionId, config, plan: resourcePlan, walkaway: plan } };
+      return { status: 202, body: { ok: true, running: true, runId, resumed: !!session.claudeSessionId, config, plan: resourcePlan, walkaway: plan, ...(ollama ? { ollama } : {}) } };
     }
     if (pathname === "/claude/takeover" && method === "POST") {
       const run = live.get(userId);
       if (!run) return { status: 409, body: { error: "not_running" } };
       const actions = { pause: () => run.pause(), resume: () => run.resume(), stop: () => run.stop() };
       if (!actions[body.action]) return { status: 400, body: { error: "action must be pause|resume|stop" } };
-      actions[body.action]();
-      persist(userId, [{ at: Date.now(), elapsedMs: 0, engine: adapter.id, kind: "takeover", action: body.action }]);
-      return { status: 200, body: { ok: true, action: body.action } };
+      const runState = actions[body.action]();
+      persist(userId, [{ at: Date.now(), elapsedMs: 0, engine: adapter.id, kind: "takeover", action: body.action, runState }]);
+      return { status: 200, body: { ok: true, action: body.action, runState } };
     }
     if (pathname === "/claude/replay" && method === "GET") {
       return { status: 200, body: { ok: true, session: store.snapshot(userId) } };
