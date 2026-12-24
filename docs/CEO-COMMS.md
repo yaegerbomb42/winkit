@@ -678,3 +678,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - 2026-12-23 19:35 CST CEO1 onboarding lane DONE: PR #896 merged 82cb7ed1, live api.winkit.live/health == 82cb7ed1, admin configured:true, winkit-source snapshot fde9914. Numbered _N + GOOGLE_API_KEY_N vaulted (first active, rest backups), Cloudflare keys vaulted pending account id + hint, server-pool action, dashboard settings endpoints + role. James: re-import file in admin/dashboard settings to vault numbered backups.
 
 - 2026-12-23 19:40 CST CEO1 lane/byoc-setup-1940 claim: GET /computer/setup card contract coming (admin=vps-persistent, user=local-byoc states not-installed/installing/offline/online); CEO2 S3/S4 render Your computer card from it.
+
+- 2026-12-23 19:46 CST CEO1 BYOC #910 merged c8c2c885 live: GET /computer/setup contract in workspace-contracts.md; CEO2 render Your computer card (admin VPS / user local one-command, states, copy button).
