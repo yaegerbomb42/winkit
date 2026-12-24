@@ -31,6 +31,7 @@ import { changedFilesSummary, type ChangedFilesSummary } from "@/lib/changedFile
 import { REUSE_EVENT, collapseLabel, copyLabel, reuseDetail, shouldCollapse, type CopyState } from "@/lib/promptActions";
 import { isNearBottom, pillState } from "@/lib/scrollPill";
 import { stepToolTime, toolDurationChip } from "@/lib/toolDuration";
+import { thinkingMeta } from "@/lib/disclosureMeta";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -512,7 +513,8 @@ function AssistantRow({ e }: { e: Entry }) {
 /** Extended thinking: a quiet, collapsible aside that never reads as a reply. */
 function ThinkingRow({ e }: { e: Entry }) {
   const [open, setOpen] = useState(false);
-  const preview = e.text.split("\n").find((l) => l.trim()) ?? "";
+  const meta = thinkingMeta(e.text);
+  const preview = meta?.preview ?? "";
   return (
     <li className="rise px-4 py-0.5">
       <button
@@ -522,7 +524,11 @@ function ThinkingRow({ e }: { e: Entry }) {
       >
         <ChevronRight size={10} className={`mt-[5px] shrink-0 text-white/20 transition-transform duration-150 ${open ? "rotate-90" : ""}`} />
         <span className="min-w-0 flex-1">
-          <span className="text-[9.5px] uppercase tracking-[0.14em] text-white/25">Thinking</span>
+          <span className="flex items-baseline gap-2">
+            <span className="text-[9.5px] uppercase tracking-[0.14em] text-white/25">Thinking</span>
+            {meta && <span className="font-mono text-[9.5px] tabular-nums text-white/30" title="Exact size of the hidden thinking text">{meta.label}</span>}
+            <span className="ml-auto font-mono text-[9.5px] text-white/30">{open ? "Hide" : "Show"}</span>
+          </span>
           {open ? (
             <span className="mt-1 block whitespace-pre-wrap text-[11.5px] italic leading-[1.6] text-white/45">{e.text}</span>
           ) : (

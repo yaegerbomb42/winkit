@@ -20,9 +20,9 @@ test("thinkingMeta counts the real text: chars, lines, label", () => {
 test("thinkingMeta: single line, thousands separators, blank lines skipped in preview", () => {
   assert.equal(dm.thinkingMeta("hello").label, "5 chars · 1 line");
   const big = dm.thinkingMeta("\n\n  \n" + "x".repeat(1240));
-  assert.equal(big.chars, 1246);
+  assert.equal(big.chars, 1245);
   assert.equal(big.lines, 4);
-  assert.equal(big.label, "1,246 chars · 4 lines");
+  assert.equal(big.label, "1,245 chars · 4 lines");
   assert.equal(big.preview, "x".repeat(1240));
 });
 
