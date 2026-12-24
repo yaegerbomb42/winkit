@@ -51,7 +51,7 @@ test("consecutive repeated lines collapse with a count, non-consecutive do not",
     { text: "ok", count: 1 },
     { text: "warn x", count: 1 },
   ]);
-  const out = model.compressToolOutput([...Array(20).fill("same"), ...lines(20, "tail")].join("\n"));
+  const out = model.compressToolOutput([...Array(20).fill("same"), ...lines(20, "tail").split("\n")].join("\n"));
   assert.equal(out.repeatedCollapsed, 19);
 });
 
