@@ -12,6 +12,7 @@ import { compileAgentConfig, type CompiledRuntimePlan, type ModelRotationConfig 
 import { getSettingsV2, recordHealth, updateRouting } from "./settingsV2";
 import { resolveModelCapabilities, perceptionTier, resolveProviderRoute, routingIsConfigured, type ModelRef, type RoutingHealth, type SettingsV2, type TierRole } from "./providers/router";
 import { compilePromptContext, effectiveContextControls, loadIdentityDocs, receiptForCompiled, summarizeTurns, turnsFromEntries, type CompiledContext, type ContextControls, type ContextReceipt } from "./contextEngine";
+import { resolveToolLatencyMs } from "./toolDuration";
 import { emptyTrajectory, projectEvents, reconcileTerminal, reduceTrajectory, SeqGate, trajectoryDelta, TrajectoryProjector } from "./trajectory";
 import { extractMemoryCandidates, MemoryClient, memorySimilarity, isActiveMemory, retrieveMemories, type MemoryRecord } from "./memory";
 import {
@@ -73,6 +74,8 @@ export type Entry = {
   plan?: PlanItem[];
   /** Parsed file change for edit tools; absent when none reported. */
   fileEdit?: FileEdit;
+  /** Tool wall latency (tool_use -> tool_result) when both stamps were recorded; absent = unmeasured. */
+  toolLatencyMs?: number;
   /** Served-model badge for the turn that produced this entry; absent when unknown (older entries). */
   turn?: TurnBadge;
   /** Daemon identity (runId, seq, blockIndex); id above is presentation-only. */
@@ -777,7 +780,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   const session = useRef<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const seq = useRef(0);
-  const pending = useRef(new Map<string, { entry: number; ids: string[]; kind: EntryKind; tool?: string; argsText?: string }>());
+  const pending = useRef(new Map<string, { entry: number; ids: string[]; kind: EntryKind; tool?: string; argsText?: string; startedAt: number }>());
   const ledger = useRef(emptyTrajectory());
   // Compass: real-time Focus Watchdog over the tool-call stream + taste signal context.
   const watchdog = useRef<FocusWatchdog | null>(null);
@@ -935,7 +938,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           else if (b.type === "tool_use") {
             const c = classify(b.name, b.input ?? {});
             const entry = add({ kind: c.kind === "tool" ? "tool" : c.kind, tag: c.tag, text: c.text, turn: turn(), ...(c.plan?.length ? { plan: c.plan } : {}), ...(c.fileEdit ? { fileEdit: c.fileEdit } : {}) });
-            pending.current.set(b.id, { entry, ids: c.ids, kind: c.kind, tool: String(b.name ?? c.tag), argsText: c.text });
+            pending.current.set(b.id, { entry, ids: c.ids, kind: c.kind, tool: String(b.name ?? c.tag), argsText: c.text, startedAt: Date.now() });
             syncLive();
             markUsed(c.ids);
             if (c.files.length)
@@ -964,7 +967,8 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           }
           const detail = p.kind === "computer" && !b.is_error ? undefined : text.trim() ? oneLine(text) : img ? "image" : undefined;
           const deniedLoop = b.is_error ? loopBreakerFromDeniedText(text, p.tool) : null;
-          setEntries((l) => l.map((e) => (e.id === p.entry ? { ...e, detail, err: !!b.is_error, ...(deniedLoop && !e.loopBreaker ? { loopBreaker: deniedLoop } : {}) } : e)));
+          const toolLatencyMs = resolveToolLatencyMs(p.startedAt, Date.now());
+          setEntries((l) => l.map((e) => (e.id === p.entry ? { ...e, detail, err: !!b.is_error, ...(toolLatencyMs !== undefined ? { toolLatencyMs } : {}), ...(deniedLoop && !e.loopBreaker ? { loopBreaker: deniedLoop } : {}) } : e)));
           if (p.tool) observeToolCall(p.tool, p.argsText ?? "", b.is_error ? "error" : "ok");
         }
         return;
@@ -1453,6 +1457,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
               rollback: e.rollback,
               ...(e.plan?.length ? { plan: e.plan } : {}),
               ...(e.fileEdit ? { fileEdit: e.fileEdit } : {}),
+              ...(e.toolLatencyMs !== undefined ? { toolLatencyMs: e.toolLatencyMs } : {}),
               turn: e.turn,
               runId: e.identity.runId,
               seq: e.identity.seq,
