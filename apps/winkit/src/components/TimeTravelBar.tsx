@@ -1,4 +1,5 @@
 "use client";
+import { apiPath } from "@/lib/apiBase";
 
 import { ChevronDown, ChevronRight, Download, GitBranch, Pause, Play } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -75,7 +76,7 @@ function TimeTravelBarInner({
     let cancelled = false;
     void (async () => {
       try {
-        const r = await fetch(`/api/timeline/${encodeURIComponent(sessionId)}`, { credentials: "same-origin", cache: "no-store" });
+        const r = await fetch(apiPath(`/api/timeline/${encodeURIComponent(sessionId)}`), { credentials: "same-origin", cache: "no-store" });
         if (!r.ok) throw new Error(String(r.status));
         const j = await r.json();
         if (cancelled) return;
@@ -139,7 +140,7 @@ function TimeTravelBarInner({
       }
       try {
         const r = await fetch(
-          `/api/timeline/${encodeURIComponent(sessionId)}/diff?from=${range.from}&to=${range.to}`,
+          apiPath(`/api/timeline/${encodeURIComponent(sessionId)}/diff?from=${range.from}&to=${range.to}`),
           { credentials: "same-origin", cache: "no-store" },
         );
         if (!r.ok) throw new Error(String(r.status));
@@ -193,7 +194,7 @@ function TimeTravelBarInner({
    */
   const restoreForked = async (childId: string): Promise<"restored" | "pending" | "idle"> => {
     try {
-      const r = await fetch(`/api/timeline/${encodeURIComponent(childId)}/fork/restore`, {
+      const r = await fetch(apiPath(`/api/timeline/${encodeURIComponent(childId)}/fork/restore`), {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
@@ -265,7 +266,7 @@ function TimeTravelBarInner({
     try {
       let id: string | null = null;
       if (mode !== "local") {
-        const r = await fetch(`/api/timeline/${encodeURIComponent(sessionId)}/fork`, {
+        const r = await fetch(apiPath(`/api/timeline/${encodeURIComponent(sessionId)}/fork`), {
           method: "POST",
           credentials: "same-origin",
           headers: { "content-type": "application/json" },

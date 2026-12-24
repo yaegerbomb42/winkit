@@ -1,3 +1,4 @@
+import { apiPath } from "./apiBase";
 import { daemonBase } from "./daemon";
 import type { Settings } from "./settings";
 
@@ -33,7 +34,7 @@ export type AutoInstallResult = {
 
 export async function autoInstallCapabilities(s: Settings, task: string): Promise<AutoInstallResult> {
   try {
-    const r = await fetch("/api/capabilities", {
+    const r = await fetch(apiPath("/api/capabilities"), {
       method: "POST",
       credentials: "same-origin",
       headers: {

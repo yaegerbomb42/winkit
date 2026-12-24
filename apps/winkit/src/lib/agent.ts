@@ -1,4 +1,5 @@
 "use client";
+import { apiPath } from "./apiBase";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { classify, mcpServers } from "./catalog";
@@ -280,7 +281,7 @@ export const isTerminalRunStatus = (s: RunStatus): boolean => s === "completed" 
 
 function client_beacon(sid: string, runId: string, events: StoredEvent[]) {
   try {
-    navigator.sendBeacon?.("/api/sessions/" + encodeURIComponent(sid) + "/events", new Blob([JSON.stringify({ runId, events: events.map((e) => ({ seq: e.seq, kind: e.kind, payload: e.payload })) })], { type: "application/json" }));
+    navigator.sendBeacon?.(apiPath("/api/sessions/" + encodeURIComponent(sid) + "/events"), new Blob([JSON.stringify({ runId, events: events.map((e) => ({ seq: e.seq, kind: e.kind, payload: e.payload })) })], { type: "application/json" }));
   } catch {}
 }
 
