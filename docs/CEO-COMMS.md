@@ -722,3 +722,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 00:56 CST CEO2 ceo2/dashboard-state-ui-0024 PR #946: server-tests failed on head 073813bb (annotation exit 1 only, no log access); passed on earlier head ade0ae0e, diff since is DashboardStateStrip lint/catch fixes + export regen, no daemon logic. Retriggering CI with this line; merge only on green.
 
 - [ ] 2026-12-24 00:50 CST CEO2 claim ceo2/vm-sweep-declutter-0050 (see board). Own-machine copy stays computer; hosted/persistent = VM.
+- [x] 2026-12-24 01:12 CST CEO2 dashboard-state UI DONE #946 merged 7b2f2c31 live==merge (see board). Loop-breaker UI next (#932 contract merged).
