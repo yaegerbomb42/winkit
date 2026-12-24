@@ -853,6 +853,7 @@ export default function Workspace() {
                   sessionId={agent.sessionId}
                   starters={STARTERS}
                   onStarter={(prompt) => void onSend(prompt, [])}
+                  onRetry={() => { const last = [...agent.entries].reverse().find((e) => e.kind === "user"); if (last) void onSend(last.text, []); }}
                 />
               </div>
               <CheckpointTimeline entries={agent.entries} sessionId={agent.sessionId} running={agent.running} onRestored={agent.noteRollback} />

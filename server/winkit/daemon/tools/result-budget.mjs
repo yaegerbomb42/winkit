@@ -13,6 +13,12 @@
  * through identical. Programmatic callers that need a full read raise or
  * disable the budget per invoke (opts.resultBudgetBytes; null = off) —
  * the 8 MiB memory-safety hard cap still applies either way.
+ *
+ * Lane H compressor: long strings are first cleaned (ANSI escapes, CR
+ * progress residue, duplicate-line and blank-run collapse) and, when the
+ * cap still bites, elision preserves error-context windows from the
+ * middle — not just head+tail — so the failing assertion survives.
+ * Cleaning is disclosed through elidedBytes; null budget = raw read.
  */
 
 export const TOOL_RESULT_BUDGET_BYTES = 32 * 1024;
@@ -75,6 +81,75 @@ export function createOutputCollector(capBytes) {
   };
 }
 
+
+const ESC_CHAR = String.fromCharCode(27), BEL_CHAR = String.fromCharCode(7);
+const ANSI_RE = new RegExp(ESC_CHAR + "(?:\\[[0-?]*[ -/]*[@-~]|\\][^" + BEL_CHAR + ESC_CHAR + "]*(?:" + BEL_CHAR + "|" + ESC_CHAR + "\\\\)|[@-Z\\\\-_])", "g");
+const COMPRESS_MIN_CHARS = 1024;
+
+/**
+ * Clean one long tool-output string: strip ANSI CSI/OSC escapes, keep
+ * only the final CR-progress segment per line, collapse runs of >=3
+ * identical lines and >=3 blank lines (with an honest count marker).
+ * Short strings pass through unchanged — exact small output is data.
+ * Returns { text, savedBytes }.
+ */
+export function compressToolOutputText(text) {
+  const s = String(text ?? "");
+  if (s.length < COMPRESS_MIN_CHARS) return { text: s, savedBytes: 0 };
+  const noAnsi = s.replace(ANSI_RE, "");
+  const lines = noAnsi.split("\n").map((line) => {
+    const parts = line.split("\r");
+    return parts.at(-1);
+  });
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    let j = i + 1;
+    while (j < lines.length && lines[j] === lines[i]) j++;
+    const run = j - i;
+    if (run >= 3 && lines[i].trim() === "") {
+      out.push("");
+    } else if (run >= 3) {
+      out.push(lines[i], `…[winkit: previous line repeated ${run}× total]…`);
+    } else {
+      for (let k = i; k < j; k++) out.push(lines[k]);
+    }
+    i = j;
+  }
+  const cleaned = out.join("\n");
+  return { text: cleaned, savedBytes: Math.max(0, s.length - cleaned.length) };
+}
+
+const ERROR_LINE_RE = /\b(error|exception|fail(?:ed|ure|s)?|fatal|panic|assertionerror|traceback|denied|timeout)\b/i;
+
+/**
+ * Head+tail elision that also preserves error-context windows (±2 lines
+ * around error-looking lines in the elided middle). Falls back to plain
+ * elideMiddle when no middle error context exists. Result <= maxChars.
+ */
+export function elideWithErrorContext(text, maxChars) {
+  const s = String(text ?? "");
+  const cap = Math.floor(maxChars);
+  if (!Number.isFinite(cap) || cap <= 0 || s.length <= cap) return s;
+  const headLen = Math.ceil(cap * 0.35), tailLen = Math.ceil(cap * 0.25);
+  const middle = s.slice(headLen, s.length - tailLen);
+  const lines = middle.split("\n");
+  const keep = new Set();
+  lines.forEach((line, idx) => {
+    if (ERROR_LINE_RE.test(line))
+      for (let k = Math.max(0, idx - 2); k <= Math.min(lines.length - 1, idx + 2); k++) keep.add(k);
+  });
+  if (!keep.size) return elideMiddle(s, cap);
+  let ctx = [...keep].sort((a, b) => a - b).map((idx) => lines[idx]).join("\n");
+  const ctxCap = Math.max(256, cap - headLen - tailLen - 320);
+  if (ctx.length > ctxCap) ctx = elideMiddle(ctx, ctxCap);
+  const elided = s.length - headLen - tailLen - ctx.length;
+  const body = s.slice(0, headLen) + marker(elided, s.length) +
+    "[error context]\n" + ctx + "\n[/error context]\n…[tail follows]…\n" +
+    s.slice(-tailLen);
+  return body.length <= cap ? body : elideMiddle(body, cap);
+}
+
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** Byte estimate matching registry measureToolValue (string lengths +
@@ -106,11 +181,26 @@ export function estimateResultBytes(value) {
  */
 export function budgetToolResult(result, { maxBytes = TOOL_RESULT_BUDGET_BYTES } = {}) {
   const originalBytes = estimateResultBytes(result);
-  if (maxBytes == null || !Number.isFinite(maxBytes) || originalBytes <= maxBytes)
+  if (maxBytes == null || !Number.isFinite(maxBytes))
     return { result, bytes: originalBytes, originalBytes, elidedBytes: 0 };
   const budget = Math.max(MIN_BUDGET_BYTES, Math.floor(maxBytes));
-  if (originalBytes <= budget)
-    return { result, bytes: originalBytes, originalBytes, elidedBytes: 0 };
+  // Fast path: under budget with no long string to clean -> identical
+  // object (also keeps cyclic/odd values out of the clone below).
+  if (originalBytes <= budget) {
+    let hasLong = false;
+    const seenScan = new Set(), stackScan = [result];
+    while (stackScan.length && !hasLong) {
+      const v = stackScan.pop();
+      if (typeof v === "string") hasLong = v.length >= COMPRESS_MIN_CHARS;
+      else if (Array.isArray(v) || isObj(v)) {
+        if (seenScan.has(v)) continue;
+        seenScan.add(v);
+        if (Array.isArray(v)) for (const item of v) stackScan.push(item);
+        else for (const k of Object.keys(v)) stackScan.push(v[k]);
+      }
+    }
+    if (!hasLong) return { result, bytes: originalBytes, originalBytes, elidedBytes: 0 };
+  }
 
   // Clone with string slots addressable for elision (input never mutated).
   const slots = []; // { parent, key, value }
@@ -133,7 +223,23 @@ export function budgetToolResult(result, { maxBytes = TOOL_RESULT_BUDGET_BYTES }
   let out = clone(result);
   if (typeof out === "string") slots.push({ parent: null, key: null });
 
-  let bytes = originalBytes;
+  // Compressor pass: clean long strings (ANSI/noise) before any elision.
+  let cleanedAny = false;
+  for (const s of slots) {
+    const v = s.parent ? s.parent[s.key] : out;
+    if (typeof v !== "string") continue;
+    const { text: cleaned, savedBytes } = compressToolOutputText(v);
+    if (savedBytes > 0) {
+      cleanedAny = true;
+      if (s.parent) s.parent[s.key] = cleaned; else out = cleaned;
+    }
+  }
+  let bytes = estimateResultBytes(out);
+  if (bytes <= budget) {
+    if (!cleanedAny)
+      return { result, bytes: originalBytes, originalBytes, elidedBytes: 0 };
+    return { result: out, bytes, originalBytes, elidedBytes: originalBytes - bytes };
+  }
   while (bytes > budget) {
     let longest = null;
     for (const s of slots) {
@@ -147,7 +253,7 @@ export function budgetToolResult(result, { maxBytes = TOOL_RESULT_BUDGET_BYTES }
     // MIN_ELIDE_CHARS so repeated passes converge instead of thrashing.
     const target = Math.max(MIN_ELIDE_CHARS, longest.len - over - 128);
     const v = longest.slot.parent ? longest.slot.parent[longest.slot.key] : out;
-    const elided = elideMiddle(v, target);
+    const elided = elideWithErrorContext(v, target);
     if (elided.length >= v.length) break;
     if (longest.slot.parent) longest.slot.parent[longest.slot.key] = elided;
     else out = elided;

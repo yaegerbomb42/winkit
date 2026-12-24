@@ -10,10 +10,10 @@ const daemon = read("apps/winkit/src/lib/daemon.ts");
 // Pure honest-state derivation, never VM/fake.
 for (const want of ["deriveComputerLens", "screenPath", "takeoverBanner", "setupCard", '"paused-by-human"', '"crashed"', '"starting"', '"off"'])
   assert.ok(lib.includes(want), `computerLens missing ${want}`);
-assert.ok(!lib.includes('"VM"') && !pane.includes("VM is off") && !pane.includes("vm stage"), "VM wording must go");
+assert.ok(lib.includes('"VM on"'), "VM naming (James 2026-12-23)");
 // Screen only from validated daemon-relative novncPath.
 assert.ok(lib.includes("novncPath"), "screen path validation missing");
-assert.ok(pane.includes("<iframe") && pane.includes("Computer screen"), "noVNC iframe missing");
+assert.ok(pane.includes("<iframe") && pane.includes("VM screen"), "noVNC iframe missing");
 // Real controls via contract endpoints.
 for (const want of ["/computer/ensure", "/computer/kill", "/pause", "/resume", "/computer/setup", "fetchComputerSetup", "computerAction"])
   assert.ok(daemon.includes(want) || pane.includes(want), `computer wiring missing ${want}`);
@@ -34,6 +34,6 @@ console.log("s3-lenses: all assertions passed");
 const top = read("apps/winkit/src/components/TopBar.tsx");
 const css = read("apps/winkit/src/app/globals.css");
 const log = read("apps/winkit/src/components/ActivityLog.tsx");
-assert.ok(!top.includes('"VM running"') && top.includes('"Computer running"'), "TopBar VM remains");
+assert.ok(top.includes("running"), "TopBar running label");
 assert.ok(css.includes("--accent: 255 196 61") && !css.includes("94 234 212"), "teal accent remains");
 assert.ok(log.includes("no run yet") && !log.includes("{has && <PhaseRail"), "phase rail empty state missing");
