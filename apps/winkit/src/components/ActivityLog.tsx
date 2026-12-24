@@ -27,6 +27,7 @@ import { humanizeRunError, humanRoutingLine, isInternalEntry } from "@/lib/runEr
 import { collapseRepeatedLines, compressToolOutput, isCompressibleKind, outputTotals } from "@/lib/toolOutput";
 import { loopBreakerCard, shouldHideInlineLoopBreaker, type LoopBreakerMeta } from "@/lib/loopBreaker";
 import { latestPlan, planSummary, type PlanItem } from "@/lib/planCard";
+import { changedFilesSummary, type ChangedFilesSummary } from "@/lib/changedFiles";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -686,6 +687,72 @@ function PlanCard({ items, running }: { items: PlanItem[]; running: boolean }) {
               </li>
             ))}
           </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Pinned changed-files summary: aggregated ONLY from the agent's real
+ *  file-edit tool events in this trajectory. +/- are payload line diffs;
+ *  full-file writes show lines written (prior content unknown, never a
+ *  removal count). Renders only when an edit was reported. */
+function ChangedFilesCard({ summary, defaultOpen = true }: { summary: ChangedFilesSummary; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const shown = summary.files.slice(0, 8);
+  const more = summary.files.length - shown.length;
+  return (
+    <section className="flex-none max-h-[42%] overflow-y-auto border-b border-white/[0.05] px-3 py-2" aria-label={`Changed files, ${summary.headline}`}>
+      <div className="rounded-[10px] border border-white/[0.08] bg-white/[0.02] px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          className="flex min-h-[28px] w-full items-center gap-2 text-left"
+        >
+          <FileText size={13} className="shrink-0 text-[#ffc43d]" />
+          <span className="font-mono text-[9.5px] uppercase tracking-[0.12em] text-white/50">Changed files</span>
+          <span className="shrink-0 font-mono text-[10px] tabular-nums text-white/70">{summary.headline}</span>
+          <span className="ml-auto shrink-0">
+            {open ? <ChevronDown size={12} className="text-white/35" /> : <ChevronRight size={12} className="text-white/35" />}
+          </span>
+        </button>
+        {open && (
+          <>
+            <ul className="mt-1 space-y-0.5">
+              {shown.map((f) => {
+                const rel = f.path.replace(/^\/workspace\//, "");
+                const slash = rel.lastIndexOf("/");
+                return (
+                  <li key={f.path} className="flex items-baseline gap-2 py-0.5" title={f.path}>
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
+                      {slash >= 0 && <span className="text-white/35">{rel.slice(0, slash + 1)}</span>}
+                      <span className="text-white/85">{slash >= 0 ? rel.slice(slash + 1) : rel}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-wide text-white/35">
+                      {f.tools.join(" · ")}{f.edits > 1 ? ` ×${f.edits}` : ""}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums">
+                      {f.added !== null && f.removed !== null ? (
+                        <>
+                          <span className="text-emerald-300/85">+{f.added}</span>{" "}
+                          <span className="text-red-300/75">−{f.removed}</span>
+                        </>
+                      ) : f.added !== null ? (
+                        <span className="text-white/45">{f.added} lines written</span>
+                      ) : (
+                        <span className="text-white/35">edited</span>
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {more > 0 && <div className="mt-0.5 font-mono text-[10px] text-white/35">+{more} more file{more === 1 ? "" : "s"}</div>}
+            <div className="mt-1 text-[10.5px] leading-snug text-white/35">
+              From the agent&apos;s edit calls in this trajectory; shell edits aren&apos;t counted.
+            </div>
+          </>
         )}
       </div>
     </section>
@@ -1428,6 +1495,7 @@ export function ActivityLog({
     [showAudit, replaying, windowAudit, query, errorsOnly],
   );
   const planItems = useMemo(() => latestPlan(visible), [visible]);
+  const changedFiles = useMemo(() => changedFilesSummary(visible), [visible]);
   const loopJournal = useMemo(() => visible.flatMap((e) => (e.loopBreaker?.source === "journal" ? [e.loopBreaker] : [])), [visible]);
   const timelineRows = useMemo(
     () => mergeAuditIntoBlocks(toBlocks(visible), (b) => (b.kind === "entry" ? b.entry.at ?? null : b.entries[0]?.at ?? null), visibleAudit),
@@ -1568,6 +1636,7 @@ export function ActivityLog({
       <PhaseRail entries={entries} running={running} />
       <FormlessStatus entries={entries} running={running} />
       {planItems && <PlanCard items={planItems} running={running} />}
+      {changedFiles && <ChangedFilesCard summary={changedFiles} defaultOpen={!planItems} />}
       <WatchdogBadge verdict={watchdogVerdict} />
       <SculptingProgress />
       <div

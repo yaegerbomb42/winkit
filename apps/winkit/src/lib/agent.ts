@@ -36,6 +36,7 @@ import { showWebNotification, startTabPresence, watchNotifications } from "./con
 import { cachedGoalContext } from "./goals";
 import { loopBreakerCard, loopBreakerFromDeniedText, parseLoopBreakerEvent, type LoopBreakerMeta } from "./loopBreaker";
 import type { PlanItem } from "./planCard";
+import type { FileEdit } from "./changedFiles";
 
 export type EntryKind = "user" | "assistant" | "thought" | "thinking" | "bash" | "file" | "computer" | "browser" | "tool" | "status" | "error" | "checkpoint" | "rollback";
 
@@ -70,6 +71,8 @@ export type Entry = {
   loopBreaker?: LoopBreakerMeta;
   /** Agent-reported checklist snapshot (TodoWrite / update_plan); absent when none. */
   plan?: PlanItem[];
+  /** Parsed file change for edit tools; absent when none reported. */
+  fileEdit?: FileEdit;
   /** Served-model badge for the turn that produced this entry; absent when unknown (older entries). */
   turn?: TurnBadge;
   /** Daemon identity (runId, seq, blockIndex); id above is presentation-only. */
@@ -931,7 +934,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           if (mapped) add({ ...mapped, turn: turn() });
           else if (b.type === "tool_use") {
             const c = classify(b.name, b.input ?? {});
-            const entry = add({ kind: c.kind === "tool" ? "tool" : c.kind, tag: c.tag, text: c.text, turn: turn(), ...(c.plan?.length ? { plan: c.plan } : {}) });
+            const entry = add({ kind: c.kind === "tool" ? "tool" : c.kind, tag: c.tag, text: c.text, turn: turn(), ...(c.plan?.length ? { plan: c.plan } : {}), ...(c.fileEdit ? { fileEdit: c.fileEdit } : {}) });
             pending.current.set(b.id, { entry, ids: c.ids, kind: c.kind, tool: String(b.name ?? c.tag), argsText: c.text });
             syncLive();
             markUsed(c.ids);
@@ -1449,6 +1452,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
               checkpoint: e.checkpoint,
               rollback: e.rollback,
               ...(e.plan?.length ? { plan: e.plan } : {}),
+              ...(e.fileEdit ? { fileEdit: e.fileEdit } : {}),
               turn: e.turn,
               runId: e.identity.runId,
               seq: e.identity.seq,
