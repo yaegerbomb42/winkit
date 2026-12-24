@@ -2,7 +2,9 @@
 //
 // Model: the VPS persistent computer is admin/James only. Every other
 // user runs their agent's computer on their own machine (BYOC), set up
-// with one command. This module is pure: it turns (isAdmin, OS hint,
+// with one command. Admin gets BOTH computers (James 2026-12-23 21:37):
+// the always-on VPS one and a local BYOC one like everyone else, as two
+// selectable choices — picking one never disables the other. This module is pure: it turns (isAdmin, OS hint,
 // client-reported pairing state) into the exact card contract the
 // dashboard renders. The server cannot see a user's machine, so local
 // state is client-reported and labeled as such — never fabricated.
@@ -104,6 +106,86 @@ export function localSetupState({ installing = false, paired = false, online = f
   return "not-installed";
 }
 
+export const COMPUTER_CHOICE_IDS = ["vps-persistent", "local-byoc"];
+
+// Where work can run right now, given the admin's preference. The VPS
+// computer is always ready, so it is the honest fallback until the
+// local computer is actually online — `selected` is the preference,
+// `active` is reality, and the UI must never conflate them.
+function resolveActive({ selected, localState }) {
+  if (selected === "local-byoc" && localState === "online") return "local-byoc";
+  return "vps-persistent";
+}
+
+function vpsChoice({ selected, active }) {
+  return {
+    id: "vps-persistent",
+    kind: "vps-persistent",
+    title: "On your VPS",
+    headline: "Always on, even when this computer is off.",
+    state: "ready",
+    available: true,
+    selected: selected === "vps-persistent",
+    active: active === "vps-persistent",
+    isolation: "container",
+    honestLabel: "Hardened container on the VPS — not a VM (no nested KVM on this host).",
+    recommendedFor: "Long or overnight runs, and work you want done while you're away from this computer.",
+    steps: [
+      "Nothing to install — it's already running on your VPS.",
+      "Pick \"On your VPS\" and give your agent a task.",
+      "Watch it work, take over, or walk away; it keeps going.",
+    ],
+    permissions: [
+      "Admin only: no other user can see or use this computer.",
+      "Takeover, kill switch, approvals, and the egress allowlist stay in your hands.",
+    ],
+    limits: [
+      "It only has what's on the VPS — not this computer's files or apps.",
+      "One persistent computer, shared by your runs; not a VM (no nested KVM on this host).",
+    ],
+    install: null,
+    pairing: null,
+    controls: ["takeover", "kill-switch", "approvals", "egress-allowlist"],
+  };
+}
+
+function localChoice({ plan, state, stateDetail, selected, active }) {
+  return {
+    id: "local-byoc",
+    kind: "local-byoc",
+    title: "On this computer",
+    headline: "Use this computer. Paste one command, done.",
+    state,
+    stateSource: "client-reported",
+    stateDetail,
+    available: true,
+    selected: selected === "local-byoc",
+    active: active === "local-byoc",
+    isolation: "local",
+    honestLabel: "Runs on your machine (local daemon, container/VM only if your hardware supports it). Nothing runs on our VPS for you.",
+    recommendedFor: "Work that needs this computer's files, apps, or hardware — like every other Winkit user.",
+    steps: plan.steps,
+    permissions: plan.permissions,
+    limits: plan.limits,
+    install: plan,
+    pairing: {
+      url: PAIRING_URL,
+      detail: "The installer opens winkit.live with a one-time pairing code (#pair=). Manual code entry is the fallback.",
+    },
+    controls: ["takeover", "kill-switch", "approvals", "egress-allowlist", "auto-start", "auto-update"],
+  };
+}
+
+function localStateDetail(state) {
+  return state === "not-installed"
+    ? "We can't see your machine from here — if Winkit is already installed, open it and this card will pair."
+    : state === "installing"
+      ? "Installer running — pairing opens automatically when it finishes."
+      : state === "offline"
+        ? "Paired before, but your computer is offline. Start Winkit on your machine to reconnect."
+        : "Your computer is online and paired.";
+}
+
 export function computerSetupCard({
   isAdmin = false,
   adminOnly = false,
@@ -113,38 +195,53 @@ export function computerSetupCard({
   installing = false,
   paired = false,
   online = false,
+  selected = "vps-persistent",
 } = {}) {
+  const detected = os !== "unknown" ? os : detectOs({ userAgent, platform });
+  const plan = installPlan(detected);
+  const localState = localSetupState({ installing, paired, online });
+  const stateDetail = localStateDetail(localState);
+
   if (isAdmin && adminOnly) {
+    // Both computers, both selectable. An invalid preference falls back
+    // to the ready VPS computer; it never breaks or empties the card.
+    const picked = COMPUTER_CHOICE_IDS.includes(selected) ? selected : "vps-persistent";
+    const active = resolveActive({ selected: picked, localState });
     return {
       kind: "vps-persistent",
       audience: "admin",
       title: "Your computer",
-      headline: "Your agent's computer runs on your VPS, always on.",
+      headline: "Choose where your agent works: on your VPS (always on) or on this computer (one command).",
       state: "ready",
       isolation: "container",
       honestLabel: "Hardened container on the VPS — not a VM (no nested KVM on this host).",
       install: null,
       pairing: null,
       controls: ["takeover", "kill-switch", "approvals", "egress-allowlist"],
+      bothAvailable: true,
+      selected: picked,
+      active,
+      choiceNote: picked === "local-byoc" && active !== "local-byoc"
+        ? "You picked this computer — paste the one command below to finish setup. Until it's online, work runs on your VPS computer, which stays ready either way."
+        : "Both computers stay available — switch any time. Picking one never turns the other off.",
+      choices: [
+        vpsChoice({ selected: picked, active }),
+        localChoice({ plan, state: localState, stateDetail, selected: picked, active }),
+      ],
     };
   }
-  const detected = os !== "unknown" ? os : detectOs({ userAgent, platform });
-  const plan = installPlan(detected);
-  const state = localSetupState({ installing, paired, online });
+
+  // Everyone else: local only, exactly as before. A request for the VPS
+  // computer is forced away — tenants are never offered it.
+  const active = localState === "online" ? "local-byoc" : null;
   return {
     kind: "local-byoc",
     audience: "user",
     title: "Your computer",
     headline: "Your agent's computer runs on your machine. One click.",
-    state,
+    state: localState,
     stateSource: "client-reported",
-    stateDetail: state === "not-installed"
-      ? "We can't see your machine from here — if Winkit is already installed, open it and this card will pair."
-      : state === "installing"
-        ? "Installer running — pairing opens automatically when it finishes."
-        : state === "offline"
-          ? "Paired before, but your computer is offline. Start Winkit on your machine to reconnect."
-          : "Your computer is online and paired.",
+    stateDetail,
     isolation: "local",
     honestLabel: "Runs on your machine (local daemon, container/VM only if your hardware supports it). Nothing runs on our VPS for you.",
     install: plan,
@@ -153,5 +250,12 @@ export function computerSetupCard({
       detail: "The installer opens winkit.live with a one-time pairing code (#pair=). Manual code entry is the fallback.",
     },
     controls: ["takeover", "kill-switch", "approvals", "egress-allowlist", "auto-start", "auto-update"],
+    bothAvailable: false,
+    selected: "local-byoc",
+    active,
+    choiceNote: null,
+    choices: [
+      localChoice({ plan, state: localState, stateDetail, selected: "local-byoc", active }),
+    ],
   };
 }

@@ -22,6 +22,7 @@ import { cancelSpeech, sanitizeForSpeech, speakText, speechSupported } from "@/l
 import { buildRunReceipt, formatRunDuration, formatTokens, receiptText } from "@/lib/runReceipt";
 import { formatUsd } from "@/lib/modelRouter";
 import { PHASES, derivePhase, receiptVerdict } from "@/lib/trajectoryPhase";
+import { verbStatus } from "@/lib/formlessStatus";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -536,7 +537,29 @@ function PhaseRail({ entries, running }: { entries: Entry[]; running: boolean })
           {i < PHASES.length - 1 && <span className={`h-px w-4 ${i < cur ? "bg-white/35" : "bg-white/[0.08]"}`} aria-hidden />}
         </span>
       ))}
+      <span className="ml-3 font-mono text-[9.5px] text-white/35" title="Formless role, derived from phase">{["Architect","Engineer","Critic","Validator"][cur]}</span>
       <span className="ml-auto font-mono text-[9.5px] text-white/30">{entries.length === 0 ? "no run yet — start a task" : running ? "working" : "idle"}</span>
+    </div>
+  );
+}
+
+
+/** Formless verb line: what the agent is doing, in one verb + grouped counts.
+ *  Raw calls collapse into outcomes — fewer tokens to read, detail below. */
+function FormlessStatus({ entries, running }: { entries: Entry[]; running: boolean }) {
+  const v = verbStatus(entries, running);
+  return (
+    <div className="flex flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-white/[0.05] px-4 py-2" role="status" aria-label={`${v.verb}. ${v.detail}`}>
+      <i className={`h-1.5 w-1.5 flex-none rounded-full ${running ? "dot-live bg-[#ffc43d] text-[#ffc43d]" : "bg-white/25"}`} />
+      <span className="text-[12.5px] font-medium text-white/90">{v.verb}</span>
+      {v.detail && v.verb !== "Ready" && <span className="min-w-0 truncate font-mono text-[10.5px] text-white/40">{v.detail}</span>}
+      {v.verb === "Ready" && <span className="text-[11px] text-white/40">{v.detail}</span>}
+      <span className="ml-auto flex flex-wrap gap-1">
+        {v.groups.map((g) => (
+          <span key={g.label} className="rounded-full border border-white/[0.08] px-1.5 py-px font-mono text-[9px] tabular-nums text-white/45">{g.label} {g.count}</span>
+        ))}
+        {v.rawCalls > 0 && <span className="rounded-full border border-[#ffc43d]/25 px-1.5 py-px font-mono text-[9px] tabular-nums text-[#ffc43d]/80" title="Raw tool calls grouped into the outcomes above">{v.rawCalls} calls grouped</span>}
+      </span>
     </div>
   );
 }
@@ -691,7 +714,7 @@ function EmptyState({ starters, onStarter }: { starters: Starter[]; onStarter?: 
     <div className="flex h-full min-h-0 items-center justify-center overflow-y-auto px-4 py-6">
       <div className="w-full max-w-sm">
         <div className="text-center text-[13px] font-medium text-white/70">Start something</div>
-        <p className="mb-4 mt-1 text-center text-[11px] leading-relaxed text-white/30">Describe a task below, or pick a starter.</p>
+        <p className="mb-4 mt-1 text-center text-[11px] leading-relaxed text-white/30">Describe a task below (type + Enter), or pick a starter — 1 click to first run. ⌘K commands · ? shortcuts.</p>
         <div className="grid gap-1.5">
           {starters.map((s) => (
             <button
@@ -1283,6 +1306,7 @@ export function ActivityLog({
         </div>
       )}
       <PhaseRail entries={entries} running={running} />
+      <FormlessStatus entries={entries} running={running} />
       <WatchdogBadge verdict={watchdogVerdict} />
       <SculptingProgress />
       <div

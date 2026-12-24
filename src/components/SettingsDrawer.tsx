@@ -14,6 +14,7 @@ import { SkillsContent, ToolsConnectorsContent } from "./LibraryPanes";
 import { ComputePanel } from "./ComputePanel";
 import { ComputeModeToggle } from "./ComputeModeToggle";
 import { ProviderProfilesPanel } from "./ProviderProfilesPanel";
+import { ProviderSettingsPanel } from "./ProviderSettingsPanel";
 import { SchedulerPanel } from "./SchedulerPanel";
 import { BusinessPanel } from "./BusinessPanel";
 import { FeedbackPanel } from "./FeedbackPanel";
@@ -31,7 +32,7 @@ import { PricingPanel } from "./PricingPanel";
 
 const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "model", label: "Providers", icon: KeyRound },
-  { id: "compute", label: "VM", icon: Monitor },
+  { id: "compute", label: "Computer", icon: Monitor },
   { id: "tools", label: "Tools & Skills", icon: Wrench },
   { id: "account", label: "Account", icon: CircleUserRound },
 ];
@@ -95,6 +96,7 @@ function ModelTab({ s }: { s: Settings }) {
   const p = providerOf(s.provider);
   return (
     <div className="space-y-4">
+      <ProviderSettingsPanel s={s} />
       <ProviderProfilesPanel />
       <Section title="Genome archive" hint="Darwin · MAP-Elites">
         <GenomePanel workspaceId={s.workspaceId} />
@@ -151,18 +153,18 @@ function ComputeTab({ s, link, state, refresh }: { s: Settings; link: Link; stat
           <ComputeModeToggle />
         </div>
       </Section>
-      <Section title="VM persistence" hint={persistence === "persistent" ? "kept between tasks" : "reset per task"}>
+      <Section title="Computer persistence" hint={persistence === "persistent" ? "kept between tasks" : "reset per task"}>
         <div className="flex gap-1 pt-1">
           <button
             className="seg"
             data-on={persistence === "persistent"}
             disabled={!gate.persistent}
-            title={gate.persistent ? "Keep the VM and /workspace between tasks" : gate.reason}
+            title={gate.persistent ? "Keep the computer and /workspace between tasks" : gate.reason}
             onClick={() => updateSettings({ vmPersistence: "persistent" })}
           >
             Persistent
           </button>
-          <button className="seg" data-on={persistence === "reset"} title="Discard the VM after every task" onClick={() => updateSettings({ vmPersistence: "reset" })}>
+          <button className="seg" data-on={persistence === "reset"} title="Discard the computer after every task" onClick={() => updateSettings({ vmPersistence: "reset" })}>
             Reset per task
           </button>
         </div>
@@ -205,7 +207,7 @@ function ComputeTab({ s, link, state, refresh }: { s: Settings; link: Link; stat
             }}
             className="neo-btn mt-3 h-9 rounded-xl px-4 text-[12.5px]"
           >
-            Reset VM
+            Reset computer
           </button>
         )}
       </Section>

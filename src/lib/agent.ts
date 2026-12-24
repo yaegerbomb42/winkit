@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { classify, mcpServers } from "./catalog";
 import { connectorRunHints } from "./connectorsClient";
 import { autoInstallCapabilities, capabilityTrajectoryLines } from "./capabilitiesClient";
+import { agentKeyImportConsent } from "./providerSettings";
 import { daemonRunStatus, fetchCustomSkills, fetchLibraryState, followRun, getComputeRoute, ndjson, post, runRequest, startDetachedRun, type LibraryState } from "./daemon";
 import { shouldResetAfterRun, vmResetRequest } from "./vmPersistence";
 import { compileAgentConfig, type CompiledRuntimePlan, type ModelRotationConfig } from "./agentConfigCompiler";
@@ -1276,6 +1277,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           env: { ...hints.env, ...subAgentEnv(brainRoute.subAgent?.ref) },
           mcp: prepared.mcp,
           attachments: await Promise.all(files.map(async (a) => ({ name: a.name, data: await b64(a.file as File) }))),
+          agentKeyImportConsent: agentKeyImportConsent(),
           repos: atts.filter((a) => a.kind === "repo").map((a) => a.url),
         };
         // Auto-title from the first prompt while the session still has its default name.
