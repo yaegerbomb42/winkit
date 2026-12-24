@@ -13,9 +13,10 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (695 names: + runtime port + provider onboarding + capability persistentComputerCdpPort)", () => {
+test("export surface characterized (696 names: + plugRunContexts lane B)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 695);
+  assert.equal(names.length, 696);
+  assert.ok("plugRunContexts" in daemon, "plugRunContexts");
   assert.ok("persistentComputerCdpPort" in daemon, "persistentComputerCdpPort");
   assert.ok("loadOperatorToken" in daemon, "loadOperatorToken");
   for (const k of ["runtimeSnapshotPath", "readRuntimeSnapshotFile", "writeRuntimeSnapshotFile", "runtimeStatusPayload", "safeRuntimeEgress", "safeOllamaHost"]) assert.ok(k in daemon, k);

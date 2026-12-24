@@ -54,3 +54,24 @@ no longer poisons dedupe ownership); non-finite caps fall back to the
 32k default. Honest limits: stale same-key versions both remain
 resident (no key supersede yet); plug count and summary memo are
 unbounded; redistribution query limit is 128 hits/plug/pass.
+
+Lane B (2026-12-23 overnight) — plugs wired + stale elision + stable
+prefix + self-mod gate. Clean-room patterns: Claude Code stable-first
+prompt-cache layering + tool-result clearing; OpenCode summarize-older /
+keep-recent-tail compaction. `plugRunContexts()` (wiring.mjs) really
+plugs task/repo/docs/chat/tools/memory in startRun and assembleTurn
+telemetry rides `run:multi_context`; the prompt sections remain the
+model-facing copy (no duplicate injection). `elideStaleToolResults()`
+runs in `sliceRequestToolResults` on every gateway turn: tool results
+older than the ~15k-token recent tail collapse to deterministic summary
+stubs (hash + protected lines + re-run note), batch-gated at >=8,192
+reclaimable tokens so prefix churn is rare, idempotent thereafter.
+`stablePrefixRequest()` sorts tools, canonicalizes schema keys, and
+moves volatile brain/run-tag system blocks after stable layers;
+assembleSystemPromptParts now puts runtime policy before brain.
+Self-mod: agent-initiated skill/MCP/bundle/connector install or enable
+can never self-approve (`self-mod:install`, human re-issues); plan and
+disable/uninstall stay ungated. Limits: actor is caller-asserted at the
+extension-store layer (route derives it from the session); stale stubs
+are extractive, exact bytes need a re-run; fixture savings are
+synthetic (test MEASURE lines), real-run savings need James live runs.
