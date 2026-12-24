@@ -138,6 +138,25 @@ export function createWalkawayTracker(rawConfig = {}, { startedAt = Date.now(), 
   };
 }
 
+// Scoped negation patterns for deliveryReceipt: each names the verified /
+// tests-passed claim it negates, so benign negations elsewhere in the
+// result text ("no regressions; tests passed") never veto a real claim.
+const NEGATED_VERIFICATION = [
+  /\bunverified\b/i,
+  /\bnot[-\s]+(?:yet[-\s]+|fully[-\s]+|independently[-\s]+)?verified\b/i,
+  /\bnever verified\b/i,
+  /\b(?:is|was|are|were)(?: ?n[o']t| not) verified\b/i,
+  /\bno (?:tests?|checks?) (?:pass|passed|green)\b/i,
+  /\b(?:tests?|checks?) (?:did ?n[o']t|have ?n[o']t|has ?n[o']t|were not|was not|are not|is not) (?:pass|passed|green)\b/i,
+  /\bcould ?n[o']t (?:be )?verif\w*/i,
+  /\bunable to verif\w*/i,
+  /\bfailed to verif\w*/i,
+  /\bverification (?:failed|incomplete|pending|not (?:performed|done|completed))\b/i,
+  /\b(?:no|without) verification\b/i,
+  /\bverified\s*[:=]\s*(?:false|no)\b/i,
+  /\b(?:tests?|checks?) passed\s*[:=]\s*(?:false|no)\b/i,
+];
+
 /**
  * Delivery receipt: "verified" requires evidence, not the agent's say-so.
  * Evidence = a verification-phase resource decision, or a successful
@@ -157,7 +176,7 @@ export function deliveryReceipt(result = {}, records = [], trackerStats = {}) {
   // and verify-phase evidence alike -- the safe direction is "unverified",
   // never a false verified receipt. Benign negations elsewhere ("no
   // regressions; tests passed") do not match these scoped patterns.
-  const negatedVerification = /\b(unverified|not[-\s]+(?:yet[-\s]+|fully[-\s]+|independently[-\s]+)?verified|never verified|(?:is|was|are|were)(?: ?n[o']t| not) verified|no (?:tests?|checks?) (?:pass|passed|green)|(?:tests?|checks?) (?:did ?n[o']t|have ?n[o']t|has ?n[o']t|were not|was not|are not|is not) (?:pass|passed|green)|could ?n[o']t (?:be )?verif\w*|unable to verif\w*|failed to verif\w*|verification (?:failed|incomplete|pending|not (?:performed|done|completed))|no verification|without verification|verified\s*[:=]\s*(?:false|no)\b|(?:tests?|checks?) passed\s*[:=]\s*(?:false|no)\b)/i.test(text);
+  const negatedVerification = NEGATED_VERIFICATION.some((p) => p.test(text));
   const statedVerified = /\b(verified|tests? (pass|passed|green)|checks? (pass|passed|green))\b/i.test(text)
     && !negatedVerification;
   const files = [...new Set(records.map((r) => r.file).filter(Boolean))];
