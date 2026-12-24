@@ -165,7 +165,35 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * model are all reused. Returns step records; throws only on hard failure
  * with an honest, actionable message.
  */
-export async function ensureOllama({ prefix, model, host = OLLAMA_DEFAULT_HOST, platform = process.platform, arch = process.arch, gpuVendor = "", deps = {} }) {
+/** Parse Ollama pull NDJSON progress lines into {status, pct, ...} events. */
+export function parsePullProgress(text) {
+  const out = [];
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith("{")) continue;
+    try {
+      const j = JSON.parse(t);
+      if (!j || typeof j !== "object") continue;
+      const total = Number(j.total) || null;
+      const completed = Number(j.completed) || null;
+      out.push({
+        status: String(j.status || j.digest || "pulling"),
+        digest: j.digest ? String(j.digest) : null,
+        total,
+        completed,
+        pct: total && completed != null ? Math.min(100, Math.round((completed / total) * 100)) : null,
+      });
+    } catch { /* non-JSON progress noise */ }
+  }
+  return out;
+}
+
+export async function ensureOllama({ prefix, model, host = OLLAMA_DEFAULT_HOST, platform = process.platform, arch = process.arch, gpuVendor = "", onEvent = null, deps = {} }) {
+  const emit = (event) => {
+    const sink = onEvent || deps.onEvent || null;
+    if (!sink) return;
+    try { sink({ type: "ollama", at: Date.now(), ...event }); } catch { /* progress is best-effort */ }
+  };
   const exec = deps.exec || ((cmd, args, opts) => {
     const r = spawnSync(cmd, args, { encoding: "utf8", env: scrubEnv(process.env), ...opts });
     return { ok: r.status === 0, status: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
@@ -176,14 +204,17 @@ export async function ensureOllama({ prefix, model, host = OLLAMA_DEFAULT_HOST, 
   const steps = [];
   const record = (id, status, detail, ms = null) => steps.push({ id, status, detail, ms });
 
+  emit({ phase: "detect", host, model });
   const probeStart = clock.now();
   let installed = await ollamaInstalledModels(host, fetchFn);
   let bin = null;
   let installedByHelper = false;
 
   if (installed) {
+    emit({ phase: "detect", host, online: true, models: installed.length });
     record("ollama", "ok", `Ollama already running at ${host}`, roundMs(elapsed(probeStart, clock)));
   } else {
+    emit({ phase: "detect", host, online: false });
     const installStart = clock.now();
     const paths = helperOllamaPaths(prefix, platform);
     if (fs.existsSync(paths.bin)) bin = paths.bin;
@@ -192,10 +223,13 @@ export async function ensureOllama({ prefix, model, host = OLLAMA_DEFAULT_HOST, 
     if (!bin) {
       const dl = ollamaDownload(platform, arch);
       if (!dl) throw new Error(`no user-local Ollama download for ${platform}/${arch}; install Ollama from https://ollama.com/download and re-run, or use --byo-key`);
+      emit({ phase: "download", url: dl.url, kind: dl.kind, pct: 0 });
       fs.mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
       const archive = path.join(paths.dir, path.basename(new URL(dl.url).pathname));
       const got = exec("curl", ["-fsSL", dl.url, "-o", archive], { stdio: deps.quiet ? "pipe" : "inherit" });
       if (!got.ok) throw new Error(`downloading Ollama failed (${dl.url}): ${(got.stderr || "").slice(-300) || "curl error"} — check your connection and re-run, or install from https://ollama.com/download`);
+      emit({ phase: "download", url: dl.url, kind: dl.kind, pct: 100 });
+      emit({ phase: "extract", kind: dl.kind });
       const extract = dl.kind === "zip"
         ? exec("ditto", ["-x", "-k", archive, paths.dir])
         : exec("tar", ["--zstd", "-xf", archive, "-C", paths.dir]);
@@ -219,6 +253,7 @@ export async function ensureOllama({ prefix, model, host = OLLAMA_DEFAULT_HOST, 
       record("ollama", "ok", `Ollama binary found (${bin === "ollama" ? "on PATH" : bin})`, roundMs(elapsed(installStart, clock)));
     }
 
+    emit({ phase: "serve", host, binary: bin === "ollama" ? "ollama" : bin });
     // Start `ollama serve` detached, owned by the helper pid file so
     // uninstall/stop only ever signals a process we started.
     const serveStart = clock.now();
@@ -241,20 +276,26 @@ export async function ensureOllama({ prefix, model, host = OLLAMA_DEFAULT_HOST, 
       installed = await ollamaInstalledModels(host, fetchFn);
     }
     if (!installed) throw new Error(`Ollama did not answer at ${host} within 30s (see ${path.join(logDir, "ollama.log")}); if port 11434 is taken by something else, stop it and re-run`);
+    emit({ phase: "serve", host, ready: true });
     record("ollama-serve", "ok", `Ollama serving at ${host}`, roundMs(elapsed(serveStart, clock)));
   }
 
   let pulledByHelper = false;
   if (installed.includes(model) || installed.some((m) => m === `${model}:latest`)) {
+    emit({ phase: "pull", model, status: "already-pulled", pct: 100 });
     record("model", "skip", `${model} already pulled`);
   } else {
     const pullStart = clock.now();
     const pullBin = bin || (fs.existsSync(helperOllamaPaths(prefix, platform).bin) ? helperOllamaPaths(prefix, platform).bin : "ollama");
+    emit({ phase: "pull", model, status: "starting", pct: 0 });
     const pull = exec(pullBin, ["pull", model], { stdio: deps.quiet ? "pipe" : "inherit", env: { ...scrubEnv(process.env), OLLAMA_HOST: new URL(host).host } });
     if (!pull.ok) throw new Error(`pulling ${model} failed: ${(pull.stderr || pull.stdout || "").slice(-400)} — check disk space/connection and re-run (the pull resumes)`);
+    for (const ev of parsePullProgress(pull.stdout || "")) emit({ phase: "pull", model, ...ev });
+    emit({ phase: "pull", model, status: "done", pct: 100 });
     pulledByHelper = true;
     record("model", "ok", `${model} pulled`, roundMs(elapsed(pullStart, clock)));
   }
+  emit({ phase: "ready", host, model });
   return { steps, installedByHelper, pulledByHelper, host, model };
 }
 

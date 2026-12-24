@@ -1,3 +1,5 @@
+import fs from "node:fs";
+
 function taskArgs({ prompt, sessionId, extraArgs = [] }) {
   const args = ["-p", String(prompt), "--output-format", "stream-json", "--verbose", ...extraArgs];
   if (sessionId) args.push("--resume", sessionId);
@@ -27,6 +29,10 @@ function claudeMercConfig(env) {
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     return { error: "claude-merc endpoint must be an http(s) URL without credentials, query, or fragment" };
   }
+  // The bridge forwards the user's upstream key: plaintext http is loopback-only.
+  if (url.protocol === "http:" && !/^(localhost|127\.\d+\.\d+\.\d+|::1|\[::1\])$/i.test(url.hostname)) {
+    return { error: "claude-merc endpoint must use https unless it is loopback" };
+  }
   return { endpoint: url.toString().replace(/\/$/, ""), model };
 }
 
@@ -49,9 +55,13 @@ export function createClaudeMercAdapter() {
     },
     status({ env }) {
       const config = claudeMercConfig(env);
-      return config.error
-        ? { available: false, reason: config.error }
-        : { available: null, configured: true, reason: "Upstream health is checked when a task starts" };
+      if (config.error) return { available: false, reason: config.error };
+      const bin = env.WINKIT_CLAUDE_MERC_BIN || "claude-merc";
+      // A path-like launcher can be checked now; a bare name resolves at spawn.
+      if (bin.includes("/") && !fs.existsSync(bin)) {
+        return { available: false, configured: true, reason: `claude-merc launcher not found at ${bin} (install server/winkit/claude-merc or fix WINKIT_CLAUDE_MERC_BIN)` };
+      }
+      return { available: null, configured: true, model: config.model, reason: "Upstream health is checked when a task starts" };
     },
   });
 }

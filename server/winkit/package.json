@@ -19,6 +19,7 @@
     "test:worker-tasks": "node --import ./tests/register-ts-loader.mjs --test tests/worker-tasks/*.test.mjs",
     "install:local": "node scripts/install.mjs",
     "helper": "node scripts/helper.mjs",
+    "runtime": "node scripts/runtime.mjs",
     "doctor": "node scripts/doctor.mjs",
     "service": "node scripts/local-service.mjs",
     "local": "node scripts/local-up.mjs",
