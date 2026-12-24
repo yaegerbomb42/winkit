@@ -185,6 +185,17 @@ test("HTTP secure upload import: grouped active/backup/invalid, temp deleted, cr
 
   // Admin settings reflect active + backup counts, no values.
   const catalog = await (await fetch(BASE + "/admin/providers", { headers: auth })).json();
+  const settings = await (await fetch(BASE + "/providers/settings", { headers: auth })).json();
+  const groqSet = settings.catalog.find((r) => r.providerId === "groq");
+  assert.equal(groqSet.configured, true, "saved key shows active, not backup-only");
+  assert.ok(groqSet.mainModel, "main model named");
+  assert.ok(settings.mainProfileId, "a main profile is set");
+  const profs = await (await fetch(BASE + "/api/providers/profiles", { headers: auth })).json();
+  assert.ok(profs.profiles.some((x) => x.providerId === "groq"), "routing profiles include saved provider");
+  assert.equal(profs.activeProfileId, settings.mainProfileId);
+  const act = await post("/providers/settings/activate", { providerId: "groq" }, auth);
+  assert.equal(act.status, 200);
+  assert.equal((await act.json()).providerId, "groq");
   const groqRow = catalog.providers.find((p) => p.id === "groq");
   assert.equal(groqRow.configured, true);
   assert.equal(groqRow.backupCount, 1);
