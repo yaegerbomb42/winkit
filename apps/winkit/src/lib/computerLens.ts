@@ -180,8 +180,8 @@ export function saveComputerChoice(storage: ChoiceStorage, id: unknown): Compute
   if (!parsed) return null;
   try {
     storage.setItem(COMPUTER_CHOICE_KEY, parsed);
-  } catch {
-    /* storage unavailable: the in-memory pick still applies this session */
+  } catch (e) {
+    void e; // storage unavailable: the in-memory pick still applies this session
   }
   return parsed;
 }
