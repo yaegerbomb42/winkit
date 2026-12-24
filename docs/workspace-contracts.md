@@ -505,3 +505,72 @@ now carries that choice on the same card; the selector UI is CEO2's
   distinctly; persist `selected` and pass it on setup polls along
   with the loopback-probe `installing/paired/online` report.
   Never label the VPS container or the local daemon a VM.
+
+## Dashboard state one-call contract (2026-12-23 23:55 CST, lane G)
+
+`GET /dashboard/state?runId=` (also `/workspaces/:id/dashboard/state`;
+hosted: `/winkit/dashboard/state`) — auth required, owner-scoped via
+`effectiveNamespace` (proxied tenants included); a foreign `runId` is a
+uniform 404 `run not found`, another workspace is 403. No `runId` picks
+the caller's running/paused run, else their latest. `cache-control:
+no-store`. One payload replaces the dashboard's status+replay+approvals+
+contexts fan-out for the center/rail:
+
+```jsonc
+{
+  "ok": true, "version": 1, "generatedAt": "…", "workspaceId": "default",
+  "run": { /* summarizeRunMeta shape (§3 library row) or null */ },
+  "trajectory": {
+    "groups": [{ "phase": "Plan|Work|Checkpoint|Proof", "fromSeq": 1,
+      "toSeq": 4, "count": 4,
+      "steps": [{ "seq": 1, "t": 0, "offsetMs": 0, "kind": "event",
+        "title": "run:started", "detail": "", "role": "architect",
+        "laneId": "architect", "phase": "Plan" }] }],
+    "totalSteps": 10, "omittedSteps": 0, "truncated": false,
+    "phase": "Proof", "lanes": [/* summarizeRoleLanes rollup */]
+  },
+  "needsYou": [
+    { "kind": "approval", "id": "…", "runId": "…", "tool": "pr.merge",
+      "reason": "…", "createdAt": "…",
+      "action": { "method": "POST", "path": "/approvals/resolve",
+        "body": { "id": "…" }, "decisions": ["approve", "deny"] } },
+    { "kind": "paused-run", "id": "…", "runId": "…", "title": "…",
+      "action": { "method": "POST", "path": "/runs/:id/resume", "body": {} } },
+    { "kind": "human-control", "id": "hitl", "since": "…", "by": "user",
+      "action": { "method": "POST", "path": "/hitl/resume", "body": {} } }
+  ],
+  "routing": { "model": "…", "providerKind": "…", "mode": "legacy|brain|null",
+    "reason": "brain-fallback|null", "source": "brain:fallback|model:attempt|route:outcome|run-meta|null",
+    "note": "no routing reason recorded in journal|null",
+    "attempts": [{ "seq": 4, "attemptId": "…", "model": "…",
+      "protocol": "openai", "unverified": null }],
+    "outcome": { "seq": 9, "model": "…", "outcome": "verified-success",
+      "attribution": "known" } },
+  "receipt": { "verdict": "Verified|UNCERTAIN|Failed|Unverified",
+    "marks": [{ "id": "journal-integrity|contract-N|verification|artifacts|context-receipt|cost",
+      "label": "…", "state": "pass|fail|uncertain|unknown", "note": "…|null" }],
+    "artifacts": [{ "kind": "file", "path": "…", "tool": "Write",
+      "firstSeq": 5, "lastSeq": 5, "edits": 1 }],
+    "replayPath": "/runs/:id/replay", "streamPath": "/runs/:id/stream" },
+  "contextPlugs": { "available": true, "source": "manager|journal|none",
+    "plugs": [{ "id": "task|repo|docs|chat|tools|memory", "kind": "…",
+      "priority": 10, "enabled": true, "pages": 3,
+      "residentTokens": 0, "budgetTokens": 8000, "ingestedTokens": 0,
+      "dedupedTokens": 0, "lastRefreshAt": 0 }],
+    "turn": 1, "turnCap": 32000, "capUsedPct": 2.8,
+    "turnTokens": { "last": 900, "max": 900, "avg": 900 },
+    "savedVsNaivePct": null }
+}
+```
+
+Honesty rules CEO2 renders verbatim: grouped steps are capped at the last
+300 (`truncated`/`omittedSteps` say so, never render as the whole run);
+`routing.reason: null` + note means no why was recorded — do not invent
+one; receipt `UNCERTAIN` beats `Verified` on any journal gap, unknown
+cost is `state:"unknown"`/`costUsd:null` never $0; approval payloads are
+never in `needsYou`; `contextPlugs.source:"journal"` after a daemon
+restart means plug ids/token totals are journal evidence and
+`pages:null` (bodies live in daemon memory). Empty state (`run:null`,
+empty groups/needsYou) is a real 200 for a fresh workspace. Live stream
+stays `GET /runs/:id/stream` (§3) — this endpoint is the snapshot, not a
+second trajectory implementation.
