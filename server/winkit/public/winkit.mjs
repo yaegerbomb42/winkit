@@ -17340,6 +17340,15 @@ export async function importProviderKeys({ owner = "local", entries = [], unknow
         results.push({ ...base, ok: true, status: "backup", note: "Valid; stored as inactive backup (one active key per provider, no rotation)." });
       }
     } catch (e) {
+      // Cloudflare key without account id: vault it as inactive backup
+      // (never lost/ignored); hint tells user to add the account id.
+      if (entry.providerId === "cloudflare" && !entry.accountId) {
+        try {
+          storeProviderBackup(owner, entry, home, source);
+          results.push({ ...base, ok: true, status: "backup", note: "Vaulted as inactive backup; add CLOUDFLARE_ACCOUNT_ID to activate Cloudflare." });
+          continue;
+        } catch {}
+      }
       results.push({ ...base, ok: false, status: "invalid", error: String(e?.message || e) });
     }
   }
@@ -20302,13 +20311,13 @@ function authenticate(req) {
       sessions.revoke(token);
       return null;
     }
-    return { kind, scope: s.scope, digest: s.digest, namespace: s.namespace || null, userId: s.userId || null, label: s.label || "" };
+    return { kind, scope: s.scope, role: s.scope === "admin" ? "admin" : "user", digest: s.digest, namespace: s.namespace || null, userId: s.userId || null, label: s.label || "" };
   };
   const token = bearer(req);
   if (token) {
     const auth = sessionAuth("session", token);
     if (auth) return auth;
-    if (safeEqual(token, TOKEN)) return { kind: "operator", scope: "workspace", digest: sha256("operator:" + TOKEN), namespace: null };
+    if (safeEqual(token, TOKEN)) return { kind: "operator", scope: "workspace", role: "admin", digest: sha256("operator:" + TOKEN), namespace: null };
     return null;
   }
   const cookie = parseCookies(req.headers.cookie)[SESSION_COOKIE];
@@ -21180,7 +21189,7 @@ const server = http.createServer(async (req, res) => {
         const origin = req.headers.origin ? originOf(req.headers.origin) : null;
         const crossSite = !!origin && origin.replace(/^https?:\/\//, "") !== req.headers.host;
         res.setHeader("set-cookie", sessionCookie(s.token, { secure, crossSite }));
-        return json(res, p === "/admin/setup" ? 201 : 200, { user, expiresAt: s.expiresAt });
+        return json(res, p === "/admin/setup" ? 201 : 200, { user, role: "admin", isAdmin: true, dashboard: "/", expiresAt: s.expiresAt });
       } catch (e) {
         return json(res, e instanceof AdminAuthError ? e.status : 500, { error: String(e?.message || e) });
       }
@@ -21239,6 +21248,56 @@ const server = http.createServer(async (req, res) => {
     if (p === "/providers/import-card" && req.method === "GET") {
       return json(res, 200, { ok: true, card: providerImportCard() });
     }
+    // Normal login + full dashboard: admin session is a normal user
+    // session (namespace null) with role:"admin"; dashboard settings
+    // call these endpoints directly. /admin page is legacy.
+    if (p === "/auth/me" && req.method === "GET") {
+      const isAdmin = auth.scope === "admin" || auth.kind === "operator";
+      return json(res, 200, {
+        authenticated: true, role: isAdmin ? "admin" : "user", isAdmin,
+        scope: auth.scope, namespace: auth.namespace || null,
+        user: auth.userId ? adminUserById({ home: HOME, id: auth.userId }) : null,
+      });
+    }
+    if (p === "/providers/settings" && req.method === "GET") {
+      const owner = accountOwnerForAuth(auth, req.headers);
+      const backups = providerBackupCounts(owner);
+      const profiles = listDaemonProfiles().filter((x) => x.owner === owner);
+      const configured = new Set(profiles.map((x) => x.providerId));
+      return json(res, 200, {
+        ok: true, role: auth.scope === "admin" || auth.kind === "operator" ? "admin" : "user",
+        catalog: providerImportCard().catalog.map((r) => ({
+          ...r, configured: configured.has(r.providerId), backupCount: backups[r.providerId] || 0,
+        })),
+        importCard: providerImportCard(),
+      });
+    }
+    if (p === "/providers/settings/configure" && req.method === "POST") {
+      const owner = accountOwnerForAuth(auth, req.headers);
+      const rl = providerImportLimiter.hit(owner);
+      if (!rl.ok) return json(res, 429, { ok: false, error: "too many provider imports; retry later" });
+      const body = safeJson(await readBody(req, 64 * 1024)) || {};
+      const provider = onboardingProvider(body.providerId);
+      if (!provider) return json(res, 400, { ok: false, error: "unknown provider" });
+      try {
+        const report = await importProviderKeys({
+          owner, validate: body.validate !== false, source: "dashboard-settings", replaceActive: true,
+          entries: [{ providerId: provider.id, label: provider.label, kind: provider.kind, apiKey: String(body.apiKey || ""), accountId: String(body.accountId || ""), sourceName: "dashboard", masked: "••••••••" }],
+        });
+        return json(res, 200, report);
+      } catch (e) {
+        return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+      }
+    }
+    if (p === "/providers/server-pool" && req.method === "POST") {
+      const owner = accountOwnerForAuth(auth, req.headers);
+      const body = safeJson(await readBody(req, 64 * 1024)) || {};
+      try {
+        return json(res, 200, await configureServerPool({ owner, validate: body.validate !== false }));
+      } catch (e) {
+        return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+      }
+    }
     if (p === "/providers/import" && req.method === "POST") {
       const owner = accountOwnerForAuth(auth, req.headers);
       const rl = providerImportLimiter.hit(owner);
@@ -21279,7 +21338,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/admin" || p.startsWith("/admin/")) {
       if (!(auth.scope === "admin" || auth.kind === "operator")) return json(res, 403, { error: "admin session required" });
       const adminUser = auth.userId ? adminUserById({ home: HOME, id: auth.userId }) : null;
-      if (p === "/admin/me" && req.method === "GET") return json(res, 200, { user: adminUser, operator: auth.kind === "operator" });
+      if (p === "/admin/me" && req.method === "GET") return json(res, 200, { user: adminUser, role: "admin", isAdmin: true, operator: auth.kind === "operator" });
       if (p === "/admin/logout" && req.method === "POST") {
         const t = bearer(req) || parseCookies(req.headers.cookie)[SESSION_COOKIE];
         sessions.revoke(t);

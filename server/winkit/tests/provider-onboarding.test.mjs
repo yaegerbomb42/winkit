@@ -223,8 +223,8 @@ test("James file shape: 76 numbered ENV lines group to providers, first active r
   const home = tmp("winkit-onboard-76-");
   const report = await daemon.importProviderText({ owner: "local", text: lines.join("\n"), validate: false }, { home });
   assert.equal(report.groups.length, 13);
-  assert.equal(report.groups.reduce((n, g) => n + g.active, 0), 13);
-  assert.equal(report.groups.reduce((n, g) => n + g.backup, 0), 63);
+  assert.equal(report.groups.reduce((n, g) => n + g.active, 0), 12, JSON.stringify(report.groups)); // cloudflare pending account id
+  assert.equal(report.groups.reduce((n, g) => n + g.backup, 0), 64, JSON.stringify(report.groups));
   assert.equal(report.groups.reduce((n, g) => n + g.invalid, 0), 0);
   assert.ok(!JSON.stringify(report).includes("fake-groq-key-1"));
   const backups = daemon.providerBackupCounts("local", home);
@@ -261,7 +261,7 @@ test("live shape: GOOGLE_API_KEY_N + numbered suffixes recognized, cloudflare hi
   const home = tmp("winkit-live-shape-");
   const report = await daemon.importProviderText({ owner: "local", text, validate: false }, { home });
   assert.deepEqual(report.unknown, []);
-  assert.equal(report.groups.find((g) => g.providerId === "gemini").backup, 1);
-  assert.equal(report.groups.find((g) => g.providerId === "cloudflare").backup, 1);
+  assert.equal(report.groups.find((g) => g.providerId === "gemini").backup, 1, JSON.stringify(report.results));
+  assert.equal(report.groups.find((g) => g.providerId === "cloudflare").backup, 2, JSON.stringify(report.results));
   assert.match(report.hints.join(" "), /CLOUDFLARE_ACCOUNT_ID/);
 });

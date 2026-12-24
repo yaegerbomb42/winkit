@@ -120,3 +120,10 @@ daemon reads the pool key from its own server env
 account, validates, masked report naming only the source. Key
 never shown in chat/trajectory/UI. If absent, honest note — set it
 in the runner env or paste once in admin.
+
+Normal login: admin session is a normal dashboard session with
+`role:"admin"` (`GET /auth/me`). Dashboard settings use
+`GET /providers/settings`, `POST /providers/settings/configure`,
+`POST /providers/import(-upload)`, `POST /providers/server-pool`.
+The `/admin` page is legacy and redirects to dashboard settings
+once the dashboard UI lands.
