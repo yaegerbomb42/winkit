@@ -1,3 +1,3 @@
-:HL["/apps/winkit/_next/static/chunks/0oo7zgcbcn0wd.css","style"]
+:HL["/apps/winkit/_next/static/chunks/2-mv7bj5_jv3_.css","style"]
 1:[["children",{"s":"__PAGE__","h":160}]]
-0:{"b":"KmPXGoEAmQ0JTfyMXouje","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"cGcaLo4j0CsSAUg01mPSy","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

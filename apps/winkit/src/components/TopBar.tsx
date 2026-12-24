@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Layers, Search, Settings2, Sparkles } from "lucide-react";
 import { concurrentRunsLabel, type DaemonState, type Link } from "@/lib/daemon";
 import { AccountButton } from "./AuthModal";
+import { LoopbackChip } from "./LoopbackChip";
 import { updateSettings, type Settings } from "@/lib/settings";
 
 export type SettingsTab = "model" | "compute" | "tools" | "account";
@@ -49,6 +50,7 @@ export function TopBar({
   onAccount,
   onPalette,
   notifySlot,
+  lastRttMs,
 }: {
   s: Settings;
   link: Link;
@@ -59,6 +61,8 @@ export function TopBar({
   onPalette: () => void;
   /** Leave-and-return run notifications bell (components/RunNotifications). */
   notifySlot?: ReactNode;
+  /** Last measured daemon-check round-trip (hist.lat), when one exists. */
+  lastRttMs?: number | null;
 }) {
   const st = status(s, link, state);
   const workspace = s.workspaceId || "default";
@@ -85,6 +89,7 @@ export function TopBar({
       </div>
 
       <div className="flex flex-none items-center gap-1.5">
+        <LoopbackChip s={s} link={link} state={state} lastRttMs={lastRttMs} onOpenCompute={() => open("compute")} />
         <button
           type="button"
           onClick={() => open("compute")}
