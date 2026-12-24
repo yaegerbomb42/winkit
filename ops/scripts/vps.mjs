@@ -487,7 +487,7 @@ function deployOne(id, opts) {
             + "WINKIT_COMPUTER_EGRESS=allowlist WINKIT_COMPUTER_DISK_GIB=20 "
             + "WINKIT_COMPUTER_HOST_ROOT=/home/ubuntu/winkit-computer "
             + "WINKIT_DOCKER_GID=$(stat -c %g /var/run/docker.sock); do "
-            + "k=${kv%%=*}; grep -v "^$k=" $f > $f.tmp || true; mv $f.tmp $f; echo "$kv" >> $f; done",
+            + 'k=${kv%%=*}; grep -v "^$k=" $f > $f.tmp || true; mv $f.tmp $f; echo "$kv" >> $f; done',
           "chmod 600 $f; echo persistent-admin-computer-env-pinned",
         ].join("; ")));
         step("compose up --build winkit-runner + computer override", () => ssh(
