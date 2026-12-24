@@ -107,7 +107,7 @@ export function BusinessPanel({ s, link }: { s: Settings; link: Link }) {
           ST7 (2nd task within 7d):{" "}
           {summary.st7.qualifiedRate == null && summary.st7.rate == null
             ? `n/a yet — ${summary.st7.immatureFirstTaskUsers} first-task user(s) still inside the 7d window, 0 eligible`
-            : `${summary.st7.qualifiedSecondTask7dUsers ?? 0}/${summary.st7.eligibleFirstTaskUsers} qualified = ${pct(summary.st7.qualifiedRate)} (quotable) · plain ${summary.st7.secondTask7dUsers}/${summary.st7.eligibleFirstTaskUsers} = ${pct(summary.st7.rate)}`}
+            : `${summary.st7.qualifiedSecondTask7dUsers ?? 0}/${summary.st7.qualifiedEligibleFirstTaskUsers ?? summary.st7.eligibleFirstTaskUsers} qualified = ${pct(summary.st7.qualifiedRate)} (quotable) · plain ${summary.st7.secondTask7dUsers}/${summary.st7.eligibleFirstTaskUsers} = ${pct(summary.st7.rate)}`}
         </p>
       )}
 
