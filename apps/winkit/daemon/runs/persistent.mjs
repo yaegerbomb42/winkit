@@ -138,11 +138,24 @@ export class PersistentRunEngine {
       ? null
       : Math.max(0, this.spec.budget.durationMs - elapsedMs);
     const live = this._segmentStart != null;
+    // Durable state reflects user intent, not just loop position: a pause/
+    // stop requested mid-chain must checkpoint as paused/stopped at once,
+    // or daemon death before the loop parks leaves "running" on disk and
+    // boot auto-resumes a run the user parked. Resume from a parked loop
+    // is likewise durable before the loop wakes.
+    const durableState = isPersistentTerminal(this.state) ? this.state
+      : this.stopRequested ? "stopped"
+      : this.pauseRequested ? "paused"
+      : this.state === "paused" && this.loopPromise ? "running"
+      : this.state;
+    const durableReason = durableState === "stopped" && this.stopReason ? this.stopReason
+      : durableState === "paused" && this.pauseReason ? this.pauseReason
+      : this.reason;
     return normalizePersistentCheckpoint({
       persistentId: this.persistentId,
       workspaceId: this.workspaceId,
       objective: this.spec.objective,
-      state: this.state,
+      state: durableState,
       phase: this.phase,
       chainIndex: this.nextChain,
       budget: this.spec.budget,
@@ -155,7 +168,7 @@ export class PersistentRunEngine {
       startedAt: this.startedAt,
       deadlineAt: remaining == null ? null : (live ? this.now() : this.updatedAt) + remaining,
       updatedAt: live ? this.now() : this.updatedAt,
-      reason: this.reason,
+      reason: durableReason,
     });
   }
 
@@ -264,12 +277,14 @@ export class PersistentRunEngine {
     try { this.governor?.pause(reason); } catch {}
     this.pauseRequested = true;
     this.pauseReason = reason;
+    this._checkpoint(); // park intent durable now, not at next chain boundary
     return this.statusView();
   }
 
   resume() {
     try { if (this.governor?.state === "paused") this.governor.resume(); } catch {}
     this.pauseRequested = false;
+    if (!isPersistentTerminal(this.state)) this._checkpoint();
     this._wake();
     return this.statusView();
   }
@@ -281,6 +296,7 @@ export class PersistentRunEngine {
     this.stopReason = reason;
     try { this.governor?.kill(reason); } catch {}
     this.pauseRequested = false;
+    this._checkpoint(); // stop intent durable now; _finish re-checkpoints terminal
     if (this._abort) { try { this._abort.abort(); } catch {} }
     this._wake();
     return this.statusView();
