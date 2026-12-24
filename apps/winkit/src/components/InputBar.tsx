@@ -60,6 +60,7 @@ import {
   type RecallState,
 } from "@/lib/promptHistory";
 import { REUSE_EVENT, parseReuseDetail } from "@/lib/promptActions";
+import { slashNoMatchLabel } from "@/lib/disclosureMeta";
 import { fetchWorkspaceFiles } from "@/lib/daemon";
 import { getSettings, providerOf, useSettings } from "@/lib/settings";
 import {
@@ -550,6 +551,7 @@ export function InputBar({
   const slashCmds = slashQuery === null ? [] : commands.filter((c) => `${c.id} ${c.label}`.toLowerCase().includes(slashQuery));
   const activeSlash = Math.min(slashIndex, Math.max(0, slashCmds.length - 1));
   const slashOpen = slashQuery !== null && !slashDismissed && slashCmds.length > 0;
+  const slashNoMatch = slashDismissed ? null : slashNoMatchLabel(slashQuery, slashCmds.length);
 
   const mention = slashOpen || mentionDismissed ? null : mentionAt(text, caret);
   const mentionPicks = mention ? rankFiles(mentionFiles ?? [], mention.query) : [];
@@ -674,6 +676,21 @@ export function InputBar({
               </button>
             );
           })}
+        </div>
+      )}
+
+      {slashNoMatch && (
+        <div
+          className="menu rise absolute bottom-[calc(100%+8px)] left-0 right-0 z-30 p-1"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="px-2 py-2">
+            <div className="text-[12.5px] font-medium text-white/75">{slashNoMatch}</div>
+            <div className="mt-0.5 text-[11px] text-white/40">
+              Keep typing to filter, press Enter to send it as a prompt, or Esc to dismiss.
+            </div>
+          </div>
         </div>
       )}
 
@@ -1011,6 +1028,11 @@ export function InputBar({
                   return;
                 }
               }
+            }
+            if (slashNoMatch && e.key === "Escape") {
+              e.preventDefault();
+              setSlashDismissed(true);
+              return;
             }
             if (slashOpen) {
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
