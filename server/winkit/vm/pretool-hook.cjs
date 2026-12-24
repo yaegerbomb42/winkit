@@ -36,7 +36,7 @@ const INPUT_TOOLS = /^(mcp__computer__|mcp__browser-local__|computer)/i;
 // winkit-connectors tools by name, and direct proxy/action-API calls that would bypass them.
 
 
-const CONNECTOR_APPROVAL = /(email_send|email_delete|calendar_delete|drive_delete|send_email|send_message|publish_post|post_message|issue_create|pr_create|pr_merge|repo_create)\b|connectors\/action[^\n]*(email\.send|email\.delete|calendar\.delete|drive\.delete|issue\.create|pr\.create|pr\.merge|repo\.create)|\/(gmail|gcal|gdrive)\/[^\s"']*(messages\/send|drafts\/send|\/trash\b|batchDelete)|\/repos\/[^\s"']*(issues|pulls|\/merge|\/forks)/i;
+const CONNECTOR_APPROVAL = /(email_send|email_delete|calendar_delete|drive_delete|send_email|send_message|publish_post|post_message|issue_create|issue_comment|pr_create|pr_merge|repo_create)\b|connectors\/action[^\n]*(email\.send|email\.delete|calendar\.delete|drive\.delete|issue\.create|issue\.comment|pr\.create|pr\.merge|repo\.create)|\/(gmail|gcal|gdrive)\/[^\s"']*(messages\/send|drafts\/send|\/trash\b|batchDelete)|\/repos\/[^\s"']*(issues|pulls|\/merge|\/forks)/i;
 
 
 // Whole-word external-action classification, mirroring shared/tool-risk.mjs.

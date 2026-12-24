@@ -26,7 +26,7 @@ COPY entrypoint.sh /usr/local/bin/winkit-computer-entrypoint
 # Chromium's own sandbox needs privileges the session spec drops
 # (cap-drop ALL + no-new-privileges); the container is the boundary.
 RUN chmod 0755 /usr/local/bin/winkit-computer-entrypoint \
-  && printf '#!/bin/sh\nexec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage --user-data-dir="${WINKIT_BROWSER_PROFILE:-$HOME/workspace/.winkit-computer/browser-profile}" "$@"\n' \
+  && printf '#!/bin/sh\nexec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage --remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 --user-data-dir="${WINKIT_BROWSER_PROFILE:-$HOME/workspace/.winkit-computer/browser-profile}" "$@"\n' \
        > /usr/local/bin/chromium \
   && chmod 0755 /usr/local/bin/chromium
 
@@ -34,7 +34,7 @@ ENV HOME=/home/winkit DISPLAY=:99 WINKIT_RESOLUTION=1280x800x24
 WORKDIR /home/winkit/workspace
 # 6080 = noVNC (published loopback-only by the spec). Raw VNC 5900 is
 # bound to container localhost by x11vnc -localhost and never published.
-EXPOSE 6080
+EXPOSE 6080 9222
 USER winkit
 HEALTHCHECK --interval=15s --timeout=3s --retries=3 \
   CMD curl -fsS http://127.0.0.1:6080/ >/dev/null || exit 1

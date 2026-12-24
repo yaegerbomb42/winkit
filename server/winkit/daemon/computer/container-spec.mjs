@@ -92,9 +92,13 @@ export function buildContainerSpec(opts = {}) {
     "--memory-swap", `${limits.memGiB}g`, // no swap escape from the mem cap
     "--pids-limit", String(limits.pids),
     "--network", network,
-    // Only noVNC is published, loopback-only; raw VNC (5900) stays inside
-    // the container (x11vnc -localhost) behind the daemon's auth proxy.
+    // Only noVNC + Chromium CDP are published, loopback-only; raw VNC
+    // (5900) stays inside the container (x11vnc -localhost) behind the
+    // daemon's auth proxy. CDP is unauthenticated by design, so loopback
+    // publish is the boundary: only daemon-local processes (the agent's
+    // browser-local MCP) can reach it, never the network.
     "--publish", "127.0.0.1::6080",
+    "--publish", "127.0.0.1::9222",
     "--env-file", envFile,
     "--env", "DISPLAY=:99",
     "--env", `WINKIT_BROWSER_PROFILE=${BROWSER_PROFILE_DIR}`,
@@ -116,7 +120,10 @@ export function buildContainerSpec(opts = {}) {
     network,
     envFile,
     mounts: [{ src: workspaceDir, dst: "/home/winkit/workspace", readOnly: false }],
-    ports: [{ hostIp: "127.0.0.1", hostPort: null, containerPort: 6080, service: "novnc" }],
+    ports: [
+      { hostIp: "127.0.0.1", hostPort: null, containerPort: 6080, service: "novnc" },
+      { hostIp: "127.0.0.1", hostPort: null, containerPort: 9222, service: "cdp" },
+    ],
     warnings,
   };
 }

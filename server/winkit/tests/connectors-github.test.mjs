@@ -219,3 +219,70 @@ test("github: connectors MCP maps GitHub tools to actions", async () => {
   await mcp.callTool("repo_search", { query: "winkit", provider: "github" }, fetchImpl);
   assert.deepEqual(sent.body, { connector: "github", action: "repo.search", args: { query: "winkit" } });
 });
+
+test("github pro: repo.list is the repo picker (own repos, recently updated)", async () => {
+  saveGitHub();
+  const fetchImpl = fakeGitHub((url) => {
+    assert.match(url, /\/user\/repos\?/);
+    assert.match(url, /sort=updated/);
+    return { json: [{ full_name: "yaegerbomb42/winkit", name: "winkit", owner: { login: "yaegerbomb42" }, html_url: "https://github.com/yaegerbomb42/winkit", description: "", private: true, default_branch: "main", language: "JavaScript", updated_at: "2026-12-23T00:00:00Z", open_issues_count: 7, archived: false, fork: false }] };
+  });
+  const r = await d.executeConnectorAction({ secrets: { github: TOKEN }, connector: "github", action: "repo.list", args: { limit: 20 }, fetchImpl });
+  assert.equal(r.repos[0].full_name, "yaegerbomb42/winkit");
+  assert.equal(r.repos[0].private, true);
+  assert.equal(r.repos[0].open_issues_count, 7);
+});
+
+test("github pro: pr.checks summarizes check-runs + commit status with verdict", async () => {
+  saveGitHub();
+  const fetchImpl = fakeGitHub((url) => {
+    if (/\/pulls\/9$/.test(url)) return { json: { number: 9, title: "t", state: "open", head: { ref: "lane/x", sha: "abc123" }, base: { ref: "main", sha: "def456" } } };
+    if (/check-runs/.test(url)) return { json: { total_count: 3, check_runs: [
+      { name: "verify", status: "completed", conclusion: "success", html_url: "https://example.test/1" },
+      { name: "server-tests", status: "completed", conclusion: "failure", html_url: "https://example.test/2" },
+      { name: "deploy", status: "in_progress", conclusion: null, html_url: "https://example.test/3" },
+    ] } };
+    if (/\/status$/.test(url)) return { json: { state: "failure", statuses: [{ context: "ci/legacy", state: "failure" }] } };
+    throw new Error("unexpected " + url);
+  });
+  const r = await d.executeConnectorAction({ secrets: { github: TOKEN }, connector: "github", action: "pr.checks", args: { owner: "o", repo: "r", pr: 9 }, fetchImpl });
+  assert.equal(r.headSha, "abc123");
+  assert.equal(r.verdict, "failing");
+  assert.deepEqual(r.counts, { passed: 1, failed: 2, pending: 1, total: 4 });
+  assert.equal(r.checks[1].name, "server-tests");
+});
+
+test("github pro: pr.read + issue.read + actions.list", async () => {
+  saveGitHub();
+  const fetchImpl = fakeGitHub((url) => {
+    if (/\/pulls\/9$/.test(url)) return { json: { number: 9, title: "T", state: "open", merged: false, mergeable: true, additions: 10, deletions: 2, changed_files: 3, html_url: "https://example.test/pr/9", head: { ref: "lane/x", sha: "abc" }, base: { ref: "main", sha: "def" }, user: { login: "yaegerbomb42" } } };
+    if (/\/issues\/4$/.test(url)) return { json: { number: 4, title: "Bug", state: "open", body: "details", html_url: "https://example.test/i/4", user: { login: "yaegerbomb42" }, labels: [{ name: "bug" }], comments: 2 } };
+    if (/actions\/runs/.test(url)) return { json: { total_count: 1, workflow_runs: [{ id: 55, name: "deploy-vps", status: "completed", conclusion: "success", head_branch: "main", html_url: "https://example.test/r/55", created_at: "2026-12-23T00:00:00Z" }] } };
+    throw new Error("unexpected " + url);
+  });
+  const pr = await d.executeConnectorAction({ secrets: { github: TOKEN }, connector: "github", action: "pr.read", args: { owner: "o", repo: "r", pr: 9 }, fetchImpl });
+  assert.equal(pr.mergeable, true); assert.equal(pr.changed_files, 3);
+  const issue = await d.executeConnectorAction({ secrets: { github: TOKEN }, connector: "github", action: "issue.read", args: { owner: "o", repo: "r", issue: 4 }, fetchImpl });
+  assert.equal(issue.title, "Bug"); assert.deepEqual(issue.labels, ["bug"]);
+  const runs = await d.executeConnectorAction({ secrets: { github: TOKEN }, connector: "github", action: "actions.list", args: { owner: "o", repo: "r" }, fetchImpl });
+  assert.equal(runs.runs[0].conclusion, "success");
+});
+
+test("github pro: issue.comment is approval-gated everywhere", async () => {
+  saveGitHub();
+  assert.ok(d.CONNECTOR_ACTIONS.has("repo.list") && d.CONNECTOR_ACTIONS.has("pr.checks") && d.CONNECTOR_ACTIONS.has("issue.comment"));
+  assert.ok(d.CONNECTOR_APPROVAL_ACTIONS.has("issue.comment"));
+  const hook = require("../vm/pretool-hook.cjs");
+  assert.equal(hook.classify("mcp__winkit-connectors__issue_comment", { owner: "o", repo: "r", issue: 1, body: "hi" }).decision, "ask");
+  assert.equal(hook.classify("mcp__winkit-connectors__pr_checks", { owner: "o", repo: "r", pr: 1 }).decision, "allow");
+  const mcp = require("../vm/connectors-mcp.cjs");
+  const names = mcp.TOOLS.map((t) => t.name);
+  for (const n of ["repo_list", "pr_read", "pr_checks", "issue_read", "issue_comment", "actions_list"]) assert.ok(names.includes(n), n);
+  const fetchImpl = fakeGitHub((url, opts) => {
+    assert.match(url, /\/issues\/4\/comments$/);
+    assert.equal(opts.method, "POST");
+    return { status: 201, json: { id: 99, html_url: "https://example.test/c/99" } };
+  });
+  const r = await d.executeConnectorAction({ secrets: { github: TOKEN }, connector: "github", action: "issue.comment", args: { owner: "o", repo: "r", issue: 4, body: "receipt" }, fetchImpl });
+  assert.equal(r.id, 99);
+});

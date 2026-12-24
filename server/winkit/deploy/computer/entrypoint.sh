@@ -42,6 +42,11 @@ x11vnc -display :99 -rfbauth "$HOME/.vnc/passwd" -localhost -forever -shared \
 VNC_PID=$!
 
 websockify --web=/usr/share/novnc 6080 localhost:5900 &
+
+# Autostart the signed-in browser (persistent profile) so the agent's
+# browser-local MCP can drive it over CDP immediately; not a core process
+# (agent/user may close and reopen it without killing the desktop).
+DISPLAY=:99 chromium about:blank >/dev/null 2>&1 &
 WS_PID=$!
 
 trap 'kill $WS_PID $VNC_PID $XVFB_PID 2>/dev/null || true' TERM INT
