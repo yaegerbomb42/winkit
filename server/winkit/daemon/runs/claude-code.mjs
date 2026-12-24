@@ -314,7 +314,7 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
       // instead of failing every future run; the retry is journaled.
       const staleSession = sessionId && attempt === 1 && !sessionReset && !manualStop && !stopReason && !pendingTransition
         && ![...records].reverse().find((r) => r.kind === "result")
-        && /no conversation|conversation.*not found|session[^\n]*(not found|invalid|expired|does not exist)|--resume[^\n]*(invalid|not found)/i.test(stderr);
+        && /no conversation|conversation.*not found|session[^\n]*(not found|invalid|expired|does not exist)|--resume[^\n]*(invalid|not found|requires a valid)|is not a UUID/i.test(stderr);
       if (staleSession) {
         sessionReset = true;
         currentSessionId = null;
