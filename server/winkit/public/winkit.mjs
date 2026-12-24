@@ -17407,7 +17407,7 @@ export async function configureFreeProvider({ providerId, apiKey = "", model = "
  * configureFreeProvider: profile in providers.json (no secret), key only
  * in the encrypted vault. Admin-session gated at the route.
  */
-async function configureAdminProvider({ providerId, apiKey = "", model = "", baseUrl = "", accountId = "", validate = true, owner = "local" } = {}, deps = {}) {
+async function configureAdminProvider({ providerId, apiKey = "", model = "", baseUrl = "", accountId = "", validate = true, owner = "local", makeMain = true } = {}, deps = {}) {
   const home = deps.home || HOME;
   const key = String(apiKey || "").trim();
   let profile;
@@ -17424,7 +17424,7 @@ async function configureAdminProvider({ providerId, apiKey = "", model = "", bas
   if (owner !== "local") profile.id = owner + "-" + providerId;
   const data = readProfilesFile(home);
   data.profiles[profile.id] = profile;
-  if (owner === "local" || !data.active[owner]) data.active[owner] = profile.id;
+  if (makeMain || !data.active[owner]) data.active[owner] = profile.id;
   writeProfilesFile(data, home);
   vaultSet(profile.owner, "profile:" + profile.id, key, home);
   return {
@@ -17504,7 +17504,7 @@ async function validateOnboardingEntry(entry, deps) {
   const v = await validateAdminProviderKey(entry.providerId, entry.apiKey, { ...deps, accountId: entry.accountId });
   return { ok: v.ok, error: v.error, note: v.note };
 }
-async function configureOnboardingActive(owner, entry, validate, deps) {
+async function configureOnboardingActive(owner, entry, validate, deps, makeMain = false) {
   const home = deps.home || HOME;
   if (entry.kind === "connector") {
     vaultSet(owner, "connector:" + entry.providerId, entry.apiKey, home);
@@ -17531,7 +17531,7 @@ async function configureOnboardingActive(owner, entry, validate, deps) {
     return;
   }
   await configureAdminProvider(
-    { providerId: entry.providerId, apiKey: entry.apiKey, accountId: entry.accountId, validate, owner }, deps);
+    { providerId: entry.providerId, apiKey: entry.apiKey, accountId: entry.accountId, validate, owner, makeMain }, deps);
 }
 
 /**
@@ -17582,7 +17582,7 @@ export async function importProviderKeys({ owner = "local", entries = [], unknow
       }
       const hasActive = !!existing.key || activeTaken.has(entry.providerId);
       if (!hasActive || (replaceActive && !activeTaken.has(entry.providerId))) {
-        await configureOnboardingActive(owner, entry, false, deps);
+        await configureOnboardingActive(owner, entry, false, deps, replaceActive);
         activeTaken.set(entry.providerId, fp);
         results.push({ ...base, ok: true, status: "active", note: v.note || "Active key saved to vault." });
       } else {
@@ -17603,11 +17603,12 @@ export async function importProviderKeys({ owner = "local", entries = [], unknow
     }
   }
   // Pool stays default route for the admin/local account.
-  if (owner === "local") {
+  { // main = first saved active unless user already picked one (priority respected)
     const data = readProfilesFile(home);
-    if (data.profiles["admin-litellm-pool"] && existingActiveKey("local", "litellm-pool", home).key) {
-      data.active.local = "admin-litellm-pool";
-      writeProfilesFile(data, home);
+    if (!data.active[owner] || !data.profiles[data.active[owner]]) {
+      const first = results.find((r) => r.status === "active" && r.kind !== "connector");
+      const prof = first && Object.values(data.profiles).find((x) => x.owner === owner && x.providerId === first.providerId);
+      if (prof) { data.active[owner] = prof.id; writeProfilesFile(data, home); }
     }
   }
   const hints = [];
@@ -21609,17 +21610,26 @@ const server = http.createServer(async (req, res) => {
       const backups = providerBackupCounts(owner);
       const profiles = listDaemonProfiles().filter((x) => x.owner === owner && x.credentialMeta?.hasSecret);
       const byProvider = new Map(profiles.map((x) => [x.providerId, x]));
-      const activeProfileId = readProfilesFile().active?.[owner] || profiles[0]?.id || null;
+      const mainProfileId = readProfilesFile().active?.[owner] || profiles[0]?.id || null;
       return json(res, 200, {
         ok: true, role: auth.scope === "admin" || auth.kind === "operator" ? "admin" : "user",
-        activeProfileId, profiles,
-        catalog: providerImportCard().catalog.map((r) => ({
-          ...r, configured: byProvider.has(r.providerId), backupCount: backups[r.providerId] || 0,
-          active: byProvider.has(r.providerId), model: byProvider.get(r.providerId)?.model || null,
-          profileId: byProvider.get(r.providerId)?.id || null,
-        })),
+        mainProfileId, activeProfileId: mainProfileId, profiles,
+        catalog: providerImportCard().catalog.map((r) => {
+          const prof = byProvider.get(r.providerId);
+          return { ...r, configured: !!prof, backupCount: backups[r.providerId] || 0,
+            active: !!prof, model: prof?.model || null, profileId: prof?.id || null,
+            mainModel: prof?.model || null, isMain: !!prof && prof.id === mainProfileId };
+        }),
         importCard: providerImportCard(),
       });
+    }
+    if (p === "/providers/settings/activate" && req.method === "POST") {
+      const owner = accountOwnerForAuth(auth, req.headers);
+      const body = safeJson(await readBody(req, 64 * 1024)) || {};
+      const prof = listDaemonProfiles().find((x) => x.owner === owner && (x.id === body.profileId || x.providerId === body.providerId));
+      if (!prof) return json(res, 404, { ok: false, error: "no saved key for that provider yet" });
+      const data = readProfilesFile(); data.active[owner] = prof.id; writeProfilesFile(data);
+      return json(res, 200, { ok: true, mainProfileId: prof.id, providerId: prof.providerId, mainModel: prof.model });
     }
     // Dashboard priority panel contract (hosted /winkit/api/providers/profiles):
     // saved profiles + active main; activate/save persist daemon-side so

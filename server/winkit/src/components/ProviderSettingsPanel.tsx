@@ -10,8 +10,9 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import type { Settings } from "@/lib/settings";
+import { refreshProfiles } from "@/lib/settingsV2";
 import {
-  agentKeyImportConsent, configureProvider, detectedNames, fetchMe,
+  activateProvider, agentKeyImportConsent, configureProvider, detectedNames, fetchMe,
   fetchProviderSettings, groupedReport, importProviderFile, importProviders,
   loginDashboard, serverPool, setAgentKeyImportConsent,
   type Me, type ProviderRow,
@@ -45,13 +46,14 @@ export function ProviderSettingsPanel({ s }: { s: Settings }) {
     setMsg(status === 200 || status === 201 ? groupedReport(j) : String(j?.error ?? (status === 401 ? "Sign in first." : "Daemon unreachable.")));
     setBusy(false);
     void refresh();
+    void refreshProfiles().then(() => undefined, () => undefined);
   };
 
   const detected = detectedNames(bulk);
   return (
     <section className="overflow-hidden rounded-2xl border border-white/[0.07] bg-white/[0.02]">
       <header className="flex items-baseline justify-between gap-3 px-4 pb-1 pt-3.5">
-        <h3 className="text-[12px] font-medium text-white/75">Providers &amp; keys</h3>
+        <h3 className="text-[12px] font-medium text-white/75">Providers &amp; keys <span className="font-normal text-white/35">— saved key becomes active; main model is priority 1, extras are backups</span></h3>
         <span className="font-mono text-[10px] text-white/30">
           {me ? `${me.user?.email ?? "signed in"} · role ${me.role}` : "not signed in"}
         </span>
@@ -77,8 +79,13 @@ export function ProviderSettingsPanel({ s }: { s: Settings }) {
                 <span className={`h-1.5 w-1.5 rounded-full ${r.configured ? "bg-[#ffc43d]" : "bg-white/20"}`} />
                 <span className="min-w-28 text-[12.5px] text-white/80">{r.label}</span>
                 <span className="font-mono text-[10px] text-white/35">
-                  {r.configured ? "active" : "not set"}{r.backupCount ? ` · ${r.backupCount} backup${r.backupCount === 1 ? "" : "s"}` : ""}
+                  {r.configured ? `active${r.mainModel ? ` · ${r.mainModel}` : ""}` : "not set"}{r.backupCount ? ` · ${r.backupCount} backup${r.backupCount === 1 ? "" : "s"}` : ""}
                 </span>
+                {r.isMain && <span className="rounded-full bg-[#ffc43d] px-2 py-0.5 text-[10px] font-semibold text-[#171106]">main model · priority 1</span>}
+                {r.configured && !r.isMain && (
+                  <button className={btn} disabled={busy} title="Use this provider first (priority)"
+                    onClick={() => void run(() => activateProvider(s, r.providerId))}>Make main</button>
+                )}
                 <span className="flex-1" />
                 {r.keyUrl && <a className={btn} href={r.keyUrl} target="_blank" rel="noreferrer">Get a key</a>}
                 <input
