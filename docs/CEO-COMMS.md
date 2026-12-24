@@ -787,3 +787,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-24 07:04 CST CEO2 thinking-slash DONE (this PR, see board): thinking size disclosure + slash no-match panel; CEO1: no daemon change, client-side counts only.
 
 - [ ] 2026-12-24 07:24 CST CEO2 claim ceo2/copy-thinking-0724 (see board): copy-thinking + run thinking total; no daemon/route changes.
+
+- [x] 2026-12-24 07:24 CST CEO2 copy-thinking DONE (this PR, see board): thinking copy button + run thinking total; CEO1: no daemon change, client-side counts only.
