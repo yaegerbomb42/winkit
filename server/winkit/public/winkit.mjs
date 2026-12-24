@@ -134,6 +134,7 @@ import { IntakeStore, IntakeError, verifyIntakeSignature } from "../daemon/runs/
 import { DeliverableStore, DeliverableError, runOutputText } from "../daemon/runs/deliverables.mjs";
 import { saveSkill, listSavedSkills, renderSkillPrompt, SkillError } from "../daemon/runs/skill-save.mjs";
 import { BrowserOperator, BrowserOperatorError, isConsequentialBrowserAction } from "../daemon/computer/browser-operator.mjs";
+import { PrLoopStore, PrLoopError } from "../daemon/runs/pr-loop.mjs";
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
 import { AdmissionGate, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeDeadlineAt, normalizeUsageLedger, pendingCount, pruneQueue, queueAdmission, queueCandidates, queueWaitStats, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
@@ -2566,6 +2567,42 @@ function browserOperatorFor(workspaceId) {
 // existing authenticated /approvals/resolve; consumption is one-time and
 // bound to the exact action payload hash.
 const browserPendingApprovals = new Map();
+let prLoopStoreInstance = null;
+function prLoopStore() {
+  if (!prLoopStoreInstance) prLoopStoreInstance = new PrLoopStore(path.join(HOME, "pr-loop.json"), path.join(HOME, "workspaces"));
+  return prLoopStoreInstance;
+}
+const prPendingApprovals = new Map();
+function prLoopDeps(target) {
+  return {
+    exec: (cmd, args, opts = {}) => new Promise((resolve, reject) => {
+      execFile(cmd, args, { cwd: opts.cwd, timeout: 180_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+        if (err) reject(new Error(cmd + " " + args[0] + " failed: " + String(stderr || err.message).slice(0, 300)));
+        else resolve({ stdout: String(stdout || "") });
+      });
+    }),
+    enqueue: async (prompt, job) => {
+      const item = enqueueManualRun(target.id, { prompt, name: "pr-loop:" + job.repo, source: "pr-loop:change" });
+      void pumpWorkspaceQueue(target).catch((e) => { logCatch("pr-loop:pump", e); });
+      return item;
+    },
+    queueStatus: async (queueId) => {
+      const item = readSchedulerStore().queue.find((q) => q.id === queueId);
+      if (!item) return "failed";
+      return item.status === "error" ? "failed" : item.status;
+    },
+    approvalApproved: async (job) => {
+      const pending = prPendingApprovals.get(job.id);
+      if (!pending || pending.workspaceId !== target.id) return false;
+      const rec = readJsonFile(path.join(approvalsDir(target), pending.approvalId + ".json"));
+      if (!rec || rec.status !== "approved") return false;
+      prPendingApprovals.delete(job.id);
+      atomicWrite(path.join(approvalsDir(target), pending.approvalId + ".json"),
+        JSON.stringify({ ...rec, status: "consumed", consumedAt: new Date().toISOString() }));
+      return true;
+    },
+  };
+}
 // Public anonymous metrics: per-address cap, address used only as limiter key, never stored.
 const publicMetricsLimiter = new RateLimiter({ limit: 60, windowMs: MINUTE });
 const vmLock = new KeyedMutex();
@@ -21291,6 +21328,50 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, schedulerSnapshot(readSchedulerStore(), target.id));
     }
 
+    if (sub === "/pr-loop" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, { jobs: prLoopStore().list(target.id) });
+    }
+    if (sub === "/pr-loop" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      try {
+        const job = prLoopStore().create({ ...body, workspaceId: target.id });
+        return json(res, 202, { job: await prLoopStore().advance(job.id, prLoopDeps(target)) });
+      } catch (e) {
+        if (e instanceof PrLoopError) return json(res, e.status, { error: e.message });
+        throw e;
+      }
+    }
+    const prLoopRoute = sub.match(/^\/pr-loop\/(pr-[0-9a-f]{16})(?:\/(advance|approve-push))?$/);
+    if (prLoopRoute) {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const job = prLoopStore().get(target.id, prLoopRoute[1]);
+      if (!job) return json(res, 404, { error: "pr-loop job not found" });
+      if (!prLoopRoute[2] && req.method === "GET") {
+        // Polling advances non-approval steps (change completion, CI).
+        const advanced = ["changing", "ci_pending"].includes(job.status)
+          ? await prLoopStore().advance(job.id, prLoopDeps(target)) : job;
+        return json(res, 200, { job: advanced });
+      }
+      if (prLoopRoute[2] === "advance" && req.method === "POST") {
+        return json(res, 200, { job: await prLoopStore().advance(job.id, prLoopDeps(target)) });
+      }
+      if (prLoopRoute[2] === "approve-push" && req.method === "POST") {
+        if (job.status !== "awaiting_approval") return json(res, 409, { error: "job is not awaiting approval", status: job.status });
+        const payload = JSON.stringify({ action: "pr.create", repo: job.repo, branch: job.branch, base: job.base });
+        const payloadSha256 = crypto.createHash("sha256").update(payload).digest("hex");
+        const id = crypto.randomBytes(8).toString("hex");
+        fs.mkdirSync(approvalsDir(target), { recursive: true });
+        atomicWrite(path.join(approvalsDir(target), id + ".json"), JSON.stringify({
+          id, status: "pending", tool: "pr.create", input: payload, inputSha256: payloadSha256,
+          runId: null, createdAt: new Date().toISOString(),
+        }));
+        prPendingApprovals.set(job.id, { workspaceId: target.id, approvalId: id, payloadSha256 });
+        return json(res, 202, { status: "pending_approval", approvalId: id, payloadSha256 });
+      }
+      return json(res, 405, { error: "method not allowed" });
+    }
     if (sub === "/browser/status" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       return json(res, 200, { ...browserOperatorFor(target.id).status(), hitl: hitlStatus(target).locked });
