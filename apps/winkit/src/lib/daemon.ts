@@ -462,7 +462,7 @@ export const VPS_PROXY_PATH = "/api/compute/vps";
 
 /** Pure routing rule: local mode talks to the user's daemon URL; VPS mode talks to the same-origin proxy. */
 export function computeBaseUrl(mode: "local" | "vps", daemonUrl: string, origin: string): string {
-  if (mode === "vps") { const hosted = !/\/\/(localhost|127\.|\[::1\])/.test(origin); return origin.replace(/\/+$/, "") + (hosted ? "/winkit" : "") + VPS_PROXY_PATH; }
+  if (mode === "vps") { const hosted = !/\/\/(localhost|127\.|\[::1\])/.test(origin); return origin.replace(/\/+$/, "") + (hosted ? "/winkit" : VPS_PROXY_PATH); }
   return daemonUrl.replace(/\/+$/, "");
 }
 

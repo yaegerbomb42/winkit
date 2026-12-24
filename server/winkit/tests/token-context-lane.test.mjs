@@ -24,15 +24,21 @@ const reqTokens = (req) => est(req.system || "")
   + (req.messages || []).flatMap((m) => m.content || [])
     .reduce((n, b) => n + est(b.text || JSON.stringify(b.input || "")), 0);
 
-/** Fixture trajectory: 12 bulky old tool results + a recent tail. */
+/** Fixture trajectory: 16 bulky old tool results + a recent tail.
+ *  Lines are varied prose (no common prefix/repeats) so per-result
+ *  factoring steps cannot shrink them first — stale elision is what
+ *  is being measured. */
 function fixtureReq() {
+  const words = "amber birch cedar delta ember fjord granite harbor island juniper kettle lagoon marble nectar onyx prairie quartz river saddle timber umbra velvet willow xenon yellow zephyr".split(" ");
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
   const messages = [{ role: "user", content: [{ type: "text",
     text: "Fix the gateway checkpoint token budget bug." }] }];
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 16; i++) {
     messages.push({ role: "assistant", content: [{ type: "tool_use",
       id: "t" + i, name: "bash", input: { command: "grep -rn checkpoint src/" + i } }] });
-    const lines = Array.from({ length: 90 }, (_, k) =>
-      `src/module-${i}/file-${k}.mjs:${k * 7}: gateway checkpoint handler token budget line ${k} with ordinary filler text`);
+    const lines = Array.from({ length: 90 }, () =>
+      Array.from({ length: 18 }, () => words[Math.floor(rnd() * words.length)]).join(" "));
     lines.push(`ERROR checkpoint-${i} failed exit code 1`);
     messages.push({ role: "user", content: [{ type: "tool_result",
       toolUseId: "t" + i, text: lines.join("\n") }] });
