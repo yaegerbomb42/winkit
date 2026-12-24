@@ -1,4 +1,5 @@
 "use client";
+import { apiPath, isHosted, HOSTED_DAEMON_BASE } from "./apiBase";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { pickComputeSettings, type AppliedCompute, type ComputeCapabilities, type RecommendedCompute, type Settings } from "./settings";
@@ -455,7 +456,7 @@ export const VPS_PROXY_PATH = "/api/compute/vps";
 
 /** Pure routing rule: local mode talks to the user's daemon URL; VPS mode talks to the same-origin proxy. */
 export function computeBaseUrl(mode: "local" | "vps", daemonUrl: string, origin: string): string {
-  if (mode === "vps") return origin.replace(/\/+$/, "") + VPS_PROXY_PATH;
+  if (mode === "vps") { const hosted = !/\/\/(localhost|127\.|\[::1\])/.test(origin); return origin.replace(/\/+$/, "") + (hosted ? "/winkit" : "") + VPS_PROXY_PATH; }
   return daemonUrl.replace(/\/+$/, "");
 }
 
@@ -465,6 +466,8 @@ export function computeBaseUrl(mode: "local" | "vps", daemonUrl: string, origin:
  */
 export function daemonBase(s: Settings): string {
   if (computeRoute === "vps" && typeof window !== "undefined") return computeBaseUrl("vps", s.daemonUrl, window.location.origin);
+  // Hosted dashboard: never probe a loopback daemon the user did not pair.
+  if (isHosted() && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/.test(s.daemonUrl)) return HOSTED_DAEMON_BASE;
   return base(s);
 }
 
@@ -475,7 +478,8 @@ export type LocalPairResult = { available: boolean; token?: string; reason?: str
  * host-only secret. Only succeeds when the app is served from this machine in local dev.
  */
 export async function requestLocalAutoPair(): Promise<LocalPairResult> {
-  const r = await fetch("/api/daemon/local-pair", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}", cache: "no-store" }).catch(() => null);
+  if (isHosted()) return { available: false, reason: "hosted dashboard uses the server daemon; local pairing is opt-in" };
+  const r = await fetch(apiPath("/api/daemon/local-pair"), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}", cache: "no-store" }).catch(() => null);
   if (!r) return { available: false, reason: "app server unreachable" };
   const j = (await r.json().catch(() => ({}))) as LocalPairResult;
   if (!r.ok || !j.available || !j.token) {
@@ -489,13 +493,13 @@ export async function requestLocalAutoPair(): Promise<LocalPairResult> {
 export type ComputeModeInfo = { mode: "local" | "vps"; preferred: "local" | "vps"; adminOnly?: boolean; vpsAllowed: boolean; vpsConfigured: boolean; vpsHost: string; reason?: string; hostedSlots?: HostedSlotStatus };
 
 export async function fetchComputeMode(): Promise<ComputeModeInfo | null> {
-  const r = await fetch("/api/compute/mode", { credentials: "same-origin", cache: "no-store" }).catch(() => null);
+  const r = await fetch(apiPath("/api/compute/mode"), { credentials: "same-origin", cache: "no-store" }).catch(() => null);
   if (!r || !r.ok) return null;
   return (await r.json()) as ComputeModeInfo;
 }
 
 export async function chooseComputeMode(mode: "local" | "vps", workspaceId?: string): Promise<ComputeModeInfo & { error?: string }> {
-  const r = await fetch("/api/compute/mode", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode, workspaceId }) });
+  const r = await fetch(apiPath("/api/compute/mode"), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode, workspaceId }) });
   const j = (await r.json().catch(() => ({}))) as ComputeModeInfo & { error?: string };
   if (!r.ok) return { ...j, error: j.error || "could not change compute mode" };
   setComputeRoute(j.mode);
@@ -796,7 +800,7 @@ export async function fetchLibraryState(s: Settings): Promise<LibraryState | nul
 /** Custom (installed) skills with bodies, for JIT skill injection. Empty on any failure. */
 export async function fetchCustomSkills(s: Settings): Promise<SkillDef[]> {
   try {
-    const r = await fetch(`/api/skills?workspaceId=${encodeURIComponent(s.workspaceId || "default")}`, { credentials: "include", cache: "no-store" });
+    const r = await fetch(apiPath(`/api/skills?workspaceId=${encodeURIComponent(s.workspaceId || "default")}`), { credentials: "include", cache: "no-store" });
     if (!r.ok) return [];
     const j = (await r.json()) as { custom?: SkillDef[] };
     return Array.isArray(j.custom) ? j.custom : [];

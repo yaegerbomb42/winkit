@@ -1,4 +1,5 @@
 "use client";
+import { isHosted } from "./apiBase";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccount } from "./authClient";
@@ -89,7 +90,7 @@ export function useAutoCompute({
     let alive = true;
     void fetchComputeMode().then((info) => {
       if (!alive) return;
-      setComputeRoute(info?.mode ?? "local");
+      setComputeRoute(info?.mode ?? (isHosted() ? "vps" : "local"));
       setModeReady(true);
     });
     return () => {
@@ -116,6 +117,7 @@ export function useAutoCompute({
   // Silent local pairing.
   useEffect(() => {
     if (!modeReady || !needsPair || pairing.current) return;
+    if (isHosted()) return; // hosted: no local-daemon probing/CORS spam
     if (!account.loaded) return;
     const cur = getSettings();
     if (!isLoopbackDaemonUrl(cur.daemonUrl)) return;
@@ -145,7 +147,7 @@ export function useAutoCompute({
 
   // Local daemon offline (e.g. dev launcher still starting it): keep polling state cheaply via retries.
   useEffect(() => {
-    if (!modeReady || route !== "local") return;
+    if (!modeReady || route !== "local" || isHosted()) return;
     if (link !== "offline" && !(link === "auth" && phaseState !== "pairing")) return;
     const t = setTimeout(() => setTick((n) => n + 1), 3000);
     return () => clearTimeout(t);

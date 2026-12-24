@@ -1,3 +1,4 @@
+import { apiPath } from "./apiBase";
 /**
  * WinkitPersistenceClient (docs/notes/05).
  * Writes to /api/sessions/* when Postgres is configured and transparently mirrors to the
@@ -244,7 +245,7 @@ export class WinkitPersistenceClient {
 
   private async api(path: string, init?: RequestInit): Promise<{ status: number; body: Record<string, unknown> } | null> {
     try {
-      const r = await fetch(path, { ...init, credentials: "same-origin", headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
+      const r = await fetch(apiPath(path), { ...init, credentials: "same-origin", headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
       const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       if (r.status === 503 && body.mode === "offline") this.mode = "indexeddb";
       else if (r.ok) this.mode = "postgres";
@@ -543,7 +544,7 @@ export class WinkitPersistenceClient {
   beacon(sessionId: string, body: unknown) {
     if (this.mode === "indexeddb" || typeof navigator === "undefined" || !navigator.sendBeacon) return;
     try {
-      navigator.sendBeacon("/api/sessions/" + encodeURIComponent(sessionId) + "/events", new Blob([JSON.stringify(body)], { type: "application/json" }));
+      navigator.sendBeacon(apiPath("/api/sessions/" + encodeURIComponent(sessionId) + "/events"), new Blob([JSON.stringify(body)], { type: "application/json" }));
     } catch {}
   }
 }
