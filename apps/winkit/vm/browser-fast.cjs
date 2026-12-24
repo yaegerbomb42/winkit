@@ -401,7 +401,9 @@ function resolveTarget(target, refMap) {
     var ref = normalizeRef(s);
     if (refMap && Object.prototype.hasOwnProperty.call(refMap, ref)) {
       var entry = refMap[ref];
-      return typeof entry === "string" ? entry : entry.selector;
+      if (typeof entry === "string") return entry;
+      if (entry && Number.isFinite(entry.backendNodeId)) return ref; // AX ref: CDP actuation by backendNodeId
+      return entry.selector;
     }
     if (refMap && Object.keys(refMap).length) throw new Error("unknown ref " + ref + "; take a fresh compact snapshot");
     return '[data-winkit-ref="' + ref.slice(1) + '"]';
@@ -417,6 +419,93 @@ async function buildCompactDomSnapshot(page, options) {
   if (!page || typeof page.evaluate !== "function") throw new Error("page.evaluate is required");
   var raw = await page.evaluate(compactSnapshotExpression(options || {}));
   return formatCompactSnapshot(raw, options || {});
+}
+
+
+/* ─────────────────────── AX snapshot (mini-Skydive) ─────────────────────── */
+// Real accessibility tree via CDP Accessibility.getFullAXTree, normalized to
+// the same shape as the compact DOM snapshot so diff/batch/refs are shared.
+// Clean-room pattern (Browser Use / Cua / MiniSkydive all expose AX-first
+// observation; no code copied — see docs/MINI-SKYDIVE.md). Refs carry
+// backendDOMNodeId: actuation goes through DOM/Input CDP, no selector guess.
+
+const AX_INTERACTIVE_ROLES = {
+  button: 1, link: 1, checkbox: 1, radio: 1, switch: 1, tab: 1, menuitem: 1,
+  menuitemcheckbox: 1, menuitemradio: 1, option: 1, slider: 1, spinbutton: 1,
+  textbox: 1, searchbox: 1, combobox: 1, listbox: 1, treeitem: 1, gridcell: 1,
+};
+
+function axProp(node, name) {
+  const props = (node && node.properties) || [];
+  for (let i = 0; i < props.length; i++) if (props[i].name === name) return props[i].value ? props[i].value.value : undefined;
+  return undefined;
+}
+
+/**
+ * Pure formatter: CDP AX nodes -> compact snapshot {source:"ax", text,
+ * elements, refMap, count, total}. Ignored/non-interactive nodes drop;
+ * masked values (password dots) are redacted, never echoed.
+ */
+function formatAxSnapshot(nodes, options) {
+  options = options || {};
+  const maxElements = options.maxElements != null ? options.maxElements : 150;
+  const maxLabel = options.maxLabel != null ? options.maxLabel : 80;
+  const maxValue = options.maxValue != null ? options.maxValue : 120;
+  const clip = (v, n) => { const s = String(v == null ? "" : v).replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; };
+  const picked = [];
+  let total = 0;
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (!node || node.ignored) continue;
+    const role = node.role && node.role.value ? String(node.role.value) : "";
+    if (!AX_INTERACTIVE_ROLES[role]) continue;
+    if (!Number.isFinite(node.backendDOMNodeId)) continue;
+    total++;
+    if (picked.length >= maxElements) continue;
+    const name = clip(node.name && node.name.value, maxLabel);
+    let value = node.value && node.value.value != null ? String(node.value.value) : null;
+    let sensitive = false;
+    if (value != null && /^[•*●]+$/.test(value.trim())) { value = "[sensitive]"; sensitive = true; }
+    else if (value != null) value = clip(value, maxValue);
+    if (value === "") value = null;
+    const state = {};
+    for (const key of ["checked", "selected", "expanded", "pressed", "disabled", "required", "readonly", "focused"]) {
+      const v = axProp(node, key);
+      if (v !== undefined) state[key] = v;
+    }
+    const current = axProp(node, "current");
+    if (current !== undefined && current !== false) state.current = current;
+    picked.push({
+      ref: "@e" + (picked.length + 1), tag: "", role, name, value, state,
+      rect: null, sensitive, backendNodeId: node.backendDOMNodeId,
+    });
+  }
+  const lines = ["url: " + (options.url || "")];
+  if (options.title) lines.push("title: " + clip(options.title, 200));
+  if (options.canvas) lines.push("canvas: " + options.canvas);
+  lines.push("elements: " + picked.length + (total > picked.length ? " of " + total : "") + " (ax)");
+  for (const e of picked) lines.push(formatElementLine(e));
+  if (total > picked.length) lines.push("\u2026[+" + (total - picked.length) + " more elements]");
+  const refMap = {};
+  for (const e of picked) refMap[e.ref] = { backendNodeId: e.backendNodeId, role: e.role, name: e.name };
+  return {
+    url: options.url || "", title: options.title || "", viewport: null,
+    canvas: options.canvas || 0, count: picked.length, total,
+    source: "ax", text: lines.join("\n"), elements: picked, refMap,
+  };
+}
+
+/**
+ * Screenshot is the fallback, not the loop: only when AX cannot ground the
+ * page (no interactive nodes, canvas surface with almost no controls, or
+ * mostly-unnamed controls a model cannot disambiguate).
+ */
+function needsScreenshotFallback(snapshot) {
+  const count = snapshot ? snapshot.count || 0 : 0;
+  if (!count) return { needed: true, reason: "empty" };
+  if (snapshot.canvas > 0 && count < 3) return { needed: true, reason: "canvas" };
+  const unnamed = (snapshot.elements || []).filter((e) => !e.name).length;
+  if (count >= 3 && unnamed / count > 0.6) return { needed: true, reason: "unnamed" };
+  return { needed: false, reason: null };
 }
 
 /* ─────────────────────────── structured content extraction ─────────────────────────── */
@@ -776,6 +865,8 @@ module.exports = {
   compactSnapshotExpression,
   formatCompactSnapshot,
   buildCompactDomSnapshot,
+  formatAxSnapshot,
+  needsScreenshotFallback,
   buildRefMap,
   diffCompactSnapshots,
   normalizeRef,
