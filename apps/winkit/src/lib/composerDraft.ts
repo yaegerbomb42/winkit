@@ -63,10 +63,13 @@ export function saveDraft(
   }
 }
 
-export function clearDraft(storage: DraftStorage, workspaceId?: string | null): void {
+export function clearDraft(storage: DraftStorage, workspaceId?: string | null): boolean {
   try {
     storage.removeItem(draftKey(workspaceId));
-  } catch {}
+    return true;
+  } catch {
+    return false; // storage unavailable: nothing persisted to clear
+  }
 }
 
 /** Visible chip label: restored once, then saved-at time while typing. */
