@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import { replace } from "./storage.mjs";
 import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../../shared/redact.mjs";
 import { loadRunMeta } from "./journal.mjs";
+import { roleForStep, summarizeRoleLanes } from "./role-events.mjs";
 
 const RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
 const TITLE_MAX = 90;
@@ -180,8 +181,11 @@ export function buildReplaySteps(frames) {
   const steps = [];
   for (const f of ordered) {
     const base = { seq: f.seq, t: Number.isFinite(f.t) ? f.t : null, offsetMs: Number.isFinite(f.t) ? Math.max(0, f.t - t0) : null };
-    const push = (kind, title, detail = "") =>
-      steps.push({ ...base, kind, title: truncate(String(title || kind), 160), detail: truncate(String(detail || ""), DETAIL_MAX) });
+    const push = (kind, title, detail = "") => {
+      const step = { ...base, kind, title: truncate(String(title || kind), 160), detail: truncate(String(detail || ""), DETAIL_MAX) };
+      // Role lane from the real frame/step evidence (additive; replay-safe).
+      steps.push({ ...step, ...roleForStep({ ...step, role: f.role }) });
+    };
     if (f.type === "system" && f.subtype === "init") {
       push("system", "Session started" + (f.model ? " · " + f.model : ""), Array.isArray(f.tools) ? f.tools.length + " tools available" : "");
     } else if (f.type === "assistant" && f.message && Array.isArray(f.message.content)) {
@@ -284,9 +288,11 @@ export function replayPayload(meta, frames, { now = Date.now(), integrity = null
   const summary = summarizeRunMeta(meta, now);
   if (!summary) return null;
   if (!summary.model) summary.model = modelFromFrames(frames);
+  const steps = buildReplaySteps(frames);
   return {
     summary,
-    steps: buildReplaySteps(frames),
+    steps,
+    lanes: summarizeRoleLanes(steps),
     artifacts: extractArtifacts(frames),
     // No caller verdict = unverified (null), never a fabricated ok:true.
     integrity: integrity || null,
