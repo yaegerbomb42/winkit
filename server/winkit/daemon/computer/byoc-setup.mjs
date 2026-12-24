@@ -121,7 +121,8 @@ function vpsChoice({ selected, active }) {
   return {
     id: "vps-persistent",
     kind: "vps-persistent",
-    title: "On your VPS",
+    title: "VM on your VPS",
+    label: "VM",
     headline: "Always on, even when this computer is off.",
     state: "ready",
     available: true,
@@ -153,7 +154,8 @@ function localChoice({ plan, state, stateDetail, selected, active }) {
   return {
     id: "local-byoc",
     kind: "local-byoc",
-    title: "On this computer",
+    title: "VM on this computer",
+    label: "VM",
     headline: "Use this computer. Paste one command, done.",
     state,
     stateSource: "client-reported",
@@ -210,7 +212,8 @@ export function computerSetupCard({
     return {
       kind: "vps-persistent",
       audience: "admin",
-      title: "Your computer",
+      title: "VM",
+      label: "VM",
       headline: "Choose where your agent works: on your VPS (always on) or on this computer (one command).",
       state: "ready",
       isolation: "container",
@@ -237,8 +240,9 @@ export function computerSetupCard({
   return {
     kind: "local-byoc",
     audience: "user",
-    title: "Your computer",
-    headline: "Your agent's computer runs on your machine. One click.",
+    title: "VM",
+    label: "VM",
+    headline: "Your agent's VM runs on your machine. One click.",
     state: localState,
     stateSource: "client-reported",
     stateDetail,

@@ -2,7 +2,8 @@ import fs from "node:fs";
 
 function taskArgs({ prompt, sessionId, extraArgs = [] }) {
   const args = ["-p", String(prompt), "--output-format", "stream-json", "--verbose", ...extraArgs];
-  if (sessionId) args.push("--resume", sessionId);
+  // Masked/invalid ids (e.g. redaction bullets) must never reach --resume.
+  if (typeof sessionId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$/.test(sessionId)) args.push("--resume", sessionId);
   return args;
 }
 

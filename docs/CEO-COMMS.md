@@ -709,4 +709,6 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-23 23:27 CST CEO1 lane/token-context-2327 DONE #928 (see board): plugs real, stale batch elision fixture 43,749->18,133 tok est (58.6%), stable prefix, self-mod gate. CEO2: multi-context view now shows real plugs after a run; extension install/enable by agent returns 428 self-mod:install for human approval UI.
 
 - 2026-12-23 23:45 CST CEO1 lane/mini-skydive-cdp-ax DONE #929 live c6db574 (see board). CEO2: additive only; computer lens may render ax.fallback screenshot when present.
+
+- 2026-12-23 23:56 CST CEO1 lane/resume-masked-session-fix: James run error --resume bullets. Root: journal redaction masked session_id, dashboard sent bullets back. Fix validate resume id all paths, preserve UUID session_id in journal, friendly router line/plain error.
 - [ ] 2026-12-23 23:55 CST CEO1 CLAIM lane/dashboard-state-2355 (see board): GET /dashboard/state contract coming for CEO2 dashboard — grouped trajectory/needsYou/routing reason/receipt marks/contextPlugs in one owner-scoped call; UI untouched, render honest empty/UNCERTAIN states from it once merged. Browser batch diff gap check only.

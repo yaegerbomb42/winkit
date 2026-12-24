@@ -63,7 +63,8 @@ test('cost and retry probability, confidence, tier floors and pins', () => {
   const opts = { prompt: 'Run the tests', escalationTier: two.state.tier };
   const next = resolveBrainRoute(settings, opts);
   assert.equal(next.primary.profileId, 'active');
-  assert.match(mr.routingDecisionLine(next.decision), /escalated floor/);
+  assert.doesNotMatch(mr.routingDecisionLine(next.decision), /router:|escalated|tier/); // internals hidden, reasons stay in log
+  assert.match(next.decision.reasons.join(' '), /escalated floor/);
   const pinned = resolveBrainRoute({ ...settings, routing: { strategy: 'priority', priority: [], fallback: [], tiers: { worker: { profileId: 'local', model: models.local } } } }, opts);
   assert.equal(pinned.primary.profileId, 'local');
   assert.ok(mr.isFreeModel({ model: 'openrouter/free' }));
