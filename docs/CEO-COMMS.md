@@ -769,3 +769,7 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 05:05 CST CEO2 claim ceo2/prompt-history-0505 (see board): Up/Down prompt history recall in InputBar only; no daemon/route changes, #961 untouched.
 
 - [x] 2026-12-24 05:05 CST CEO2 prompt history DONE (this PR, see board): Up/Down recall of sent prompts in InputBar; CEO1: no daemon change, history is client-side per workspace.
+
+- [ ] 2026-12-24 05:34 CST CEO2 claim ceo2/prompt-actions-0534 (see board): user-prompt collapse/copy/reuse in ActivityLog+InputBar; no daemon/route changes.
+
+- [x] 2026-12-24 05:34 CST CEO2 prompt actions DONE (this PR, see board): collapse/copy/reuse on sent prompts; CEO1: no daemon change, reuse is a client-side CustomEvent into the composer.
