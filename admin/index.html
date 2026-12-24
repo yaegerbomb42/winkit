@@ -51,9 +51,11 @@ pre{background:#0b0b14;border:1px solid var(--line);border-radius:10px;padding:1
 
   <div id="admin-app" hidden>
     <section class="card" id="admin-bulk-import">
-      <h2>All providers, one paste</h2>
-      <p class="note">Paste a .env block with any of LITELLM_API_KEY, GROQ_API_KEY, MISTRAL_API_KEY, NVIDIA_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY (or GOOGLE_API_KEY), ZAI_API_KEY, SILICONFLOW_API_KEY, CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID, BEDROCK_API_KEY, CRUSOE_API_KEY, RADIUM_API_KEY, NEWSAPI_API_KEY. Each key is validated, then stored only in the daemon's encrypted vault. NewsAPI is a headlines connector, not a chat model. LiteLLM Pool stays the default route. Pool-only shortcut: paste just LITELLM_API_KEY.</p>
-      <label for="bulk-env">.env paste</label>
+      <h2>Set up providers and keys</h2>
+      <p class="note">Add one bootstrap key first (Gemini or OpenRouter), then upload or paste all your keys — .env, JSON, or CSV; duplicates and multiple keys per provider are fine. Keys go straight to the daemon's encrypted vault: the agent never sees the values and nothing is saved in chat or the trajectory. Each key is validated; one active key per provider, extras stay as inactive backups (never rotated to dodge rate limits — a backup only replaces a revoked/invalid active key). NewsAPI is a headlines connector, not a chat model. LiteLLM Pool stays the default route.</p>
+      <label for="bulk-file">Keys file (.env / .json / .csv / .txt)</label>
+      <input id="bulk-file" type="file" accept=".env,.json,.csv,.txt,text/plain,application/json">
+      <label for="bulk-env">…or paste keys here</label>
       <textarea id="bulk-env" autocomplete="off" spellcheck="false" placeholder="LITELLM_API_KEY=...&#10;GROQ_API_KEY=..."></textarea>
       <div id="bulk-preview" class="note" role="status"></div>
       <button id="bulk-import">Validate + save all to vault</button>
