@@ -21706,7 +21706,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (computerRoutes && (p === "/computer" || p.startsWith("/computer/"))) {
-      const body = req.method === "POST" ? (safeJson(await readBody(req)) || {}) : {};
+      // GET carries its inputs in the query (setup selected/probe, #919):
+      // merge them into body so the card actually sees the preference.
+      const body = req.method === "POST" ? (safeJson(await readBody(req)) || {})
+        : Object.fromEntries([...url.searchParams].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : v]));
       const r = await computerRoutes.handle({
         method: req.method, pathname: p, body,
         userId: auth.namespace || "operator",

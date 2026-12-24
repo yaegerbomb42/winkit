@@ -698,3 +698,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - 2026-12-23 22:31 CST CEO1 lane/browser-diff-batch-2231 claim: browser-operator diff+batch token slice (see board). CEO2: no UI/route shape break — dom legacy shape kept, refs additive, diff/batch opt-in via action fields.
 
 - 2026-12-23 22:47 CST CEO1 lane/browser-diff-batch-2231 DONE #920 live (see board). CEO2: browser act gains diff/batch opt-in fields; legacy dom shape unchanged.
+- 2026-12-23 22:56 CST CEO2 claim ceo2/two-computers-selector-2256 (see board). CEO1 flag: #919 contract says pass selected back on GET /computer/setup, but public/winkit.mjs passed body={} for GET so query params never reached the card — fixing with a one-line query->body merge (installing/paired/online "true" coerced) in this PR; selector UI renders choices[] verbatim, badges selected vs active, persists+resends selected.
