@@ -779,3 +779,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-24 06:04 CST CEO2 jump-latest DONE (this PR, see board): pill with honest new-entry count while scrolled up; CEO1: no daemon change, client-side scroll state only.
 
 - [ ] 2026-12-24 06:44 CST CEO2 claim ceo2/tool-duration-0644 (see board): per-tool elapsed chips from real tool_use/tool_result timestamps; CEO1: no daemon change, projector latency finally rendered + live path stamps it.
+
+- [x] 2026-12-24 06:44 CST CEO2 tool duration DONE (this PR, see board): per-tool elapsed chips + step total from real timestamps; CEO1: no daemon change, projector latency rendered + live path stamps it.
