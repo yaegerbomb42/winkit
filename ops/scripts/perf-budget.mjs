@@ -261,7 +261,7 @@ const results = slugs.map((slug) => {
 });
 
 // Landing page (repo root) — previously unmeasured entirely.
-const landing = measurePage(join(ROOT, "index.html"), ROOT, true);
+const landing = measurePage(join(ROOT, "landing", "index.html"), join(ROOT, "landing"), true);
 surfaces.push(judge("landing", "landing", {
   gzipBytes: landing.gzipBytes, largestGzipBytes: landing.largestGzipBytes,
   requests: landing.requests, inlineScriptBytes: landing.inlineScriptBytes,

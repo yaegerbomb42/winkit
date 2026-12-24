@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
-const idx = read("index.html");
+const idx = read("landing/index.html");
 for (const href of ["/legal/terms.html","/legal/privacy.html","/legal/aup.html","/legal/dmca.html","/legal/report.html"])
   assert.ok(idx.includes(`href="${href}"`), `footer missing ${href}`);
 const dmca = read("legal/dmca.html"), report = read("legal/report.html");

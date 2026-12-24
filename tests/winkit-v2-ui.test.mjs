@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
 
-const html = read("index.html");
+const html = read("landing/index.html");
 const sw = read("sw.js");
 const trajectory = read("trajectory-run-view.js");
 const trajectoryCss = read("trajectory-run-view.css");
@@ -18,10 +18,10 @@ assert.ok(sw.includes("winkit-v2-2026-12-22-extensions-entity-graph-wink-formles
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 assert.equal(scripts.length, 1, "exactly one inline script");
-assert.ok(html.includes('script.setAttribute("src", "./trajectory-run-view.js")'), "trajectory helpers load on demand");
-assert.ok(html.includes('stylesheet.setAttribute("href", "./trajectory-run-view.css")'), "trajectory styles load on demand");
-assert.ok(!html.includes('<script src="./trajectory-run-view.js"></script>'), "trajectory helpers are not part of the landing download");
-assert.ok(!html.includes('<link rel="stylesheet" href="./trajectory-run-view.css">'), "trajectory styles are not part of the landing download");
+assert.ok(html.includes('script.setAttribute("src", "../trajectory-run-view.js")'), "trajectory helpers load on demand");
+assert.ok(html.includes('stylesheet.setAttribute("href", "../trajectory-run-view.css")'), "trajectory styles load on demand");
+assert.ok(!html.includes('<script src="../trajectory-run-view.js"></script>'), "trajectory helpers are not part of the landing download");
+assert.ok(!html.includes('<link rel="stylesheet" href="../trajectory-run-view.css">'), "trajectory styles are not part of the landing download");
 assert.ok(!html.includes('id="run-phases"'), "trajectory phase strips are created after the lazy view loads");
 const shellAssets = sw.match(/const SHELL = \[([\s\S]*?)\];/)?.[1] || "";
 assert.ok(!shellAssets.includes("trajectory-run-view"), "trajectory assets are not precached on first visit");

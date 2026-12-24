@@ -41,7 +41,7 @@ test("cold start is labeled prior and exploration is bounded",()=>{
   assert.equal(ranked[0].model,"new"); assert.equal(ranked[0].exploration,true); assert.equal(ranked[0].evidence,"catalog-prior");
 });
 test("UI, routing, and SEO surfaces are wired honestly",()=>{
-  const index=read("index.html"), studio=read("assets/studio.js"), seo=read("ops/scripts/seo-generate.mjs");
+  const index=read("landing/index.html"), studio=read("assets/studio.js"), seo=read("ops/scripts/seo-generate.mjs");
   assert.match(index,/eval-scorecards\.js/); assert.match(index,/WinkitEval\.rankCandidates/);
   assert.match(studio,/Agent evaluation scorecards/); assert.match(studio,/insufficient data/i);
   assert.match(seo,/cost per successful task/i); assert.match(seo,/insufficient data/i);

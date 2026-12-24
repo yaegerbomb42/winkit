@@ -40,6 +40,7 @@ assert.ok(launch.includes("og:image"), "launch doc carries the og:image wiring s
    summary_large_image), and the site deploy must publish assets/ — a missing
    SITE_PATHS entry is a 404 on winkit.live even though the file is in repo. */
 const index = read("index.html");
+const landing = read("landing/index.html"); // S1: studio/landing preserved here
 for (const meta of [
   'property="og:image" content="https://winkit.live/assets/og-card.png"',
   'property="og:image:width" content="1200"',
@@ -153,7 +154,7 @@ console.log("growth-assets: discoverability ok");
 const demo = read("docs/demo-script.md");
 assert.match(demo, /NO-GO/, "demo script carries the P0 launch gate");
 for (const label of ["Connect a free model", "Start", "Dashboard", "UNCERTAIN"])
-  assert.ok(index.includes(label) && demo.includes(label),
+  assert.ok(landing.includes(label) && demo.includes(label),
             `demo script label grounded in index.html: ${label}`);
 assert.match(demo, /never (show|paste)[^\n]*key/i, "key-redaction safety beat");
 assert.match(demo, /10m/, "demo uses a real duration option");
@@ -167,13 +168,14 @@ console.log("growth-assets: demo script ok");
 /* FAQ: visible answers and FAQPage JSON-LD must stay in sync (structured
    data that says more than the page is a search-policy and honesty bug),
    carry the honest free/hosted labels, and make no unmeasured claims. */
-const faqSection = index.match(/<section class="faq" id="faq"[\s\S]*?<\/section>/);
+const faqSection = landing.match(/<section class="faq" id="faq"[\s\S]*?<\/section>/);
 assert.ok(faqSection, "index.html carries a visible FAQ section");
 const visibleFaq = [...faqSection[0].matchAll(
   /<details><summary>([^<]+)<\/summary><p>([^<]+)<\/p><\/details>/g)]
   .map((m) => ({ q: m[1].trim(), a: m[2].trim() }));
 assert.ok(visibleFaq.length >= 5, `FAQ has >=5 questions (got ${visibleFaq.length})`);
-const faqNode = graph.find((n) => n["@type"] === "FAQPage");
+const landingLd = JSON.parse(landing.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
+const faqNode = landingLd["@graph"].find((n) => n["@type"] === "FAQPage");
 assert.ok(faqNode, "JSON-LD FAQPage node");
 assert.deepEqual(
   faqNode.mainEntity.map((e) => ({ q: e.name, a: e.acceptedAnswer.text })),
@@ -251,22 +253,22 @@ assert.ok(!vps.includes('"https://yaegerbomb42.github.io"'),
           "doctor fallback base must not be the dead github.io domain");
 console.log("growth-assets: doctor coverage ok");
 
-/* Privacy/README disclosure must match behavior: index.html sends anonymous
+/* Privacy/README disclosure must match behavior: landing.html sends anonymous
    funnel counts (event type + random anon id + UTM slugs) to Winkit's own
    daemon, and the waitlist POSTs email+tier+UTM+consent to the server
    (James approved capture 2026-12-22). Email must never enter funnel
    payloads. Form, privacy, and endpoint field lists must agree. */
-assert.ok(index.includes("/winkit/metrics/public/events"),
+assert.ok(landing.includes("/winkit/metrics/public/events"),
           "landing still emits anonymous funnel counts (disclosure anchor)");
 const privacy = read("legal/privacy.html");
 assert.ok(!/analytics are local-only/i.test(privacy),
           "privacy must not claim analytics are local-only");
 assert.match(privacy, /waitlist sends your email to Winkit's server/i,
           "privacy discloses server-side waitlist email storage");
-assert.match(index, /\/winkit\/waitlist/, "waitlist form posts to server endpoint");
-assert.match(index, /waitlist-consent/, "waitlist consent checkbox present");
-assert.ok(!/waitlist[^<]{0,80}stored only in this browser/i.test(index), "index must not claim browser-only waitlist");
-assert.ok(!/trackEvent\("waitlist_join", \{[^}]*email/.test(index),
+assert.match(landing, /\/winkit\/waitlist/, "waitlist form posts to server endpoint");
+assert.match(landing, /waitlist-consent/, "waitlist consent checkbox present");
+assert.ok(!/waitlist[^<]{0,80}stored only in this browser/i.test(landing), "index must not claim browser-only waitlist");
+assert.ok(!/trackEvent\("waitlist_join", \{[^}]*email/.test(landing),
           "funnel waitlist_join payload must not carry email");
 for (const fact of [/anonymous funnel/i, /random anonymous id/i, /UTM/i,
                     /no third-party tracker/i, /deletion token/i,
@@ -278,7 +280,7 @@ assert.ok(!/no paid tier/i.test(readme),
           "README must not claim no paid tier (hosted is waitlist-only)");
 assert.match(readme, /anonymous funnel/i, "README discloses anonymous funnel counts");
 assert.match(readme, /waitlist-only/i, "README labels hosted tier waitlist-only");
-assert.ok(!index.includes("Winkit local-only analytics"),
+assert.ok(!landing.includes("Winkit local-only analytics"),
           "analytics export note must not claim local-only");
 console.log("growth-assets: privacy disclosure ok");
 
@@ -287,11 +289,11 @@ console.log("growth-assets: privacy disclosure ok");
    are dropped unless the operator enabled public metrics. And key-storage
    copy must name the optional encrypted browser vault shipped in #460,
    not imply plaintext local storage is the only option. */
-assert.match(index, /anonymous funnel counts only if you opt in \(default off; even then dropped unless the operator enabled public metrics\)/,
+assert.match(landing, /anonymous funnel counts only if you opt in \(default off; even then dropped unless the operator enabled public metrics\)/,
              "footer funnel copy carries default-off qualifier");
-assert.match(index, /anonymous funnel counts are sent to Winkit's own daemon only if you opt in \(default off; even then dropped unless the operator enabled public metrics\)/,
+assert.match(landing, /anonymous funnel counts are sent to Winkit's own daemon only if you opt in \(default off; even then dropped unless the operator enabled public metrics\)/,
              "analytics export note carries default-off qualifier");
-assert.match(index, /optional encrypted vault/i, "FAQ/connect copy names optional encrypted vault");
+assert.match(landing, /optional encrypted vault/i, "FAQ/connect copy names optional encrypted vault");
 assert.match(privacy, /optional encrypted vault/i, "privacy names optional encrypted vault");
 console.log("growth-assets: default-off + vault copy ok");
 
@@ -300,14 +302,14 @@ console.log("growth-assets: default-off + vault copy ok");
    daemon is defense in depth, not consent. Root + both metricsClient
    mirrors share one consent key; privacy/README/footer/export copy must
    say "only if you opt in", never imply unconditional send. */
-assert.match(index, /winkit\.metrics\.consent\.v1/, "root consent key present");
-assert.match(index, /function metricsConsentOn\(\)/, "root consent check present");
-const emitBlock = index.match(/function emitPublicMetric\(entry\) \{[\s\S]*?\n\}/);
+assert.match(landing, /winkit\.metrics\.consent\.v1/, "root consent key present");
+assert.match(landing, /function metricsConsentOn\(\)/, "root consent check present");
+const emitBlock = landing.match(/function emitPublicMetric\(entry\) \{[\s\S]*?\n\}/);
 assert.ok(emitBlock, "emitPublicMetric found");
 assert.ok(emitBlock[0].indexOf("metricsConsentOn()") > -1 &&
           emitBlock[0].indexOf("metricsConsentOn()") < emitBlock[0].indexOf("fetch("),
           "consent check gates the funnel fetch");
-assert.match(index, /id="metrics-consent"/, "analytics consent toggle present");
+assert.match(landing, /id="metrics-consent"/, "analytics consent toggle present");
 for (const f of ["apps/winkit/src/lib/metricsClient.ts", "server/winkit/src/lib/metricsClient.ts"]) {
   const src = read(f);
   assert.match(src, /winkit\.metrics\.consent\.v1/, `${f} shares consent key`);
@@ -321,8 +323,8 @@ for (const f of ["apps/winkit/src/lib/metricsClient.ts", "server/winkit/src/lib/
 }
 assert.match(privacy, /only if you opt in/i, "privacy: funnel sent only on opt-in");
 assert.match(readme, /only if you opt in/i, "README: funnel sent only on opt-in");
-assert.match(index, /anonymous funnel counts only if you opt in/i, "footer: opt-in qualifier");
-assert.match(index, /second_task_qualified: "second_task_qualified"/,
+assert.match(landing, /anonymous funnel counts only if you opt in/i, "footer: opt-in qualifier");
+assert.match(landing, /second_task_qualified: "second_task_qualified"/,
   "qualified ST7 event forwarded through the consent-gated public funnel, not dropped client-side");
 console.log("growth-assets: funnel consent gate ok");
 
@@ -420,10 +422,10 @@ console.log("growth-assets: readme badges ok");
 /* Waitlist capture honesty: server capture shipped 2026-12-22, so the
    recipient-less mailto dead-end must be gone and copy must state server
    storage, consent, deletion token, and the public-issue warning. */
-assert.ok(!/mailto:\?subject=Winkit/.test(index), "recipient-less waitlist mailto removed");
+assert.ok(!/mailto:\?subject=Winkit/.test(landing), "recipient-less waitlist mailto removed");
 for (const fact of [/sends your email to Winkit's server/i, /deletion token/i,
                     /don'?t post your email in a public issue/i, /nothing charged/i])
-  assert.match(index, fact, `index waitlist honesty: ${fact}`);
+  assert.match(landing, fact, `landing waitlist honesty: ${fact}`);
 console.log("growth-assets: waitlist email honesty ok");
 
 /* PWA richer install UI (hunt49, measured 2026-12-20): manifest carried
@@ -484,7 +486,7 @@ console.log("growth-assets: source link ok");
    Always-On $19 / Pro $49 / Team $149 — a stranger saw two prices for
    Pro on one screen and funnel tier data was meaningless. One offer,
    one price, no checkout/Stripe claim anywhere in the pricing section. */
-const pricing = index.match(/<section class="pricing"[\s\S]*?<\/section>/)[0];
+const pricing = landing.match(/<section class="pricing"[\s\S]*?<\/section>/)[0];
 assert.match(pricing, /\$12\/mo test/, "pricing card carries $12 test price");
 assert.match(pricing, /waitlist only/i, "pricing says waitlist only");
 assert.match(pricing, /<option value="pro">Pro \$12\/mo test/, "waitlist select matches card");
@@ -601,7 +603,7 @@ console.log("growth-assets: served bundle one-offer ok");
    absent; both keys kept in sync for cached old bundles. */
 {
   const surfaces = {
-    "index.html": read("index.html"),
+    "landing/index.html": read("landing/index.html"),
     "apps/winkit/src/lib/metricsClient.ts": read("apps/winkit/src/lib/metricsClient.ts"),
     "server/winkit/src/lib/metricsClient.ts": read("server/winkit/src/lib/metricsClient.ts"),
   };
@@ -618,10 +620,10 @@ console.log("growth-assets: served bundle one-offer ok");
     assert.match(surfaces[name], /const LEGACY_ANON_KEY = "winkit-metrics-anon-id";/,
                  `${name} names the legacy key explicitly`);
   }
-  assert.match(surfaces["index.html"],
+  assert.match(surfaces["landing/index.html"],
                /const METRICS_ANON_KEY = "winkit\.metrics\.anon\.v1";/,
                "index.html names the canonical anon key");
-  assert.match(surfaces["index.html"],
+  assert.match(surfaces["landing/index.html"],
                /const LEGACY_METRICS_ANON_KEY = "winkit-metrics-anon-id";/,
                "index.html names the legacy anon key for adoption");
   console.log("growth-assets: anon-id unification ok");

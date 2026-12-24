@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-const idx = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const idx = fs.readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 const log = fs.readFileSync(new URL("../changelog.html", import.meta.url), "utf8");
 test("changelog has dated real entries and honest gated roadmap", () => {
   assert.match(log, /2026-12-22/);

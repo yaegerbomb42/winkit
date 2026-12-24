@@ -2,7 +2,7 @@
 // labels must not pitch a VM. Internal vm keys/protocol stay untouched.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const html = readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 for (const banned of ["Workspace / VM", "Your VM — live", "Full old UI (VM screen)",
   '"VM " + c.vm', '["vm", "VM"]', "Local VM session", "VM screen beside"])
   assert.ok(!html.includes(banned), `user-visible VM label remains: ${banned}`);

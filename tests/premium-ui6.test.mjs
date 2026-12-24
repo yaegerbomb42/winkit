@@ -20,7 +20,7 @@ import test from "node:test";
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
 const css = read("assets/studio.css");
-const html = read("index.html");
+const html = read("landing/index.html");
 const sw = read("sw.js");
 const layer = css.slice(css.indexOf("Premium custom UI slice 6"));
 const print = layer.slice(layer.indexOf("@media print"));

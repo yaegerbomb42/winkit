@@ -10,7 +10,7 @@ const read = (p) => readFileSync(new URL(p, root), "utf8");
 
 const studio = read("assets/studio.js");
 const studioCss = read("assets/studio.css");
-const html = read("index.html");
+const html = read("landing/index.html");
 const sw = read("sw.js");
 
 function extract(src, name) {

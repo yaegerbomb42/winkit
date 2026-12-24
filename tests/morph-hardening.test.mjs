@@ -74,7 +74,7 @@ assert.equal(F.morphLine({ persona: "X", contexts: ["task"], tools: ["files"],
 assert.ok(!F.morphLine(F.morph("build an app")).includes("undefined"));
 // index.html checkpoint write/resume must preserve the strict boolean
 // engineerDone signal, not coerce truthy garbage ("yes") to true.
-const html = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const html = fs.readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 assert.ok(!html.includes("!!roleState.engineerDone"), "makeCheckpoint must not coerce engineerDone");
 assert.ok(!html.includes("!!resume.roleState.engineerDone"), "resume must not coerce engineerDone");
 assert.ok(html.includes("engineerDone: roleState.engineerDone === true"), "makeCheckpoint strict engineerDone");

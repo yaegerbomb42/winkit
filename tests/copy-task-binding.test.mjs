@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-const idx = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const idx = fs.readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 const studio = fs.readFileSync(new URL("../assets/studio.js", import.meta.url), "utf8");
 
 // Browsers ignore inline text inside a <script src=...> tag. The

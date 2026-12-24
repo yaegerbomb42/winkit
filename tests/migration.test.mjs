@@ -74,7 +74,7 @@ r = M.parseImport({ name: "x.json", text: "{not json" });
 assert.equal(r.items.length, 0); assert.ok(r.warnings.length);
 console.log("migration tests pass");
 // UI wiring
-const index = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const index = readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../assets/studio.js", import.meta.url), "utf8");
 assert.ok(index.indexOf("migration.js") > 0 && index.indexOf("migration.js") < index.indexOf("assets/studio.js"));
 assert.ok(studio.includes('"Migrate"') && studio.includes("first-run") && studio.includes("Start in 60 seconds"));

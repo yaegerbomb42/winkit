@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
 const css = read("assets/studio.css");
-const index = read("index.html");
+const index = read("landing/index.html");
 const sw = read("sw.js");
 const layer = css.slice(css.indexOf("Premium custom UI slice 1"));
 assert.ok(layer.length > 500, "premium layer present at end of studio.css (cascade wins)");

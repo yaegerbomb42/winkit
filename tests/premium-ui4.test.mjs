@@ -15,7 +15,7 @@ import test from "node:test";
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
 const css = read("assets/studio.css");
-const index = read("index.html");
+const index = read("landing/index.html");
 const sw = read("sw.js");
 
 const block = (re) => css.match(re)?.[1] ?? "";

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const src = readFileSync(new URL("../assets/delivery-receipt.js", import.meta.url), "utf8");
-const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const page = readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 const sandbox = {};
 vm.runInNewContext(src, sandbox);
 const R = sandbox.WinkitReceipt;

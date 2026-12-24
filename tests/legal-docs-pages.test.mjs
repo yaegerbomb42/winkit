@@ -13,7 +13,7 @@ test("security page is honest about modes, no browser-only claim",()=>{
   assert.match(s,/closing the tab/); assert.doesNotMatch(s,/server never receives/i);
 });
 test("footer links security docs why",()=>{
-  const i=read("index.html");
+  const i=read("landing/index.html");
   for(const href of ["/security/","/docs/","/why/","/legal/privacy.html","/legal/terms.html","/legal/aup.html"]) assert.ok(i.includes(`href="${href}"`),href);
 });
 test("privacy discloses daemon mode",()=>{

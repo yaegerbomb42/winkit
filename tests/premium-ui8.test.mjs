@@ -22,7 +22,7 @@ import test from "node:test";
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
 const css = read("assets/studio.css");
-const html = read("index.html");
+const html = read("landing/index.html");
 const sw = read("sw.js");
 /* Bounded to the slice-8 layer: later slices (11: task-list items)
    may legitimately suppress markers on their own elements. */

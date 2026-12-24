@@ -20,7 +20,7 @@ assert.ok(splash.includes("255,196,61") && splash.includes("prefers-reduced-moti
 assert.ok(splash.includes("winkit-loading-canvas") && splash.includes("getContext") && splash.includes("requestAnimationFrame"));
 assert.ok(splash.includes("MW&8%B@$") && splash.includes("WINK_DUR = 1.25") && splash.includes("nextWink = 1.0"));
 assert.ok(!splash.includes("wink-face"), "no static pre face");
-const index = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const index = fs.readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 assert.ok(index.includes("wink-splash.js") && index.includes("formless.js"));
 const tools = fs.readFileSync(new URL("../tools/index.html", import.meta.url), "utf8");
 for (const s of ["Token cost calculator","Context compactor","Prompt improver","Provider finder"]) assert.ok(tools.includes(s), s);

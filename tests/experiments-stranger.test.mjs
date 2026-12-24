@@ -19,7 +19,7 @@ import { FIRST_TASK_TEMPLATES, isRunnablePrompt } from "../experiments/templates
 import { EXPERIMENT_REGISTRY, assignVariant as daemonAssign } from "../apps/winkit/shared/experiments.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const html = readFileSync(join(root, "index.html"), "utf8");
+const html = readFileSync(join(root, "landing/index.html"), "utf8");
 
 function memStore(init = {}) {
   const m = new Map(Object.entries(init));

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const page = readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 const body = page.match(/<script>([\s\S]*?)<\/script>/)[1];
 const grab = (re) => { const m = body.match(re); assert.ok(m, String(re)); return m[0]; };
 const block = (name) => {

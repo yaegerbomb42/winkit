@@ -180,7 +180,7 @@ test("caps: huge catalogs and journals stay bounded and say so", () => {
 });
 
 test("wiring: Graph pane, search/traverse/share/import, script order", () => {
-  const html = read("index.html"), studio = read("assets/studio.js"), css = read("assets/studio.css");
+  const html = read("landing/index.html"), studio = read("assets/studio.js"), css = read("assets/studio.css");
   assert.ok(html.indexOf("entity-graph.js") > 0, "index loads entity-graph.js");
   assert.ok(html.indexOf("entity-graph.js") < html.indexOf("assets/studio.js"), "graph core loads before studio");
   assert.ok(html.includes('"#graph="') || html.includes("#graph="), "index routes #graph= links to the studio");

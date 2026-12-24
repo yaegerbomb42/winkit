@@ -10,7 +10,7 @@ const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
 const css = read("assets/studio.css");
 const picker = read("assets/provider-picker.js");
-const index = read("index.html");
+const index = read("landing/index.html");
 const sw = read("sw.js");
 
 /* Viewport: device width + safe areas */

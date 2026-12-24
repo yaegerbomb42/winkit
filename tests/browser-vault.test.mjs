@@ -107,7 +107,7 @@ test("unlockVault refuses absurd KDF iterations instead of hanging", async () =>
 
 test("vault export/import UI is wired, verify-before-replace", async () => {
   const { readFileSync } = await import("node:fs");
-  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
   assert.match(html, /id="vault-export"/);
   assert.match(html, /id="vault-import"/);
   assert.match(html, /parseSyncImport/);

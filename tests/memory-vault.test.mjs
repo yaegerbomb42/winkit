@@ -59,7 +59,7 @@ assert.ok(JSON.stringify(replies[2]).includes("Builds Winkit"));
 assert.ok(replies[4].error || JSON.stringify(replies[4]).includes("refused"));
 
 // UI wiring
-const index=readFileSync(new URL("../index.html",import.meta.url),"utf8");
+const index=readFileSync(new URL("../landing/index.html",import.meta.url),"utf8");
 const studio=readFileSync(new URL("../assets/studio.js",import.meta.url),"utf8");
 assert.ok(index.indexOf("memory-vault.js")>0 && index.indexOf("memory-vault.js")<index.indexOf("assets/studio.js"));
 assert.ok(studio.includes("memory-preview")&&studio.includes("What do you know about me")&&studio.includes("Download portable vault"));

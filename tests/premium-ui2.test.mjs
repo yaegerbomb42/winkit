@@ -13,7 +13,7 @@ const read = (p) => readFileSync(new URL(p, root), "utf8");
 const css = read("assets/studio.css");
 const studio = read("assets/studio.js");
 const picker = read("assets/provider-picker.js");
-const index = read("index.html");
+const index = read("landing/index.html");
 const sw = read("sw.js");
 const touched = { "assets/studio.css": css, "assets/studio.js": studio, "assets/provider-picker.js": picker, "index.html": index };
 

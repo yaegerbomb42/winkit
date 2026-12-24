@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
 const root = new URL("../", import.meta.url);
-const html = readFileSync(new URL("index.html", root), "utf8");
+const html = readFileSync(new URL("landing/index.html", root), "utf8");
 const picker = readFileSync(new URL("assets/provider-picker.js", root), "utf8");
 
 function extract(src, name) {

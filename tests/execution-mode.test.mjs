@@ -3,7 +3,7 @@
 // selection is honored -- never silently switched.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const html = readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 
 // Selector sits between the task bar (Start) and run choices: first paint.
 const bar = html.indexOf('id="bar-form"');

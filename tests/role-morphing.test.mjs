@@ -50,7 +50,7 @@ assert.ok(F.morph("build an app").roles.includes("architect"));
 
 // Wiring: browser loop journals transitions, checkpoints role state,
 // validators are the separate-context verify pass, studio shows role line.
-const index = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const index = fs.readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 for (const s of ["rolePlan", "nextRole", "roleState", "Morph:", "Validators (independent context)"])
   assert.ok(index.includes(s), "index wiring: " + s);
 const studio = fs.readFileSync(new URL("../assets/studio.js", import.meta.url), "utf8");

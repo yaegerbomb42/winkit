@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { Script } from "node:vm";
 import assert from "node:assert/strict";
 
-const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const html = readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 assert.equal(scripts.length, 1);
 new Script(scripts[0], { filename: "index.html:inline" });

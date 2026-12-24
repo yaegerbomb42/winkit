@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
-const html = read("index.html");
+const html = read("landing/index.html");
 const picker = read("assets/provider-picker.js");
 
 function extract(src, name) {

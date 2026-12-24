@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 
 const root = new URL("../", import.meta.url);
 export const read = (p) => readFileSync(new URL(p, root), "utf8");
-export const html = read("index.html");
+export const html = read("landing/index.html");
 export const css = read("assets/studio.css");
 export const sw = read("sw.js");
 export const layerAfter = (marker) => css.slice(css.indexOf(marker));

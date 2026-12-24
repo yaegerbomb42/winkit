@@ -89,11 +89,31 @@ if (IS_MAIN) {
   }
 
   try {
+    const promoteRoot = process.argv.includes("--root");
     execSync("npx next build", {
       cwd: root,
       stdio: "inherit",
-      env: { ...process.env, NEXT_EXPORT_PAGES: "true" },
+      env: {
+        ...process.env,
+        NEXT_EXPORT_PAGES: "true",
+        ...(promoteRoot ? { NEXT_EXPORT_BASE_PATH: "" } : {}),
+      },
     });
+    if (promoteRoot) {
+      // S1 promotion: dashboard export becomes the site root. Old
+      // landing/studio lives at /landing/; root 404 stays the site's.
+      const repoRoot = path.resolve(root, "..", "..");
+      const out = path.join(root, "out");
+      for (const name of fs.readdirSync(out)) {
+        if (name.startsWith("404") || name.startsWith("_not-found")) continue;
+        if (name === "winkit.mjs" || name === "winkit-companion.mjs") continue;
+        fs.cpSync(path.join(out, name), path.join(repoRoot, name), {
+          recursive: true,
+          force: true,
+        });
+      }
+      console.log("promoted dashboard export to repo root");
+    }
   } finally {
     for (const s of stubs) {
       if (s.original !== null) fs.writeFileSync(s.file, s.original);

@@ -6,7 +6,7 @@ const isPages = process.env.NEXT_EXPORT_PAGES === "true";
 const nextConfig: NextConfig = isPages
   ? {
       output: "export",
-      basePath: "/apps/winkit",
+      basePath: process.env.NEXT_EXPORT_BASE_PATH ?? "/apps/winkit",
       images: { unoptimized: true },
       trailingSlash: true,
       outputFileTracingRoot: path.join(__dirname),

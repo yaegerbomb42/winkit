@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { sanitizePublicMetricBatch, CLIENT_ERROR_CATEGORIES } from "../server/winkit/shared/metrics.mjs";
 
-const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const page = readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
 const NOW = Date.now();
 const ev = (extra) => ({ type: "client_error", anonId: "anon-aaaaaaaa", ts: NOW, ...extra });
 

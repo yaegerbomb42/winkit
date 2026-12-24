@@ -63,7 +63,7 @@ test("redactValue drops secret-named keys at any depth", () => {
 });
 import { readFileSync } from "node:fs";
 test("wiring: UI preview/copy/download + daemon API, no key fields gathered", () => {
-  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../landing/index.html", import.meta.url), "utf8");
   assert.ok(readFileSync(new URL("../assets/studio.js", import.meta.url), "utf8").includes("diagnostics-open"));
   assert.ok(readFileSync(new URL("../assets/studio.js", import.meta.url), "utf8").includes("./assets/diagnostics.js"), "lazy loader in studio.js");
   const asset = readFileSync(new URL("../assets/diagnostics.js", import.meta.url), "utf8");
