@@ -300,8 +300,12 @@ async function cmdDoctor(argv) {
   const lag = evaluateDaemonLag(health, { mainCommit: refSha("origin/main"), sourceCommit: refSha("origin/winkit-source") });
   checks.push(check(lag.id, lag.verdict === "PASS" ? "pass" : lag.verdict === "FAIL" ? "fail" : "warn", lag.detail));
   const vmAttach = health?.json?.vmAttach;
+  const computer = health?.json?.computer;
   checks.push(check("winkit:vmAttach", vmAttach === true ? "pass" : "warn",
-    vmAttach === true ? "vmAttach true" : `vmAttach ${vmAttach === false ? "false" : "not reported"} — computer flag off; live VM screen not proven`));
+    vmAttach === true ? "vmAttach true"
+      : computer?.enabled
+        ? `vmAttach false (honest: no VM) — computer ${computer.mode}, adminOnly=${computer.adminOnly}, persistent=${computer.persistent}, isolation=${computer.isolation}`
+        : `vmAttach ${vmAttach === false ? "false" : "not reported"} — computer flag off; live VM screen not proven`));
   if (!rootBody) checks.push(check("site:root-ui", "warn", "root body unreachable; UI markers unknown"));
   else if (rootBody.status !== 200) checks.push(check("site:root-ui", "fail", `root HTTP ${rootBody.status}`));
   else {
