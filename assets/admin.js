@@ -58,9 +58,15 @@ async function loadProviders() {
   const opts = providers.map((p) => `<option value="${esc(p.id)}"${p.configured ? "" : " disabled"}>${esc(p.label)}${p.configured ? "" : " (no key yet)"}</option>`).join("");
   $("task-provider").innerHTML = opts;
   $("persistent-provider").innerHTML = opts;
+  const badgeText = (p) => {
+    if (!p.configured) return "no key";
+    let t = "key saved · " + esc(p.fingerprint || "");
+    if (p.backupCount) t += " · " + p.backupCount + " inactive backup" + (p.backupCount === 1 ? "" : "s");
+    return t;
+  };
   $("provider-list").innerHTML = providers.map((p) => `
     <div class="provider" data-provider="${esc(p.id)}">
-      <h3>${esc(p.label)}<span class="badge ${p.configured ? "ok" : ""}">${p.configured ? "key saved · " + esc(p.fingerprint || "") + (p.backupCount ? " · " + p.backupCount + " inactive backup" + (p.backupCount === 1 ? "" : "s") : "") : "no key"}</span></h3>
+      <h3>${esc(p.label)}<span class="badge ${p.configured ? "ok" : ""}">${badgeText(p)}</span></h3>
       <p class="note">${esc(p.note || "")}${p.keyUrl ? ' <a href="' + esc(p.keyUrl) + '" target="_blank" rel="noopener noreferrer">Get a key ↗</a>' : ""}</p>
       <div class="row">
         <div><label>API key</label><input type="password" autocomplete="off" data-field="apiKey" placeholder="${p.configured ? "paste to replace" : "paste key once"}"></div>

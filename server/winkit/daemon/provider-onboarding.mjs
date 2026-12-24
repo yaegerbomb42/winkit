@@ -119,10 +119,24 @@ function makeCollector() {
         for (const e of entries) if (e.providerId === "cloudflare" && !e.accountId) e.accountId = cloudflareAccountId;
       }
       // Pool first (default route), then stable input order.
-      entries.sort((a, b) => (a.providerId === "litellm-pool" ? -1 : b.providerId === "litellm-pool" ? 1 : 0));
+      entries.sort((a, b) => Number(b.providerId === "litellm-pool") - Number(a.providerId === "litellm-pool"));
       return { entries, unknown, ambiguous, duplicates };
     },
   };
+}
+
+function collectJsonEntry(k, v, c) {
+  const upper = k.toUpperCase().replace(/[.-]/g, "_");
+  if (upper === "CLOUDFLARE_ACCOUNT_ID" && typeof v === "string") { c.setCloudflareAccountId(v); return; }
+  const id = providerFromEnvName(k) || onboardingProvider(k.toLowerCase())?.id;
+  if (typeof v === "string") {
+    if (id) c.add(id, v, upper);
+    else if (looksLikeKey(cleanValue(v))) c.addUnknown(upper);
+  } else if (Array.isArray(v) && id) {
+    for (const item of v) if (typeof item === "string") c.add(id, item, upper);
+  } else {
+    collectFromJson(v, c, upper);
+  }
 }
 
 function collectFromJson(node, c, hintName = "") {
@@ -138,23 +152,11 @@ function collectFromJson(node, c, hintName = "") {
   const keyField = node.apiKey || node.api_key || node.key || node.token || node.value || node.secret;
   if (providerField && typeof keyField === "string") {
     const id = providerFromEnvName(providerField) || onboardingProvider(String(providerField).toLowerCase())?.id;
-    if (id) { c.add(id, keyField, String(providerField)); return; }
-    c.addUnknown(String(providerField).toUpperCase());
+    if (id) c.add(id, keyField, String(providerField));
+    else c.addUnknown(String(providerField).toUpperCase());
     return;
   }
-  for (const [k, v] of Object.entries(node)) {
-    const upper = k.toUpperCase().replace(/[.-]/g, "_");
-    if (upper === "CLOUDFLARE_ACCOUNT_ID" && typeof v === "string") { c.setCloudflareAccountId(v); continue; }
-    const id = providerFromEnvName(k) || onboardingProvider(k.toLowerCase())?.id;
-    if (typeof v === "string") {
-      if (id) c.add(id, v, upper);
-      else if (looksLikeKey(cleanValue(v))) c.addUnknown(upper);
-    } else if (Array.isArray(v) && id) {
-      for (const item of v) if (typeof item === "string") c.add(id, item, upper);
-    } else {
-      collectFromJson(v, c, upper);
-    }
-  }
+  for (const [k, v] of Object.entries(node)) collectJsonEntry(k, v, c);
 }
 
 function collectBare(token, c, name = "") {
@@ -163,6 +165,44 @@ function collectBare(token, c, name = "") {
   const id = providerFromKeyPrefix(key);
   if (id) { c.add(id, key, name || "bare key"); return true; }
   if (AMBIGUOUS_BARE.test(key)) { c.addAmbiguous(name); return true; }
+  return false;
+}
+
+function collectCsvLine(line, c) {
+  const csv = /^"?([A-Za-z][A-Za-z0-9_.-]*)"?, *"?([^",\s]+)"?$/.exec(line);
+  if (!csv || line.includes("=")) return false;
+  const [, name, value] = csv;
+  if (/^(provider|name|service)$/i.test(name) && /^(key|api_?key|value|token)$/i.test(value)) return true;
+  if (name.toUpperCase() === "CLOUDFLARE_ACCOUNT_ID") { c.setCloudflareAccountId(value); return true; }
+  const id = providerFromEnvName(name) || onboardingProvider(name.toLowerCase())?.id;
+  if (id) { c.add(id, value, name.toUpperCase()); return true; }
+  if (collectBare(value, c, name.toUpperCase())) return true;
+  if (looksLikeKey(cleanValue(value))) c.addUnknown(name.toUpperCase());
+  return true;
+}
+
+function collectEnvLine(line, c) {
+  const m = /^(?:export +)?"?([A-Za-z][A-Za-z0-9_.-]*)"? *[:=] *(\S.*)$/.exec(line);
+  if (!m) return false;
+  const name = m[1].toUpperCase().replace(/[.-]/g, "_");
+  const value = cleanValue(m[2]);
+  if (name === "CLOUDFLARE_ACCOUNT_ID") { c.setCloudflareAccountId(value); return true; }
+  const id = providerFromEnvName(name);
+  if (id) { c.add(id, value, name); return true; }
+  if (collectBare(value, c, name)) return true;
+  if (value) c.addUnknown(name);
+  return true;
+}
+
+function collectProseLine(line, c) {
+  const prose = /^([A-Za-z][A-Za-z ]{1,30})[: ]+(\S+)$/.exec(line);
+  if (!prose) return false;
+  const id = providerFromEnvName(prose[1].trim().replace(/\s+/g, "_"))
+    || onboardingProvider(prose[1].trim().toLowerCase())?.id;
+  if (id && looksLikeKey(cleanValue(prose[2]))) {
+    c.add(id, prose[2], prose[1].trim().toUpperCase());
+    return true;
+  }
   return false;
 }
 
@@ -176,7 +216,7 @@ export function parseProviderKeyBulk(text) {
   const raw = String(text ?? "").slice(0, 1024 * 1024);
   const c = makeCollector();
   const trimmed = raw.trim();
-  if ((trimmed.startsWith("{") || trimmed.startsWith("["))) {
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {
       collectFromJson(JSON.parse(trimmed), c);
       return c.finish();
@@ -185,36 +225,9 @@ export function parseProviderKeyBulk(text) {
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.trim().replace(/,$/, "");
     if (!line || line.startsWith("#") || line.startsWith("//")) continue;
-    // CSV: provider,key | NAME,value (header row skipped)
-    const csv = line.match(/^"?([A-Za-z][A-Za-z0-9_.-]*)"?\s*,\s*"?([^",\s]+)"?$/);
-    if (csv && !line.includes("=")) {
-      const [, name, value] = csv;
-      if (/^(provider|name|service)$/i.test(name) && /^(key|api_?key|value|token)$/i.test(value)) continue;
-      if (name.toUpperCase() === "CLOUDFLARE_ACCOUNT_ID") { c.setCloudflareAccountId(value); continue; }
-      const id = providerFromEnvName(name) || onboardingProvider(name.toLowerCase())?.id;
-      if (id) { c.add(id, value, name.toUpperCase()); continue; }
-      if (collectBare(value, c, name.toUpperCase())) continue;
-      if (looksLikeKey(cleanValue(value))) c.addUnknown(name.toUpperCase());
-      continue;
-    }
-    const m = line.match(/^(?:export\s+)?"?([A-Za-z][A-Za-z0-9_.-]*)"?\s*[:=]\s*(.+)$/);
-    if (m) {
-      const name = m[1].toUpperCase().replace(/[.-]/g, "_");
-      const value = cleanValue(m[2]);
-      if (name === "CLOUDFLARE_ACCOUNT_ID") { c.setCloudflareAccountId(value); continue; }
-      const id = providerFromEnvName(name);
-      if (id) { c.add(id, value, name); continue; }
-      if (collectBare(value, c, name)) continue;
-      if (value) c.addUnknown(name);
-      continue;
-    }
-    // Bare key on its own line, or "provider: key" prose.
-    const prose = line.match(/^([A-Za-z][A-Za-z ]{1,30})[:\s]+(\S+)$/);
-    if (prose) {
-      const id = providerFromEnvName(prose[1].trim().replace(/\s+/g, "_"))
-        || onboardingProvider(prose[1].trim().toLowerCase())?.id;
-      if (id && looksLikeKey(cleanValue(prose[2]))) { c.add(id, prose[2], prose[1].trim().toUpperCase()); continue; }
-    }
+    if (collectCsvLine(line, c)) continue;
+    if (collectEnvLine(line, c)) continue;
+    if (collectProseLine(line, c)) continue;
     collectBare(line, c);
   }
   return c.finish();

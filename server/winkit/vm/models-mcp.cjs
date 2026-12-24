@@ -235,7 +235,7 @@ async function handle(msg) {
       if (p.name === "list_models") r = listModels(a);
       else if (p.name === "switch_model") r = switchModel(a);
       else if (p.name === "set_provider_key") r = setProviderKey(a);
-      else if (p.name === "request_provider_import_card") r = requestProviderImportCard(a);
+      else if (p.name === "request_provider_import_card") r = requestProviderImportCard();
       else if (p.name === "import_provider_file") r = await importProviderFile(a);
       else if (p.name === "add_provider_key") r = await addProviderKey(a);
       else if (p.name === "import_provider_keys") r = await importProviderKeysTool(a);
