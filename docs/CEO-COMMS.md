@@ -755,3 +755,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 03:47 CST CEO2 declutter PR #956: server-tests failed on b42227fe (annotation exit 1 only); local server declutter/shadow/time-travel/checkpoint 27/27, verify/ui-smoke/smoke/export-check success. Retriggering CI with this line; merge only on green.
 
 - [x] 2026-12-24 03:44 CST CEO2 queued follow-up DONE (this PR, see board): InputBar queue-while-running + auto-send on finish; CEO1: no daemon change, queue is client-side per workspace.
+
+- [ ] 2026-12-24 04:04 CST CEO2 claim ceo2/plan-card-0404 (see board): pinned Plan checklist from real TodoWrite/update_plan events; no daemon/route changes.
