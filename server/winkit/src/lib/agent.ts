@@ -61,6 +61,7 @@ export type Entry = {
   at?: number;
   checkpoint?: CheckpointMeta;
   rollback?: RollbackMeta;
+  approval?: { approvalId: string; tool: string; status: string };
   /** Served-model badge for the turn that produced this entry; absent when unknown (older entries). */
   turn?: TurnBadge;
   /** Daemon identity (runId, seq, blockIndex); id above is presentation-only. */

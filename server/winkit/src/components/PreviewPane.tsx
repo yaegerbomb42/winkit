@@ -20,8 +20,8 @@ import { TimeTravelBar } from "./TimeTravelBar";
 type Tab = "screen" | "preview" | "artifact";
 
 /**
- * Tab shell around the VM screen: [VM Screen | Live Preview | Artifact].
- * Live Preview auto-detects dev-server ports inside the VM (via
+ * Tab shell around the computer: [Computer | Live Preview | Artifact].
+ * Live Preview auto-detects dev-server ports inside the computer (via
  * /api/preview/ports) and embeds the app through the same-origin proxy in an
  * opaque-origin sandboxed iframe; console errors captured from the preview
  * can be sent to the agent in one click. The Artifact tab renders standalone
@@ -127,9 +127,9 @@ export function PreviewPane({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="mb-2.5 flex min-w-0 max-w-full flex-none items-center gap-2 overflow-hidden" role="tablist" aria-label="VM screen, live preview, artifact">
+      <div className="mb-2.5 flex min-w-0 max-w-full flex-none items-center gap-2 overflow-hidden" role="tablist" aria-label="Computer, live preview, artifact">
         <div className="glass scroll flex min-w-0 max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1">
-          {tabBtn("screen", "VM Screen", <Monitor size={13} />)}
+          {tabBtn("screen", "Computer", <Monitor size={13} />)}
           {tabBtn("preview", "Live Preview", <AppWindow size={13} />, shownPorts.length || undefined)}
           {tabBtn("artifact", "Artifact", <FileCode2 size={13} />)}
         </div>
@@ -153,7 +153,7 @@ export function PreviewPane({
             {shownPorts.length === 0 ? (
               <span className="flex items-center gap-2 text-[12px] text-white/45">
                 <i className={`dot ${vmRunning ? "dot-live text-amber-300" : "text-white/25"}`} />
-                {vmRunning ? "No dev server detected in the VM yet — start one (e.g. npm run dev) and it will appear here." : "Start the VM to detect dev servers."}
+                {vmRunning ? "No dev server detected in the computer yet — start one (e.g. npm run dev) and it will appear here." : "Start the computer to detect dev servers."}
               </span>
             ) : (
               shownPorts.map((p) => (
@@ -165,11 +165,11 @@ export function PreviewPane({
                   }}
                   className={`flex h-8 items-center gap-1.5 rounded-full border px-3 font-mono text-[11.5px] tabular-nums transition ${
                     port === p.port
-                      ? "border-teal-300/35 bg-teal-300/[0.08] text-white"
+                      ? "border-amber-300/35 bg-amber-300/[0.08] text-white"
                       : "border-white/[0.07] bg-white/[0.02] text-white/50 hover:border-white/[0.14] hover:text-white"
                   }`}
                   aria-pressed={port === p.port}
-                  title={`${p.label} on VM port ${p.port}`}
+                  title={`${p.label} on computer port ${p.port}`}
                 >
                   <i className={`dot ${port === p.port ? "dot-live text-emerald-300" : "text-white/30"}`} />:{p.port} {p.known ? p.label : ""}
                 </button>
@@ -189,7 +189,7 @@ export function PreviewPane({
               <input
                 value={pathDraft}
                 onChange={(e) => setPathDraft(e.target.value)}
-                className="h-8 w-48 rounded-full border border-white/[0.08] bg-black/30 px-3.5 font-mono text-[11.5px] text-white/85 shadow-[inset_0_2px_6px_rgba(0,0,0,0.35)] outline-none transition focus:border-teal-300/40"
+                className="h-8 w-48 rounded-full border border-white/[0.08] bg-black/30 px-3.5 font-mono text-[11.5px] text-white/85 shadow-[inset_0_2px_6px_rgba(0,0,0,0.35)] outline-none transition focus:border-amber-300/40"
                 aria-label="Preview path"
                 spellCheck={false}
               />
@@ -231,7 +231,7 @@ export function PreviewPane({
                 key={`${port}:${path}:${reloadNonce}`}
                 ref={iframeRef}
                 src={previewProxyUrl(workspaceId, port, path)}
-                title={`Live preview of VM port ${port}`}
+                title={`Live preview of computer port ${port}`}
                 sandbox="allow-scripts allow-forms allow-modals allow-popups"
                 className="h-full border-0 bg-white"
                 style={{ width: viewport === "mobile" ? 390 : "100%", maxWidth: "100%" }}
@@ -305,7 +305,7 @@ function ArtifactViewer({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[18px] border border-white/[0.07] bg-[#101014] shadow-[0_24px_64px_-28px_rgba(0,0,0,0.85)]">
       <div className="flex flex-none flex-wrap items-center gap-2 border-b border-white/[0.06] bg-white/[0.015] px-3 py-2.5">
         {files === null ? (
-          <span className="flex items-center gap-2 text-[12px] text-white/45"><i className="dot dot-live text-teal-300" />Loading artifacts…</span>
+          <span className="flex items-center gap-2 text-[12px] text-white/45"><i className="dot dot-live text-amber-300" />Loading artifacts…</span>
         ) : files.length === 0 ? (
           <span className="text-[12px] text-white/45">No HTML/SVG/Markdown artifacts in /workspace yet.</span>
         ) : (
@@ -315,7 +315,7 @@ function ArtifactViewer({
               onClick={() => void open(f)}
               className={`flex h-8 items-center gap-1.5 rounded-full border px-3 font-mono text-[11.5px] transition ${
                 selected?.file.path === f.path
-                  ? "border-teal-300/35 bg-teal-300/[0.08] text-white"
+                  ? "border-amber-300/35 bg-amber-300/[0.08] text-white"
                   : "border-white/[0.07] bg-white/[0.02] text-white/50 hover:border-white/[0.14] hover:text-white"
               }`}
               title={f.path}

@@ -33,7 +33,7 @@ import {
 import { getSettings, updateSettings } from "@/lib/settings";
 import { hostedToggleVisible } from "@/lib/vmSettings";
 
-/** Local VM for everyone; the hosted toggle renders only for admins. */
+/** Local computer for everyone; the hosted toggle renders only for admins. */
 export function ComputeModeToggle() {
   const account = useAccount();
   const [info, setInfo] = useState<ComputeModeInfo | null>(null);
@@ -60,11 +60,11 @@ export function ComputeModeToggle() {
   if (!allowed) {
     return (
       <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-        <div className="label mb-2.5">Local VM</div>
+        <div className="label mb-2.5">Local computer</div>
         <div className="glass flex w-fit gap-0.5 rounded-full p-1">
           <button className="seg flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium" data-on={true} disabled={busy} onClick={() => choose("local")}>
             <Laptop size={13} />
-            Local VM
+            Local computer
           </button>
         </div>
         {error && <div className="mt-2 text-[12px] text-red-300/80">{error}</div>}
@@ -74,23 +74,23 @@ export function ComputeModeToggle() {
   }
   return (
     <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-      <div className="label mb-2.5">Local VM</div>
+      <div className="label mb-2.5">Local computer</div>
       <div className="glass flex w-fit gap-0.5 rounded-full p-1">
         <button className="seg flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium" data-on={(info?.preferred ?? "local") === "local"} disabled={busy} onClick={() => choose("local")}>
-          <Laptop size={13} /> Local VM
+          <Laptop size={13} /> Local computer
         </button>
         <button
           className="seg flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium"
           data-on={info?.preferred === "vps"}
           disabled={busy}
-          title="Hosted VM"
+          title="Hosted computer"
           onClick={() => choose("vps")}
         >
-          <Server size={13} /> Hosted VM
+          <Server size={13} /> Hosted computer
         </button>
       </div>
       <div className="mt-3 font-mono text-[11px] tabular-nums leading-relaxed text-white/45">
-        {info?.vpsConfigured ? info.vpsHost + " · 4 vCPU / 16 GB / 40 GB · persistent · idle-pause" : "Hosted VM not configured."}
+        {info?.vpsConfigured ? info.vpsHost + " · 4 vCPU / 16 GB / 40 GB · persistent · idle-pause" : "Hosted computer not configured."}
         {info?.reason ? " · " + info.reason : ""}
       </div>
       {error && <div className="mt-1 text-[12px] text-red-300/80">{error}</div>}
@@ -232,7 +232,7 @@ function MachineFleetSection({ onSwitch }: { onSwitch: () => void }) {
                     st.hostMemGb ? `${st.hostMemGb} GiB RAM` : null,
                     st.hostCpuPct !== null ? `CPU ${st.hostCpuPct}%` : null,
                     st.hostMemUsedPct !== null ? `RAM ${st.hostMemUsedPct}%` : null,
-                    `VM ${st.vm}`,
+                    `computer ${st.vm}`,
                     st.docker ? "Docker up" : "Docker down",
                   ]
                     .filter(Boolean)
@@ -442,7 +442,7 @@ function ConnectWizard({ onDone }: { onDone: (m: MachineProfile) => void }) {
             </div>
           )}
           {wiz.checks?.docker === "down" && (
-            <div className="rounded-xl border border-amber-300/[0.16] bg-amber-300/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-200/80">Docker isn&apos;t running there yet — the daemon auto-starts it on first VM boot, so you can still save this machine.</div>
+            <div className="rounded-xl border border-amber-300/[0.16] bg-amber-300/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-200/80">Docker isn&apos;t running there yet — the daemon auto-starts it on first computer boot, so you can still save this machine.</div>
           )}
           <label className="block">
             <div className="label mb-1.5">Machine name</div>
