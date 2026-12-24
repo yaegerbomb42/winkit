@@ -60,7 +60,7 @@ async function loadProviders() {
   $("persistent-provider").innerHTML = opts;
   $("provider-list").innerHTML = providers.map((p) => `
     <div class="provider" data-provider="${esc(p.id)}">
-      <h3>${esc(p.label)}<span class="badge ${p.configured ? "ok" : ""}">${p.configured ? "key saved · " + esc(p.fingerprint || "") : "no key"}</span></h3>
+      <h3>${esc(p.label)}<span class="badge ${p.configured ? "ok" : ""}">${p.configured ? "key saved · " + esc(p.fingerprint || "") + (p.backupCount ? " · " + p.backupCount + " inactive backup" + (p.backupCount === 1 ? "" : "s") : "") : "no key"}</span></h3>
       <p class="note">${esc(p.note || "")}</p>
       <div class="row">
         <div><label>API key</label><input type="password" autocomplete="off" data-field="apiKey" placeholder="${p.configured ? "paste to replace" : "paste key once"}"></div>
@@ -129,16 +129,35 @@ function bulkPreview() {
   $("bulk-preview").textContent = seen.length ? "Detected: " + seen.join(" · ") : "";
 }
 $("bulk-env").addEventListener("input", bulkPreview);
+function bulkReportLines(r) {
+  const lines = (r.groups || []).map((g) =>
+    g.label + ": " + g.active + " active, " + g.backup + " backup, " + g.invalid + " invalid"
+    + (g.duplicate ? ", " + g.duplicate + " duplicate" : ""));
+  for (const x of (r.results || []).filter((y) => !y.ok)) lines.push("✗ " + x.label + " — " + x.error);
+  if (r.duplicates) lines.push(r.duplicates + " identical duplicate(s) skipped.");
+  if (r.unknown?.length) lines.push("Ignored unrecognized: " + r.unknown.join(", "));
+  for (const a of r.ambiguous || []) lines.push("? " + a.question);
+  if (r.tempDeleted) lines.push("Temp upload securely deleted.");
+  return lines;
+}
 $("bulk-import").addEventListener("click", async () => {
   const btn = $("bulk-import");
   btn.disabled = true;
   try {
-    const r = await call("/admin/providers/import", { method: "POST", body: { envText: $("bulk-env").value } });
-    $("bulk-env").value = "";
-    bulkPreview();
-    const lines = r.results.map((x) => (x.ok ? "✓ " : "✗ ") + x.label + " — " + (x.ok ? (x.note || "saved") : x.error));
-    if (r.unknown?.length) lines.push("Ignored unrecognized: " + r.unknown.join(", "));
-    msg("bulk-msg", lines.join("\n"), r.results.every((x) => x.ok));
+    const file = $("bulk-file").files && $("bulk-file").files[0];
+    let r;
+    if (file) {
+      const content = await file.text();
+      const up = await call("/admin/providers/import-upload", { method: "POST", body: { filename: file.name, content } });
+      msg("bulk-msg", "Uploaded masked preview: " + up.preview.total + " key(s) detected. Validating…", true);
+      r = await call("/admin/providers/import-upload/" + up.uploadId + "/import", { method: "POST", body: {} });
+      $("bulk-file").value = "";
+    } else {
+      r = await call("/admin/providers/import", { method: "POST", body: { envText: $("bulk-env").value } });
+      $("bulk-env").value = "";
+      bulkPreview();
+    }
+    msg("bulk-msg", bulkReportLines(r).join("\n"), (r.results || []).every((x) => x.ok));
     await loadProviders();
   } catch (e) {
     msg("bulk-msg", String(e.message || e));
