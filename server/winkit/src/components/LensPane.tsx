@@ -26,7 +26,7 @@ import {
   type LensFetch,
   type WorkspaceFile,
 } from "@/lib/daemon";
-import { deriveComputerLens, screenPath, setupCard, takeoverBanner } from "@/lib/computerLens";
+import { computerChoices, deriveComputerLens, screenPath, setupCard, setupSteps, takeoverBanner } from "@/lib/computerLens";
 import { daemonBase, fetchHitl, resumeAgent } from "@/lib/daemon";
 import {
   LENS_IDS,
@@ -525,29 +525,63 @@ function TakeoverBanner({ surface, onHandBack, busy }: { surface: string; onHand
   );
 }
 
-function YourComputerCard({ setup }: { setup: unknown }) {
+function YourComputerCard({ setup, access, enabled, sessionState }: {
+  setup: unknown; access?: string; enabled?: boolean; sessionState?: string;
+}) {
   const card = setupCard(setup as Parameters<typeof setupCard>[0]);
+  const choices = computerChoices({ access, enabled, sessionState, setup: setup as Parameters<typeof setupCard>[0] });
+  const steps = setupSteps(setup as Parameters<typeof setupCard>[0]);
+  const [picked, setPicked] = useState<"server" | "local">(access === "denied" || enabled === false ? "local" : "server");
   const [copied, setCopied] = useState(false);
-  if (!card) return null;
   return (
     <div className="mt-2.5 rounded-[10px] border border-white/[0.1] bg-white/[0.02] px-3 py-3">
-      <div className="text-[12px] font-medium text-white/85">Your computer</div>
-      <div className="mt-1 text-[11.5px] leading-relaxed text-white/50">{card.headline}</div>
-      <Row k="state" v={card.state} amber={card.state !== "online"} />
-      {card.command && (
-        <>
-          <pre className="scroll mt-2 overflow-x-auto rounded-[8px] bg-black/40 px-2.5 py-2 font-mono text-[10.5px] text-white/70">{card.command}</pre>
-          <button
-            onClick={() => { void navigator.clipboard?.writeText(card.command ?? ""); setCopied(true); }}
-            className="mt-2 h-8 rounded-[8px] bg-[#ffc43d] px-3 text-[12px] font-semibold text-[#0a0a09]"
-          >
-            {copied ? "Copied" : "Copy command"}
+      <div className="text-[12.5px] font-medium text-white/90">Where should the agent work?</div>
+      <div className="mt-0.5 text-[11px] leading-relaxed text-white/45">Pick a computer — the server computer, or Your computer. You can switch any time; both can exist.</div>
+      <div className="mt-2.5 grid gap-1.5" role="radiogroup" aria-label="Computer choice">
+        {choices.map((c) => (
+          <button key={c.id} type="button" role="radio" aria-checked={picked === c.id}
+            onClick={() => setPicked(c.id)}
+            className={`rounded-[10px] border px-3 py-2.5 text-left transition ${picked === c.id ? "border-[#ffc43d]/50 bg-[#ffc43d]/[0.06]" : "border-white/[0.08] hover:border-white/[0.16]"}`}>
+            <span className="flex items-center gap-2">
+              <i className={`h-2 w-2 flex-none rounded-full ${picked === c.id ? "bg-[#ffc43d]" : "bg-white/20"}`} />
+              <span className="text-[12px] font-medium text-white/90">{c.title}</span>
+              <span className="ml-auto font-mono text-[9.5px] text-white/40">{c.state}</span>
+            </span>
+            <span className="mt-1 block pl-4 text-[11px] leading-relaxed text-white/50">{c.blurb}</span>
           </button>
-        </>
+        ))}
+      </div>
+      {picked === "local" && (
+        <div className="mt-2.5">
+          {steps.map((step, i) => (
+            <div key={i} className="flex gap-2 py-0.5 text-[11.5px] leading-relaxed text-white/60">
+              <span className="flex h-4 w-4 flex-none items-center justify-center rounded-full bg-[#ffc43d]/15 font-mono text-[9px] text-[#ffc43d]">{i + 1}</span>
+              <span>{step}</span>
+            </div>
+          ))}
+          {card?.command ? (
+            <>
+              <pre className="scroll mt-2 overflow-x-auto rounded-[8px] bg-black/40 px-2.5 py-2 font-mono text-[10.5px] text-white/75">{card.command}</pre>
+              <button onClick={() => { void navigator.clipboard?.writeText(card?.command ?? ""); setCopied(true); }}
+                className="mt-2 h-9 w-full rounded-[8px] bg-[#ffc43d] px-3 text-[12.5px] font-semibold text-[#0a0a09]">
+                {copied ? "Copied — paste it in your terminal" : "Copy command — one click"}
+              </button>
+            </>
+          ) : (
+            <div className="mt-1 text-[11px] leading-relaxed text-white/40">This daemon does not offer local setup yet — the server computer above is the honest option for now.</div>
+          )}
+          {card?.notes.map((n, i) => (
+            <div key={i} className="pt-1 text-[10.5px] leading-relaxed text-white/40">{n}</div>
+          ))}
+        </div>
       )}
-      {card.notes.map((n, i) => (
-        <div key={i} className="pt-1 text-[10.5px] leading-relaxed text-white/40">{n}</div>
-      ))}
+      {picked === "server" && (
+        <div className="mt-2 text-[11px] leading-relaxed text-white/45">
+          {choices[0].available
+            ? "Use Start computer above — the live screen appears in this lens, and you can take over any time."
+            : `Not available to you here (${choices[0].state}). Your own computer is one command away.`}
+        </div>
+      )}
     </div>
   );
 }
@@ -559,7 +593,7 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
 }) {
   if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking computer…</div>;
   const off = fetchOffCopy(data.status, "computer");
-  if (off) return <><OffState {...off} /><YourComputerCard setup={setup} /></>;
+  if (off) return <><OffState {...off} /><YourComputerCard setup={setup} enabled={false} /></>;
   const d = data.data;
   if (!d) return <OffState title="No computer state" body="The daemon answered without a state body." />;
   const view = deriveComputerLens({ status: data.status, enabled: d.enabled, access: d.access, session: d.session, humanControl });
@@ -603,7 +637,7 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
         {d.egress ? <Row k="egress" v={`${d.egress.policy ?? "—"} · ${(d.egress.allowlist ?? []).length} hosts`} /> : null}
         {d.durable?.phase ? <Row k="durable" v={`${d.durable.phase}${d.durable.journalSeq ? ` · seq ${d.durable.journalSeq}` : ""}`} /> : null}
       </div>
-      <YourComputerCard setup={setup} />
+      <YourComputerCard setup={setup} access={d.access} enabled={d.enabled} sessionState={session?.state} />
     </div>
   );
 }

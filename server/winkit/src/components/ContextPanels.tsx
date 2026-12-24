@@ -72,6 +72,7 @@ import {
   type ContextBucketId,
   type ContextControls,
 } from "@/lib/contextEngine";
+import { plugMeters } from "@/lib/formlessStatus";
 import { tasteClient, type TasteRule } from "@/lib/tasteLedger";
 import type { GraveyardEntry } from "@/lib/focusWatchdog";
 import { MEMORY_BUCKETS, MEMORY_BUCKET_META, type MemoryBucket, type MemoryRecord } from "@/lib/memory";
@@ -750,6 +751,27 @@ export function ContextPanel({
         <span className="ml-auto font-mono text-[9px] tabular-nums" title={identity.length ? identity.join("; ") : "Receipt badge: Sent verified only when the gateway-dispatched digest equals the compiled digest"}>
           {identity.length ? <span className="text-red-300/80">1:1 ✗ {identity.length}</span> : <span className={badge === "Sent verified" ? "text-amber-200/80" : badge === "Changed" ? "text-red-300/80" : "text-white/35"}>{badge}</span>}
         </span>
+      </div>
+
+      <div aria-label="Context plugs">
+        <div className="flex items-baseline justify-between px-0.5">
+          <span className="text-[11px] font-medium text-white/70">Context plugs</span>
+          <span className="font-mono text-[9px] tabular-nums text-white/30">real tokens / {fmtTokens(budget)} budget</span>
+        </div>
+        <div className="mt-1.5 space-y-1">
+          {plugMeters(buckets, budget).map((m) => (
+            <button key={m.id} type="button" onClick={() => setOpen(m.id as ContextBucketId)}
+              className="flex w-full items-center gap-2 rounded-[8px] px-1.5 py-1 text-left hover:bg-white/[0.03]"
+              aria-label={`${m.label} plug, ${m.plugged ? `${fmtTokens(m.tokens)} tokens` : "unplugged"}`}>
+              <i className={`h-1.5 w-1.5 flex-none rounded-full ${m.plugged ? "bg-[#ffc43d]" : "bg-white/15"}`} />
+              <span className="w-24 flex-none truncate text-[11px] text-white/65">{m.label}</span>
+              <span className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-white/[0.07]">
+                <span className="block h-full rounded-full bg-[#ffc43d]/80" style={{ width: `${Math.max(m.plugged ? 2 : 0, m.pct)}%` }} />
+              </span>
+              <span className="w-16 flex-none text-right font-mono text-[9.5px] tabular-nums text-white/40">{m.plugged ? `${fmtTokens(m.tokens)} tok` : "unplugged"}</span>
+            </button>
+          ))}
+        </div>
       </div>
       <div className="grid grid-cols-2 gap-1.5">
         {buckets.map((b) => (
