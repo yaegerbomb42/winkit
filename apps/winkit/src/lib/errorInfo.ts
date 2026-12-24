@@ -147,7 +147,7 @@ export function linkErrorInfo(link: string, dockerError?: string): ErrorInfo | n
     return {
       kind: "auth",
       title: "Compute not connected",
-      cause: "Pair this browser with a Winkit daemon (local or hosted VPS) to start a computer.",
+      cause: "Pair this browser with a Winkit daemon (local or hosted VPS) to start a VM.",
       action: "open-compute",
       actionLabel: "Connect compute",
       detail: "",

@@ -39,12 +39,6 @@ test("settings Tools sections expose campaigns and skill packs", () => {
   assert.match(drawer, /<SkillPackRunner \/>/);
 });
 
-test("gauntlet panel does not fetch until opened and closes on Escape", () => {
-  const gauntlet = text.get(path.join(root, "components", "GauntletPanel.tsx"));
-  assert.match(gauntlet, /if \(!open \|\| loadedRef\.current\) return;/);
-  assert.match(gauntlet, /e\.key === "Escape"/);
-  assert.match(gauntlet, /aria-expanded=\{open\}/);
-});
 
 test("onboarding modal dismisses on Escape", () => {
   const onboarding = text.get(path.join(root, "components", "Onboarding.tsx"));

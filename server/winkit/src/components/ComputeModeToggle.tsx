@@ -83,14 +83,14 @@ export function ComputeModeToggle() {
           className="seg flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium"
           data-on={info?.preferred === "vps"}
           disabled={busy}
-          title="Hosted computer"
+          title="Hosted VM"
           onClick={() => choose("vps")}
         >
-          <Server size={13} /> Hosted computer
+          <Server size={13} /> Hosted VM
         </button>
       </div>
       <div className="mt-3 font-mono text-[11px] tabular-nums leading-relaxed text-white/45">
-        {info?.vpsConfigured ? info.vpsHost + " · 4 vCPU / 16 GB / 40 GB · persistent · idle-pause" : "Hosted computer not configured."}
+        {info?.vpsConfigured ? info.vpsHost + " · 4 vCPU / 16 GB / 40 GB · persistent · idle-pause" : "Hosted VM not configured."}
         {info?.reason ? " · " + info.reason : ""}
       </div>
       {error && <div className="mt-1 text-[12px] text-red-300/80">{error}</div>}
@@ -442,7 +442,7 @@ function ConnectWizard({ onDone }: { onDone: (m: MachineProfile) => void }) {
             </div>
           )}
           {wiz.checks?.docker === "down" && (
-            <div className="rounded-xl border border-amber-300/[0.16] bg-amber-300/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-200/80">Docker isn&apos;t running there yet — the daemon auto-starts it on first computer boot, so you can still save this machine.</div>
+            <div className="rounded-xl border border-amber-300/[0.16] bg-amber-300/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-200/80">Docker isn&apos;t running there yet — the daemon auto-starts it on first VM boot, so you can still save this machine.</div>
           )}
           <label className="block">
             <div className="label mb-1.5">Machine name</div>
