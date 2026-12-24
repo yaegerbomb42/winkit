@@ -23,6 +23,22 @@ function bestEffortSync(fn: () => void): boolean {
   }
 }
 
+/** Best-effort parent-directory fsync after rename: without it a power
+ * loss can roll back the directory entry and resurrect the previous file
+ * despite the temp fsync. Best-effort: some filesystems/platforms refuse
+ * directory fsync and the rename has already landed. */
+function fsyncDirSync(dir: string): void {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(dir, "r");
+    fs.fsyncSync(fd);
+  } catch {
+    // durability is best-effort on filesystems without directory fsync
+  } finally {
+    if (fd !== null) bestEffortSync(() => fs.closeSync(fd as number));
+  }
+}
+
 export function writeFileAtomicSync(
   file: string,
   data: string | Buffer,
@@ -53,6 +69,7 @@ export function writeFileAtomicSync(
     bestEffortSync(() => fs.chmodSync(tmp as string, mode));
     fs.renameSync(tmp, file);
     tmp = null; // renamed into place; nothing to clean up
+    fsyncDirSync(dir);
   } catch (e) {
     if (fd !== null) {
       bestEffortSync(() => fs.closeSync(fd as number));
