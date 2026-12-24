@@ -17413,8 +17413,10 @@ const providerImportLimiter = createImportRateLimiter({ limit: 20, windowMs: 10 
 /** Account owner for provider vault writes: derived from auth, never body. */
 function accountOwnerForAuth(auth, headers = {}) {
   if (auth && (auth.scope === "admin" || auth.kind === "operator") && !auth.namespace) {
-    const hinted = platformUserId(auth, headers);
-    return hinted === "operator" ? "local" : hinted;
+    // Admin is the one local account: workspace hint must not drift
+    // provider ownership away from seeded "local" profiles (keys then
+    // showed backup-only with no main model).
+    return "local";
   }
   return platformUserId(auth, headers);
 }
@@ -17527,6 +17529,7 @@ export async function importProviderKeys({ owner = "local", entries = [], unknow
   });
   await Promise.all(workers);
 
+  await repairBackupOnlyProviders(owner, deps).catch(() => []);
   const results = [];
   const activeTaken = new Map(); // providerId -> fingerprint now active
   for (let i = 0; i < entries.length; i++) {
@@ -17600,6 +17603,19 @@ export async function importProviderKeys({ owner = "local", entries = [], unknow
 export async function importProviderText({ owner = "local", text = "", validate = true, source = "card", replaceActive = false } = {}, deps = {}) {
   const parsed = parseProviderKeyBulk(text);
   return importProviderKeys({ owner, ...parsed, validate, source, replaceActive }, deps);
+}
+
+/** Repair backup-only providers: promote first backup when no active key. */
+export async function repairBackupOnlyProviders(owner = "local", deps = {}) {
+  const home = deps.home || HOME;
+  const data = readProfilesFile(home);
+  const repaired = [];
+  for (const providerId of Object.keys(data.keyBackups?.[owner] || {})) {
+    if (existingActiveKey(owner, providerId, home).key) continue;
+    const r = await promoteProviderBackup({ owner, providerId, reason: "no active key (backup-only repair)" }, { ...deps, validate: false });
+    if (r.ok) repaired.push(providerId);
+  }
+  return repaired;
 }
 
 /**
@@ -21261,7 +21277,10 @@ const server = http.createServer(async (req, res) => {
   if (!check.ok) return json(res, check.status, { error: check.reason });
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
   const url = new URL(req.url || "/", "http://x");
-  const p = url.pathname;
+  // Cached dashboard in VPS mode calls /api/compute/vps/*; hosted daemon
+  // IS the VPS, so strip the dead Next-proxy prefix (daemon unreachable bug).
+  const p = url.pathname.startsWith("/api/compute/vps/")
+    ? url.pathname.slice("/api/compute/vps".length) : url.pathname;
   try {
     if (p === "/ping") return json(res, 200, { winkit: true, version: VERSION });
     if (p === "/health" && req.method === "GET") {
@@ -21554,18 +21573,19 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/providers/settings" && req.method === "GET") {
       const owner = accountOwnerForAuth(auth, req.headers);
+      await repairBackupOnlyProviders(owner).catch(() => []);
       const backups = providerBackupCounts(owner);
-      const profiles = listDaemonProfiles().filter((x) => x.owner === owner);
+      const profiles = listDaemonProfiles().filter((x) => x.owner === owner && x.credentialMeta?.hasSecret);
       const byProvider = new Map(profiles.map((x) => [x.providerId, x]));
-      const mainProfileId = readProfilesFile().active?.[owner] || null;
+      const mainProfileId = readProfilesFile().active?.[owner] || profiles[0]?.id || null;
       return json(res, 200, {
         ok: true, role: auth.scope === "admin" || auth.kind === "operator" ? "admin" : "user",
-        mainProfileId,
+        mainProfileId, activeProfileId: mainProfileId, profiles,
         catalog: providerImportCard().catalog.map((r) => {
           const prof = byProvider.get(r.providerId);
           return { ...r, configured: !!prof, backupCount: backups[r.providerId] || 0,
-            profileId: prof?.id || null, mainModel: prof?.model || null,
-            isMain: !!prof && prof.id === mainProfileId };
+            active: !!prof, model: prof?.model || null, profileId: prof?.id || null,
+            mainModel: prof?.model || null, isMain: !!prof && prof.id === mainProfileId };
         }),
         importCard: providerImportCard(),
       });
@@ -21578,20 +21598,29 @@ const server = http.createServer(async (req, res) => {
       const data = readProfilesFile(); data.active[owner] = prof.id; writeProfilesFile(data);
       return json(res, 200, { ok: true, mainProfileId: prof.id, providerId: prof.providerId, mainModel: prof.model });
     }
-    if (p === "/api/providers/profiles" && req.method === "GET") {
+    // Dashboard priority panel contract (hosted /winkit/api/providers/profiles):
+    // saved profiles + active main; activate/save persist daemon-side so
+    // priority routing in settings has real profiles to rank.
+    if ((p === "/api/providers/profiles" || p === "/providers/profiles") && req.method === "GET") {
       const owner = accountOwnerForAuth(auth, req.headers);
-      const profiles = listDaemonProfiles().filter((x) => x.owner === owner)
-        .map(({ owner: _o, credentialMeta: _c, ...rest }) => rest);
-      return json(res, 200, { profiles, activeProfileId: readProfilesFile().active?.[owner] || null });
+      await repairBackupOnlyProviders(owner).catch(() => []);
+      const profiles = listDaemonProfiles().filter((x) => x.owner === owner && x.credentialMeta?.hasSecret);
+      const activeProfileId = readProfilesFile().active?.[owner] || profiles[0]?.id || null;
+      return json(res, 200, { ok: true, profiles, activeProfileId });
     }
-    if (p === "/api/providers/profiles" && req.method === "POST") {
+    if ((p === "/api/providers/profiles" || p === "/providers/profiles") && req.method === "POST") {
       const owner = accountOwnerForAuth(auth, req.headers);
       const body = safeJson(await readBody(req, 64 * 1024)) || {};
-      if (body.action !== "activate") return json(res, 400, { error: "add keys in Providers & keys; activate only here" });
-      const prof = listDaemonProfiles().find((x) => x.owner === owner && x.id === body.id);
-      if (!prof) return json(res, 404, { error: "profile not found" });
-      const data = readProfilesFile(); data.active[owner] = prof.id; writeProfilesFile(data);
-      return json(res, 200, { activeProfileId: prof.id });
+      const data = readProfilesFile();
+      const profile = data.profiles[String(body.id || "")];
+      if (!profile || profile.owner !== owner) return json(res, 404, { error: "profile not found" });
+      if (body.action === "activate") data.active[owner] = profile.id;
+      if (typeof body.enabled === "boolean") profile.enabled = body.enabled;
+      if (body.modelStates && typeof body.modelStates === "object") profile.modelStates = body.modelStates;
+      if (typeof body.model === "string" && body.model) profile.model = body.model;
+      writeProfilesFile(data);
+      const profiles = listDaemonProfiles().filter((x) => x.owner === owner && x.credentialMeta?.hasSecret);
+      return json(res, 200, { ok: true, profile: profiles.find((x) => x.id === profile.id) || null, profiles, activeProfileId: data.active[owner] || profile.id });
     }
     if (p === "/providers/settings/configure" && req.method === "POST") {
       const owner = accountOwnerForAuth(auth, req.headers);
