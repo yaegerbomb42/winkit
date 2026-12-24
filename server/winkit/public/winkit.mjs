@@ -132,6 +132,7 @@ import { createRecurringTask, addTask as addRecurringTask, getTask as getRecurri
 import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
 import { IntakeStore, IntakeError, verifyIntakeSignature } from "../daemon/runs/intake.mjs";
 import { DeliverableStore, DeliverableError, runOutputText } from "../daemon/runs/deliverables.mjs";
+import { saveSkill, listSavedSkills, renderSkillPrompt, SkillError } from "../daemon/runs/skill-save.mjs";
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
 import { AdmissionGate, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeDeadlineAt, normalizeUsageLedger, pendingCount, pruneQueue, queueAdmission, queueCandidates, queueWaitStats, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
@@ -21274,6 +21275,46 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, schedulerSnapshot(readSchedulerStore(), target.id));
     }
 
+    if (sub === "/skills/saved" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, { skills: listSavedSkills(target.work) });
+    }
+    if (sub === "/skills/save" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const input = { ...body };
+      if (input.runId && !input.prompt) {
+        if (!namespaceAllows(effectiveNamespace(auth, req.headers), runWorkspaceId(String(input.runId)))) return json(res, 404, { error: "run not found" });
+        const journal = journalFor(String(input.runId));
+        if (!journal || !journal.meta || !journal.meta.prompt) return json(res, 404, { error: "run not found" });
+        input.prompt = String(journal.meta.prompt);
+        input.sourceRunId = String(input.runId);
+      }
+      try {
+        return json(res, 201, { skill: saveSkill(target.work, input) });
+      } catch (e) {
+        if (e instanceof SkillError) return json(res, e.status, { error: e.message });
+        throw e;
+      }
+    }
+    const skillRun = sub.match(/^\/skills\/([a-z0-9][a-z0-9-]{1,59})\/run$/);
+    if (skillRun && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      try {
+        const prompt = renderSkillPrompt(target.work, skillRun[1], body.params || {});
+        const item = enqueueManualRun(target.id, {
+          prompt, name: "skill:" + skillRun[1], source: "skill:rerun",
+          spendCapUsd: body.spendCapUsd, tokenCap: body.tokenCap,
+          idempotencyKey: req.headers["idempotency-key"] ?? body.idempotencyKey,
+        });
+        void pumpWorkspaceQueue(target).catch((e) => { logCatch("skill:pump", e); });
+        return json(res, 202, { queueId: item.id, skill: skillRun[1] });
+      } catch (e) {
+        if (e instanceof SkillError || e instanceof HttpError) return json(res, e.status || 400, { error: String(e.message || e) });
+        throw e;
+      }
+    }
     if (sub === "/deliverables" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       return json(res, 200, { deliverables: new DeliverableStore(target.work).list() });
