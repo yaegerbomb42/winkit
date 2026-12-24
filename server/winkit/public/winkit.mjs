@@ -17445,6 +17445,7 @@ async function configureAdminProvider({ providerId, apiKey = "", model = "", bas
  * active key is proven revoked/invalid. Reports are masked/grouped;
  * key values never enter results, audit, journal, or logs. */
 const providerImportLimiter = createImportRateLimiter({ limit: 20, windowMs: 10 * 60_000 });
+const poolRevealLimiter = createImportRateLimiter({ limit: 5, windowMs: 10 * 60_000 });
 /** Account owner for provider vault writes: derived from auth, never body. */
 function accountOwnerForAuth(auth, headers = {}) {
   if (auth && (auth.scope === "admin" || auth.kind === "operator") && !auth.namespace) {
@@ -17783,24 +17784,25 @@ const SERVER_POOL_ENV_NAMES = ["LITELLM_API_KEY", "LITELLM_MASTER_KEY", "WINKIT_
  * The key value never reaches chat, trajectory, journal, or UI —
  * only the source name (env var / file) is reported.
  */
-export async function configureServerPool({ owner = "local", validate = true } = {}, deps = {}) {
-  if (owner !== "local") throw new HttpError(403, "server LiteLLM pool is admin-only");
+/** Read the server pool key from daemon env/config. Value stays server-side. */
+function readServerPoolKey(deps = {}) {
   const env = deps.env || process.env;
   const home = deps.home || HOME;
-  let key = "";
-  let source = "";
   for (const name of SERVER_POOL_ENV_NAMES) {
-    if (env[name] && String(env[name]).trim().length >= 8) { key = String(env[name]).trim(); source = "env:" + name; break; }
+    if (env[name] && String(env[name]).trim().length >= 8) return { key: String(env[name]).trim(), source: "env:" + name };
   }
-  if (!key) {
-    for (const file of [path.join(home, "litellm.env"), path.join(home, ".env")]) {
-      let text = "";
-      try { text = fs.readFileSync(file, "utf8"); } catch { continue; }
-      const parsed = parseProviderKeyBulk(text);
-      const hit = parsed.entries.find((e) => e.providerId === "litellm-pool");
-      if (hit) { key = hit.apiKey; source = "file:" + path.basename(file); break; }
-    }
+  for (const file of [path.join(home, "litellm.env"), path.join(home, ".env")]) {
+    let text = "";
+    try { text = fs.readFileSync(file, "utf8"); } catch { continue; }
+    const parsed = parseProviderKeyBulk(text);
+    const hit = parsed.entries.find((e) => e.providerId === "litellm-pool");
+    if (hit) return { key: hit.apiKey, source: "file:" + path.basename(file) };
   }
+  return { key: "", source: "" };
+}
+export async function configureServerPool({ owner = "local", validate = true } = {}, deps = {}) {
+  if (owner !== "local") throw new HttpError(403, "server LiteLLM pool is admin-only");
+  const { key, source } = readServerPoolKey(deps);
   if (!key) {
     return {
       ok: false, configured: false, providerId: "litellm-pool",
@@ -17812,6 +17814,40 @@ export async function configureServerPool({ owner = "local", validate = true } =
     entries: [{ providerId: "litellm-pool", label: "LiteLLM Pool", kind: "chat", apiKey: key, accountId: "", sourceName: source, masked: "••••••••" }],
   }, deps);
   return { ok: report.results.every((r) => r.ok), configured: true, providerId: "litellm-pool", source, ...report };
+}
+
+/**
+ * Owner recovery: authenticated admin may reveal the pool key in
+ * Winkit settings (masked by default in UI, reveal-on-click). HTTP
+ * admin route only — never an agent tool, never journaled/logged;
+ * audit records source + time only, never the value.
+ */
+export function revealServerPoolKey({ owner = "local", confirm = "" } = {}, deps = {}) {
+  if (owner !== "local") throw new HttpError(403, "server LiteLLM pool is admin-only");
+  if (confirm !== "reveal") throw new HttpError(400, "confirm reveal required");
+  const home = deps.home || HOME;
+  let { key, source } = readServerPoolKey(deps);
+  if (!key) {
+    const vaulted = existingActiveKey(owner, "litellm-pool", home).key;
+    if (vaulted) { key = vaulted; source = "vault:litellm-pool"; }
+  }
+  if (!key) {
+    return {
+      ok: false, configured: false, providerId: "litellm-pool",
+      endpoint: "https://litellm.winkit.live/v1", model: "pool",
+      note: "No server LiteLLM pool key found in daemon env/config or admin vault. Set LITELLM_API_KEY in the runner env, or paste it once in admin.",
+    };
+  }
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(path.join(home, "provider-import-audit.jsonl"),
+      JSON.stringify({ source: "server-pool-reveal", owner, providerId: "litellm-pool", keySource: source, at: new Date().toISOString() }) + "\n",
+      { mode: 0o600 });
+  } catch {}
+  return {
+    ok: true, configured: true, providerId: "litellm-pool",
+    endpoint: "https://litellm.winkit.live/v1", model: "pool", source, apiKey: key,
+  };
 }
 
 export async function executeProviderAction(w, payload = {}) {
@@ -21747,6 +21783,18 @@ const server = http.createServer(async (req, res) => {
           return json(res, 200, await configureServerPool({ owner: "local", validate: body.validate !== false }));
         } catch (e) {
           return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+        }
+      }
+      if (p === "/admin/providers/server-pool/reveal" && req.method === "POST") {
+        // Admin-session gate is the /admin block above; reveal is
+        // rate-limited, no-store, and audited without the value.
+        const rl = poolRevealLimiter.hit("local");
+        if (!rl.ok) return json(res, 429, { ok: false, error: "too many reveals; retry later" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)), "cache-control": "no-store" });
+        const body = safeJson(await readBody(req, 64 * 1024)) || {};
+        try {
+          return json(res, 200, revealServerPoolKey({ owner: "local", confirm: body.confirm }), { "cache-control": "no-store" });
+        } catch (e) {
+          return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) }, { "cache-control": "no-store" });
         }
       }
       if (p === "/admin/providers/import" && req.method === "POST") {

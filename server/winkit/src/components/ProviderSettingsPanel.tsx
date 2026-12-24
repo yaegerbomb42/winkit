@@ -14,7 +14,7 @@ import { refreshProfiles } from "@/lib/settingsV2";
 import {
   activateProvider, agentKeyImportConsent, configureProvider, detectedNames, fetchMe,
   fetchProviderSettings, groupedReport, importProviderFile, importProviders,
-  loginDashboard, serverPool, setAgentKeyImportConsent,
+  loginDashboard, revealServerPool, serverPool, setAgentKeyImportConsent,
   type Me, type ProviderRow,
 } from "@/lib/providerSettings";
 
@@ -31,6 +31,7 @@ export function ProviderSettingsPanel({ s }: { s: Settings }) {
   const [consent, setConsent] = useState(false);
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [poolKey, setPoolKey] = useState("");
 
   const refresh = useCallback(async () => {
     const [m, p] = await Promise.all([fetchMe(s), fetchProviderSettings(s)]);
@@ -109,6 +110,16 @@ export function ProviderSettingsPanel({ s }: { s: Settings }) {
             <span className="text-[11px] text-white/35">Paste or upload a .env — goes straight to the daemon vault; the agent never sees values.</span>
             <span className="flex-1" />
             <button className={btn} disabled={busy} onClick={() => void run(() => serverPool(s))}>Use server LiteLLM pool</button>
+            {me?.isAdmin && !poolKey && (
+              <button className={btn} disabled={busy} title="Admin only. Shows your LiteLLM pool key once; audited, never stored in the browser."
+                onClick={() => { if (window.confirm("Reveal your LiteLLM pool key? Admin only; this reveal is audited.")) void (async () => {
+                  setBusy(true);
+                  const { status, j } = await revealServerPool(s);
+                  if (status === 200 && typeof j?.apiKey === "string") { setPoolKey(j.apiKey); setMsg(`Pool key from ${String(j.source ?? "server")} — endpoint https://litellm.winkit.live/v1 · model pool. Copy it now, then Hide.`); }
+                  else setMsg(String(j?.note ?? j?.error ?? "No pool key found on the server."));
+                  setBusy(false);
+                })(); }}>Reveal pool key</button>
+            )}
           </div>
           <textarea className="field min-h-20 w-full font-mono text-[11px]" spellCheck={false}
             placeholder={"GROQ_API_KEY=…\nOPENROUTER_API_KEY=…"} value={bulk} onChange={(e) => setBulk(e.target.value)} />
@@ -127,6 +138,14 @@ export function ProviderSettingsPanel({ s }: { s: Settings }) {
               onChange={(e) => { setConsent(e.target.checked); setAgentKeyImportConsent(e.target.checked); }} />
             <span><span className="text-white/75">Agent setup from paste</span> — opt-in: when on, pasting keys in chat lets the agent validate and save each one (masked report, values redacted). Off by default; secure import above is the private path.</span>
           </label>
+          {poolKey && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input className="field min-w-64 flex-1 font-mono text-[11px]" readOnly value={poolKey} aria-label="LiteLLM pool key"
+                onFocus={(e) => e.target.select()} />
+              <button className={btn} onClick={() => void navigator.clipboard?.writeText(poolKey)}>Copy</button>
+              <button className={btn} onClick={() => setPoolKey("")}>Hide</button>
+            </div>
+          )}
           {msg && <p className="text-[11.5px] text-white/60" role="status">{msg}</p>}
         </div>
       </div>

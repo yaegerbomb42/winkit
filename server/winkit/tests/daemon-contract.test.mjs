@@ -13,16 +13,16 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (697 names: + buildDashboardState lane G)", () => {
+test("export surface characterized (698 names: + revealServerPoolKey)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 697);
+  assert.equal(names.length, 698);
   assert.ok("plugRunContexts" in daemon, "plugRunContexts");
   assert.ok("buildDashboardState" in daemon, "buildDashboardState");
   assert.ok("persistentComputerCdpPort" in daemon, "persistentComputerCdpPort");
   assert.ok("loadOperatorToken" in daemon, "loadOperatorToken");
   for (const k of ["runtimeSnapshotPath", "readRuntimeSnapshotFile", "writeRuntimeSnapshotFile", "runtimeStatusPayload", "safeRuntimeEgress", "safeOllamaHost"]) assert.ok(k in daemon, k);
   for (const k of ["resolveFamousJobDir", "runFamousJobRoute", "famousJobBusy"]) assert.ok(k in daemon, k);
-  for (const k of ["importProviderKeys", "importProviderText", "promoteProviderBackup", "providerBackupCounts", "storeProviderImportUpload", "importProviderUpload", "executeProviderAction", "configureServerPool"]) assert.ok(k in daemon, k);
+  for (const k of ["importProviderKeys", "importProviderText", "promoteProviderBackup", "providerBackupCounts", "storeProviderImportUpload", "importProviderUpload", "executeProviderAction", "configureServerPool", "revealServerPoolKey"]) assert.ok(k in daemon, k);
   assert.ok("capOutputForTpm" in daemon, "capOutputForTpm");
   assert.ok("hydrateLtm" in daemon, "hydrateLtm");
   for (const k of ["buildSha", "normalizeBuildSha"]) assert.ok(k in daemon, k);
