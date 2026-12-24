@@ -257,7 +257,7 @@ export async function registerServiceWorker(
     const registration = await navigator.serviceWorker.register(url, { scope, updateViaCache: "none" });
     // A stale worker must never pin an old dashboard: check for a new
     // worker on every load (updateViaCache:"none" bypasses HTTP cache).
-    registration.update().catch(() => {});
+    void registration.update().then(() => undefined, () => undefined);
     if (onUpdateReady && registration.waiting && navigator.serviceWorker.controller) {
       onUpdateReady(registration);
     }

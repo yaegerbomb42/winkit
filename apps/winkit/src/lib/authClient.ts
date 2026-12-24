@@ -46,14 +46,14 @@ const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
 async function refreshHostedAccount(): Promise<AccountState> {
   const [me, status] = await Promise.all([
-    fetch(`${HOSTED_DAEMON_BASE}/auth/me`, { credentials: "same-origin", cache: "no-store" }).catch(() => null),
-    fetch(`${HOSTED_DAEMON_BASE}/admin/status`, { credentials: "same-origin", cache: "no-store" }).catch(() => null),
+    fetch(`${HOSTED_DAEMON_BASE}/auth/me`, { credentials: "same-origin", cache: "no-store" }).then((r) => r, () => null),
+    fetch(`${HOSTED_DAEMON_BASE}/admin/status`, { credentials: "same-origin", cache: "no-store" }).then((r) => r, () => null),
   ]);
-  const statusJson = status?.ok ? ((await status.json().catch(() => ({}))) as { configured?: boolean }) : {};
+  const statusJson = status?.ok ? ((await status.json().then((j) => j, () => ({}))) as { configured?: boolean }) : {};
   let user: AccountUser | null = null;
   let isAdmin = false;
   if (me?.ok) {
-    const j = (await me.json().catch(() => ({}))) as { user?: Partial<AccountUser> | null; isAdmin?: boolean; role?: string };
+    const j = (await me.json().then((j) => j, () => ({}))) as { user?: Partial<AccountUser> | null; isAdmin?: boolean; role?: string };
     isAdmin = j.isAdmin === true || j.role === "admin";
     if (j.user?.email) {
       user = {
@@ -92,7 +92,7 @@ export async function refreshAccount(): Promise<AccountState> {
 
 async function postJsonUrl(url: string, body?: unknown) {
   const r = await fetch(url, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
-  const j = (await r.json().catch(() => ({}))) as { error?: string };
+  const j = (await r.json().then((j) => j, () => ({}))) as { error?: string };
   return { ok: r.ok, status: r.status, error: r.ok ? undefined : mapAuthError(r.status, j.error) };
 }
 
@@ -119,8 +119,8 @@ export async function register(email: string, password: string) {
 }
 
 export async function logout() {
-  if (isHosted()) await postJsonUrl(`${HOSTED_DAEMON_BASE}/admin/logout`).catch(() => null);
-  else await postJson("/api/auth/logout").catch(() => null);
+  if (isHosted()) await postJsonUrl(`${HOSTED_DAEMON_BASE}/admin/logout`).then((r) => r, () => null);
+  else await postJson("/api/auth/logout").then((r) => r, () => null);
   cache = { ...cache, user: null, vpsAllowed: false };
   emit();
   await refreshAccount();
