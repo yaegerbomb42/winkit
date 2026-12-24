@@ -326,9 +326,9 @@ assert.match(readme, /only if you opt in/i, "README: funnel sent only on opt-in"
 assert.match(landing, /anonymous funnel counts only if you opt in/i, "footer: opt-in qualifier");
 assert.match(landing, /second_task_qualified: "second_task_qualified"/,
   "qualified ST7 event forwarded through the consent-gated public funnel, not dropped client-side");
-assert.match(index, /first_task_qualified: "first_task_qualified"/,
+assert.match(landing, /first_task_qualified: "first_task_qualified"/,
   "ST7 anchor (first qualified completion) forwarded through the same consent gate");
-assert.match(index, /trackEvent\("first_task_qualified"/,
+assert.match(landing, /trackEvent\("first_task_qualified"/,
   "root client emits the ST7 anchor on first qualified completion");
 console.log("growth-assets: funnel consent gate ok");
 
