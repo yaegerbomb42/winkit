@@ -22,8 +22,8 @@ export async function fetchCheckpoints(sessionId: string): Promise<CheckpointsRe
   const r = await fetch("/api/checkpoints?sessionId=" + encodeURIComponent(sessionId), {
     credentials: "same-origin",
     cache: "no-store",
-  }).catch(() => null);
-  if (!r || r.status === 503) return { kind: "offline" };
+  }).catch((e) => { console.warn("winkit: checkpoints fetch failed, offline", e); return null; });
+  if (!r || r.status === 503 || r.status === 404) return { kind: "offline" }; // static export has no /api: quiet honest empty, not red
   if (r.status === 401 || r.status === 403) return { kind: "auth" };
   if (!r.ok) throw new Error(`checkpoints unavailable (${r.status})`);
   const j = (await r.json().catch(() => ({}))) as { checkpoints?: CheckpointTurn[] };
