@@ -1,7 +1,7 @@
 /**
  * Provider settings + normal-login role (S4, CEO-COMMS #896 contracts).
  * Pure helpers + daemon calls. Values go straight to the daemon vault;
- * this module never logs, stores, or renders a key value — masked
+ * this module never logs or stores a key value (admin pool reveal renders once, on click) — masked
  * preview is env NAMES only, reports are counts/status only.
  */
 import { daemonBase, daemonHeaders } from "./daemon";
@@ -86,6 +86,9 @@ export const activateProvider = (s: Settings, providerId: string) =>
   post(s, "/providers/settings/activate", { providerId });
 export const importProviders = (s: Settings, text: string) => post(s, "/providers/import", { text });
 export const serverPool = (s: Settings) => post(s, "/providers/server-pool", {});
+/** Owner recovery: admin session only; value returned once, never stored. */
+export const revealServerPool = (s: Settings) =>
+  post(s, "/admin/providers/server-pool/reveal", { confirm: "reveal" });
 export async function importProviderFile(s: Settings, filename: string, content: string) {
   const up = await post(s, "/providers/import-upload", { filename, content });
   const uploadId = up.j?.uploadId;

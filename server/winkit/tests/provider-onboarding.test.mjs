@@ -258,6 +258,32 @@ test("server LiteLLM pool: daemon env -> vault, masked, admin-only, missing hone
   await assert.rejects(() => daemon.configureServerPool({ owner: "tenant-x", validate: false }, { home, env: { LITELLM_API_KEY: fake } }), /admin-only/);
 });
 
+test("server pool reveal: admin confirm only, audited without value, vault fallback, missing honest", async () => {
+  const home = tmp("winkit-pool-reveal-");
+  const fake = "sk-fake-pool-reveal-0123456789";
+  assert.throws(() => daemon.revealServerPoolKey({ owner: "local", confirm: "" }, { home, env: { LITELLM_API_KEY: fake } }), /confirm/);
+  assert.throws(() => daemon.revealServerPoolKey({ owner: "tenant-x", confirm: "reveal" }, { home, env: { LITELLM_API_KEY: fake } }), /admin-only/);
+  const r = daemon.revealServerPoolKey({ owner: "local", confirm: "reveal" }, { home, env: { LITELLM_API_KEY: fake } });
+  assert.equal(r.ok, true);
+  assert.equal(r.apiKey, fake);
+  assert.equal(r.source, "env:LITELLM_API_KEY");
+  assert.equal(r.endpoint, "https://litellm.winkit.live/v1");
+  assert.equal(r.model, "pool");
+  const audit = fs.readFileSync(path.join(home, "provider-import-audit.jsonl"), "utf8");
+  assert.match(audit, /server-pool-reveal/);
+  assert.ok(!audit.includes(fake), "audit never contains the value");
+  // Vault fallback: key vaulted by configure, env since removed.
+  const home2 = tmp("winkit-pool-reveal-vault-");
+  await daemon.configureServerPool({ owner: "local", validate: false }, { home: home2, env: { LITELLM_API_KEY: fake } });
+  const v = daemon.revealServerPoolKey({ owner: "local", confirm: "reveal" }, { home: home2, env: {} });
+  assert.equal(v.ok, true);
+  assert.equal(v.source, "vault:litellm-pool");
+  assert.equal(v.apiKey, fake);
+  const missing = daemon.revealServerPoolKey({ owner: "local", confirm: "reveal" }, { home: tmp("winkit-pool-reveal-none-"), env: {} });
+  assert.equal(missing.configured, false);
+  assert.ok(!("apiKey" in missing));
+});
+
 test("live shape: GOOGLE_API_KEY_N + numbered suffixes recognized, cloudflare hint", async () => {
   const text = [
     "GOOGLE_API_KEY=fake-google-1-0123456789abcdef",
