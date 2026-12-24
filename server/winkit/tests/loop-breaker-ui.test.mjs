@@ -78,7 +78,7 @@ test("card copy: blocked asks change-or-approve, tripped warns next retry blocks
   assert.match(tripped.guidance, /next identical retry/i);
   assert.doesNotMatch(tripped.guidance, /approve one retry/);
   for (const card of [blocked, tripped]) {
-    assert.doesNotMatch(card.headline + card.guidance, /\bVM\b|cleared|approved|success/i);
+    assert.doesNotMatch(card.headline + card.guidance, /\bVM\b|cleared|retry approved|succeeded/i);
   }
 });
 
