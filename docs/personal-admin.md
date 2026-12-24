@@ -8,34 +8,63 @@ his compute, long-running autonomous work through the website.
 - `/admin/` — login, provider key entry, detached runs, 24/7 persistent runs.
 - Daemon API under `/winkit/admin/*` (same origin) or `api.winkit.live/admin/*`.
 
-## Seed the account (email never committed)
+## Seed the account — exact steps (James)
 
-Set on the daemon (VPS runner `.env`, mode 600 — deploy pins these from
-GitHub production secrets when present):
-
-- `WINKIT_ADMIN_EMAIL` — the admin email.
-- `WINKIT_ADMIN_PASSWORD_HASH` — preferred. scrypt hash, same format as
-  `scripts/seed-admin.mjs`. Generate locally, never commit the password.
-- or `WINKIT_ADMIN_SETUP_TOKEN` (>=16 chars) — first-run setup at `/admin/`
-  asks for email + chosen password + this token, once.
-- `WINKIT_ADMIN_PASSWORD` — plaintext seed alternative; hashed on boot,
-  never stored or logged. Prefer the hash.
+1. GitHub repo → Settings → Environments → **production** → add secrets:
+   - `WINKIT_ADMIN_EMAIL` — your admin email (never committed).
+   - `WINKIT_ADMIN_SETUP_TOKEN` — any long random string (>=16 chars) you
+     invent; you paste it once at first setup, then it is useless.
+   - (Alternative: `WINKIT_ADMIN_PASSWORD_HASH` instead of the token —
+     scrypt hash from `scripts/seed-admin.mjs`; account seeds on boot.)
+2. Merge to main (or re-run the deploy workflow). Deploy pins the
+   secrets into the VPS runner env (mode 600); values are never printed.
+3. Open https://winkit.live/admin/ — first run asks for the seeded
+   email, a password you choose, and the setup token, once. That
+   creates the account and logs you in.
+4. Paste your keys (next section), then start a detached or 24/7 run.
 
 The record lands in `~/.winkit/auth.json` (0600, role admin, tier paid,
 computeMode vps), shared with the Next auth routes and `seed:admin`.
 Login mints a daemon session (scope admin, unbound = host operator),
 HttpOnly cookie, rate-limited, scrypt-verified with timing equalization.
+Rotating the password revokes existing admin sessions immediately.
 
-## Providers
+## Providers — all 13, one paste
 
-Verified defaults prefilled, LiteLLM Pool first
-(`https://litellm.winkit.live/v1`, model `pool`), then Groq, Mistral,
-NVIDIA, OpenRouter, Gemini, Z.AI, SiliconFlow, Cloudflare (account id),
-Bedrock, Crusoe, Radium. Paste each key once at `/admin/`; validation hits
-the provider `/models` endpoint, the profile lands in `providers.json`
-(no secret) and the key only in the encrypted vault (`vault.enc`).
-Muse-vault keys cannot transfer — one-time entry per provider is the design.
-Base URLs are pinned to canonical provider hosts.
+In `/admin/`, paste one .env block; every recognized key is validated
+against its provider, then stored only in the encrypted vault
+(`vault.enc`). Profiles land in `providers.json` (no secret). Per-row
+results are honest: a rejected key saves nothing for that provider.
+
+```
+LITELLM_API_KEY=...        # LiteLLM Pool, default route (model pool)
+GROQ_API_KEY=...
+MISTRAL_API_KEY=...
+NVIDIA_API_KEY=...
+OPENROUTER_API_KEY=...
+GEMINI_API_KEY=...         # GOOGLE_API_KEY also accepted
+ZAI_API_KEY=...
+SILICONFLOW_API_KEY=...
+CLOUDFLARE_API_TOKEN=...
+CLOUDFLARE_ACCOUNT_ID=...
+BEDROCK_API_KEY=...
+CRUSOE_API_KEY=...
+RADIUM_API_KEY=...
+NEWSAPI_API_KEY=...        # headlines connector, NOT a chat model
+```
+
+Pool-only shortcut: paste just `LITELLM_API_KEY=...` — that alone
+powers chats/runs through the pool. Add the rest whenever.
+
+Defaults (base URL + model) are prefilled and pinned to canonical
+provider hosts: LiteLLM Pool (`https://litellm.winkit.live/v1`, model
+`pool`) first, then Groq, Mistral, NVIDIA, OpenRouter, Gemini, Z.AI,
+SiliconFlow, Cloudflare, Bedrock, Crusoe, Radium. Single-key entry per
+provider still works below the bulk paste. NewsAPI validates via
+top-headlines with the key in the `X-Api-Key` header (never in a URL)
+and is stored as a vault connector, clearly marked not-a-chat-model.
+Muse-vault keys cannot transfer — this one-time paste is the design.
+One working key per provider; no pooling/rotation.
 
 ## Runs
 

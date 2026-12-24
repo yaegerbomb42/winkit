@@ -61,7 +61,7 @@ import { dispatchThroughLedger, extractUsage, LedgerAdmissionError } from "../da
 import { resolveProviderQuota } from "../daemon/core/provider-quota-config.mjs";
 import { persistCalibrationRecord } from "../daemon/runs/intelligence/calibration-store.mjs";
 import { freeProvider, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
-import { AdminAuthError, adminProviderCatalog, adminSessionStillValid, adminStatus, adminUserById, authenticateAdmin, buildAdminProviderProfile, seedAdminFromEnv, setupAdmin, validateAdminProviderKey } from "../daemon/admin-auth.mjs";
+import { AdminAuthError, ADMIN_CONNECTOR_DEFAULTS, adminProviderCatalog, parseAdminEnvImport, validateNewsApiKey, adminSessionStillValid, adminStatus, adminUserById, authenticateAdmin, buildAdminProviderProfile, seedAdminFromEnv, setupAdmin, validateAdminProviderKey } from "../daemon/admin-auth.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
@@ -17055,6 +17055,52 @@ async function configureAdminProvider({ providerId, apiKey = "", model = "", bas
   };
 }
 
+
+/**
+ * Bulk .env import: one paste, every provider validated + configured
+ * through the same path as single configure; NewsAPI lands in the
+ * vault as connector:newsapi (not a chat profile). Per-row honest
+ * results, secrets never echoed. Pool stays the active route.
+ */
+async function importAdminEnv({ envText = "", validate = true } = {}, deps = {}) {
+  const home = deps.home || HOME;
+  const { entries, unknown } = parseAdminEnvImport(envText);
+  if (!entries.length) throw new HttpError(400, "no recognized provider keys in that paste (expected KEY=value lines like GROQ_API_KEY=...)");
+  const results = [];
+  for (const entry of entries) {
+    try {
+      if (entry.kind === "connector") {
+        let validation = null;
+        if (validate) {
+          validation = await validateNewsApiKey(entry.apiKey, deps);
+          if (!validation.ok) throw new HttpError(422, validation.error || "NewsAPI key validation failed");
+        }
+        vaultSet("local", "connector:" + entry.providerId, entry.apiKey, home);
+        results.push({ providerId: entry.providerId, label: entry.label, kind: entry.kind, ok: true, note: validation?.note || "Stored in vault without validation." });
+      } else {
+        const r = await configureAdminProvider({ providerId: entry.providerId, apiKey: entry.apiKey, accountId: entry.accountId, validate }, deps);
+        results.push({ providerId: entry.providerId, label: entry.label, kind: entry.kind, ok: true, note: r.validation?.note || "Saved to vault." });
+      }
+    } catch (e) {
+      results.push({ providerId: entry.providerId, label: entry.label, kind: entry.kind, ok: false, error: String(e?.message || e) });
+    }
+  }
+  const pool = results.find((r) => r.providerId === "litellm-pool" && r.ok);
+  if (pool) {
+    const data = readProfilesFile(home);
+    if (data.profiles["admin-litellm-pool"]) { data.active.local = "admin-litellm-pool"; writeProfilesFile(data, home); }
+  }
+  return { results, unknown };
+}
+
+function adminConnectorCatalog() {
+  return ADMIN_CONNECTOR_DEFAULTS.map((d) => {
+    let secret = "";
+    try { secret = vaultGet("local", "connector:" + d.id) || ""; } catch { secret = ""; }
+    return { ...d, configured: !!secret, fingerprint: secret ? vaultFingerprint(HOME, secret) : null };
+  });
+}
+
 /**
  * Resolves a stored profile into an upstream descriptor for the gateway.
  * `data`/`secrets` are optional in-memory snapshots for callers that resolve many
@@ -20660,7 +20706,16 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: true });
       }
       if (p === "/admin/providers" && req.method === "GET") {
-        return json(res, 200, { providers: adminProviderCatalog(listDaemonProfiles()) });
+        return json(res, 200, { providers: adminProviderCatalog(listDaemonProfiles()), connectors: adminConnectorCatalog() });
+      }
+      if (p === "/admin/providers/import" && req.method === "POST") {
+        const body = safeJson(await readBody(req, 256 * 1024)) || {};
+        try {
+          const result = await importAdminEnv({ envText: body.envText, validate: body.validate !== false });
+          return json(res, 200, { ok: true, ...result });
+        } catch (e) {
+          return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+        }
       }
       if (p === "/admin/providers/configure" && req.method === "POST") {
         const body = safeJson(await readBody(req, 64 * 1024)) || {};

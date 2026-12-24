@@ -534,3 +534,85 @@ export function adminProviderCatalog(profiles = []) {
     };
   });
 }
+
+/* ───────────── bulk .env import (all 13, one paste) ─────────────
+ * NewsAPI is a connector, not a chat model: vault-stored under
+ * connector:newsapi, validated with the key in the X-Api-Key header
+ * only (never in a URL, so it cannot land in access logs). */
+export const ADMIN_CONNECTOR_DEFAULTS = [
+  { id: "newsapi", label: "NewsAPI", kind: "connector", chat: false, baseUrl: "https://newsapi.org/v2", note: "News headlines connector — not a chat model. Key stored in the encrypted vault." },
+];
+
+const ADMIN_ENV_ALIASES = {
+  LITELLM: "litellm-pool", LITELLM_POOL: "litellm-pool", POOL: "litellm-pool",
+  GROQ: "groq", MISTRAL: "mistral", NVIDIA: "nvidia", OPENROUTER: "openrouter",
+  GEMINI: "gemini", GOOGLE: "gemini", GOOGLE_AI: "gemini",
+  ZAI: "zai", Z_AI: "zai", SILICONFLOW: "siliconflow", SILICON_FLOW: "siliconflow",
+  CLOUDFLARE: "cloudflare", BEDROCK: "bedrock", AWS_BEDROCK: "bedrock",
+  CRUSOE: "crusoe", RADIUM: "radium", NEWSAPI: "newsapi", NEWS_API: "newsapi",
+};
+
+/**
+ * Parse a pasted .env block into admin provider entries. Pure: values
+ * stay in the returned entries for the configure call, `masked` is the
+ * only preview-safe field. Unknown names are reported, never stored.
+ * Last duplicate wins. CLOUDFLARE_ACCOUNT_ID attaches to cloudflare.
+ */
+export function parseAdminEnvImport(text) {
+  const byProvider = new Map();
+  const unknown = [];
+  let cloudflareAccountId = "";
+  for (const rawLine of String(text ?? "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = line.match(/^(?:export\s+)?([A-Za-z][A-Za-z0-9_.-]*)\s*=\s*(.*)$/);
+    if (!m) continue;
+    const envName = m[1].toUpperCase().replace(/[.-]/g, "_");
+    let value = m[2].trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+    if (!value) continue;
+    if (envName === "CLOUDFLARE_ACCOUNT_ID") { cloudflareAccountId = value; continue; }
+    const stem = envName.replace(/_(API_KEY|API_TOKEN|ACCESS_TOKEN|TOKEN|KEY)$/, "");
+    const providerId = ADMIN_ENV_ALIASES[stem] || ADMIN_ENV_ALIASES[envName] || null;
+    if (!providerId) { if (!unknown.includes(envName)) unknown.push(envName); continue; }
+    const connector = ADMIN_CONNECTOR_DEFAULTS.find((c) => c.id === providerId) || null;
+    const chat = ADMIN_PROVIDER_DEFAULTS.find((p) => p.id === providerId) || null;
+    byProvider.set(providerId, {
+      providerId,
+      kind: connector ? "connector" : "chat",
+      label: (connector || chat).label,
+      envName,
+      apiKey: value,
+      accountId: "",
+      masked: "••••••••",
+    });
+  }
+  const entries = [...byProvider.values()];
+  const cf = entries.find((e) => e.providerId === "cloudflare");
+  if (cf && cloudflareAccountId) cf.accountId = cloudflareAccountId;
+  // Pool first: it is the default route after import.
+  entries.sort((a, b) => (a.providerId === "litellm-pool" ? -1 : b.providerId === "litellm-pool" ? 1 : 0));
+  return { entries, unknown };
+}
+
+/** Validate a NewsAPI key via top-headlines; key in header only. */
+export async function validateNewsApiKey(apiKey, { fetch: fetchFn = fetch, timeoutMs = 15_000 } = {}) {
+  const key = String(apiKey || "").trim();
+  if (!key) return { ok: false, status: 0, error: "NewsAPI needs an API key" };
+  let res;
+  try {
+    res = await fetchFn("https://newsapi.org/v2/top-headlines?country=us&pageSize=1", {
+      headers: { "x-api-key": key, "user-agent": "winkit-admin/1.0" },
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    return { ok: false, status: 0, error: `could not reach NewsAPI (${String(e?.name || "network error")})` };
+  }
+  let json = null;
+  try { json = JSON.parse((await res.text()).slice(0, 1024 * 1024)); } catch { json = null; }
+  if (!res.ok || json?.status !== "ok") {
+    return { ok: false, status: res.status, error: `NewsAPI rejected this key (HTTP ${res.status})` };
+  }
+  return { ok: true, status: res.status, error: null, note: "Key accepted. NewsAPI is a headlines connector, not a chat model." };
+}
