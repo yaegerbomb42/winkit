@@ -111,3 +111,12 @@ users stays the secure path. Account owner is always derived from
 the session/workspace, never the request body; imports are
 rate-limited per account and audited masked
 (`provider-import-audit.jsonl`).
+
+"Use server LiteLLM pool" (admin button / agent tool
+`configure_server_pool()` / `POST /admin/providers/server-pool`):
+daemon reads the pool key from its own server env
+(`LITELLM_API_KEY`/`LITELLM_MASTER_KEY`/`WINKIT_LITELLM_API_KEY`/
+`LITELLM_POOL_API_KEY`) or `~/litellm.env`, vaults it to the admin
+account, validates, masked report naming only the source. Key
+never shown in chat/trajectory/UI. If absent, honest note — set it
+in the runner env or paste once in admin.

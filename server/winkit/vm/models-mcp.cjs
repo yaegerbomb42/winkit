@@ -163,6 +163,9 @@ const importProviderKeysTool = (args = {}) => providerAction("import_keys", {
 const importProviderFile = (args = {}) => providerAction("import_file", {
   uploadId: args.uploadId, validate: args.validate !== false,
 });
+const configureServerPool = (args = {}) => providerAction("server_pool", {
+  validate: args.validate !== false,
+});
 
 const TOOLS = [
   {
@@ -208,6 +211,11 @@ TOOLS.push(
     inputSchema: { type: "object", properties: { uploadId: { type: "string" }, validate: { type: "boolean" } }, required: ["uploadId"], additionalProperties: false },
   },
   {
+    name: "configure_server_pool",
+    description: "Use the server LiteLLM pool: daemon reads the pool key from its own VPS env/config, vaults it to the admin account, validates, masked report. Admin-only. You never see or print the key — never ask the user to paste it if this works.",
+    inputSchema: { type: "object", properties: { validate: { type: "boolean" } }, additionalProperties: false },
+  },
+  {
     name: "add_provider_key",
     description: "Agent setup from paste (explicit user opt-in per import only): add ONE provider key the user pasted in chat. Validated and vault-stored; one active per provider, extras inactive backups. Never echo the key. Without consent the daemon refuses — offer the secure card instead.",
     inputSchema: { type: "object", properties: { providerId: { type: "string" }, apiKey: { type: "string" }, accountId: { type: "string" }, replaceActive: { type: "boolean" }, validate: { type: "boolean" } }, required: ["providerId", "apiKey"], additionalProperties: false },
@@ -237,6 +245,7 @@ async function handle(msg) {
       else if (p.name === "set_provider_key") r = setProviderKey(a);
       else if (p.name === "request_provider_import_card") r = requestProviderImportCard();
       else if (p.name === "import_provider_file") r = await importProviderFile(a);
+      else if (p.name === "configure_server_pool") r = await configureServerPool(a);
       else if (p.name === "add_provider_key") r = await addProviderKey(a);
       else if (p.name === "import_provider_keys") r = await importProviderKeysTool(a);
       else throw new Error("unknown tool " + p.name);
@@ -259,4 +268,4 @@ if (require.main === module) process.stdin.on("data", (d) => {
   }
 });
 
-module.exports = { listModels, switchModel, setProviderKey, requestProviderImportCard, addProviderKey, importProviderKeysTool, importProviderFile, handle, TOOLS, MODELS_FILE, COMMAND_FILE };
+module.exports = { listModels, switchModel, setProviderKey, requestProviderImportCard, addProviderKey, importProviderKeysTool, importProviderFile, configureServerPool, handle, TOOLS, MODELS_FILE, COMMAND_FILE };

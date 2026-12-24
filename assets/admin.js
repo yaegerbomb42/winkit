@@ -60,13 +60,13 @@ async function loadProviders() {
   $("persistent-provider").innerHTML = opts;
   const badgeText = (p) => {
     if (!p.configured) return "no key";
-    let t = "key saved · " + esc(p.fingerprint || "");
+    let t = "key saved · " + (p.fingerprint || "");
     if (p.backupCount) t += " · " + p.backupCount + " inactive backup" + (p.backupCount === 1 ? "" : "s");
     return t;
   };
   $("provider-list").innerHTML = providers.map((p) => `
     <div class="provider" data-provider="${esc(p.id)}">
-      <h3>${esc(p.label)}<span class="badge ${p.configured ? "ok" : ""}">${badgeText(p)}</span></h3>
+      <h3>${esc(p.label)}<span class="badge ${p.configured ? "ok" : ""}">${esc(badgeText(p))}</span></h3>
       <p class="note">${esc(p.note || "")}${p.keyUrl ? ' <a href="' + esc(p.keyUrl) + '" target="_blank" rel="noopener noreferrer">Get a key ↗</a>' : ""}</p>
       <div class="row">
         <div><label>API key</label><input type="password" autocomplete="off" data-field="apiKey" placeholder="${p.configured ? "paste to replace" : "paste key once"}"></div>
@@ -164,6 +164,18 @@ $("bulk-import").addEventListener("click", async () => {
       bulkPreview();
     }
     msg("bulk-msg", bulkReportLines(r).join("\n"), (r.results || []).every((x) => x.ok));
+    await loadProviders();
+  } catch (e) {
+    msg("bulk-msg", String(e.message || e));
+  } finally { btn.disabled = false; }
+});
+
+$("server-pool").addEventListener("click", async () => {
+  const btn = $("server-pool");
+  btn.disabled = true;
+  try {
+    const r = await call("/admin/providers/server-pool", { method: "POST", body: {} });
+    msg("bulk-msg", r.configured ? "LiteLLM Pool configured from server (" + r.source + ").\n" + bulkReportLines(r).join("\n") : r.note, !!r.ok);
     await loadProviders();
   } catch (e) {
     msg("bulk-msg", String(e.message || e));

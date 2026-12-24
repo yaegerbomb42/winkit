@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { tmp, freePort } from "./helpers.mjs";
+import { tmp, freePort, daemon } from "./helpers.mjs";
 import {
   parseProviderKeyBulk,
   extractProviderKeysFromPrompt,
@@ -201,4 +201,48 @@ test("HTTP secure upload import: grouped active/backup/invalid, temp deleted, cr
   const bootBody = await boot.json();
   assert.equal(bootBody.groups.find((g) => g.providerId === "openrouter").backup, 1,
     "existing active kept; later key is inactive backup, never rotated in");
+});
+
+test("James file shape: 76 numbered ENV lines group to providers, first active rest backups", async () => {
+  const counts = [["GROQ", 7], ["MISTRAL", 13], ["NVIDIA", 10], ["OPENROUTER", 6], ["GEMINI", 8], ["ZAI", 5], ["SILICONFLOW", 6], ["CLOUDFLARE", 4], ["BEDROCK", 3], ["CRUSOE", 4], ["RADIUM", 4], ["NEWSAPI", 3], ["LITELLM", 3]];
+  assert.equal(counts.reduce((n, [, c]) => n + c, 0), 76);
+  const lines = [];
+  for (const [name, n] of counts)
+    for (let i = 1; i <= n; i++)
+      lines.push(name + "_API_KEY" + (i === 1 ? "" : "_" + i) + "=fake-" + name.toLowerCase() + "-key-" + i + "-0123456789abcdef");
+  const parsed = parseProviderKeyBulk(lines.join("\n"));
+  assert.equal(parsed.entries.length, 76);
+  assert.deepEqual(parsed.unknown, []);
+  const byProvider = {};
+  for (const e of parsed.entries) byProvider[e.providerId] = (byProvider[e.providerId] || 0) + 1;
+  assert.equal(byProvider.groq, 7);
+  assert.equal(byProvider.mistral, 13);
+  assert.equal(byProvider.nvidia, 10);
+  // Import with validation stubbed valid: first per provider active,
+  // remaining 76-13=63 inactive backups, masked grouped report.
+  const home = tmp("winkit-onboard-76-");
+  const report = await daemon.importProviderText({ owner: "local", text: lines.join("\n"), validate: false }, { home });
+  assert.equal(report.groups.length, 13);
+  assert.equal(report.groups.reduce((n, g) => n + g.active, 0), 13);
+  assert.equal(report.groups.reduce((n, g) => n + g.backup, 0), 63);
+  assert.equal(report.groups.reduce((n, g) => n + g.invalid, 0), 0);
+  assert.ok(!JSON.stringify(report).includes("fake-groq-key-1"));
+  const backups = daemon.providerBackupCounts("local", home);
+  assert.equal(backups.groq, 6);
+  assert.equal(backups.mistral, 12);
+});
+
+test("server LiteLLM pool: daemon env -> vault, masked, admin-only, missing honest", async () => {
+  const home = tmp("winkit-pool-");
+  const fake = "sk-pool-fake-0123456789abcdef0123456789";
+  const r = await daemon.configureServerPool({ owner: "local", validate: false }, { home, env: { LITELLM_API_KEY: fake } });
+  assert.equal(r.ok, true);
+  assert.equal(r.configured, true);
+  assert.equal(r.source, "env:LITELLM_API_KEY");
+  assert.ok(!JSON.stringify(r).includes(fake));
+  assert.ok(!fs.readFileSync(path.join(home, "providers.json"), "utf8").includes(fake));
+  const missing = await daemon.configureServerPool({ owner: "local", validate: false }, { home: tmp("winkit-pool-none-"), env: {} });
+  assert.equal(missing.configured, false);
+  assert.match(missing.note, /never print/);
+  await assert.rejects(() => daemon.configureServerPool({ owner: "tenant-x", validate: false }, { home, env: { LITELLM_API_KEY: fake } }), /admin-only/);
 });
