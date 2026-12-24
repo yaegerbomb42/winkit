@@ -61,7 +61,7 @@ async function loadProviders() {
   $("provider-list").innerHTML = providers.map((p) => `
     <div class="provider" data-provider="${esc(p.id)}">
       <h3>${esc(p.label)}<span class="badge ${p.configured ? "ok" : ""}">${p.configured ? "key saved · " + esc(p.fingerprint || "") + (p.backupCount ? " · " + p.backupCount + " inactive backup" + (p.backupCount === 1 ? "" : "s") : "") : "no key"}</span></h3>
-      <p class="note">${esc(p.note || "")}</p>
+      <p class="note">${esc(p.note || "")}${p.keyUrl ? ' <a href="' + esc(p.keyUrl) + '" target="_blank" rel="noopener noreferrer">Get a key ↗</a>' : ""}</p>
       <div class="row">
         <div><label>API key</label><input type="password" autocomplete="off" data-field="apiKey" placeholder="${p.configured ? "paste to replace" : "paste key once"}"></div>
         <div><label>Model</label><input data-field="model" value="${esc(p.configuredModel || p.defaultModel)}"></div>
