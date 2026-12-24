@@ -65,14 +65,14 @@ export function evaluateHealth(response, { expectedCommit = null } = {}) {
 /**
  * Markers that distinguish the current root UI from the pre-redeploy one.
  * The old live root already contains `computer-screen`, so that marker alone
- * proves nothing; the walk-away headline only exists in the new index.html.
+ * proves nothing; the dashboard markers only exist in the apps/winkit export served at root (lane D; old root preserved at /welcome/).
  * A 200 root without every marker is the OLD UI still being served = FAIL,
  * never "site up, assume current".
  */
 export const ROOT_UI_MARKERS = Object.freeze([
-  "Start the work. Walk away.",
-  'id="computer-screen"',
-  'aria-label="Agent computer screen"',
+  "Agents with their own computer.",
+  "#08090b",
+  "/apps/winkit/_next/",
 ]);
 
 export function missingRootMarkers(text) {
@@ -154,7 +154,7 @@ export function evaluateSite({ root, llms, og, mission } = {}, { profile = "rele
         `site root 200 but OLD UI (missing markers: ${missing.join(", ")}); redeploy the site from main`,
         { status: 200, missing }));
     } else {
-      out.push(check("site:root", VERDICT.PASS, "site root 200 with current VM-UI markers", { status: 200 }));
+      out.push(check("site:root", VERDICT.PASS, "site root 200 with dashboard markers (apps/winkit at /)", { status: 200 }));
     }
   }
 

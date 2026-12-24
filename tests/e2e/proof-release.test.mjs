@@ -9,7 +9,7 @@ import {
   evaluateDaemonLag, missingRootMarkers, ROOT_UI_MARKERS,
 } from "../../ops/scripts/lib/release-core.mjs";
 
-const NEW_ROOT = { status: 200, contentType: "text/html", text: `<h1>Start the work. Walk away.</h1><div id="computer-screen" aria-label="Agent computer screen"></div>` };
+const NEW_ROOT = { status: 200, contentType: "text/html", text: `<meta name="theme-color" content="#08090b"><meta name="description" content="Agents with their own computer."><script src="/apps/winkit/_next/static/chunks/x.js"></script>` };
 const OLD_ROOT = { status: 200, contentType: "text/html", text: `<title>Winkit — one task</title><div id="computer-screen" aria-label="Agent computer screen"></div>` };
 const GOOD_SITE = {
   root: NEW_ROOT,
@@ -53,7 +53,7 @@ test("site: root markers, llms, og and mission are graded separately", () => {
 });
 
 test("site root: 200 with the OLD UI is FAIL, not pass (computer-screen alone proves nothing)", () => {
-  assert.deepEqual(missingRootMarkers(OLD_ROOT.text), ["Start the work. Walk away."]);
+  assert.deepEqual(missingRootMarkers(OLD_ROOT.text), ["Agents with their own computer.", "#08090b", "/apps/winkit/_next/"]);
   assert.deepEqual(missingRootMarkers(NEW_ROOT.text), []);
   assert.equal(ROOT_UI_MARKERS.length, 3);
   const old = evaluateSite({ ...GOOD_SITE, root: OLD_ROOT });
