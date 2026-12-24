@@ -2,6 +2,7 @@
 
 import type { DaemonState, History, Link } from "@/lib/daemon";
 import { vmPersistenceLabel, type VmPersistence } from "@/lib/vmPersistence";
+import { telemetryStatsVisible } from "@/lib/firstPaint";
 import { fmtBytes, fmtRate } from "./ui";
 
 const STATUS: Record<string, [string, string]> = {
@@ -43,10 +44,14 @@ export function Telemetry({ state, link, hist, rate, persistence }: { state: Dae
       >
         {vmPersistenceLabel(persistence)}
       </span>
-      <Stat label="CPU" value={on && v ? v.cpu.toFixed(0) + "%" : dash} />
-      <Stat label="RAM" value={on && v ? fmtBytes(v.memUsed) : dash} />
-      <Stat label="Net" value={on ? "↓" + fmtRate(rate.rx) : dash} />
-      <Stat label="Disk" value={on && v && v.diskTotal ? fmtBytes(v.diskUsed) + (cap ? " / " + cap + " GB cap" : "") : cap ? cap + " GB cap" : dash} />
+      {telemetryStatsVisible(on) && (
+        <>
+          <Stat label="CPU" value={v ? v.cpu.toFixed(0) + "%" : dash} />
+          <Stat label="RAM" value={v ? fmtBytes(v.memUsed) : dash} />
+          <Stat label="Net" value={"↓" + fmtRate(rate.rx)} />
+          <Stat label="Disk" value={v && v.diskTotal ? fmtBytes(v.diskUsed) + (cap ? " / " + cap + " GB cap" : "") : cap ? cap + " GB cap" : dash} />
+        </>
+      )}
       <span className="ml-auto font-mono text-[10.5px] text-white/35">{link === "online" && lat !== undefined ? Math.round(lat) + " ms" : ""}</span>
     </div>
   );
