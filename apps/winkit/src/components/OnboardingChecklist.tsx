@@ -207,7 +207,7 @@ export function OnboardingChecklist(props: OnboardingChecklistProps) {
               key={item.id}
               className={`rounded-2xl border px-3 py-2.5 ${
                 item.status === "active"
-                  ? "border-teal-200/25 bg-teal-300/[0.05]"
+                  ? "border-amber-200/25 bg-amber-300/[0.05]"
                   : "border-white/[0.06] bg-white/[0.02]"
               }`}
               aria-current={item.status === "active" ? "step" : undefined}
@@ -218,7 +218,7 @@ export function OnboardingChecklist(props: OnboardingChecklistProps) {
                 ) : item.status === "unknown" ? (
                   <Loader2 size={12} className="flex-none animate-spin text-white/35" />
                 ) : (
-                  <Icon size={12} className={`flex-none ${item.status === "active" ? "text-teal-200/80" : "text-white/35"}`} />
+                  <Icon size={12} className={`flex-none ${item.status === "active" ? "text-amber-200/80" : "text-white/35"}`} />
                 )}
                 <span className={item.status === "done" ? "text-white/45" : undefined}>{item.label}</span>
               </span>

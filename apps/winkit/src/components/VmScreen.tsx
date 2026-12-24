@@ -337,7 +337,7 @@ export function VmScreen({
             <button onClick={() => frame.current?.requestFullscreen?.()} className="neo-btn h-7 w-7 rounded-full" aria-label="Fullscreen">
               <Maximize2 size={13} />
             </button>
-            <button onClick={onStop} className="neo-btn h-7 w-7 rounded-full" aria-label="Stop VM">
+            <button onClick={onStop} className="neo-btn h-7 w-7 rounded-full" aria-label="Stop computer">
               <Power size={13} />
             </button>
           </>
@@ -352,15 +352,15 @@ export function VmScreen({
             className="relative h-full w-full overflow-hidden rounded-[18px] border border-white/[0.08] bg-black shadow-[0_24px_64px_-24px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.06)]"
           >
             <div className="glass pointer-events-none absolute left-3 top-3 z-10 flex max-w-[80%] items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-[9.5px] text-white/60">
-              <i className={`dot ${phase === "live" ? "dot-live text-teal-300" : phase === "human-control" || phase === "replay" ? "text-amber-300" : "text-white/40"}`} />
+              <i className={`dot ${phase === "live" ? "dot-live text-amber-300" : phase === "human-control" || phase === "replay" ? "text-amber-300" : "text-white/40"}`} />
               <span>{LIVE_PHASE_LABEL[phase]}{phase === "disconnected" && staleSec > 0 ? ` ${staleSec}s` : ""}</span>
-              <span className="text-white/35" title="Runner reachable · VM running · viewer connected · control transport">
+              <span className="text-white/35" title="Runner reachable · computer running · viewer connected · control transport">
                 {link === "online" ? "runner✓" : "runner✗"} {state?.vm === "running" ? "vm✓" : "vm—"} {viewerConnected ? "viewer✓" : "viewer—"}
               </span>
-              {(syncFromCursor ?? syncEntry) && <span className="truncate text-teal-100/80">#{(syncFromCursor ?? syncEntry)!.id} {(syncFromCursor ?? syncEntry)!.tag}: {(syncFromCursor ?? syncEntry)!.text}{(syncFromCursor ?? syncEntry)!.checkpoint ? ` · ⛳ ${(syncFromCursor ?? syncEntry)!.checkpoint!.slice(0, 8)}` : ""}</span>}
+              {(syncFromCursor ?? syncEntry) && <span className="truncate text-amber-100/80">#{(syncFromCursor ?? syncEntry)!.id} {(syncFromCursor ?? syncEntry)!.tag}: {(syncFromCursor ?? syncEntry)!.text}{(syncFromCursor ?? syncEntry)!.checkpoint ? ` · ⛳ ${(syncFromCursor ?? syncEntry)!.checkpoint!.slice(0, 8)}` : ""}</span>}
             </div>
             {src ? (
-              <iframe ref={frameRef} key={src} src={src} title="VM" className="h-full w-full border-0" allow="clipboard-read; clipboard-write; fullscreen" />
+              <iframe ref={frameRef} key={src} src={src} title="Computer screen" className="h-full w-full border-0" allow="clipboard-read; clipboard-write; fullscreen" />
             ) : (
               viewerError ? (
                 <div className="flex h-full w-full items-center justify-center p-4">
@@ -372,7 +372,7 @@ export function VmScreen({
                   />
                 </div>
               ) : (
-                <div className="flex h-full w-full items-center justify-center gap-2 font-mono text-[11px] text-white/40"><i className="dot dot-live text-teal-300" />Connecting display…</div>
+                <div className="flex h-full w-full items-center justify-center gap-2 font-mono text-[11px] text-white/40"><i className="dot dot-live text-amber-300" />Connecting display…</div>
               )
             )}
             {replaying && (
@@ -380,7 +380,7 @@ export function VmScreen({
                 <div className="text-[13px] font-medium text-amber-100">Replay — historical evidence</div>
                 <div className="max-w-md text-[12px] leading-relaxed text-white/60">
                   {syncFromCursor ? `#${syncFromCursor.id} ${syncFromCursor.tag}: ${syncFromCursor.text}` : "Select a trajectory step."}
-                  <br />No screenshot retained for this step. Replay never sends input to the VM.
+                  <br />No screenshot retained for this step. Replay never sends input to the computer.
                   {agent ? " A run is still live in the background." : ""}
                 </div>
                 {onCursor && cursor && (
@@ -391,9 +391,9 @@ export function VmScreen({
             {agent && !humanControl && !replaying && (
               <div className="absolute inset-0 cursor-not-allowed">
                 <div className="glass absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full py-1.5 pl-4 pr-1.5 text-[12px] font-medium text-white/85 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]">
-                  <Lock size={12} className="text-teal-200" />
+                  <Lock size={12} className="text-amber-200" />
                   <span>Agent</span>
-                  <i className="dot dot-live text-teal-300" />
+                  <i className="dot dot-live text-amber-300" />
                   <button
                     className="pointer-events-auto ml-1 flex h-7 items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-3 text-[11.5px] font-medium text-white/90 transition hover:bg-white/[0.12] disabled:opacity-40"
                     disabled={acting}
@@ -402,7 +402,7 @@ export function VmScreen({
                     <Hand size={11} /> Take Over
                   </button>
                 </div>
-                <div className="pointer-events-none absolute inset-0 rounded-[18px] ring-1 ring-inset ring-teal-300/25" />
+                <div className="pointer-events-none absolute inset-0 rounded-[18px] ring-1 ring-inset ring-amber-300/25" />
               </div>
             )}
             {handover.phase === "requested" && !humanControl && (
@@ -503,15 +503,15 @@ export function VmScreen({
           >
             {working || (autoStatus && !(link === "online" && state?.vm === "off" && error)) ? (
               <>
-                <div className="spin h-9 w-9 rounded-full border-2 border-white/10 border-t-teal-300" />
+                <div className="spin h-9 w-9 rounded-full border-2 border-white/10 border-t-amber-300" />
                 <div className="max-w-[70%] truncate font-mono text-[11px] tabular-nums text-white/40">{working && line ? line : autoStatus || line}</div>
               </>
             ) : link === "online" && state?.runner?.runnerEnabled && !state.runner.vmAttach ? (
-              <div className="flex max-w-[80%] flex-col items-center gap-2 rounded-2xl border border-teal-300/[0.18] bg-teal-300/[0.04] px-6 py-5 text-center">
-                <div className="text-[13px] font-medium text-teal-100/90">Runner active — no VM attached</div>
+              <div className="flex max-w-[80%] flex-col items-center gap-2 rounded-2xl border border-amber-300/[0.18] bg-amber-300/[0.04] px-6 py-5 text-center">
+                <div className="text-[13px] font-medium text-[#ffc43d]">Runner active — no computer attached</div>
                 <div className="text-[12px] leading-relaxed text-white/55">
                   Agents run headless 24/7 on this daemon (shell, files, browser-via-proxy).
-                  Attach a local VM only when you want computer-use and the live desktop.
+                  Attach a local computer only when you want computer-use and the live desktop.
                 </div>
                 <div className="font-mono text-[11px] tabular-nums text-white/45">
                   {state.runner.queueDepth} queued · {state.runner.activeJobs.length} active
@@ -542,36 +542,36 @@ export function VmScreen({
                 )}
                 {byoHosted ? (
                   <div className="flex max-w-[80%] flex-col items-center gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-6 py-5 text-center shadow-[0_16px_40px_-20px_rgba(0,0,0,0.8)]">
-                    <div className="text-[13px] font-medium text-white/85">Local VM</div>
+                    <div className="text-[13px] font-medium text-white/85">Local computer</div>
                     <button onClick={switchToLocal} disabled={switchingLocal} className="go-btn h-8 rounded-full px-4 text-[12px] disabled:opacity-40">
-                      {switchingLocal ? "Switching…" : "Switch to Local VM"}
+                      {switchingLocal ? "Switching…" : "Switch to local computer"}
                     </button>
                   </div>
                 ) : (
                   <>
                 {slotsFull && (
                   <div className="flex max-w-[80%] flex-col items-center gap-3 rounded-2xl border border-amber-300/[0.18] bg-amber-300/[0.05] px-6 py-5 text-center shadow-[0_16px_40px_-20px_rgba(0,0,0,0.8)]">
-                    <div className="text-[12.5px] text-amber-100/90">All free VM slots are in use</div>
+                    <div className="text-[12.5px] text-amber-100/90">All free computer slots are in use</div>
                     <button onClick={switchToLocal} disabled={switchingLocal} className="go-btn h-8 rounded-full px-4 text-[12px] disabled:opacity-40">
-                      {switchingLocal ? "Switching…" : "Switch to Local VM"}
+                      {switchingLocal ? "Switching…" : "Switch to local computer"}
                     </button>
                   </div>
                 )}
                 {adminHosted && hosted?.adminCompute && (
-                  <div className="flex max-w-[80%] flex-col items-center gap-1.5 rounded-2xl border border-teal-300/[0.18] bg-teal-300/[0.04] px-6 py-4 text-center shadow-[0_16px_40px_-20px_rgba(0,0,0,0.8)]">
-                    <div className="text-[13px] font-medium text-teal-100/90">Hosted Admin VM</div>
+                  <div className="flex max-w-[80%] flex-col items-center gap-1.5 rounded-2xl border border-amber-300/[0.18] bg-amber-300/[0.04] px-6 py-4 text-center shadow-[0_16px_40px_-20px_rgba(0,0,0,0.8)]">
+                    <div className="text-[13px] font-medium text-[#ffc43d]">Hosted admin computer</div>
                     <div className="font-mono text-[11px] tabular-nums text-white/50">
                       {hosted.adminCompute.cpus} vCPU · {hosted.adminCompute.memGb} GB RAM · {hosted.adminCompute.diskGb} GB disk
                       {" "}· persistent workspace · idle-pause
                     </div>
                   </div>
                 )}
-                <button onClick={launch} className="go-btn flex h-16 w-16 items-center justify-center rounded-full shadow-[0_18px_44px_-12px_rgba(94,234,212,0.55)] transition-transform hover:scale-[1.04] active:scale-[0.98]" aria-label="Start VM">
+                <button onClick={launch} className="go-btn flex h-16 w-16 items-center justify-center rounded-full shadow-[0_18px_44px_-12px_rgba(255,196,61,0.55)] transition-transform hover:scale-[1.04] active:scale-[0.98]" aria-label="Start computer">
                   <Play size={22} fill="currentColor" className="ml-0.5" />
                 </button>
-                <div className="text-[13.5px] font-medium tracking-[-0.01em] text-white/85">{adminHosted ? "Start Admin VM" : "Start Local VM"}</div>
+                <div className="text-[13.5px] font-medium tracking-[-0.01em] text-white/85">{adminHosted ? "Start admin computer" : "Start local computer"}</div>
                 {!adminHosted && (
-                <div className="flex flex-wrap justify-center gap-2" role="radiogroup" aria-label="VM size">
+                <div className="flex flex-wrap justify-center gap-2" role="radiogroup" aria-label="Computer size">
                   {(["light", "recommended", "heavy"] as VmPresetId[]).map((id) => {
                     const p = presetOf(id);
                     return (
@@ -582,7 +582,7 @@ export function VmScreen({
                         onClick={() => choosePreset(id)}
                         className={`flex flex-col items-center gap-0.5 rounded-2xl border px-4 py-2.5 text-[11.5px] transition ${
                           selected === id
-                            ? "border-teal-300/35 bg-teal-300/[0.07] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
+                            ? "border-amber-300/35 bg-amber-300/[0.07] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
                             : "border-white/[0.07] bg-white/[0.02] text-white/60 hover:border-white/[0.14] hover:text-white"
                         }`}
                       >

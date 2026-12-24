@@ -331,8 +331,9 @@ export type ComputerStateView = {
     state?: string;
     quota?: { bytes?: number; limitBytes?: number; over?: boolean; complete?: boolean; reason?: string };
     evidence?: { claimed?: string; container?: string; verified?: boolean; degraded?: boolean; detail?: string };
-    screen?: unknown;
+    screen?: { novncPath?: string; error?: string; detail?: string } | null;
   } | null;
+  setup?: ComputerSetupView | null;
   durable?: { phase?: string; journalSeq?: number; journalCorruptAt?: string | null; checkpoint?: string | null } | null;
   error?: string;
   detail?: string | null;
@@ -374,6 +375,30 @@ async function lensGet<T>(s: Settings, path: string): Promise<LensFetch<T>> {
 
 /** GET /computer/state (persistent-admin computer; contract §1). */
 export const fetchComputerState = (s: Settings): Promise<LensFetch<ComputerStateView>> => lensGet<ComputerStateView>(s, "/computer/state");
+
+export type ComputerSetupView = {
+  kind?: string; state?: string; headline?: string; label?: string;
+  install?: { command?: string; label?: string; permissions?: string[]; limits?: string[] } | null;
+  choices?: unknown[];
+};
+
+/** GET /computer/setup (BYOC card contract; admin=vps-persistent, user=local-byoc). */
+export const fetchComputerSetup = (s: Settings): Promise<LensFetch<{ setup: ComputerSetupView }>> =>
+  lensGet<{ setup: ComputerSetupView }>(s, "/computer/setup");
+
+/** POST computer control (ensure/kill/pause/resume); never throws, status carries honesty. */
+export async function computerAction(s: Settings, action: "ensure" | "kill" | "pause" | "resume", sessionId?: string): Promise<LensFetch<ComputerStateView>> {
+  const path = action === "ensure" ? "/computer/ensure"
+    : action === "kill" ? "/computer/kill"
+    : `/computer/sessions/${encodeURIComponent(sessionId ?? "")}/${action}`;
+  try {
+    const r = await fetch(`${daemonBase(s)}${path}`, { method: "POST", headers: daemonHeaders(s), credentials: "include", body: "{}" });
+    const j = (await r.json().catch(() => ({}))) as ComputerStateView;
+    return { status: r.status, data: r.ok ? j : null, error: r.ok ? "" : j.error || `${path} failed (${r.status})` };
+  } catch (e) {
+    return { status: 0, data: null, error: e instanceof Error ? e.message : String(e) };
+  }
+}
 
 /** GET /browser/status (signed-in browser operator; contract §5 rank 1). */
 export const fetchBrowserStatus = (s: Settings): Promise<LensFetch<BrowserStatusView>> => lensGet<BrowserStatusView>(s, "/browser/status");

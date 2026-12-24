@@ -13,15 +13,15 @@ type Tone = "on" | "warn" | "off";
 function status(s: Settings, link: Link, state: DaemonState | null): { tone: Tone; label: string; detail: string } {
   const host = state?.host;
   const machine = host ? `${host.platform === "darwin" ? "Mac" : host.platform === "win32" ? "Windows" : "Linux"} · ${host.cores} cores` : "No compute paired";
-  if (link === "unpaired") return { tone: "off", label: "Connect compute", detail: "Pair a machine to run the VM" };
+  if (link === "unpaired") return { tone: "off", label: "Connect compute", detail: "Pair a machine to run the computer" };
   if (link === "auth") return { tone: "warn", label: "Re-pair", detail: "The pairing token expired" };
   if (link === "offline") return { tone: "off", label: "Offline", detail: `Daemon unreachable at ${s.daemonUrl}` };
   const vm = state?.vm ?? "off";
-  if (vm === "running") return { tone: "on", label: "VM running", detail: machine };
-  if (vm === "paused") return { tone: "warn", label: "VM paused", detail: machine };
-  if (vm === "building") return { tone: "warn", label: "Building VM", detail: state?.build || machine };
-  if (vm === "starting") return { tone: "warn", label: "Starting VM", detail: machine };
-  return { tone: "off", label: "VM off", detail: machine };
+  if (vm === "running") return { tone: "on", label: "Computer running", detail: machine };
+  if (vm === "paused") return { tone: "warn", label: "Computer paused", detail: machine };
+  if (vm === "building") return { tone: "warn", label: "Building computer", detail: state?.build || machine };
+  if (vm === "starting") return { tone: "warn", label: "Starting computer", detail: machine };
+  return { tone: "off", label: "Computer off", detail: machine };
 }
 
 function BrandMark() {
@@ -97,11 +97,11 @@ export function TopBar({
         </button>
         {runsLabel && (
           <span
-            className="flex h-7 flex-none items-center gap-1.5 rounded-full border border-teal-300/20 bg-teal-300/[0.06] px-2.5 text-[11.5px] text-teal-100/90"
+            className="flex h-7 flex-none items-center gap-1.5 rounded-full border border-amber-300/20 bg-amber-300/[0.06] px-2.5 text-[11.5px] text-amber-100/90"
             title={runsTitle}
             aria-label={`${runsLabel} active concurrently`}
           >
-            <i className="dot dot-live" style={{ color: "rgb(94 234 212)" }} />
+            <i className="dot dot-live" style={{ color: "#ffc43d" }} />
             {runsLabel}
           </span>
         )}
@@ -116,7 +116,7 @@ export function TopBar({
             onClick={() => updateSettings({ uiMode: "simple" })}
             className="seg flex !h-6 items-center gap-1 !rounded-full !px-2 !text-[11px]"
             data-on={s.uiMode === "simple"}
-            title="Simple view: VM screen, composer, and agent log"
+            title="Simple view: computer screen, composer, and agent log"
             aria-pressed={s.uiMode === "simple"}
           >
             <Sparkles size={12} />
