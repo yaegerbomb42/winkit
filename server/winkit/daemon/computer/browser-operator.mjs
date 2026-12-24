@@ -1,0 +1,273 @@
+// Signed-in browser operator: persistent per-workspace Chromium profile +
+// screenshot/DOM/click/type loop over CDP, approval-gated at the route layer.
+//
+// Parity slice (docs/COMPETITOR-PARITY.md: signed-in browser operator).
+// The profile directory (cookies/sessions) lives under the daemon home and
+// survives daemon restart; only the live process is ephemeral. Navigation
+// reuses the SSRF gate (public http(s), no credentials, no private hosts) —
+// a signed-in operator must never become an SSRF oracle into the daemon or
+// cloud metadata. When no Chromium binary exists the operator reports
+// available:false honestly instead of faking a session.
+//
+// Coordinate with lane A (persistent admin computer): this module owns the
+// browser profile/session only; the computer container/screen stays lane A's.
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { assertPublicUrl } from "../tools/browser.mjs";
+
+export class BrowserOperatorError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const CHROMIUM_CANDIDATES = [
+  "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable", "/snap/bin/chromium",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+];
+
+export function findChromium(env = process.env, exists = fs.existsSync) {
+  const override = env.WINKIT_CHROMIUM_BIN;
+  if (override) return exists(override) ? override : null;
+  for (const c of CHROMIUM_CANDIDATES) if (exists(c)) return c;
+  return null;
+}
+
+const CONSEQUENTIAL_LABEL = /\b(buy|purchase|pay|checkout|send|submit|post|publish|delete|remove|confirm|place order|sign up|subscribe|transfer|withdraw)\b/i;
+
+export function isConsequentialBrowserAction(action, elementLabel = "") {
+  if (!action || typeof action !== "object") return false;
+  if (action.consequential === true) return true;
+  if (action.action === "click") return CONSEQUENTIAL_LABEL.test(String(elementLabel || ""));
+  return false;
+}
+
+const ACTIONS = new Set(["navigate", "click", "type", "key", "scroll", "screenshot", "dom"]);
+
+export class BrowserOperator {
+  constructor({ root, workspaceId, driverFactory = null, chromiumBin = undefined, env = process.env }) {
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(String(workspaceId || ""))) throw new BrowserOperatorError("invalid workspace id");
+    this.workspaceId = workspaceId;
+    this.dir = path.join(root, workspaceId);
+    this.profileDir = path.join(this.dir, "profile");
+    this.stateFile = path.join(this.dir, "session.json");
+    this.driverFactory = driverFactory;
+    this.chromiumBin = chromiumBin === undefined ? findChromium(env) : chromiumBin;
+    this.driver = null;
+    this.session = null;
+  }
+
+  readState() {
+    try { return JSON.parse(fs.readFileSync(this.stateFile, "utf8")); } catch { return null; }
+  }
+
+  writeState(patch) {
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const next = { ...(this.readState() || {}), ...patch };
+    const tmp = this.stateFile + "." + process.pid + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 });
+    fs.renameSync(tmp, this.stateFile);
+    return next;
+  }
+
+  status() {
+    const state = this.readState();
+    const available = !!(this.driverFactory || this.chromiumBin);
+    return {
+      available,
+      reason: available ? null : "no Chromium binary found (set WINKIT_CHROMIUM_BIN); signed-in browser operator unavailable on this host",
+      profilePersisted: fs.existsSync(this.profileDir),
+      session: this.session,
+      lastUrl: state?.lastUrl || null,
+      lastTitle: state?.lastTitle || null,
+    };
+  }
+
+  async start() {
+    if (this.driver) return this.status();
+    if (!this.driverFactory && !this.chromiumBin) {
+      throw new BrowserOperatorError(this.status().reason, 503);
+    }
+    fs.mkdirSync(this.profileDir, { recursive: true, mode: 0o700 });
+    try { fs.chmodSync(this.profileDir, 0o700); } catch { /* best effort */ }
+    this.driver = this.driverFactory
+      ? await this.driverFactory({ profileDir: this.profileDir })
+      : await createCdpDriver({ chromiumBin: this.chromiumBin, profileDir: this.profileDir });
+    this.session = { id: "browser-" + this.workspaceId, startedAt: new Date().toISOString(), url: this.readState()?.lastUrl || null, title: this.readState()?.lastTitle || null };
+    return this.status();
+  }
+
+  async stop() {
+    if (this.driver) { try { await this.driver.close(); } catch { /* already gone */ } }
+    this.driver = null;
+    this.session = null;
+    return this.status();
+  }
+
+  async labelFor(selector) {
+    if (!this.driver || typeof this.driver.labelFor !== "function") return "";
+    try { return String(await this.driver.labelFor(selector) || ""); } catch { return ""; }
+  }
+
+  async act(input = {}) {
+    const action = String(input.action || "");
+    if (!ACTIONS.has(action)) throw new BrowserOperatorError("action must be one of " + [...ACTIONS].join(", "));
+    if (!this.driver) await this.start();
+    let result;
+    if (action === "navigate") {
+      let checked;
+      try { checked = assertPublicUrl(String(input.url || "")); }
+      catch (e) { throw new BrowserOperatorError(String(e.message || e), 400); }
+      result = await this.driver.navigate(checked.url);
+    } else if (action === "click") {
+      const selector = String(input.selector || "").slice(0, 500);
+      if (!selector && !(Number.isFinite(input.x) && Number.isFinite(input.y))) throw new BrowserOperatorError("click needs selector or x/y");
+      result = await this.driver.click(selector, input.x, input.y);
+    } else if (action === "type") {
+      const selector = String(input.selector || "").slice(0, 500);
+      const text = String(input.text ?? "");
+      if (!selector) throw new BrowserOperatorError("type needs selector");
+      if (text.length > 4000) throw new BrowserOperatorError("type text too long (max 4000)");
+      result = await this.driver.type(selector, text);
+    } else if (action === "key") {
+      const key = String(input.key || "").slice(0, 32);
+      if (!key) throw new BrowserOperatorError("key is required");
+      result = await this.driver.key(key);
+    } else if (action === "scroll") {
+      result = await this.driver.scroll(Number(input.dy) || 600);
+    } else if (action === "screenshot") {
+      const shot = await this.driver.screenshot();
+      result = { screenshot: { mime: shot.mime || "image/png", dataUrl: "data:" + (shot.mime || "image/png") + ";base64," + shot.data } };
+    } else {
+      result = { dom: await this.driver.dom() };
+    }
+    const url = result?.url || result?.dom?.url || this.session?.url || null;
+    const title = result?.title || result?.dom?.title || this.session?.title || null;
+    if (this.session) { this.session.url = url; this.session.title = title; }
+    this.writeState({ lastUrl: url, lastTitle: title, lastActionAt: new Date().toISOString() });
+    return { ok: true, action, url, title, ...(result?.dom ? { dom: result.dom } : {}), ...(result?.screenshot ? { screenshot: result.screenshot } : {}) };
+  }
+}
+
+// ── CDP driver (real Chromium, loopback DevTools only) ──
+
+export async function createCdpDriver({ chromiumBin, profileDir, spawnImpl = spawn, fetchImpl = fetch, WebSocketImpl = globalThis.WebSocket }) {
+  const proc = spawnImpl(chromiumBin, [
+    "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+    "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+    "--user-data-dir=" + profileDir, "about:blank",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+  const portFile = path.join(profileDir, "DevToolsActivePort");
+  let port = null;
+  for (let i = 0; i < 100 && !port; i++) {
+    try {
+      const first = fs.readFileSync(portFile, "utf8").split("\n")[0].trim();
+      if (/^\d+$/.test(first)) port = Number(first);
+    } catch { /* not written yet */ }
+    if (!port) await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!port) { try { proc.kill("SIGTERM"); } catch { /* gone */ } throw new BrowserOperatorError("Chromium did not expose DevTools port", 503); }
+  const version = await (await fetchImpl("http://127.0.0.1:" + port + "/json/version")).json();
+  const ws = new WebSocketImpl(version.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener("open", resolve, { once: true });
+    ws.addEventListener("error", reject, { once: true });
+  });
+  let nextId = 1;
+  const pending = new Map();
+  const listeners = new Map();
+  ws.addEventListener("message", (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new BrowserOperatorError("CDP error: " + (msg.error.message || "unknown"), 502));
+      else resolve(msg.result);
+    } else if (msg.method && listeners.has(msg.method)) {
+      for (const fn of listeners.get(msg.method)) fn(msg.params);
+    }
+  });
+  const send = (method, params = {}, sessionId = undefined) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+  });
+  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+  const page = (method, params) => send(method, params, sessionId);
+  await page("Page.enable");
+  await page("Runtime.enable");
+  const evaluate = async (expression) => {
+    const r = await page("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new BrowserOperatorError("page evaluation failed", 502);
+    return r.result?.value;
+  };
+  const pageInfo = async () => evaluate("({url: location.href, title: document.title})");
+  return {
+    async navigate(url) {
+      await page("Page.navigate", { url });
+      await new Promise((resolve) => {
+        const done = () => resolve();
+        const arr = listeners.get("Page.loadEventFired") || [];
+        arr.push(done); listeners.set("Page.loadEventFired", arr);
+        setTimeout(done, 15_000);
+      });
+      return pageInfo();
+    },
+    async dom() {
+      return evaluate(`(() => {
+        const els = [...document.querySelectorAll("a,button,input,select,textarea,[role=button]")].slice(0, 120).map((el, i) => {
+          if (!el.id) el.dataset.winkitIdx = String(i);
+          return {
+            selector: el.id ? "#" + CSS.escape(el.id) : "[data-winkit-idx='" + el.dataset.winkitIdx + "']",
+            label: (el.innerText || el.value || el.getAttribute("aria-label") || el.placeholder || "").trim().slice(0, 120),
+            role: el.getAttribute("role") || el.tagName.toLowerCase(),
+          };
+        });
+        return { url: location.href, title: document.title, text: (document.body?.innerText || "").slice(0, 12000), elements: els };
+      })()`);
+    },
+    async screenshot() {
+      const r = await page("Page.captureScreenshot", { format: "png" });
+      return { mime: "image/png", data: r.data };
+    },
+    async labelFor(selector) {
+      return evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); return el ? (el.innerText || el.value || el.getAttribute("aria-label") || "").trim().slice(0, 120) : ""; })()`);
+    },
+    async click(selector, x, y) {
+      if (selector) {
+        const ok = await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.scrollIntoView(); el.click(); return true; })()`);
+        if (!ok) throw new BrowserOperatorError("element not found: " + selector, 404);
+      } else {
+        await page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+        await page("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+      }
+      await new Promise((r) => setTimeout(r, 400));
+      return pageInfo();
+    },
+    async type(selector, text) {
+      const ok = await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.focus(); return true; })()`);
+      if (!ok) throw new BrowserOperatorError("element not found: " + selector, 404);
+      await page("Input.insertText", { text });
+      return pageInfo();
+    },
+    async key(key) {
+      await page("Input.dispatchKeyEvent", { type: "keyDown", key });
+      await page("Input.dispatchKeyEvent", { type: "keyUp", key });
+      await new Promise((r) => setTimeout(r, 300));
+      return pageInfo();
+    },
+    async scroll(dy) {
+      await evaluate(`window.scrollBy(0, ${Math.max(-5000, Math.min(5000, Math.round(dy) || 0))})`);
+      return pageInfo();
+    },
+    async close() {
+      try { ws.close(); } catch { /* gone */ }
+      try { proc.kill("SIGTERM"); } catch { /* gone */ }
+    },
+  };
+}
