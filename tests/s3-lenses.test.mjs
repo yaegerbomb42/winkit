@@ -13,7 +13,7 @@ for (const want of ["deriveComputerLens", "screenPath", "takeoverBanner", "setup
 assert.ok(lib.includes('"VM on"'), "VM naming (James 2026-12-23)");
 // Screen only from validated daemon-relative novncPath.
 assert.ok(lib.includes("novncPath"), "screen path validation missing");
-assert.ok(pane.includes("<iframe") && pane.includes("VM screen"), "noVNC iframe missing");
+assert.ok(pane.includes("<iframe") && pane.includes("Computer screen"), "noVNC iframe missing");
 // Real controls via contract endpoints.
 for (const want of ["/computer/ensure", "/computer/kill", "/pause", "/resume", "/computer/setup", "fetchComputerSetup", "computerAction"])
   assert.ok(daemon.includes(want) || pane.includes(want), `computer wiring missing ${want}`);

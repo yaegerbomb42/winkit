@@ -27,7 +27,8 @@ import {
   type WorkspaceFile,
 } from "@/lib/daemon";
 import { computerChoices, deriveComputerLens, loadComputerChoice, saveComputerChoice, screenPath, setupCard, setupSteps, takeoverBanner, twoComputers, type ComputerChoiceId } from "@/lib/computerLens";
-import { daemonBase, fetchHitl, resumeAgent } from "@/lib/daemon";
+import { daemonBase, fetchHitl, resumeAgent, takeOverVm } from "@/lib/daemon";
+import { latencyChip, pointerPct, pruneRipples, stageMode, type LatencySample, type Ripple } from "@/lib/screenStage";
 import {
   LENS_IDS,
   LENS_LABELS,
@@ -137,6 +138,8 @@ export function LensPane({
   const [humanControl, setHumanControl] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
   const [ctlError, setCtlError] = useState("");
+  const [latencyChipState, setLatencyChipState] = useState<ReturnType<typeof latencyChip>>(null);
+  const latencyRef = useRef<LatencySample[]>([]);
 
   const lensRef = useRef(lens);
   const pinnedRef = useRef(pinned);
@@ -222,7 +225,13 @@ export function LensPane({
   const loadAll = useCallback(async () => {
     let storedChoice: ComputerChoiceId | null = null;
     try { storedChoice = loadComputerChoice(localStorage); } catch (e) { void e; }
-    const [c, b, d, su] = await Promise.all([fetchComputerState(settings), fetchBrowserStatus(settings), fetchDeliverables(settings), fetchComputerSetup(settings, storedChoice)]);
+    const t0 = performance.now();
+    const computerP = fetchComputerState(settings).then((c) => {
+      latencyRef.current = [...latencyRef.current, { ms: performance.now() - t0, at: Date.now() }].slice(-5);
+      setLatencyChipState(latencyChip(latencyRef.current, Date.now()));
+      return c;
+    });
+    const [c, b, d, su] = await Promise.all([computerP, fetchBrowserStatus(settings), fetchDeliverables(settings), fetchComputerSetup(settings, storedChoice)]);
     setComputer(c);
     setSetup(su.data?.setup ?? c.data?.setup ?? null);
     try { setHumanControl((await fetchHitl(settings)).locked === true); } catch (e) { void e; }
@@ -307,6 +316,12 @@ export function LensPane({
     setBusyKey("");
     void loadAll();
   };
+  const takeControl = async () => {
+    setBusyKey("takeover"); setCtlError("");
+    try { await takeOverVm(settings); } catch (e) { setCtlError((e as Error).message); }
+    setBusyKey("");
+    void loadAll();
+  };
   const handBack = async () => {
     setBusyKey("handback"); setCtlError("");
     try { await resumeAgent(settings, "handed back from lens"); } catch (e) { setCtlError((e as Error).message); }
@@ -380,6 +395,7 @@ export function LensPane({
         {lens === "computer" && (
           <ComputerLens data={computer} setup={setup} humanControl={humanControl} busyKey={busyKey} ctlError={ctlError}
             screenSrc={(() => { const sp = screenPath(computer?.data?.session); return sp ? `${daemonBase(settings)}${sp}` : null; })()}
+            latency={latencyChipState} onTakeControl={() => void takeControl()}
             onAction={(a) => void actComputer(a)} onHandBack={() => void handBack()} onPickComputer={pickComputer} />
         )}
         {lens === "browser" && <BrowserLens data={browser} onHandBack={() => void handBack()} busy={busyKey === "handback"} />}
@@ -709,14 +725,18 @@ function YourComputerCard({ setup, access, enabled, sessionState, onPickComputer
   );
 }
 
-function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc, onAction, onHandBack, onPickComputer }: {
+function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc, latency, onAction, onTakeControl, onHandBack, onPickComputer }: {
   data: LensFetch<ComputerStateView> | null; setup: unknown; humanControl: boolean;
-  busyKey: string; ctlError: string; screenSrc: string | null;
-  onAction: (a: "ensure" | "kill" | "pause" | "resume") => void; onHandBack: () => void;
+  busyKey: string; ctlError: string; screenSrc: string | null; latency: ReturnType<typeof latencyChip>;
+  onAction: (a: "ensure" | "kill" | "pause" | "resume") => void; onTakeControl: () => void; onHandBack: () => void;
   onPickComputer?: (id: ComputerChoiceId) => void;
 }) {
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
+  const [ripples, setRipples] = useState<Ripple[]>([]);
   const frameLoaded = loadedSrc !== null && loadedSrc === screenSrc;
+  const stage = stageMode({ hasScreen: !!screenSrc, frameLoaded, humanControl });
+  const chip = latency;
   if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking VM…</div>;
   const off = fetchOffCopy(data.status, "VM");
   if (off) return <><OffState {...off} /><YourComputerCard setup={setup} enabled={false} onPickComputer={onPickComputer} /></>;
@@ -735,9 +755,37 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
       </div>
       <div className="mt-1 text-[11.5px] leading-relaxed text-white/45">{view.detail}</div>
       {screenSrc && view.state !== "paused" && (
-        <div className="relative mt-2.5">
-          <iframe title="VM screen" src={screenSrc} onLoad={() => setLoadedSrc(screenSrc)} className="aspect-[4/3] w-full rounded-[10px] border border-white/[0.1] bg-black" />
-          {!frameLoaded && <div className="absolute inset-0 grid place-items-center rounded-[10px] bg-[#0a0a09] text-center"><div><div className="text-[13px] font-medium text-white/85">Desktop starting…</div><div className="mt-1 text-[11.5px] text-white/45">VM is on; the screen appears when the first frame arrives.</div></div></div>}
+        <div className={`relative mt-2.5 overflow-hidden rounded-[10px] border bg-black ${stage.mode === "controlling" ? "border-[#ffc43d]/60" : "border-white/[0.1]"}`}>
+          <iframe title="Computer screen" src={screenSrc} onLoad={() => setLoadedSrc(screenSrc)} className="aspect-[4/3] w-full" />
+          {stage.mode === "watching" && (
+            <div
+              className="absolute inset-0 cursor-none touch-none"
+              aria-label="Watching the agent drive — clicks are not sent. Use Dive in to take control."
+              onPointerMove={(e) => { const r = e.currentTarget.getBoundingClientRect(); setCursor(pointerPct(e.clientX - r.left, e.clientY - r.top, r.width, r.height)); }}
+              onPointerLeave={() => setCursor(null)}
+              onPointerDown={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                const at = pointerPct(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+                if (at) setRipples((cur) => pruneRipples([...cur, { id: Date.now() + Math.random(), ...at, at: Date.now() }], Date.now()));
+              }}
+            >
+              {cursor && <span className="pointer-events-none absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#ffc43d] bg-[#ffc43d]/15" style={{ left: `${cursor.x}%`, top: `${cursor.y}%` }} />}
+              {ripples.map((r) => (
+                <span key={r.id} className="pointer-events-none absolute h-10 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#ffc43d]/80 motion-safe:animate-ping" style={{ left: `${r.x}%`, top: `${r.y}%` }} />
+              ))}
+            </div>
+          )}
+          <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-1.5 bg-gradient-to-b from-black/70 to-transparent px-2.5 pb-4 pt-2">
+            <span className={`whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px] ${stage.mode === "controlling" ? "bg-[#ffc43d] font-semibold text-[#0a0a09]" : "bg-black/60 text-white/85"}`}>{stage.chip}</span>
+            {chip && <span className="whitespace-nowrap rounded-full bg-black/60 px-2 py-0.5 font-mono text-[10px] tabular-nums text-white/60 max-[420px]:hidden" title={chip.note}>{chip.label}</span>}
+            {stage.mode === "watching" && (
+              <button onClick={onTakeControl} disabled={busyKey === "takeover"} className="pointer-events-auto ml-auto h-8 whitespace-nowrap rounded-[8px] bg-[#ffc43d] px-2.5 text-[12px] font-semibold text-[#0a0a09] disabled:opacity-40">
+                {busyKey === "takeover" ? "Diving in…" : "Dive in — take control"}
+              </button>
+            )}
+          </div>
+          {frameLoaded && <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-2.5 pb-2 pt-4 text-[10.5px] text-white/65">{stage.hint}</div>}
+          {!frameLoaded && <div className="absolute inset-0 grid place-items-center bg-[#0a0a09] text-center"><div><div className="text-[13px] font-medium text-white/85">Desktop starting…</div><div className="mt-1 text-[11.5px] text-white/45">The screen appears when the first frame arrives.</div></div></div>}
         </div>
       )}
       {!screenSrc && view.state === "on" && <div className="mt-2.5 grid aspect-[4/3] place-items-center rounded-[10px] border border-white/[0.08] bg-black/40 text-center"><div><div className="text-[13px] font-medium text-white/85">Desktop starting…</div><div className="mt-1 text-[11.5px] text-white/45">VM is on, no desktop frame yet — showing nothing until it arrives.</div></div></div>}
