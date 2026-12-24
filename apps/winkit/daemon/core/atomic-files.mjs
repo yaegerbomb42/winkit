@@ -14,13 +14,13 @@ import crypto from "node:crypto";
 // entry and resurrect the previous file despite the temp fsync.
 function fsyncDirSync(dir) {
   let fd = null;
+  let ok = true;
   try {
     fd = fs.openSync(dir, "r");
     fs.fsyncSync(fd);
-  } catch {}
-  finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch {} }
-  }
+  } catch { ok = false; }
+  if (fd !== null) { try { fs.closeSync(fd); } catch { ok = false; } }
+  return ok;
 }
 
 export function writeFileAtomicSync(file, data, { mode = 0o600 } = {}) {
