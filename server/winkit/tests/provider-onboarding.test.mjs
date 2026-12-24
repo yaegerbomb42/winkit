@@ -89,6 +89,12 @@ test("import card + rate limiter", () => {
   assert.match(card.title, /Set up providers and keys/);
   assert.deepEqual(card.bootstrap.map((b) => b.providerId), ["gemini", "openrouter"]);
   assert.ok(card.accepts.includes("file"));
+  assert.deepEqual(card.ways, ["catalog-get-key", "secure-file-import", "agent-paste-all", "manual-per-provider"]);
+  const gem = card.catalog.find((r) => r.providerId === "gemini");
+  assert.equal(gem.keyUrl, "https://aistudio.google.com/apikey");
+  assert.equal(card.catalog.find((r) => r.providerId === "openrouter").keyUrl, "https://openrouter.ai/settings/keys");
+  assert.equal(card.catalog.find((r) => r.providerId === "litellm-pool").keyUrl, null);
+  for (const r of card.catalog) if (r.keyUrl) assert.match(r.keyUrl, /^https:\/\//);
   assert.match(card.copy, /never (see|sees|enter)/i);
   const rl = createImportRateLimiter({ limit: 2, windowMs: 60_000, now: () => 1000 });
   assert.equal(rl.hit("acct-a").ok, true);
