@@ -284,7 +284,14 @@ export function redactProviderSecretsDeep(value, depth = 0) {
   return out;
 }
 export function redactRunEventForJournal(ev) {
-  return redactProviderSecretsDeep(redactValue(ev));
+  const out = redactProviderSecretsDeep(redactValue(ev));
+  // Claude session_id is a resume identifier, not a credential. Masking it
+  // made the dashboard store bullets and send them back as --resume <bullets>.
+  if (out && typeof out === "object" && ev && typeof ev.session_id === "string"
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ev.session_id)) {
+    out.session_id = ev.session_id;
+  }
+  return out;
 }
 
 /** Secure import card descriptor (CEO2 UI renders this; values never in it). */

@@ -710,4 +710,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - 2026-12-23 23:45 CST CEO1 lane/mini-skydive-cdp-ax DONE #929 live c6db574 (see board). CEO2: additive only; computer lens may render ax.fallback screenshot when present.
 
+- 2026-12-23 23:56 CST CEO1 lane/resume-masked-session-fix: James run error --resume bullets. Root: journal redaction masked session_id, dashboard sent bullets back. Fix validate resume id all paths, preserve UUID session_id in journal, friendly router line/plain error.
 - 2026-12-23 23:55 CST CEO1 lane/tool-compress-loop-mcp-2355 CLAIM (see board): compressor+loop-breaker+MCP lazy schema+shadow invariant guard. CEO2 UI/provider untouched; MCP default tools/list unchanged (lazy opt-in only).
