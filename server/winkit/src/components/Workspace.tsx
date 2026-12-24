@@ -22,6 +22,7 @@ import {
 } from "@/lib/panes";
 import { ActivityLog, type Starter } from "./ActivityLog";
 import { CheckpointTimeline } from "./CheckpointTimeline";
+import { TimeTravelBar } from "./TimeTravelBar";
 import { AuthModal } from "./AuthModal";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
 import { ShortcutsOverlay } from "./ShortcutsOverlay";
@@ -843,6 +844,7 @@ export default function Workspace() {
                 />
               </div>
               <CheckpointTimeline entries={agent.entries} sessionId={agent.sessionId} running={agent.running} onRestored={agent.noteRollback} />
+              <TimeTravelBar sessionId={agent.sessionId} onOpenSession={(id) => void agent.switchSession(id)} />
             </div>
             <OnboardingChecklist
               link={link}

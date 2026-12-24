@@ -31,11 +31,9 @@ for (const rel of ["src/lib/computerLens.ts", "src/lib/daemon.ts", "src/componen
 }
 console.log("s3-lenses: all assertions passed");
 // S2 corrections: no VM banner, amber accent, phase rail empty state.
-const vm = read("apps/winkit/src/components/VmScreen.tsx");
 const top = read("apps/winkit/src/components/TopBar.tsx");
 const css = read("apps/winkit/src/app/globals.css");
 const log = read("apps/winkit/src/components/ActivityLog.tsx");
-assert.ok(!vm.includes("Start Local VM") && vm.includes("Start local computer"), "VM banner remains");
 assert.ok(!top.includes('"VM running"') && top.includes('"Computer running"'), "TopBar VM remains");
 assert.ok(css.includes("--accent: 255 196 61") && !css.includes("94 234 212"), "teal accent remains");
 assert.ok(log.includes("no run yet") && !log.includes("{has && <PhaseRail"), "phase rail empty state missing");

@@ -12,7 +12,6 @@ for (const s of ["PhaseRail", "ApprovalCard", "Approve", "Deny", "resolveApprova
   assert.ok(log.includes(s), `ActivityLog: ${s}`);
 const traj = read("apps/winkit/src/lib/trajectory.ts");
 assert.ok(traj.includes("approvalId"), "projector carries approvalId");
-const preview = read("apps/winkit/src/components/PreviewPane.tsx");
-assert.ok(!preview.includes("VM Screen"), "no VM Screen label");
-assert.ok(preview.includes("Computer"), "Computer label");
+const ws2 = read("apps/winkit/src/components/Workspace.tsx");
+assert.ok(!ws2.includes("PreviewPane"), "center preview duplicate removed");
 console.log("s2-trajectory ok");
