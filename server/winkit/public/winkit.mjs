@@ -62,7 +62,7 @@ import { resolveProviderQuota } from "../daemon/core/provider-quota-config.mjs";
 import { persistCalibrationRecord } from "../daemon/runs/intelligence/calibration-store.mjs";
 import { freeProvider, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
 import { AdminAuthError, ADMIN_CONNECTOR_DEFAULTS, adminProviderCatalog, parseAdminEnvImport, validateNewsApiKey, adminSessionStillValid, adminStatus, adminUserById, authenticateAdmin, buildAdminProviderProfile, seedAdminFromEnv, setupAdmin, validateAdminProviderKey } from "../daemon/admin-auth.mjs";
-import { parseProviderKeyBulk, extractProviderKeysFromPrompt, redactRunEventForJournal, providerImportCard, createImportRateLimiter, groupImportResults, onboardingProvider } from "../daemon/provider-onboarding.mjs";
+import { parseProviderKeyBulk, extractProviderKeysFromPrompt, redactRunEventForJournal, providerImportCard, createImportRateLimiter, groupImportResults, onboardingProvider, providerKeyLink } from "../daemon/provider-onboarding.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
@@ -21131,8 +21131,8 @@ const server = http.createServer(async (req, res) => {
       if (p === "/admin/providers" && req.method === "GET") {
         const backups = providerBackupCounts("local");
         return json(res, 200, {
-          providers: adminProviderCatalog(listDaemonProfiles()).map((p) => ({ ...p, backupCount: backups[p.id] || 0 })),
-          connectors: adminConnectorCatalog().map((c) => ({ ...c, backupCount: backups[c.id] || 0 })),
+          providers: adminProviderCatalog(listDaemonProfiles()).map((p) => ({ ...p, backupCount: backups[p.id] || 0, keyUrl: providerKeyLink(p.id) })),
+          connectors: adminConnectorCatalog().map((c) => ({ ...c, backupCount: backups[c.id] || 0, keyUrl: providerKeyLink(c.id) })),
           importCard: providerImportCard(),
         });
       }
