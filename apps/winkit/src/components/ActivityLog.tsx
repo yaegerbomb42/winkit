@@ -28,6 +28,7 @@ import { collapseRepeatedLines, compressToolOutput, isCompressibleKind, outputTo
 import { loopBreakerCard, shouldHideInlineLoopBreaker, type LoopBreakerMeta } from "@/lib/loopBreaker";
 import { latestPlan, planSummary, type PlanItem } from "@/lib/planCard";
 import { changedFilesSummary, type ChangedFilesSummary } from "@/lib/changedFiles";
+import { REUSE_EVENT, collapseLabel, copyLabel, reuseDetail, shouldCollapse, type CopyState } from "@/lib/promptActions";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -759,6 +760,61 @@ function ChangedFilesCard({ summary, defaultOpen = true }: { summary: ChangedFil
   );
 }
 
+/**
+ * A sent prompt: long ones collapse behind an honest size count, and
+ * every bubble can be copied or loaded back into the composer (Reuse)
+ * for editing/resending — the exact text, never a summary.
+ */
+function UserRow({ e }: { e: Entry }) {
+  const collapsible = shouldCollapse(e.text);
+  const [expanded, setExpanded] = useState(false);
+  const [copy, setCopy] = useState<CopyState>("idle");
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
+  const doCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(e.text);
+      setCopy("copied");
+    } catch {
+      setCopy("failed");
+    }
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopy("idle"), 1600);
+  };
+  const doReuse = () => {
+    const detail = reuseDetail(e.text);
+    if (detail) window.dispatchEvent(new CustomEvent(REUSE_EVENT, { detail }));
+  };
+  const clamped = collapsible && !expanded;
+  return (
+    <li className="rise px-4 py-2">
+      <div className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md border border-white/[0.08] bg-white/[0.05] px-3.5 py-2">
+        <div className={`whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-white/90 ${clamped ? "line-clamp-6" : ""}`}>
+          {e.text}
+        </div>
+        <span className="mt-1 flex flex-wrap items-center justify-end gap-3">
+          {collapsible && (
+            <button type="button" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}
+              className="text-[10px] text-[#ffc43d]/70 hover:text-[#ffc43d]">
+              {collapseLabel(e.text, expanded)}
+            </button>
+          )}
+          <button type="button" onClick={() => void doCopy()} aria-label="Copy this prompt"
+            className={`flex items-center gap-1 text-[10px] hover:text-white/70 ${copy === "failed" ? "text-red-300/80" : "text-white/30"}`}>
+            {copy === "copied" ? <Check size={10} /> : <Copy size={10} />}
+            {copyLabel(copy)}
+          </button>
+          <button type="button" onClick={doReuse} aria-label="Reuse this prompt in the composer"
+            className="flex items-center gap-1 text-[10px] text-white/30 hover:text-white/70">
+            <RotateCcw size={10} />
+            Reuse
+          </button>
+        </span>
+      </div>
+    </li>
+  );
+}
+
 function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal = [] }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; onRetry?: () => void; nested?: boolean; loopJournal?: LoopBreakerMeta[] }) {
   const [open, setOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -790,15 +846,7 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal 
   // A checkpoint that changed nothing is noise: keep the pill for real file changes only.
   if (e.kind === "checkpoint" && !(e.checkpoint?.filesChanged)) return null;
 
-  if (e.kind === "user") {
-    return (
-      <li className="rise px-4 py-2">
-        <div className="ml-auto w-fit max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-white/[0.08] bg-white/[0.05] px-3.5 py-2 text-[12.5px] leading-relaxed text-white/90">
-          {e.text}
-        </div>
-      </li>
-    );
-  }
+  if (e.kind === "user") return <UserRow e={e} />;
 
   if (e.kind === "error") {
     const h = humanizeRunError(e.detail ? `${e.text} ${e.detail}` : e.text, e.tag);

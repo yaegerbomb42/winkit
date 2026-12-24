@@ -59,6 +59,7 @@ import {
   shouldRecall,
   type RecallState,
 } from "@/lib/promptHistory";
+import { REUSE_EVENT, parseReuseDetail } from "@/lib/promptActions";
 import { fetchWorkspaceFiles } from "@/lib/daemon";
 import { getSettings, providerOf, useSettings } from "@/lib/settings";
 import {
@@ -184,6 +185,30 @@ export function InputBar({
     el.style.height = "auto";
     el.style.height = Math.min(160, el.scrollHeight) + "px";
   };
+
+  // Reuse (from a sent prompt in the trajectory): load the exact text
+  // back into the composer for editing/resending. The click is explicit,
+  // so replacing the current draft is intended; it also works while a
+  // run is live, where the reused prompt can be queued like any other.
+  useEffect(() => {
+    const onReuse = (event: Event) => {
+      const reused = parseReuseDetail((event as CustomEvent).detail);
+      if (reused === null) return;
+      setText(reused);
+      setRecall({ index: null, stash: "" });
+      requestAnimationFrame(() => {
+        fitTextarea();
+        const el = ta.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(reused.length, reused.length);
+        setCaret(reused.length);
+      });
+    };
+    window.addEventListener(REUSE_EVENT, onReuse);
+    return () => window.removeEventListener(REUSE_EVENT, onReuse);
+    // fitTextarea only touches refs; the listener is registered once.
+  }, []);
 
   const stopDictation = () => {
     try {
