@@ -115,9 +115,14 @@ export class ComputerExecutor {
     });
     const { stdout } = await this.#docker(spec.argv, { timeoutMs: 120_000 });
     let hostPort = null;
+    let cdpHostPort = null;
     try {
       const portOut = await this.#docker(["port", spec.containerName, "6080/tcp"]);
       hostPort = Number(String(portOut.stdout).trim().split(":").pop()) || null;
+    } catch {}
+    try {
+      const cdpOut = await this.#docker(["port", spec.containerName, "9222/tcp"]);
+      cdpHostPort = Number(String(cdpOut.stdout).trim().split(":").pop()) || null;
     } catch {}
     // Colima/Docker: publishing a port from a container whose only network
     // is --internal yields Ports:{"6080/tcp":null} — session runs, screen
@@ -131,6 +136,14 @@ export class ComputerExecutor {
       const proxyCode = "import socket,threading,sys\n"
         + "tgt=(sys.argv[1],6080)\n"
         + "srv=socket.socket();srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);srv.bind(('0.0.0.0',6080));srv.listen(16)\n"
+        + "cdp=socket.socket();cdp.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);cdp.bind(('0.0.0.0',9222));cdp.listen(16)\n"
+        + "def accept_cdp():\n"
+        + " while True:\n"
+        + "  c,_=cdp.accept()\n"
+        + "  try: u=socket.create_connection((sys.argv[1],9222),timeout=5)\n"
+        + "  except OSError: c.close(); continue\n"
+        + "  threading.Thread(target=pipe,args=(c,u),daemon=True).start()\n"
+        + "  threading.Thread(target=pipe,args=(u,c),daemon=True).start()\n"
         + "def pipe(a,b):\n"
         + " try:\n"
         + "  while True:\n"
@@ -140,6 +153,7 @@ export class ComputerExecutor {
         + " except OSError: pass\n"
         + " finally:\n"
         + "  [s.close() for s in (a,b)]\n"
+        + "threading.Thread(target=accept_cdp,daemon=True).start()\n"
         + "while True:\n"
         + " c,_=srv.accept()\n"
         + " try: u=socket.create_connection(tgt,timeout=5)\n"
@@ -153,13 +167,17 @@ export class ComputerExecutor {
           "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
           "--read-only", "--user", "10001:10001", "--pids-limit", "64",
           "--memory", "128m", "--cpus", "0.25",
-          "--network", "bridge", "--publish", "127.0.0.1::6080",
+          "--network", "bridge", "--publish", "127.0.0.1::6080", "--publish", "127.0.0.1::9222",
           "--label", "winkit.computer.screen-proxy=1",
           "--entrypoint", "python3", spec.image, "-c", proxyCode, spec.containerName,
         ], { timeoutMs: 60_000 });
         await this.#docker(["network", "connect", this.egress.network, screenProxy]);
         const portOut = await this.#docker(["port", screenProxy, "6080/tcp"]);
         hostPort = Number(String(portOut.stdout).trim().split(":").pop()) || null;
+        try {
+          const cdpOut = await this.#docker(["port", screenProxy, "9222/tcp"]);
+          cdpHostPort = Number(String(cdpOut.stdout).trim().split(":").pop()) || null;
+        } catch {}
       } catch { hostPort = null; }
       if (!hostPort) {
         await this.#docker(["rm", "-f", screenProxy]).catch(() => {});
@@ -167,7 +185,7 @@ export class ComputerExecutor {
         throw Object.assign(new Error("screen port unpublished on internal network and screen-proxy fallback failed; session not started (blank-screen prevention)"), { code: "SCREEN_PORT_UNPUBLISHED" });
       }
     }
-    const live = { containerName: spec.containerName, workspaceDir, envFile, hostPort, screenProxy, containerId: String(stdout).trim(), vncPassword: password };
+    const live = { containerName: spec.containerName, workspaceDir, envFile, hostPort, cdpHostPort, screenProxy, containerId: String(stdout).trim(), vncPassword: password };
     this.live.set(session.id, live);
     // vncPassword stays in the live map (server-side viewer injection only);
     // it must never ride a session/state response to the client.
