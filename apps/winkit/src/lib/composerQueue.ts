@@ -31,6 +31,11 @@ export function queueKey(workspaceId: string | null | undefined): string {
   return `winkit.composerQueue.v1.${id}`;
 }
 
+/** Build a queue item stamped now (keeps impure clock out of render code). */
+export function makeQueuedPrompt(id: string, text: string, attachmentNames: string[]): QueuedPrompt {
+  return { id, text: text.trim(), queuedAt: Date.now(), attachmentNames: [...attachmentNames] };
+}
+
 export type EnqueueResult = { queue: QueuedPrompt[]; accepted: boolean; reason: string };
 
 /** Append one prompt; empty, tail-duplicate, and over-cap refuse with a reason. */

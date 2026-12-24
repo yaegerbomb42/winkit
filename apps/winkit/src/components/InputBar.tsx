@@ -40,6 +40,7 @@ import {
   dequeuePrompt,
   enqueuePrompt,
   loadQueue,
+  makeQueuedPrompt,
   queueChipLabel,
   queueSummary,
   removeQueued,
@@ -106,6 +107,13 @@ export function InputBar({
   const [queue, setQueue] = useState<QueuedPrompt[]>([]);
   const [queueNote, setQueueNote] = useState("");
   const queueAtts = useRef(new Map<string, Attachment[]>());
+  const [queueHeldIds, setQueueHeldIds] = useState<ReadonlySet<string>>(new Set());
+  const markHeld = (id: string, held: boolean) =>
+    setQueueHeldIds((cur) => {
+      const next = new Set(cur);
+      if (held) next.add(id); else next.delete(id);
+      return next;
+    });
   const queueLoaded = useRef(false);
   const prevRunning = useRef(running);
   const lastAutoSent = useRef<string | null>(null);
@@ -347,6 +355,7 @@ export function InputBar({
   const sendQueued = (item: QueuedPrompt) => {
     const held = queueAtts.current.get(item.id) ?? [];
     queueAtts.current.delete(item.id);
+    markHeld(item.id, false);
     onSend(item.text, withRepoAtts(item.text, held));
   };
 
@@ -373,18 +382,16 @@ export function InputBar({
       setQueueNote("24/7 mode is on — queued follow-ups send as normal prompts, so turn 24/7 off to queue.");
       return;
     }
-    const item: QueuedPrompt = {
-      id: uid(),
-      text: prompt,
-      queuedAt: Date.now(),
-      attachmentNames: atts.map((a) => a.name),
-    };
+    const item = makeQueuedPrompt(uid(), prompt, atts.map((a) => a.name));
     const r = enqueuePrompt(queue, item);
     if (!r.accepted) {
       setQueueNote(r.reason);
       return;
     }
-    if (atts.length > 0) queueAtts.current.set(item.id, [...atts]);
+    if (atts.length > 0) {
+      queueAtts.current.set(item.id, [...atts]);
+      markHeld(item.id, true);
+    }
     setQueue(r.queue);
     setQueueNote("");
     clearStoredDraft(window.localStorage, getSettings().workspaceId);
@@ -405,6 +412,7 @@ export function InputBar({
     setQueue((cur) => removeQueued(cur, item.id));
     const held = queueAtts.current.get(item.id);
     queueAtts.current.delete(item.id);
+    markHeld(item.id, false);
     setText(item.text);
     setAtts(held ?? []);
     setQueueNote(
@@ -765,7 +773,7 @@ export function InputBar({
                   <span
                     className="max-w-[140px] flex-none truncate text-[10.5px] text-white/35"
                     title={
-                      queueAtts.current.has(item.id)
+                      queueHeldIds.has(item.id)
                         ? `Attached: ${item.attachmentNames.join(", ")}`
                         : `Attachment names only after reload: ${item.attachmentNames.join(", ")}`
                     }
@@ -777,6 +785,7 @@ export function InputBar({
                   type="button"
                   onClick={() => {
                     queueAtts.current.delete(item.id);
+                    markHeld(item.id, false);
                     setQueue((cur) => removeQueued(cur, item.id));
                   }}
                   className="icon-btn h-5 w-5 flex-none rounded-full"
