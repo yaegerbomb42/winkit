@@ -804,6 +804,7 @@ export default function Workspace() {
           link={link}
           state={state}
           open={open}
+          lastRttMs={hist.lat[hist.lat.length - 1] ?? null}
           onAccount={() => setAccountOpen(true)}
           onPalette={() => setPaletteOpen(true)}
           notifySlot={
