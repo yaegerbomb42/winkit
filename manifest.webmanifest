@@ -1,5 +1,5 @@
 {
-    "background_color": "#faf8f3",
+    "background_color": "#08090b",
     "description": "One input bar. Type a task, set how long it may run, press enter, get the output \u2014 on your own model or key.",
     "display": "standalone",
     "icons": [
@@ -36,7 +36,7 @@
     "scope": "./",
     "short_name": "Winkit",
     "start_url": "./",
-    "theme_color": "#faf8f3",
+    "theme_color": "#08090b",
     "display_override": [
         "standalone",
         "minimal-ui"
