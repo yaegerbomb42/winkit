@@ -49,6 +49,10 @@ jobs:
       # so drift (atomic-files missing readJsonStoreSync) shipped green.
       - name: Daemon mirror drift (apps vs server)
         run: node --test ../../server/winkit/tests/daemon-mirror.test.mjs
+      # Signed-in browser operator diff/batch (token efficiency): server-only
+      # module + monolith route gate, so gate it here like the files above.
+      - name: Browser operator diff/batch (server)
+        run: node --check ../../server/winkit/public/winkit.mjs && node --check ../../server/winkit/daemon/computer/browser-operator.mjs && node --test ../../server/winkit/tests/browser-diff-batch.test.mjs
   export-check:
     needs: verify
     runs-on: ubuntu-latest

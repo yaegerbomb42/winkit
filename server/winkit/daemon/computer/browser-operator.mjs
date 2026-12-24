@@ -11,6 +11,16 @@
 //
 // Coordinate with lane A (persistent admin computer): this module owns the
 // browser profile/session only; the computer container/screen stays lane A's.
+//
+// Token efficiency (2026-12-23): the VM fast path (vm/browser-fast.cjs)
+// already diffs snapshots, but this operator returned the full DOM on every
+// call and took one action per round trip. Now `dom` with diff:true returns
+// only changed/added @eN elements (unchanged page text elided), `batch`
+// executes up to 25 steps in one call and returns ONE trailing diff, and
+// @eN refs resolve for click/type. The approval gate is unchanged and sees
+// inside batches via batchGate() — consequential steps still need the same
+// payload-bound pending approval at the route layer.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -46,7 +56,89 @@ export function isConsequentialBrowserAction(action, elementLabel = "") {
   return false;
 }
 
-const ACTIONS = new Set(["navigate", "click", "type", "key", "scroll", "screenshot", "dom"]);
+const ACTIONS = new Set(["navigate", "click", "type", "key", "scroll", "screenshot", "dom", "batch"]);
+const BATCH_ACTIONS = new Set(["navigate", "click", "type", "key", "scroll", "wait"]);
+export const MAX_BATCH_STEPS = 25;
+const REF_RE = /^@e\d{1,4}$/;
+
+// Pure diff of two full snapshots (elements carry @eN refs). Identity is
+// role+label+occurrence (refs are positional and shift); a selector/value
+// move under the same identity is "changed" and carries the NEW ref so the
+// model can act on it immediately. Cross-URL snapshots refuse to diff.
+export function diffDomSnapshots(prev, next) {
+  if (!prev || !next || prev.url !== next.url) {
+    return { diffable: false, unchanged: 0, changed: [], added: [], removed: [] };
+  }
+  const keyed = (elements) => {
+    const seen = new Map();
+    const map = new Map();
+    for (const e of elements || []) {
+      const base = (e.role || "") + "\u0000" + (e.label || "");
+      const n = (seen.get(base) || 0) + 1;
+      seen.set(base, n);
+      map.set(base + "\u0000" + n, e);
+    }
+    return map;
+  };
+  const sig = (e) => JSON.stringify([e.selector || "", e.value ?? null]);
+  const before = keyed(prev.elements);
+  const after = keyed(next.elements);
+  const changed = [];
+  const added = [];
+  const removed = [];
+  let unchanged = 0;
+  for (const [k, e] of after) {
+    if (!before.has(k)) added.push(e);
+    else if (sig(before.get(k)) !== sig(e)) changed.push(e);
+    else unchanged++;
+  }
+  for (const [k, e] of before) {
+    if (!after.has(k)) removed.push({ ref: e.ref, role: e.role || "", label: e.label || "" });
+  }
+  return { diffable: true, unchanged, changed, added, removed };
+}
+
+// Validate + normalize batch steps up front, so an invalid/SSRF step refuses
+// the whole batch before anything executes (never a partial run into a bad
+// step). Returns canonical steps; typed text stays in the exec form only —
+// batchGate derives a redacted payload form for the approval record.
+export function canonicalBatchSteps(steps) {
+  if (!Array.isArray(steps) || !steps.length) throw new BrowserOperatorError("batch needs a non-empty steps array");
+  if (steps.length > MAX_BATCH_STEPS) throw new BrowserOperatorError("at most " + MAX_BATCH_STEPS + " steps per batch");
+  return steps.map((raw, i) => {
+    const step = raw && typeof raw === "object" ? raw : {};
+    const action = String(step.action || "");
+    if (!BATCH_ACTIONS.has(action)) throw new BrowserOperatorError("batch step " + i + ": unknown action " + JSON.stringify(action));
+    if (action === "navigate") {
+      let checked;
+      try { checked = assertPublicUrl(String(step.url || "")); }
+      catch (e) { throw new BrowserOperatorError("batch step " + i + ": " + String(e.message || e)); }
+      return { action, url: checked.url };
+    }
+    if (action === "click") {
+      const selector = String(step.selector || "").slice(0, 500);
+      if (selector) return { action, selector };
+      if (Number.isFinite(step.x) && Number.isFinite(step.y)) return { action, x: step.x, y: step.y };
+      throw new BrowserOperatorError("batch step " + i + ": click needs selector or x/y");
+    }
+    if (action === "type") {
+      const selector = String(step.selector || "").slice(0, 500);
+      const text = String(step.text ?? "");
+      if (!selector) throw new BrowserOperatorError("batch step " + i + ": type needs selector");
+      if (text.length > 4000) throw new BrowserOperatorError("batch step " + i + ": type text too long (max 4000)");
+      return { action, selector, text };
+    }
+    if (action === "key") {
+      const key = String(step.key || "").slice(0, 32);
+      if (!key) throw new BrowserOperatorError("batch step " + i + ": key is required");
+      return { action, key };
+    }
+    if (action === "scroll") return { action, dy: Number(step.dy) || 600 };
+    const ms = Number(step.ms);
+    if (!Number.isFinite(ms) || ms < 0 || ms > 2000) throw new BrowserOperatorError("batch step " + i + ": wait ms must be 0..2000");
+    return { action, ms };
+  });
+}
 
 export class BrowserOperator {
   constructor({ root, workspaceId, driverFactory = null, chromiumBin = undefined, env = process.env }) {
@@ -59,6 +151,8 @@ export class BrowserOperator {
     this.chromiumBin = chromiumBin === undefined ? findChromium(env) : chromiumBin;
     this.driver = null;
     this.session = null;
+    this.lastDom = null; // last full snapshot, the diff base + @ref table
+    this.engaged = false; // morph event fires on first act after start
   }
 
   readState() {
@@ -98,6 +192,8 @@ export class BrowserOperator {
       ? await this.driverFactory({ profileDir: this.profileDir })
       : await createCdpDriver({ chromiumBin: this.chromiumBin, profileDir: this.profileDir });
     this.session = { id: "browser-" + this.workspaceId, startedAt: new Date().toISOString(), url: this.readState()?.lastUrl || null, title: this.readState()?.lastTitle || null };
+    this.lastDom = null;
+    this.engaged = false;
     return this.status();
   }
 
@@ -105,12 +201,137 @@ export class BrowserOperator {
     if (this.driver) { try { await this.driver.close(); } catch { /* already gone */ } }
     this.driver = null;
     this.session = null;
+    this.lastDom = null;
+    this.engaged = false;
     return this.status();
+  }
+
+  // "@e12" -> the selector that ref pointed at in the last snapshot. Plain
+  // selectors pass through. Unknown refs refuse: the page moved on and
+  // guessing would click the wrong element.
+  resolveSelector(selector) {
+    const s = String(selector || "");
+    if (!REF_RE.test(s)) return s;
+    const hit = (this.lastDom?.elements || []).find((e) => e.ref === s);
+    if (!hit) throw new BrowserOperatorError("unknown ref " + s + "; take a fresh dom snapshot", 404);
+    return hit.selector;
   }
 
   async labelFor(selector) {
     if (!this.driver || typeof this.driver.labelFor !== "function") return "";
-    try { return String(await this.driver.labelFor(selector) || ""); } catch { return ""; }
+    let resolved;
+    try { resolved = this.resolveSelector(selector); }
+    catch { return ""; } // unknown ref: act() will refuse it before any click
+    try { return String(await this.driver.labelFor(resolved) || ""); } catch { return ""; }
+  }
+
+  // Approval-gate view of a batch: canonical steps with @refs resolved to
+  // selectors (so an approved batch cannot be re-pointed by a later
+  // snapshot), whether any step is consequential, and a payload form with
+  // typed text hashed out (approval records must not store form secrets).
+  async batchGate(steps, { consequential = false } = {}) {
+    const canonical = canonicalBatchSteps(steps).map((step) => (
+      step.selector ? { ...step, selector: this.resolveSelector(step.selector) } : step
+    ));
+    const payloadSteps = canonical.map((step) => (step.action === "type"
+      ? { action: "type", selector: step.selector, textSha256: crypto.createHash("sha256").update(step.text).digest("hex"), textChars: step.text.length }
+      : step));
+    if (consequential || (Array.isArray(steps) && steps.some((s) => s && s.consequential === true))) {
+      return { consequential: true, label: "", canonical, payloadSteps };
+    }
+    for (const step of canonical) {
+      if (step.action !== "click" || !step.selector) continue;
+      const label = await this.labelFor(step.selector);
+      if (isConsequentialBrowserAction(step, label)) {
+        return { consequential: true, label, canonical, payloadSteps };
+      }
+    }
+    return { consequential: false, label: "", canonical, payloadSteps };
+  }
+
+  // Full snapshot with @eN refs, or — when diffWanted and a same-URL base
+  // exists — only the changed/added elements plus removed stubs, with
+  // unchanged page text elided. Legacy shape (no diff flag) is unchanged
+  // apart from the additive ref on each element.
+  async snapshotDom(diffWanted) {
+    const raw = await this.driver.dom();
+    const full = {
+      url: raw?.url || null,
+      title: raw?.title || null,
+      text: String(raw?.text ?? ""),
+      elements: (Array.isArray(raw?.elements) ? raw.elements : []).map((e, i) => ({
+        ref: "@e" + (i + 1),
+        selector: String(e?.selector || ""),
+        label: String(e?.label || ""),
+        role: String(e?.role || ""),
+        ...(e?.value !== undefined ? { value: String(e.value) } : {}),
+      })),
+    };
+    const prev = this.lastDom;
+    this.lastDom = full;
+    if (!diffWanted || !prev || prev.url !== full.url) {
+      return { ...full, diff: false, count: full.elements.length };
+    }
+    const d = diffDomSnapshots(prev, full);
+    const textUnchanged = prev.text === full.text;
+    return {
+      url: full.url,
+      title: full.title,
+      diff: true,
+      count: full.elements.length,
+      unchanged: d.unchanged,
+      changed: d.changed,
+      added: d.added,
+      removed: d.removed,
+      elements: [...d.changed, ...d.added],
+      text: textUnchanged ? null : full.text,
+      textUnchanged,
+    };
+  }
+
+  async executeStep(step) {
+    if (step.action === "navigate") return this.driver.navigate(step.url);
+    if (step.action === "click") return this.driver.click(step.selector ? this.resolveSelector(step.selector) : "", step.x, step.y);
+    if (step.action === "type") return this.driver.type(this.resolveSelector(step.selector), step.text);
+    if (step.action === "key") return this.driver.key(step.key);
+    if (step.action === "scroll") return this.driver.scroll(step.dy);
+    await new Promise((r) => setTimeout(r, step.ms)); // wait
+    return {};
+  }
+
+  async runBatch(steps) {
+    const canonical = canonicalBatchSteps(steps); // all-or-nothing validation
+    const results = [];
+    let aborted = false;
+    let last = {};
+    for (let i = 0; i < canonical.length; i++) {
+      const step = canonical[i];
+      if (aborted) {
+        results.push({ index: i, action: step.action, ok: false, skipped: true, error: "skipped after earlier failure" });
+        continue;
+      }
+      try {
+        last = (await this.executeStep(step)) || {};
+        results.push({ index: i, action: step.action, ok: true });
+      } catch (e) {
+        aborted = true;
+        results.push({ index: i, action: step.action, ok: false, error: String(e?.message || e) });
+      }
+    }
+    // One trailing diff instead of a DOM dump per step. A snapshot failure
+    // must not erase the step results the model needs to recover.
+    let dom = null;
+    let domError = null;
+    try { dom = await this.snapshotDom(true); }
+    catch (e) { domError = String(e?.message || e); }
+    return {
+      ok: !aborted,
+      steps: results,
+      dom,
+      ...(domError ? { domError } : {}),
+      url: dom?.url || last.url || null,
+      title: dom?.title || last.title || null,
+    };
   }
 
   async act(input = {}) {
@@ -126,13 +347,13 @@ export class BrowserOperator {
     } else if (action === "click") {
       const selector = String(input.selector || "").slice(0, 500);
       if (!selector && !(Number.isFinite(input.x) && Number.isFinite(input.y))) throw new BrowserOperatorError("click needs selector or x/y");
-      result = await this.driver.click(selector, input.x, input.y);
+      result = await this.driver.click(selector ? this.resolveSelector(selector) : "", input.x, input.y);
     } else if (action === "type") {
       const selector = String(input.selector || "").slice(0, 500);
       const text = String(input.text ?? "");
       if (!selector) throw new BrowserOperatorError("type needs selector");
       if (text.length > 4000) throw new BrowserOperatorError("type text too long (max 4000)");
-      result = await this.driver.type(selector, text);
+      result = await this.driver.type(this.resolveSelector(selector), text);
     } else if (action === "key") {
       const key = String(input.key || "").slice(0, 32);
       if (!key) throw new BrowserOperatorError("key is required");
@@ -142,14 +363,27 @@ export class BrowserOperator {
     } else if (action === "screenshot") {
       const shot = await this.driver.screenshot();
       result = { screenshot: { mime: shot.mime || "image/png", dataUrl: "data:" + (shot.mime || "image/png") + ";base64," + shot.data } };
+    } else if (action === "batch") {
+      result = await this.runBatch(input.steps);
     } else {
-      result = { dom: await this.driver.dom() };
+      result = { dom: await this.snapshotDom(input.diff === true) };
     }
     const url = result?.url || result?.dom?.url || this.session?.url || null;
     const title = result?.title || result?.dom?.title || this.session?.title || null;
     if (this.session) { this.session.url = url; this.session.title = title; }
     this.writeState({ lastUrl: url, lastTitle: title, lastActionAt: new Date().toISOString() });
-    return { ok: true, action, url, title, ...(result?.dom ? { dom: result.dom } : {}), ...(result?.screenshot ? { screenshot: result.screenshot } : {}) };
+    // Formless morph: the agent has taken browser-operator form. Reported
+    // once per session engage; the route journals it when a runId is present.
+    const morph = this.engaged ? null : { form: "browser-operator", engaged: true };
+    this.engaged = true;
+    return {
+      ok: result?.ok !== false, action, url, title,
+      ...(result?.dom ? { dom: result.dom } : {}),
+      ...(result?.steps ? { steps: result.steps } : {}),
+      ...(result?.domError ? { domError: result.domError } : {}),
+      ...(result?.screenshot ? { screenshot: result.screenshot } : {}),
+      ...(morph ? { morph } : {}),
+    };
   }
 }
 
@@ -226,6 +460,9 @@ export async function createCdpDriver({ chromiumBin, profileDir, spawnImpl = spa
             selector: el.id ? "#" + CSS.escape(el.id) : "[data-winkit-idx='" + el.dataset.winkitIdx + "']",
             label: (el.innerText || el.value || el.getAttribute("aria-label") || el.placeholder || "").trim().slice(0, 120),
             role: el.getAttribute("role") || el.tagName.toLowerCase(),
+            // Form value feeds the snapshot diff signature (typed text shows
+            // as one changed @eN instead of a full re-dump).
+            ...(["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) ? { value: String(el.value || "").slice(0, 120) } : {}),
           };
         });
         return { url: location.href, title: document.title, text: (document.body?.innerText || "").slice(0, 12000), elements: els };
