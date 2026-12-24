@@ -1340,3 +1340,41 @@ body:has(dialog[open]) #studio{overflow:visible}
 @media print{
 :is(.phase,.tnode.gap){print-color-adjust:exact;-webkit-print-color-adjust:exact}
 }
+
+/* Premium custom UI slice 35: opacity-stacked state dimming
+   finish. Inactive states dimmed whole subtrees with opacity,
+   stacking on already-dim small text: replay future nodes
+   (.tnode.ahead .38: body 3.29:1, meta 2.07:1), inactive role
+   lanes (.55: 11px label 2.39:1; done .85: 4.05:1), waiting
+   home-plan phases (.55: span 3.06:1), needs-model composer
+   (.78: placeholder 3.51:1). Disabled .45 is WCAG-exempt and
+   stays. Dimming now rides colour and border only — dashed
+   hairline ahead nodes, muted/dim type on lanes and waiting
+   phases, placeholder raised so its .78 blend clears AA —
+   every label >=4.5:1, hierarchy intact. */
+:is(#studio,.wrap,#provider-picker) .tnode.ahead{transition:border-color 160ms var(--wk-ease,ease)}
+:is(#studio,.wrap,#provider-picker) .tnode.ahead{opacity:1;border-style:dashed;border-color:var(--wk-hairline-strong,#f5f1e859)}
+:is(#studio,.wrap,#provider-picker) .tnode.ahead .body{color:var(--wk-muted,#a8a29a)}
+:is(#studio,.wrap,#provider-picker) .tnode.ahead .kind{color:var(--wk-dim,#8a857c)}
+:is(#studio,.wrap,#provider-picker) .tnode.ahead::before{border-color:var(--wk-dim,#8a857c);background:transparent}
+#studio .role-lane{opacity:1}
+#studio .role-lane b{color:var(--wk-muted)}
+#studio .role-lane-active b{color:var(--wk-ink)}
+#studio .role-lane-done{opacity:1}
+#studio .role-lane-done b{color:#d8d2c4}
+#studio #home-plan li.phase-wait{opacity:1}
+#studio #home-plan li.phase-wait b{color:var(--wk-muted)}
+#studio #home-plan li.phase-wait span{color:var(--wk-dim)}
+#studio.needs-model #compose #prompt::placeholder{color:var(--wk-muted)}
+#studio #compose{transition:border-color var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),box-shadow var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1)),opacity var(--wk-dur,180ms) var(--wk-ease,cubic-bezier(.2,0,0,1))}
+@media(prefers-reduced-motion:reduce){
+:is(#studio,.wrap,#provider-picker) .tnode.ahead{transition:none}
+#studio #compose{transition:none}
+}
+@media(forced-colors:active){
+:is(#studio,.wrap,#provider-picker) .tnode.ahead{border-color:CanvasText}
+:is(#studio,.wrap,#provider-picker) .tnode.ahead::before{border-color:CanvasText}
+}
+@media print{
+.tnode.ahead{opacity:1!important}
+}
