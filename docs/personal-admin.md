@@ -76,3 +76,54 @@ One working key per provider; no pooling/rotation.
   daemon restart resumes, pause/resume/stop at `/admin/persistent/*`.
 - Runs execute on the runner (VPS) or paired daemon compute; closing the
   tab changes nothing. Verified output or UNCERTAIN, never fake done.
+
+## Set up providers and keys (agent-assisted onboarding)
+
+Preferred path — secure daemon import, agent never sees values:
+
+1. Add one bootstrap key first (Gemini or OpenRouter; both have free
+   tiers), or just the LiteLLM pool key for admin.
+2. Upload a keys file (`.env`/JSON/CSV/txt, duplicates and multiple
+   keys per provider fine) or paste in the "Set up providers and
+   keys" card. Upload goes direct to the daemon
+   (`POST /providers/import-upload`, admin: `/admin/providers/import-upload`),
+   returns a masked preview + `uploadId`; the agent then calls
+   `import_provider_file(uploadId)` (or the UI posts
+   `.../import-upload/:id/import`). Temp file is securely deleted
+   after import; nothing is saved in chat/trajectory/journal.
+3. Every key is validated. One active key per provider (first
+   valid); extras are inactive vault backups — no rotation/pooling
+   to evade rate limits. A backup is promoted only when the active
+   key is revoked/invalid (401/403), with a journal note. Identical
+   keys dedupe; ambiguous bare `sk-` keys come back as a masked
+   question, never guessed. Report is grouped/masked
+   (active/backup/invalid per provider); admin settings show backup
+   counts.
+
+Fallbacks: keys pasted into chat are intercepted before model
+context/journal and imported daemon-side (masked placeholders in the
+trajectory). Opt-in "agent setup from paste"
+(`agentKeyImportConsent: true` on the run request, per import) lets
+the agent see the paste and call `add_provider_key` /
+`import_provider_keys`; consent is journaled masked and
+journal/trajectory/logs still redact values. Default for future
+users stays the secure path. Account owner is always derived from
+the session/workspace, never the request body; imports are
+rate-limited per account and audited masked
+(`provider-import-audit.jsonl`).
+
+"Use server LiteLLM pool" (admin button / agent tool
+`configure_server_pool()` / `POST /admin/providers/server-pool`):
+daemon reads the pool key from its own server env
+(`LITELLM_API_KEY`/`LITELLM_MASTER_KEY`/`WINKIT_LITELLM_API_KEY`/
+`LITELLM_POOL_API_KEY`) or `~/litellm.env`, vaults it to the admin
+account, validates, masked report naming only the source. Key
+never shown in chat/trajectory/UI. If absent, honest note — set it
+in the runner env or paste once in admin.
+
+Normal login: admin session is a normal dashboard session with
+`role:"admin"` (`GET /auth/me`). Dashboard settings use
+`GET /providers/settings`, `POST /providers/settings/configure`,
+`POST /providers/import(-upload)`, `POST /providers/server-pool`.
+The `/admin` page is legacy and redirects to dashboard settings
+once the dashboard UI lands.
