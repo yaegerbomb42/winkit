@@ -131,6 +131,7 @@ import { transition, queueStatus, QUEUE_FINAL_STATUS } from "../daemon/runs/sche
 import { createRecurringTask, addTask as addRecurringTask, getTask as getRecurringTask, removeTask as removeRecurringTask, pauseTask as pauseRecurringTask, resumeTask as resumeRecurringTask } from "../daemon/runs/recurring.mjs";
 import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
 import { IntakeStore, IntakeError, verifyIntakeSignature } from "../daemon/runs/intake.mjs";
+import { DeliverableStore, DeliverableError, runOutputText } from "../daemon/runs/deliverables.mjs";
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
 import { AdmissionGate, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeDeadlineAt, normalizeUsageLedger, pendingCount, pruneQueue, queueAdmission, queueCandidates, queueWaitStats, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
@@ -21273,6 +21274,45 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, schedulerSnapshot(readSchedulerStore(), target.id));
     }
 
+    if (sub === "/deliverables" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, { deliverables: new DeliverableStore(target.work).list() });
+    }
+    if (sub === "/deliverables" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const input = { ...body };
+      if (input.runId && !input.content && !input.sections && !input.rows) {
+        // Generate from run output; unknown/foreign run is honest 404,
+        // never a fabricated deliverable.
+        if (!namespaceAllows(effectiveNamespace(auth, req.headers), runWorkspaceId(String(input.runId)))) return json(res, 404, { error: "run not found" });
+        const journal = journalFor(String(input.runId));
+        if (!journal) return json(res, 404, { error: "run not found" });
+        input.content = runOutputText(journal.readDiskDetailed(0).frames);
+        if (!input.content) return json(res, 409, { error: "run has no output text yet", status: "uncertain" });
+      }
+      try {
+        return json(res, 201, { deliverable: new DeliverableStore(target.work).create(input) });
+      } catch (e) {
+        if (e instanceof DeliverableError) return json(res, e.status, { error: e.message });
+        throw e;
+      }
+    }
+    const delivDl = sub.match(/^\/deliverables\/(dv-[0-9a-f]{16})\/download$/);
+    if (delivDl && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const store = new DeliverableStore(target.work);
+      const d = store.get(delivDl[1]);
+      if (!d) return json(res, 404, { error: "deliverable not found" });
+      let data;
+      try { data = fs.readFileSync(store.filePath(d)); } catch { return json(res, 404, { error: "deliverable file missing" }); }
+      res.writeHead(200, {
+        "content-type": d.mime, "content-length": data.length,
+        "content-disposition": 'attachment; filename="' + d.fileName + '"',
+        "cache-control": "private, no-store", "x-content-type-options": "nosniff",
+      });
+      return res.end(data);
+    }
     if (sub === "/intake/endpoints" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       return json(res, 200, { endpoints: intakeStore().listEndpoints(target.id) });
