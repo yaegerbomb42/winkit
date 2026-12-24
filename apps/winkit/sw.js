@@ -18,7 +18,7 @@
 "use strict";
 
 /** Bump to invalidate every winkit cache on the next deploy. */
-const CACHE_VERSION = "v1";
+const CACHE_VERSION = "v2-login-route-fix-2026-12-23";
 const CACHE_PREFIX = "winkit";
 const STATIC_CACHE = `${CACHE_PREFIX}-static-${CACHE_VERSION}`;
 const HTML_CACHE = `${CACHE_PREFIX}-html-${CACHE_VERSION}`;
@@ -37,6 +37,7 @@ const STATIC_FILE = /\.(?:css|js|mjs|map|webmanifest|woff2?|ttf|otf|eot|png|jpe?
  */
 const NEVER_CACHE_PREFIXES = [
   "/api/",
+  "/winkit/",
   "/auth",
   "/login",
   "/logout",
@@ -168,7 +169,7 @@ if (inServiceWorker) {
     const { request } = event;
     const cache = await caches.open(HTML_CACHE);
     try {
-      const response = await fetch(request);
+      const response = await fetch(request, { cache: "no-store" });
       if (isCacheableResponse(response)) await cache.put(request, response.clone());
       return response;
     } catch (error) {

@@ -1,5 +1,5 @@
 "use client";
-import { apiPath } from "./apiBase";
+import { apiPath, HOSTED_DAEMON_BASE, isHosted } from "./apiBase";
 
 import { useCallback, useEffect, useState } from "react";
 
@@ -26,7 +26,59 @@ let cache: AccountState = EMPTY;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
+/**
+ * Hosted (winkit.live) there is no Next server: /api/auth/* does not exist
+ * there and the daemon auth gate answers it 401 "unauthorized" — the exact
+ * bug that made correct admin credentials fail (2026-12-23). Hosted auth
+ * goes to the daemon's real routes under /winkit (admin is a role on the
+ * normal session); local dev keeps the Next /api/auth/* routes.
+ */
+export function mapAuthError(status: number, error?: string): string {
+  const e = (error || "").trim();
+  if (status === 401 || /unauthorized|invalid email or password/i.test(e)) return "Invalid email or password.";
+  if (status === 404 || /not found/i.test(e)) return "Sign-in service not found — this tab may be stale. Refresh the page and try again.";
+  if (status === 429) return e || "Too many sign-in attempts. Wait a minute and try again.";
+  if (status >= 500) return "Sign-in service error. Try again in a moment.";
+  return e || "Something went wrong";
+}
+
+const normalizeEmail = (email: string) => email.trim().toLowerCase();
+
+async function refreshHostedAccount(): Promise<AccountState> {
+  const [me, status] = await Promise.all([
+    fetch(`${HOSTED_DAEMON_BASE}/auth/me`, { credentials: "same-origin", cache: "no-store" }).catch(() => null),
+    fetch(`${HOSTED_DAEMON_BASE}/admin/status`, { credentials: "same-origin", cache: "no-store" }).catch(() => null),
+  ]);
+  const statusJson = status?.ok ? ((await status.json().catch(() => ({}))) as { configured?: boolean }) : {};
+  let user: AccountUser | null = null;
+  let isAdmin = false;
+  if (me?.ok) {
+    const j = (await me.json().catch(() => ({}))) as { user?: Partial<AccountUser> | null; isAdmin?: boolean; role?: string };
+    isAdmin = j.isAdmin === true || j.role === "admin";
+    if (j.user?.email) {
+      user = {
+        id: j.user.id || "admin",
+        email: j.user.email,
+        role: j.user.role === "admin" || isAdmin ? "admin" : "user",
+        tier: j.user.tier === "paid" || isAdmin ? "paid" : "free",
+        computeMode: "vps",
+      };
+    }
+  }
+  cache = {
+    loaded: true,
+    user,
+    vpsAllowed: isAdmin,
+    signupAllowed: false,
+    accountsExist: statusJson.configured === true || user !== null,
+    compute: { vpsConfigured: true, vpsHost: "winkit.live", mode: "vps" },
+  };
+  emit();
+  return cache;
+}
+
 export async function refreshAccount(): Promise<AccountState> {
+  if (isHosted()) return refreshHostedAccount();
   try {
     const r = await fetch(apiPath("/api/auth/me"), { credentials: "same-origin", cache: "no-store" });
     const j = (await r.json()) as Partial<AccountState>;
@@ -38,26 +90,39 @@ export async function refreshAccount(): Promise<AccountState> {
   return cache;
 }
 
-async function postJson(path: string, body?: unknown) {
-  const r = await fetch(apiPath(path), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
+async function postJsonUrl(url: string, body?: unknown) {
+  const r = await fetch(url, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
   const j = (await r.json().catch(() => ({}))) as { error?: string };
-  return { ok: r.ok, error: j.error };
+  return { ok: r.ok, status: r.status, error: r.ok ? undefined : mapAuthError(r.status, j.error) };
+}
+
+async function postJson(path: string, body?: unknown) {
+  return postJsonUrl(apiPath(path), body);
 }
 
 export async function login(email: string, password: string) {
-  const r = await postJson("/api/auth/login", { email, password });
+  const body = { email: normalizeEmail(email), password };
+  const r = isHosted()
+    ? await postJsonUrl(`${HOSTED_DAEMON_BASE}/admin/login`, body)
+    : await postJson("/api/auth/login", body);
   if (r.ok) await refreshAccount();
   return r;
 }
 
 export async function register(email: string, password: string) {
-  const r = await postJson("/api/auth/register", { email, password });
+  if (isHosted()) {
+    return { ok: false, status: 403, error: "Sign-up is closed on the hosted site. Sign in with the admin account." };
+  }
+  const r = await postJson("/api/auth/register", { email: normalizeEmail(email), password });
   if (r.ok) await refreshAccount();
   return r;
 }
 
 export async function logout() {
-  await postJson("/api/auth/logout");
+  if (isHosted()) await postJsonUrl(`${HOSTED_DAEMON_BASE}/admin/logout`).catch(() => null);
+  else await postJson("/api/auth/logout").catch(() => null);
+  cache = { ...cache, user: null, vpsAllowed: false };
+  emit();
   await refreshAccount();
 }
 
