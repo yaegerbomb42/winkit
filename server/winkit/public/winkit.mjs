@@ -96,11 +96,20 @@ const computerService = createComputerService({});
 // computer container mount and Claude Code's cwd (HOME/workspaces/<user>/work);
 // journal/checkpoints in the unmounted sibling state dir. Compute starts on
 // ensure, suspends when idle, and reconciles orphans after daemon restart.
-const computerRoot = path.join(path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit")), "workspaces");
+// WINKIT_COMPUTER_ROOT wins when set: on the VPS the daemon passes workspace
+// paths to the HOST docker daemon as bind sources, so the root must be a
+// host-identical path (compose override mounts it at the same path), not a
+// container-internal /data path the host cannot see.
+const computerRoot = process.env.WINKIT_COMPUTER_ROOT
+  ? path.resolve(process.env.WINKIT_COMPUTER_ROOT)
+  : path.join(path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit")), "workspaces");
 const computerExecutor = computerService ? new ComputerExecutor({ service: computerService, rootDir: computerRoot }) : null;
 const vmLifecycle = computerService
   ? new VmLifecycle({ manager: computerService.manager, executor: computerExecutor, rootDir: computerRoot,
-      idleSuspendMs: Number(process.env.WINKIT_IDLE_SUSPEND_MS) || undefined })
+      // Persistent-admin computer never idle-suspends (manual kill/suspend only).
+      idleSuspendMs: computerService.config.persistent
+        ? Infinity
+        : Number(process.env.WINKIT_IDLE_SUSPEND_MS) || undefined })
   : null;
 const computerRoutes = computerService
   ? createComputerRoutes({ service: computerService, executor: computerExecutor, lifecycle: vmLifecycle })
@@ -20479,7 +20488,13 @@ const server = http.createServer(async (req, res) => {
     if (p === "/ping") return json(res, 200, { winkit: true, version: VERSION });
     if (p === "/health" && req.method === "GET") {
       const cfg = runnerConfig();
-      return json(res, 200, { ok: true, version: VERSION, commit: buildSha(), mode: cfg.enabled ? "runner" : "vm", runner: cfg.enabled, vmAttach: cfg.vmAttach });
+      return json(res, 200, { ok: true, version: VERSION, commit: buildSha(), mode: cfg.enabled ? "runner" : "vm", runner: cfg.enabled, vmAttach: cfg.vmAttach,
+        // Honest computer posture: vmAttach stays false (no VM); the
+        // persistent admin computer is a hardened GUI container.
+        computer: computerService
+          ? { enabled: true, mode: computerService.config.mode, adminOnly: computerService.config.adminOnly,
+              persistent: computerService.config.persistent, isolation: computerService.feasibility.verdict }
+          : { enabled: false } });
     }
     // Read-only shared run: the token is the credential, scoped to one run.
     // Host/Origin policy above still applies; payload is allowlisted+redacted
@@ -20705,6 +20720,9 @@ const server = http.createServer(async (req, res) => {
         method: req.method, pathname: p, body,
         userId: auth.namespace || "operator",
         tier: auth.scope === "admin" ? "paid" : "free",
+        // Admin account session or host operator; tenants are denied in
+        // persistent-admin mode (routes enforce, never body-supplied).
+        isAdmin: auth.scope === "admin" || auth.kind === "operator",
       });
       if (r) return json(res, r.status, r.body);
     }
@@ -20746,7 +20764,8 @@ const server = http.createServer(async (req, res) => {
 
     const screenTicketRoute = computerRoutes ? computerScreenRoute(p) : null;
     if (screenTicketRoute && screenTicketRoute.rest === "ticket" && req.method === "POST") {
-      const refreshed = computerRoutes.refreshScreenTicket(auth.namespace || "operator", screenTicketRoute.id);
+      const refreshed = computerRoutes.refreshScreenTicket(auth.namespace || "operator", screenTicketRoute.id,
+        { isAdmin: auth.scope === "admin" || auth.kind === "operator" });
       if (!refreshed) return json(res, 404, { error: "session not found" });
       return json(res, 200, refreshed);
     }
@@ -22146,6 +22165,14 @@ export function startDaemon() {
     setInterval(touchHostHeartbeat, 15_000).unref();
     setInterval(sweepIdle, 30_000).unref();
     if (computerRoutes) setInterval(() => { void computerRoutes.sweep().catch(() => {}); }, 30_000).unref();
+    // Persistent admin computer: boot-ensure the operator's single computer
+    // so it survives daemon/container restarts on the same durable volume.
+    // Failure is logged, never fatal, and never reported as running.
+    if (computerService?.config.persistent && vmLifecycle) {
+      void vmLifecycle.ensure("operator", { tier: "paid" })
+        .then((r) => console.log("winkit: persistent admin computer boot-ensure " + (r.ok ? (r.queued ? "queued" : "running") : "refused: " + (r.code || "unknown"))))
+        .catch((e) => console.error("winkit: persistent admin computer boot-ensure failed: " + String(e?.message || e)));
+    }
     setInterval(() => { void sweepContinuity().catch(() => {}); }, 15_000).unref();
     void machinePresenceTick().catch(() => {}); // helper machine heartbeat (seam 2); no-op on remote daemons
     setInterval(() => { void machinePresenceTick().catch(() => {}); }, 15_000).unref();

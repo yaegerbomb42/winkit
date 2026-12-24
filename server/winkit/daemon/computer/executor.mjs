@@ -94,6 +94,10 @@ export class ComputerExecutor {
     const workspaceDir = this.workspaceDir(session);
     const dir = this.sessionDir(session);
     this.fs.mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+    // Durable browser profile + downloads inside the workspace mount, so
+    // they survive container recreation (container-spec BROWSER_PROFILE_DIR).
+    this.fs.mkdirSync(path.join(workspaceDir, ".winkit-computer", "browser-profile"), { recursive: true, mode: 0o700 });
+    this.fs.mkdirSync(path.join(workspaceDir, ".winkit-computer", "downloads"), { recursive: true, mode: 0o700 });
     this.fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const q = this.quota(session);
     if (q.over) throw Object.assign(new Error(`workspace over disk quota (${q.reason === "bytes" ? `${q.bytes} > ${q.limitBytes} bytes` : `measurement ${q.reason}: ${q.entries} entries, ${q.bytes} bytes seen of ${q.limitBytes} limit`})`), { code: "DISK_QUOTA" });
@@ -104,6 +108,7 @@ export class ComputerExecutor {
     this.fs.writeFileSync(envFile, [`VNC_PASSWORD=${password}`, ...extra, ""].join("\n"), { mode: 0o600 });
     const spec = this.service.specFor(session, {
       workspaceDir, envFile,
+      persistent: session.persistent === true,
       egress: this.egress.policy,
       egressNetwork: this.egress.network,
       ...opts,

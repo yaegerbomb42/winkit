@@ -468,7 +468,33 @@ function deployOne(id, opts) {
         cmds.push("chmod 600 $f", "echo admin-seed-env-pinned:" + present.join(","));
         return ssh(cmds.join("; "));
       });
-      step("compose up --build winkit-runner", () => ssh("cd ~/winkit-runner-src/deploy/runner && docker compose up -d --build"));
+      // Persistent admin computer (James 2026-12-23): only when the deploy
+      // environment explicitly commissions it. This deliberately grants the
+      // runner the host Docker socket via the compose override (socket ~=
+      // host root; admin-only mode + egress allowlist are the guardrails).
+      // Image: GHCR pull+retag, native aarch64 build fallback. Workspace
+      // root is host-identical and owned by uid 10001 (daemon+session user).
+      const persistentAdmin = String(process.env.WINKIT_COMPUTER_PERSISTENT_ADMIN || "").trim().toLowerCase() === "on";
+      if (persistentAdmin) {
+        step("computer image (GHCR pull, native build fallback)", () => ssh(
+          "(docker pull ghcr.io/yaegerbomb42/winkit-computer:latest && docker tag ghcr.io/yaegerbomb42/winkit-computer:latest winkit/computer:latest) "
+          + "|| (cd ~/winkit-runner-src/deploy/computer && ./build.sh standard)"));
+        step("pin persistent-admin computer env + workspace root", () => ssh([
+          "mkdir -p ~/winkit-computer",
+          "sudo chown 10001:10001 ~/winkit-computer",
+          "f=~/winkit-runner-src/deploy/runner/.env; touch $f; chmod 600 $f",
+          "for kv in WINKIT_COMPUTER_PERSISTENT_ADMIN=on WINKIT_COMPUTER_SLOTS=1 "
+            + "WINKIT_COMPUTER_EGRESS=allowlist WINKIT_COMPUTER_DISK_GIB=20 "
+            + "WINKIT_COMPUTER_HOST_ROOT=/home/ubuntu/winkit-computer "
+            + "WINKIT_DOCKER_GID=$(stat -c %g /var/run/docker.sock); do "
+            + "k=${kv%%=*}; grep -v "^$k=" $f > $f.tmp || true; mv $f.tmp $f; echo "$kv" >> $f; done",
+          "chmod 600 $f; echo persistent-admin-computer-env-pinned",
+        ].join("; ")));
+        step("compose up --build winkit-runner + computer override", () => ssh(
+          "cd ~/winkit-runner-src/deploy/runner && docker compose -f docker-compose.yml -f docker-compose.computer.yml up -d --build"));
+      } else {
+        step("compose up --build winkit-runner", () => ssh("cd ~/winkit-runner-src/deploy/runner && docker compose up -d --build"));
+      }
     } else {
       step("VPS branch flow: fetch+checkout winkit-source, compose build", () => ssh("cd ~/winkit-runner-src && git fetch origin winkit-source && git checkout -B winkit-source origin/winkit-source && cd deploy/runner && docker compose up -d --build"));
     }

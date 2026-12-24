@@ -12,6 +12,11 @@ if [ -z "${VNC_PASSWORD:-}" ]; then
 fi
 
 mkdir -p "$HOME/.vnc" "$HOME/workspace"
+# Durable browser profile/downloads inside the workspace mount (survives
+# container recreation); daemon also pre-creates these host-side.
+PROFILE_DIR="${WINKIT_BROWSER_PROFILE:-$HOME/workspace/.winkit-computer/browser-profile}"
+mkdir -p "$PROFILE_DIR" "$HOME/workspace/.winkit-computer/downloads"
+ln -sfn "$HOME/workspace/.winkit-computer/downloads" "$HOME/Downloads" 2>/dev/null || true
 # vncpasswd -f reads the password from stdin; the stored file is DES-obfuscated.
 printf '%s' "$VNC_PASSWORD" | vncpasswd -f > "$HOME/.vnc/passwd"
 chmod 600 "$HOME/.vnc/passwd"
