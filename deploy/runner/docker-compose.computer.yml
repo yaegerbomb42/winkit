@@ -1,0 +1,32 @@
+# Opt-in override: enable the computer service (WINKIT_COMPUTER=on).
+# Usage on the VPS:
+#   docker compose -f docker-compose.yml -f docker-compose.computer.yml up -d --build
+# SECURITY: this deliberately grants the daemon the host Docker socket —
+# socket access is effectively host root. Only enable on a host where
+# computer sessions are an intended product surface, keep the daemon
+# behind authenticated proxying, and keep egress on the allowlist
+# default. Removing this override (plain compose up) disables the
+# service and revokes the socket; sessions stop, workspaces stay on disk.
+services:
+  winkit-runner:
+    build:
+      args:
+        INSTALL_DOCKER_CLI: "1"
+    environment:
+      WINKIT_COMPUTER: "on"
+      # 1-3, further capped by probed host capacity (see feasibility).
+      WINKIT_COMPUTER_SLOTS: "${WINKIT_COMPUTER_SLOTS:-3}"
+      WINKIT_COMPUTER_EGRESS: "${WINKIT_COMPUTER_EGRESS:-allowlist}"
+      WINKIT_COMPUTER_DISK_GIB: "${WINKIT_COMPUTER_DISK_GIB:-2}"
+      # Egress proxy sidecar image (tinyproxy). Override to pin a version
+      # or use a locally built image (deploy/computer/Dockerfile.tinyproxy).
+      WINKIT_COMPUTER_PROXY_IMAGE: "${WINKIT_COMPUTER_PROXY_IMAGE:-tinyproxy/tinyproxy:latest}"
+      # Must be a host-identical path: the daemon passes workspace dirs
+      # to the HOST docker daemon as bind-mount sources.
+      WINKIT_COMPUTER_ROOT: "${WINKIT_COMPUTER_HOST_ROOT:-/home/ubuntu/winkit-computer}"
+    # Grant uid 10001 (winkit) access to the mounted host docker.sock group.
+    group_add:
+      - "${WINKIT_DOCKER_GID:-988}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${WINKIT_COMPUTER_HOST_ROOT:-/home/ubuntu/winkit-computer}:${WINKIT_COMPUTER_HOST_ROOT:-/home/ubuntu/winkit-computer}

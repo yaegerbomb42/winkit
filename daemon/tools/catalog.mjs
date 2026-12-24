@@ -1,0 +1,71 @@
+/**
+ * Full custom tool catalog. Implemented tools ship handlers in this package;
+ * adapter tools name the existing Winkit subsystem that executes them;
+ * planned tools are honest placeholders that refuse invocation.
+ * Audit basis (2026-12-19): capability-store, tool-risk, web-tools (Brave +
+ * SSRF fetch), context-os-tools, computer broker/executor, journal, recurring.
+ */
+import { codingTools } from "./coding.mjs";
+import { searchTools, verifyCitations } from "./search.mjs";
+import { computerTools } from "./computer.mjs";
+import { mediaTools } from "./media.mjs";
+import { commsTools } from "./comms.mjs";
+import { calendarTools } from "./calendar.mjs";
+import { monitorTools } from "./monitor.mjs";
+import { docsTools } from "./docs.mjs";
+import { dataTools } from "./data.mjs";
+import { terminalTools } from "./terminal.mjs";
+import { browserTools } from "./browser.mjs";
+
+const base = (id, category, description, permissions, extra = {}) => ({
+  id, category, description, permissions, version: "1.0.0",
+  status: extra.status || "adapter", adapter: extra.adapter || null,
+  costCredits: extra.costCredits ?? 1, latencyP50Ms: extra.latencyP50Ms ?? 500,
+  latencyP95Ms: extra.latencyP95Ms ?? 5000, reliability: extra.reliability ?? 0.9,
+  verification: extra.verification || "outcome ledger + verifier",
+  input: extra.input || { type: "object", properties: {} },
+  output: extra.output || { type: "object" },
+  ...(extra.egressHosts ? { egressHosts: extra.egressHosts } : {}),
+  ...(extra.handler ? { handler: extra.handler } : {}),
+});
+
+/** Catalog ids whose status is planned — Brain dispatch must refuse these. */
+export function plannedToolIds(catalog = builtinCatalog()) {
+  return catalog.filter((t) => t.status === "planned").map((t) => t.id);
+}
+
+export function builtinCatalog({
+  root = process.cwd(), searchSources = {},
+  mediaLibrary = null, commsHub = null, calendar = null, monitor = null,
+  browserDriver = null, browserMemory = undefined, fetchImpl = undefined,
+} = {}) {
+  return [
+    ...codingTools(root), ...searchTools({ sources: searchSources }), ...computerTools(),
+    ...mediaTools({ root, library: mediaLibrary }),
+    ...commsTools({ hub: commsHub }),
+    ...calendarTools({ calendar }),
+    ...monitorTools({ daemon: monitor }),
+    ...docsTools(root), ...dataTools(root), ...terminalTools(root),
+    ...browserTools({ driver: browserDriver, root, memory: browserMemory, fetchImpl }),
+    // coding (adapter: host runner / git)
+    base("code.test", "coding", "Run the repo test suite in sandbox and return pass/fail counts with failing test names.", ["exec", "fs:read"], { adapter: "daemon/computer executor", verification: "exit code + test counts", latencyP50Ms: 5000, latencyP95Ms: 120000 }),
+    base("code.git", "coding", "Git status/diff/branch/commit/PR operations; destructive git requires approval gate.", ["exec", "fs:write"], { adapter: "host git", verification: "git status after op" }),
+    base("code.lint_typecheck", "coding", "Run lint and typecheck gates and return structured diagnostics.", ["exec", "fs:read"], { adapter: "daemon/computer executor", verification: "exit codes" }),
+    // computer / browser
+    base("computer.screenshot", "computer", "Capture screenshot of the agent computer session for grounding and trajectory display.", ["computer"], { adapter: "daemon/computer broker", verification: "image hash + dimensions" }),
+    base("computer.act", "computer", "Click/type/key/scroll on the agent computer, then verify by state diff before reporting success.", ["computer"], { adapter: "daemon/computer executor", verification: "computer.verify_action diff" }),
+    base("browser.navigate", "browser", "Navigate the agent browser, extract readable text and element list for grounding.", ["net:read", "computer"], { adapter: "computer session browser", verification: "URL + title + element count" }),
+    base("browser.fetch", "browser", "SSRF-safe fetch of a public URL reduced to readable text with redirect re-validation.", ["net:read"], { adapter: "shared/web-tools", verification: "content-type + byte caps", reliability: 0.95 }),
+    // files / docs / data
+    base("files.read_write", "files", "Read/write workspace files inside the jailed root with atomic writes.", ["fs:read", "fs:write"], { adapter: "daemon workspace", verification: "byte counts + hash" }),
+    // terminal / media
+    base("schedule.recurring", "scheduling", "Create recurring/deadline runs with DST handling, webhook/email notify on completion.", ["schedule"], { adapter: "daemon/runs recurring-pump", verification: "next-run timestamp", reliability: 0.94 }),
+    // memory / verification
+    base("memory.context", "memory", "Page context in/out of Context OS: protected constraints, value-density eviction, provenance.", ["memory:read", "memory:write"], { adapter: "daemon/runs context-os-tools", verification: "page ids + refault telemetry", reliability: 0.95 }),
+    base("verify.outcome", "verification", "Verify completion by hierarchy: deterministic checks, tool confirmation, reconciliation, user, independent model, self-report last.", [], { adapter: "intelligence verifier society (k_eff SPRT)", verification: "VERIFIED/FAILED/UNCERTAIN verdict", reliability: 0.96 }),
+    base("verify.citations", "verification", "Check every citation in a draft resolves to a merged search result; dangling citations fail.", [], { status: "implemented", adapter: null, verification: "citation resolution", reliability: 0.99, costCredits: 0, latencyP50Ms: 5, latencyP95Ms: 50,
+      input: { type: "object", required: ["draft", "results"], properties: { draft: { type: "string" }, results: { type: "array" } } },
+      output: { type: "object", required: ["ok", "dangling"] },
+      handler: ({ draft, results }) => verifyCitations(draft, results) }),
+  ];
+}

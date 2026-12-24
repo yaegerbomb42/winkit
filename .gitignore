@@ -1,0 +1,46 @@
+# dependencies
+node_modules
+.pnp
+.pnp.*
+
+# next.js
+.next/
+out/
+
+# build & typecheck
+dist/
+build/
+*.tsbuildinfo
+next-env.d.ts
+
+# env & secrets
+.env
+.env.*
+!.env.example
+
+# os & logs
+.DS_Store
+*.log
+npm-debug.log*
+
+# python
+__pycache__/
+*.pyc
+
+# UI artifacts
+.tmp/
+*.zip
+
+# winkit gauntlet scoreboards
+.winkit/
+
+# local UI captures (archived outside repo)
+/winkit ui.jpg
+/winkit main ui.zip
+
+# stranger-test scratch (fresh HOME profile, always cleaned)
+.stranger-tmp-*/
+*.tmp
+*.bak.*
+*.tgz
+coverage/

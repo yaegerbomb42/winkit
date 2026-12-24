@@ -1,0 +1,15 @@
+import assert from "node:assert";
+import {detectAdapters,claudeMcpConfig,groundingPriority,normalizeAction,powerOnboarding,takeoverState,COMPUTER_ADAPTERS} from "../daemon/computer/adapters.mjs";
+const a=detectAdapters({which:b=>b==="cua-driver"?"/usr/bin/cua-driver":null});
+assert.equal(a.find(x=>x.id==="cua-driver").available,true);
+assert.equal(a.find(x=>x.id==="browser-use").available,false);
+assert.ok(claudeMcpConfig(a).mcpServers["cua-driver"]);
+assert.equal(groundingPriority({ax:[1],dom:[2],screenshot:1}).source,"ax");
+assert.equal(groundingPriority({screenshot:1}).source,"screenshot-vision");
+assert.equal(normalizeAction({type:"click"}).ok,false);
+assert.equal(normalizeAction({type:"click",point:{x:1,y:2}}).ok,true);
+assert.equal(powerOnboarding({ollama:{models:["qwen"]},vmRuntime:"podman",paired:true}).ready,true);
+assert.equal(powerOnboarding({}).next.id,"ollama");
+assert.equal(takeoverState("user").agentInput,false);
+assert.ok(COMPUTER_ADAPTERS.find(x=>x.id==="openai-cua").license==="proprietary");
+console.log("computer-adapters ok");
