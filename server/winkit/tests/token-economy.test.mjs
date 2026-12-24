@@ -3275,3 +3275,92 @@ test("iptables safeguards: few/fenced/$i/prose/JSON verbatim (0ac)", () => {
     { iptablesMinSavedTokens: 999999 }).iptablesFactored || 0, 0,
     "opt-out floor");
 });
+
+test("tar factoring: mode/owner/date/dir -> legend (0ad)", () => {
+  // Measured 2026-12-23: tar -tvf 50 varied rows = 1,031 tok
+  // resent verbatim every turn; steps 0a-0ac saved 0 (largest
+  // saved-0 probe: ss-tan 899/141, apt-list 832/627 already
+  // factored, mount 680/0, env 641/0, md5sum 723/0). Mode,
+  // owner/group, date and directory prefix repeat as infixes;
+  // the diff-prefix protected rule (^[-+]) marks every
+  // regular-file row, so ws-collapse skips them too.
+  const modes = ["-rw-r--r--", "drwxr-xr-x", "-rwxr-xr-x", "-rw-------"];
+  const owners = ["user/group", "root/root", "james/staff"];
+  const dates = ["2026-12-20", "2026-12-19", "2026-11-30"];
+  const dirs = ["project/src", "project/tests", "project/docs",
+    "project/assets"];
+  const exts = ["mjs", "md", "json", "css"];
+  const rows = Array.from({ length: 50 }, (_, i) =>
+    `${modes[i % 4]} ${owners[i % 3].padEnd(12)}`
+    + `${String(1000 + i * 137).padStart(8)} `
+    + `${dates[i % 3]} ${String(i % 24).padStart(2, "0")}:`
+    + `${String(i % 60).padStart(2, "0")} `
+    + `${dirs[i % 4]}/module${i % 8}/file-${i}.${exts[i % 4]}`);
+  rows[1] = rows[1].replace(/file-1\.\w+$/, "error-handler-1.mjs");
+  const listing = rows.join("\n");
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: listing }] }] };
+  const out = sliceRequestToolResults(req, {});
+  assert.ok(out.tarFactored >= 100,
+    `tar occurrences ${out.tarFactored}`);
+  assert.ok(out.savedTokens > 100, `saved ${out.savedTokens} tok/turn`);
+  const block = out.req.messages[0].content[0];
+  assert.ok(block.text.includes("[pillar2 tar factored:"),
+    "header names tar legend");
+  const expand = (text) => {
+    const lines = text.split("\n");
+    const legend = {};
+    let bodyAt = 0;
+    while (lines[bodyAt]?.startsWith("[pillar2 ")) {
+      for (const m of lines[bodyAt]
+        .matchAll(/(\$[a-z]?\d+)=("(?:[^"\\]|\\.)*?"|\S+?)(?=[ \]])/g))
+        legend[m[1]] = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2];
+      bodyAt++;
+    }
+    assert.ok(Object.keys(legend).length >= 5, "legend entries");
+    let expanded = lines.slice(bodyAt).join("\n");
+    for (let pass = 0; pass < 4; pass++)
+      expanded = expanded
+        .replace(/\$[a-z]?\d+/g, (ref) => legend[ref] ?? ref);
+    return expanded;
+  };
+  assert.equal(expand(block.text), listing,
+    "expand = exact bytes");
+  assert.ok(block.text.includes(rows[1]),
+    "protected error row verbatim");
+  assert.equal(req.messages[0].content[0].text, listing,
+    "caller not mutated");
+  assert.equal(sliceRequestToolResults(out.req, {}).tarFactored || 0,
+    0, "idempotent");
+  assert.equal(sliceRequestToolResults(req, {}).req.messages[0]
+    .content[0].text, block.text, "byte-stable");
+});
+
+test("tar safeguards: few/fenced/$v/prose/JSON verbatim (0ad)", () => {
+  const row = (i) => `-rw-r--r-- user/group `
+    + `${String(1000 + i * 137).padStart(8)} 2026-12-20 `
+    + `10:${String(i % 60).padStart(2, "0")} `
+    + `project/src/module${i % 8}/file-${i}.mjs`;
+  const few = Array.from({ length: 3 }, (_, i) => row(i)).join("\n");
+  const good = Array.from({ length: 50 }, (_, i) => row(i)).join("\n");
+  const fenced = "```text\n" + good + "\n```";
+  const collision = good + "\nnote $v1 already here";
+  const prose = Array.from({ length: 50 }, (_, i) =>
+    `the archive entry number ${i} is a regular file and is healthy`)
+    .join("\n");
+  const json = JSON.stringify(Array.from({ length: 50 }, (_, i) =>
+    ({ mode: "-rw-r--r--", owner: "user/group", i })));
+  for (const text of [few, fenced, collision, prose, json]) {
+    const req = { messages: [{ role: "user", content: [
+      { type: "tool_result", toolUseId: "t1", text }] }] };
+    assert.equal(sliceRequestToolResults(req, {}).tarFactored || 0, 0,
+      text.slice(0, 50));
+  }
+  const req = { messages: [{ role: "user", content: [
+    { type: "tool_result", toolUseId: "t1", text: good }] }] };
+  assert.ok(sliceRequestToolResults(req, {}).tarFactored > 0,
+    "good fixture factors");
+  assert.equal(sliceRequestToolResults(req,
+    { tarMinSavedTokens: 999999 }).tarFactored || 0, 0,
+    "opt-out floor");
+});
