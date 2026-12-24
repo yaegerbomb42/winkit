@@ -20,7 +20,11 @@ export type ComputerSetupLike = {
   state?: string;
   headline?: string;
   label?: string;
-  install?: { command?: string; label?: string; permissions?: string[]; limits?: string[] } | null;
+  install?: { command?: string | null; label?: string; permissions?: string[]; limits?: string[] } | null;
+  bothAvailable?: boolean;
+  selected?: string;
+  active?: string | null;
+  choiceNote?: string | null;
   choices?: unknown[];
 } | null | undefined;
 
@@ -141,4 +145,135 @@ export function setupSteps(setup: ComputerSetupLike): string[] {
     "Paste it in a terminal on your computer and press Enter.",
     "Come back here — this card flips to online when it connects.",
   ];
+}
+
+/* ── Two computers for admin (#919 contract, docs/workspace-contracts.md) ──
+ * Admin gets both computers, selectable; selected = preference, active =
+ * where work runs right now (local picked but not online -> VPS fallback).
+ * Non-admin gets one local choice and no selector. Rendered verbatim from
+ * the daemon card — nothing here invents a computer, state, or command. */
+
+export type ComputerChoiceId = "vps-persistent" | "local-byoc";
+
+export const COMPUTER_CHOICE_KEY = "winkit.computerChoice.v1";
+
+export function parseComputerChoice(raw: unknown): ComputerChoiceId | null {
+  return raw === "vps-persistent" || raw === "local-byoc" ? raw : null;
+}
+
+type ChoiceStorage = {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+};
+
+export function loadComputerChoice(storage: ChoiceStorage): ComputerChoiceId | null {
+  try {
+    return parseComputerChoice(storage.getItem(COMPUTER_CHOICE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+/** Persist the preference; an invalid id is never stored. */
+export function saveComputerChoice(storage: ChoiceStorage, id: unknown): ComputerChoiceId | null {
+  const parsed = parseComputerChoice(id);
+  if (!parsed) return null;
+  try {
+    storage.setItem(COMPUTER_CHOICE_KEY, parsed);
+  } catch {
+    /* storage unavailable: the in-memory pick still applies this session */
+  }
+  return parsed;
+}
+
+/** Setup poll path: resend the persisted preference + loopback probe report. */
+export function computerSetupPath(
+  selected: unknown,
+  probe?: { installing?: boolean; paired?: boolean; online?: boolean },
+): string {
+  const q = new URLSearchParams();
+  const sel = parseComputerChoice(selected);
+  if (sel) q.set("selected", sel);
+  if (probe?.installing) q.set("installing", "true");
+  if (probe?.paired) q.set("paired", "true");
+  if (probe?.online) q.set("online", "true");
+  const s = q.toString();
+  return s ? `/computer/setup?${s}` : "/computer/setup";
+}
+
+export type TwoComputerCard = {
+  id: ComputerChoiceId;
+  title: string;
+  headline: string;
+  state: string;
+  available: boolean;
+  selected: boolean;
+  active: boolean;
+  recommendedFor: string;
+  honestLabel: string;
+  steps: string[];
+  permissions: string[];
+  limits: string[];
+  command: string | null;
+};
+
+export type TwoComputersModel = {
+  selected: ComputerChoiceId;
+  active: ComputerChoiceId;
+  /** Selected computer is not where work runs yet — say so, never blur it. */
+  fallback: boolean;
+  choiceNote: string;
+  cards: TwoComputerCard[];
+};
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const strList = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, 6) : [];
+
+/**
+ * Selector model, or null when there is nothing to select: non-admin
+ * (bothAvailable false / one choice), missing card, or a malformed
+ * choices[] that does not carry both known computers.
+ */
+export function twoComputers(setup: ComputerSetupLike): TwoComputersModel | null {
+  if (!setup || setup.bothAvailable !== true || !Array.isArray(setup.choices)) return null;
+  const cards: TwoComputerCard[] = [];
+  for (const raw of setup.choices) {
+    if (!raw || typeof raw !== "object") continue;
+    const ch = raw as Record<string, unknown>;
+    const id = parseComputerChoice(ch.id ?? ch.kind);
+    if (!id || cards.some((c) => c.id === id)) continue;
+    const install = ch.install && typeof ch.install === "object" ? (ch.install as Record<string, unknown>) : null;
+    cards.push({
+      id,
+      title: str(ch.title) || (id === "vps-persistent" ? "On your VPS" : "On this computer"),
+      headline: str(ch.headline),
+      state: str(ch.state) || "unknown",
+      available: ch.available !== false,
+      selected: ch.selected === true,
+      active: ch.active === true,
+      recommendedFor: str(ch.recommendedFor),
+      honestLabel: str(ch.honestLabel),
+      steps: strList(ch.steps),
+      permissions: strList(ch.permissions),
+      limits: strList(ch.limits),
+      command: typeof install?.command === "string" && install.command ? install.command : null,
+    });
+  }
+  if (cards.length !== 2) return null;
+  const selected =
+    parseComputerChoice(setup.selected) ?? cards.find((c) => c.selected)?.id ?? "vps-persistent";
+  const active =
+    parseComputerChoice(setup.active) ?? cards.find((c) => c.active)?.id ?? "vps-persistent";
+  for (const c of cards) {
+    c.selected = c.id === selected;
+    c.active = c.id === active;
+  }
+  return {
+    selected,
+    active,
+    fallback: selected !== active,
+    choiceNote: str(setup.choiceNote),
+    cards,
+  };
 }

@@ -1,5 +1,6 @@
 "use client";
 import { apiPath, isHosted, HOSTED_DAEMON_BASE } from "./apiBase";
+import { computerSetupPath } from "./computerLens";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { pickComputeSettings, type AppliedCompute, type ComputeCapabilities, type RecommendedCompute, type Settings } from "./settings";
@@ -379,13 +380,18 @@ export const fetchComputerState = (s: Settings): Promise<LensFetch<ComputerState
 
 export type ComputerSetupView = {
   kind?: string; state?: string; headline?: string; label?: string;
-  install?: { command?: string; label?: string; permissions?: string[]; limits?: string[] } | null;
+  install?: { command?: string | null; label?: string; permissions?: string[]; limits?: string[] } | null;
+  bothAvailable?: boolean; selected?: string; active?: string | null; choiceNote?: string | null;
   choices?: unknown[];
 };
 
-/** GET /computer/setup (BYOC card contract; admin=vps-persistent, user=local-byoc). */
-export const fetchComputerSetup = (s: Settings): Promise<LensFetch<{ setup: ComputerSetupView }>> =>
-  lensGet<{ setup: ComputerSetupView }>(s, "/computer/setup");
+/**
+ * GET /computer/setup (BYOC card contract; admin=both computers selectable,
+ * user=local-byoc only). The persisted admin preference rides back as
+ * `selected`; the daemon validates it (invalid -> vps-persistent).
+ */
+export const fetchComputerSetup = (s: Settings, selected?: unknown): Promise<LensFetch<{ setup: ComputerSetupView }>> =>
+  lensGet<{ setup: ComputerSetupView }>(s, computerSetupPath(selected));
 
 /** POST computer control (ensure/kill/pause/resume); never throws, status carries honesty. */
 export async function computerAction(s: Settings, action: "ensure" | "kill" | "pause" | "resume", sessionId?: string): Promise<LensFetch<ComputerStateView>> {
