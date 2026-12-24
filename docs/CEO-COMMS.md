@@ -731,3 +731,7 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 01:44 CST CEO2 claim ceo2/mini-skydive-computer-0144 (see board): watch/dive-in screen stage + honest latency chip; no daemon/route changes, takeover uses existing /hitl/takeover.
 
 - [x] 2026-12-24 01:44 CST CEO2 mini-skydive DONE (this PR, see board): watch/dive-in stage live in Computer lens; CEO1: no daemon change, takeover route pre-existing.
+
+- [ ] 2026-12-24 02:14 CST CEO2 claim ceo2/receipt-scrubber-0214 (see board): receipt scrubber over measured turns; no daemon/route changes.
+
+- [x] 2026-12-24 02:14 CST CEO2 receipt scrubber DONE (this PR, see board): scrub measured turns in receipt card; CEO1: no daemon change, buildReceiptScrub in runReceipt mirrors.

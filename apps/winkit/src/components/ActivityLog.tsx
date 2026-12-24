@@ -19,7 +19,7 @@ import { Panel } from "./ui";
 import { legacyTasteSignalToCore, recordTasteSignal, signalForEditedOutput, tasteClient } from "@/lib/tasteLedger";
 import { distillProcedure, saveCapturedProcedure } from "@/lib/procedureCapture";
 import { cancelSpeech, sanitizeForSpeech, speakText, speechSupported } from "@/lib/voice";
-import { buildRunReceipt, formatRunDuration, formatTokens, receiptText } from "@/lib/runReceipt";
+import { buildReceiptScrub, buildRunReceipt, formatRunDuration, formatTokens, receiptText } from "@/lib/runReceipt";
 import { formatUsd } from "@/lib/modelRouter";
 import { PHASES, derivePhase, receiptVerdict } from "@/lib/trajectoryPhase";
 import { verbStatus } from "@/lib/formlessStatus";
@@ -1103,7 +1103,13 @@ function RunReceiptCard({ entries, running, showCost, now }: { entries: Entry[];
     [entries, running, now],
   );
   const [copied, setCopied] = useState(false);
+  const scrubPoints = useMemo(() => buildReceiptScrub(entries), [entries]);
+  // null = at the end (follows a live run); a number pins that turn.
+  const [scrub, setScrub] = useState<number | null>(null);
   if (!receipt) return null;
+  const scrubIdx = scrub === null ? scrubPoints.length - 1 : Math.min(scrub, scrubPoints.length - 1);
+  const scrubPoint = scrubIdx >= 0 ? scrubPoints[scrubIdx] : null;
+  const scrubbedBack = scrub !== null && scrubIdx < scrubPoints.length - 1;
   const copy = () => {
     try {
       void navigator.clipboard?.writeText(receiptText(receipt, { showCost, running })).then(() => {
@@ -1134,16 +1140,27 @@ function RunReceiptCard({ entries, running, showCost, now }: { entries: Entry[];
       </div>
       <div className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
         {showCost ? (
-          <span className={`font-mono text-[20px] leading-none tabular-nums ${receipt.costUsd === null ? "text-white/45" : "text-white/90"}`}>
-            {receipt.costUsd === null ? "cost unknown" : formatUsd(receipt.costUsd)}
+          <span className={`font-mono text-[20px] leading-none tabular-nums ${(scrubbedBack ? scrubPoint?.cumCostUsd : receipt.costUsd) == null ? "text-white/45" : "text-white/90"}`}>
+            {(scrubbedBack ? scrubPoint?.cumCostUsd : receipt.costUsd) == null
+              ? "cost unknown"
+              : formatUsd((scrubbedBack ? scrubPoint?.cumCostUsd : receipt.costUsd) as number)}
           </span>
         ) : (
-          <span className="font-mono text-[20px] leading-none tabular-nums text-white/90">{formatTokens(receipt.totalTokens)} tok</span>
+          <span className="font-mono text-[20px] leading-none tabular-nums text-white/90">{formatTokens(scrubbedBack && scrubPoint ? scrubPoint.cumTokens : receipt.totalTokens)} tok</span>
         )}
         <span className="font-mono text-[11px] tabular-nums text-white/40">
-          {showCost && `${formatTokens(receipt.totalTokens)} tok · `}
-          {receipt.durationMs !== null && `${formatRunDuration(receipt.durationMs)} · `}
-          {receipt.turns} turn{receipt.turns === 1 ? "" : "s"}
+          {scrubbedBack && scrubPoint ? (
+            <>
+              {showCost && `${formatTokens(scrubPoint.cumTokens)} tok · `}
+              turn {scrubPoint.turn} of {scrubPoints.length} · so far
+            </>
+          ) : (
+            <>
+              {showCost && `${formatTokens(receipt.totalTokens)} tok · `}
+              {receipt.durationMs !== null && `${formatRunDuration(receipt.durationMs)} · `}
+              {receipt.turns} turn{receipt.turns === 1 ? "" : "s"}
+            </>
+          )}
         </span>
       </div>
       <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10.5px] tabular-nums text-white/35">
@@ -1158,6 +1175,47 @@ function RunReceiptCard({ entries, running, showCost, now }: { entries: Entry[];
           <span className="text-emerald-300/70">free-local {receipt.freeLocalTurns} turn{receipt.freeLocalTurns === 1 ? "" : "s"} · $0</span>
         )}
       </div>
+      {scrubPoints.length >= 2 && scrubPoint && (
+        <div className="mt-2.5" aria-label="Scrub through measured turns">
+          <input
+            type="range"
+            min={0}
+            max={scrubPoints.length - 1}
+            step={1}
+            value={scrubIdx}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setScrub(v >= scrubPoints.length - 1 ? null : v);
+            }}
+            aria-label={`Receipt turn ${scrubPoint.turn} of ${scrubPoints.length}`}
+            className="h-1 w-full cursor-pointer appearance-none rounded-full outline-none [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border [&::-webkit-slider-thumb]:border-amber-200/70 [&::-webkit-slider-thumb]:bg-[#ffc43d] [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border [&::-moz-range-thumb]:border-amber-200/70 [&::-moz-range-thumb]:bg-[#ffc43d]"
+            style={{
+              background: `linear-gradient(to right, rgba(255,196,61,0.55) ${scrubPoints.length > 1 ? (scrubIdx / (scrubPoints.length - 1)) * 100 : 100}%, rgba(255,255,255,0.08) ${scrubPoints.length > 1 ? (scrubIdx / (scrubPoints.length - 1)) * 100 : 100}%)`,
+            }}
+          />
+          <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-[10px] tabular-nums text-white/35">
+            <span className="min-w-0 truncate text-white/55">
+              turn {scrubPoint.turn}/{scrubPoints.length} · {scrubPoint.label}
+            </span>
+            <span>+{formatTokens(scrubPoint.turnTokens)} tok</span>
+            {scrubPoint.elapsedMs !== null && <span>{formatRunDuration(scrubPoint.elapsedMs)} in</span>}
+            {scrubPoint.toolCalls > 0 && <span>{scrubPoint.toolCalls} tool{scrubPoint.toolCalls === 1 ? "" : "s"} so far</span>}
+            {scrubPoint.errors > 0 && <span className="text-amber-200/70">{scrubPoint.errors} error{scrubPoint.errors === 1 ? "" : "s"} so far</span>}
+            {showCost && scrubPoint.unknownCostTurns > 0 && (
+              <span>{scrubPoint.unknownCostTurns} unpriced so far</span>
+            )}
+            {scrubbedBack && (
+              <button
+                type="button"
+                onClick={() => setScrub(null)}
+                className="ml-auto flex-none rounded-md px-1 py-0.5 text-amber-200/80 transition hover:text-amber-100"
+              >
+                back to end
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="mt-2.5 space-y-1.5">
         {shownModels.map((row) => (
           <div key={row.label} className="font-mono text-[10px] tabular-nums text-white/35">
