@@ -218,3 +218,36 @@ test("morph: first act after start reports browser-operator engagement once", as
   const again = await op.act({ action: "dom", diff: true });
   assert.deepEqual(again.morph, { form: "browser-operator", engaged: true });
 });
+
+test("batch diffSource ax: one trailing AX diff, no DOM dump (lane G gap)", async () => {
+  const axNode = (name, id, value) => ({
+    nodeId: String(id), backendDOMNodeId: id,
+    role: { type: "role", value: "textbox" },
+    name: { type: "computedString", value: name },
+    properties: [],
+    ...(value !== undefined ? { value: { type: "string", value } } : {}),
+  });
+  let axCalls = 0;
+  const driver = fakeDriver([fixtureDom()]);
+  driver.ax = async () => {
+    axCalls++;
+    return { url: "https://example.com/app", title: "Fixture App", canvas: 0,
+      nodes: [axNode("Field 1", 101, axCalls > 1 ? "typed" : "v1"), axNode("Field 2", 102, "v2")] };
+  };
+  const op = await operatorWith(driver);
+  await op.act({ action: "ax", diff: true });
+  const r = await op.act({
+    action: "batch", diffSource: "ax",
+    steps: [{ action: "key", key: "Tab" }, { action: "wait", ms: 1 }],
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.dom, null, "AX trailer replaces the DOM dump");
+  assert.equal(r.ax.source, "ax");
+  assert.equal(r.ax.diff, true);
+  assert.equal(r.ax.changed.length, 1);
+  assert.equal(r.url, "https://example.com/app");
+  // Default batch shape unchanged (DOM trailer).
+  const legacy = await op.act({ action: "batch", steps: [{ action: "key", key: "Tab" }] });
+  assert.ok(legacy.dom, "default batch still trails DOM");
+  assert.equal(legacy.ax, undefined);
+});
