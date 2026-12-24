@@ -220,11 +220,14 @@ test("forkFromStep creates a local child with lineage, marker and copied history
   }
 });
 
-test("TimeTravelBar falls back to the local path and shows quiet honest states", () => {
+test("TimeTravelBar falls back to the local path; empty timeline paints nothing", () => {
   const bar = source("src/components/TimeTravelBar.tsx");
-  for (const needle of ["getTimeline", "getStepDiff", "forkFromStep", "no recorded steps on this device", "Loading local timeline…", 'mode === "local"']) {
+  // Declutter: no recorded steps = no bar (replay/fork appear with the
+  // first recorded turn); local fallback wiring itself is unchanged.
+  for (const needle of ["getTimeline", "getStepDiff", "forkFromStep", "timelineBarVisible(frames.length)", 'mode === "local"']) {
     assert.ok(bar.includes(needle), `TimeTravelBar missing local-mode wiring: ${needle}`);
   }
+  assert.ok(!bar.includes("Timeline unavailable"), "empty timeline card copy must stay gone");
   // The mapping helper keeps local and server payloads on one render path.
   const tt = source("src/lib/timeTravel.ts");
   assert.ok(tt.includes("timelineFromSessionTimeline"));

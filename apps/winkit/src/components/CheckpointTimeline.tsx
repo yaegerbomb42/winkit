@@ -12,6 +12,7 @@ import {
   restoreActions,
 } from "@/lib/checkpointTimeline";
 import { authorizeCheckpointRollback, fetchCheckpoints } from "@/lib/checkpointsClient";
+import { checkpointFirstPaint } from "@/lib/firstPaint";
 import { fetchWorkspaceDiff, rollbackWorkspace, type WorkspaceDiff } from "@/lib/daemon";
 import { getSettings } from "@/lib/settings";
 import { Panel } from "./ui";
@@ -313,6 +314,29 @@ export function CheckpointTimeline({
     [persisted, entries, sessionId],
   );
   const totals = useMemo(() => checkpointTotals(turns), [turns]);
+
+  // Declutter: no snapshots yet = one quiet line, not a panel + paragraph.
+  // The full honest note stays on the line's title; the panel returns the
+  // moment a real snapshot exists.
+  if (checkpointFirstPaint(turns.length) === "quiet-line") {
+    return (
+      <div
+        className="flex flex-none items-center gap-2 px-1 py-0.5 font-mono text-[10.5px] text-white/35"
+        title={CHECKPOINT_EMPTY_NOTE}
+        aria-label="Checkpoints"
+      >
+        <History size={11} className="flex-none text-white/30" />
+        <span className="min-w-0 truncate">
+          {loadError ? loadError : authRequired ? "Checkpoints · sign in to view saved snapshots" : "Checkpoints · none yet — snapshots appear after a run"}
+        </span>
+        {loadError && (
+          <button onClick={() => setReloadKey((k) => k + 1)} className="flex-none rounded-md px-1.5 py-0.5 text-white/60 hover:bg-white/[0.06] hover:text-white">
+            Retry
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <Panel

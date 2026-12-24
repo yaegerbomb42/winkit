@@ -9,7 +9,8 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, KeyRound, Loader2, Monitor, Play, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, KeyRound, Loader2, Monitor, Play, X } from "lucide-react";
+import { nextSetupStep } from "@/lib/firstPaint";
 import {
   CHECKLIST_DISMISSED_KEY,
   checklistDoneCount,
@@ -68,6 +69,8 @@ export function OnboardingChecklist(props: OnboardingChecklistProps) {
   // (cacheComponents prerender of "/") and breaks the clean install. Start
   // hidden/deterministic, then load the persisted state in an effect.
   const [dismissed, setDismissed] = useState(true);
+  // Declutter: one next-step row by default; the 3 cards are one tap away.
+  const [expanded, setExpanded] = useState(false);
   const [funnel, setFunnel] = useState<FunnelState>(() => parseFunnel(null, 0));
 
   useEffect(() => {
@@ -182,14 +185,29 @@ export function OnboardingChecklist(props: OnboardingChecklistProps) {
     "first-task": props.onFirstTask,
   };
 
+  const next = nextSetupStep(items);
   return (
-    <section className="glass mt-2 rounded-[20px] px-4 py-3" aria-label="Setup checklist">
+    <section className="glass mt-2 rounded-[20px] px-4 py-2.5" aria-label="Setup checklist">
       <div className="flex items-center gap-2">
-        <span className="text-[12.5px] font-medium text-white/85">Get set up</span>
-        <span className="text-[11px] text-white/35">
-          {checklistDoneCount(items)} of {items.length} done
-        </span>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((e) => !e)}
+          className="flex min-w-0 items-center gap-1.5 rounded-lg px-1 py-0.5 text-left hover:bg-white/[0.04]"
+        >
+          {expanded ? <ChevronDown size={12} className="flex-none text-white/35" /> : <ChevronRight size={12} className="flex-none text-white/35" />}
+          <span className="text-[12.5px] font-medium text-white/85">Get set up</span>
+          <span className="whitespace-nowrap text-[11px] text-white/35">
+            {checklistDoneCount(items)} of {items.length} done
+          </span>
+          {!expanded && next && <span className="min-w-0 truncate text-[11.5px] text-white/55">· {next.label}</span>}
+        </button>
         <span className="flex-1" />
+        {!expanded && next && (next.status === "active" || next.status === "todo") && (
+          <button onClick={actions[next.id]} className="go-btn flex h-7 flex-none items-center rounded-full px-3 text-[11.5px]">
+            {next.actionLabel}
+          </button>
+        )}
         <button
           className="neo-btn flex h-6 w-6 flex-none items-center justify-center rounded-full"
           aria-label="Dismiss setup checklist"
@@ -199,6 +217,7 @@ export function OnboardingChecklist(props: OnboardingChecklistProps) {
           <X size={11} />
         </button>
       </div>
+      {expanded && (
       <ol className="mt-2.5 grid gap-1.5 sm:grid-cols-3">
         {items.map((item) => {
           const Icon = STEP_ICONS[item.id];
@@ -239,6 +258,7 @@ export function OnboardingChecklist(props: OnboardingChecklistProps) {
           );
         })}
       </ol>
+      )}
     </section>
   );
 }
