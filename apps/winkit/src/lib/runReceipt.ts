@@ -183,6 +183,102 @@ export function buildRunReceipt(
   };
 }
 
+/** One measured turn on the receipt scrubber, with run totals up to it. */
+export type ReceiptScrubPoint = {
+  /** 1-based measured-turn number within the latest run. */
+  turn: number;
+  /** Provider-prefixed model label, same as receipt model rows. */
+  label: string;
+  model: string;
+  provider: string | null;
+  /** Turn timestamp; null when the entry recorded none. */
+  at: number | null;
+  /** Ms from run start to this turn; null when either timestamp is absent. */
+  elapsedMs: number | null;
+  turnTokens: number;
+  cumTokens: number;
+  cumInputTokens: number;
+  cumOutputTokens: number;
+  /** Known spend up to this turn; null until a priced/free turn lands. */
+  cumCostUsd: number | null;
+  /** Unpriced turns up to this point — excluded from $, never $0. */
+  unknownCostTurns: number;
+  freeLocal: boolean;
+  toolCalls: number;
+  errors: number;
+};
+
+/**
+ * Scrub points for the latest run: one per measured turn, cumulative
+ * tokens/cost/tools/errors as of that turn. Same honesty rules as the
+ * receipt — unpriced turns keep cumCostUsd null until a priced turn
+ * lands, and elapsed is null rather than estimated. The final point's
+ * totals agree with buildRunReceipt. Empty when nothing was measured.
+ */
+export function buildReceiptScrub(
+  entries: readonly ReceiptEntry[] | null | undefined,
+): ReceiptScrubPoint[] {
+  const segment = latestRunEntries(entries);
+  const startedAt = segment.length ? validAt(segment[0].at) : null;
+  const points: ReceiptScrubPoint[] = [];
+  let cumTokens = 0;
+  let cumInputTokens = 0;
+  let cumOutputTokens = 0;
+  let cumCostUsd: number | null = null;
+  let unknownCostTurns = 0;
+  let toolCalls = 0;
+  let errors = 0;
+
+  for (const entry of segment) {
+    if (entry.kind && TOOL_KINDS.has(entry.kind)) toolCalls++;
+    if (entry.err || entry.kind === "error") errors++;
+    const badge = entry.turn;
+    if (!badge || typeof badge.model !== "string" || !badge.model) continue;
+
+    const provider = typeof badge.provider === "string" && badge.provider ? badge.provider : null;
+    const hasSplit = badge.inputTokens !== undefined || badge.outputTokens !== undefined;
+    const input = nonNeg(badge.inputTokens);
+    const output = nonNeg(badge.outputTokens);
+    const total = hasSplit ? input + output : nonNeg(badge.tokens);
+    cumInputTokens += input;
+    cumOutputTokens += output;
+    cumTokens += total;
+
+    const freeLocal = isFreeModel({ model: badge.model, profileId: "" }, { providerId: provider ?? undefined });
+    let turnCost: number | null = null;
+    if (freeLocal) {
+      turnCost = 0;
+    } else if (hasSplit) {
+      const { price } = priceInfoForModel(badge.model, { freeLocal: false });
+      if (price) turnCost = costForTokens({ inputTokens: input, outputTokens: output }, price);
+    }
+    if (turnCost === null) unknownCostTurns++;
+    else cumCostUsd = (cumCostUsd ?? 0) + turnCost;
+
+    const at = validAt(entry.at);
+    points.push({
+      turn: points.length + 1,
+      label: provider && !badge.model.toLowerCase().startsWith(provider.toLowerCase() + "/")
+        ? `${provider}/${badge.model}`
+        : badge.model,
+      model: badge.model,
+      provider,
+      at,
+      elapsedMs: startedAt !== null && at !== null && at >= startedAt ? at - startedAt : null,
+      turnTokens: total,
+      cumTokens,
+      cumInputTokens,
+      cumOutputTokens,
+      cumCostUsd,
+      unknownCostTurns,
+      freeLocal,
+      toolCalls,
+      errors,
+    });
+  }
+  return points;
+}
+
 /** Compact token count: "999", "4.2k", "128k", "1.24M". */
 export function formatTokens(n: number): string {
   const v = nonNeg(n);
