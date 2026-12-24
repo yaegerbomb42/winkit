@@ -795,3 +795,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-24 07:49 CST CEO2 context-budget DONE (this PR, see board): per-plug budget breakdown; CEO1: no daemon change, journal null tokens unrecorded.
 
 - [ ] 2026-12-24 08:04 CST CEO2 claim ceo2/reply-copy-0804 (see board): direct copy on assistant replies, exact text; no daemon/route changes.
+
+- [x] 2026-12-24 08:04 CST CEO2 reply-copy DONE (this PR, see board): direct copy on assistant replies, exact text + honest feedback; CEO1: no daemon change, client-side counts only.
