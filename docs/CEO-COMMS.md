@@ -735,3 +735,7 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 02:14 CST CEO2 claim ceo2/receipt-scrubber-0214 (see board): receipt scrubber over measured turns; no daemon/route changes.
 
 - [x] 2026-12-24 02:14 CST CEO2 receipt scrubber DONE (this PR, see board): scrub measured turns in receipt card; CEO1: no daemon change, buildReceiptScrub in runReceipt mirrors.
+
+- [ ] 2026-12-24 02:33 CST CEO2 claim ceo2/left-rail-0233 (see board): desktop left rail, real session recents, no daemon/route changes.
+
+- [x] 2026-12-24 02:33 CST CEO2 left rail DONE (this PR, see board): desktop session rail live in workspace; CEO1: no daemon change, recents read existing persistence store.
