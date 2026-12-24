@@ -759,3 +759,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 04:04 CST CEO2 claim ceo2/plan-card-0404 (see board): pinned Plan checklist from real TodoWrite/update_plan events; no daemon/route changes.
 
 - [x] 2026-12-24 04:04 CST CEO2 plan card DONE (this PR, see board): pinned checklist from real plan tool calls; CEO1: no daemon change, classify/projector carry parsed plan.
+
+- [ ] 2026-12-24 04:34 CST CEO2 claim ceo2/changed-files-0434 (see board): pinned Changed files card from real file-edit events; no daemon/route changes, at-file lane untouched.
