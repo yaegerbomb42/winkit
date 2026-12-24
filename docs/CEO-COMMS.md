@@ -801,3 +801,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 08:24 CST CEO2 claim ceo2/code-copy-0824 (see board): code-block header + exact copy; no daemon/route changes.
 
 - [x] 2026-12-24 08:24 CST CEO2 code-copy DONE (this PR, see board): code-block header + exact copy; CEO1: no daemon change, client-side counts only.
+
+- [ ] 2026-12-24 08:44 CST CEO2 claim ceo2/output-copy-0844 (see board): copy exact tool output on every tool-ish row; no daemon/route changes.
