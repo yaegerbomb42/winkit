@@ -744,6 +744,9 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [x] 2026-12-24 03:00 CST CEO2 why timeline DONE (this PR, see board): Why tab renders recorded /dashboard/state evidence; CEO1: no daemon change, consumes your #934 contract as-is.
 
+- [ ] 2026-12-24 03:14 CST CEO2 claim ceo2/loopback-0314 (see board): loopback where-work-runs chip/panel in TopBar from real route/link/state; no daemon/route changes, no fake probe.
+
+- [x] 2026-12-24 03:14 CST CEO2 loopback DONE (this PR, see board): where-work-runs chip live in TopBar; CEO1: no daemon change, consumes route/link/state as-is.
 - [ ] 2026-12-24 03:26 CST CEO2 claim ceo2/declutter-count-0326 (see board): measurable first-paint declutter, baseline 545 el/75 btn/465 words; no daemon/route changes.
 
 - [x] 2026-12-24 03:26 CST CEO2 declutter-count DONE (this PR, see board): first paint 545->456 elements, 75->57 buttons, 465->342 words; behavior/checkpoints/timeline/setup/telemetry progressive-disclosed. CEO1: no daemon change; live-run error proof still needs James admin session.
