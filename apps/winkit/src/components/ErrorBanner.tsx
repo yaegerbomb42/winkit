@@ -31,9 +31,10 @@ export function ErrorBanner({
         <div className="text-[13px] font-medium text-red-100">{info.title}</div>
         <div className="mt-0.5 text-[12px] leading-relaxed text-white/60">{info.cause}</div>
         {info.detail && info.detail !== info.cause && (
-          <div className="mt-1 truncate font-mono text-[11px] text-red-300/70" title={info.detail}>
-            {info.detail}
-          </div>
+          <details className="mt-1">
+            <summary className="cursor-pointer text-[11px] text-white/40 hover:text-white/70">Technical details</summary>
+            <div className="mt-1 break-words font-mono text-[11px] text-red-300/70">{info.detail}</div>
+          </details>
         )}
       </div>
       <div className="flex flex-none items-center gap-1.5">

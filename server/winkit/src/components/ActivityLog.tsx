@@ -23,6 +23,7 @@ import { buildRunReceipt, formatRunDuration, formatTokens, receiptText } from "@
 import { formatUsd } from "@/lib/modelRouter";
 import { PHASES, derivePhase, receiptVerdict } from "@/lib/trajectoryPhase";
 import { verbStatus } from "@/lib/formlessStatus";
+import { humanizeRunError, humanRoutingLine, isInternalEntry } from "@/lib/runError";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -600,7 +601,7 @@ function ApprovalCard({ e }: { e: Entry }) {
   );
 }
 
-function Row({ e, isRunActive, onRestored, nested = false }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; nested?: boolean }) {
+function Row({ e, isRunActive, onRestored, onRetry, nested = false }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; onRetry?: () => void; nested?: boolean }) {
   const [open, setOpen] = useState(false);
   const c = COLOR[e.kind];
   const dim = e.kind === "thinking" || e.kind === "status";
@@ -626,17 +627,35 @@ function Row({ e, isRunActive, onRestored, nested = false }: { e: Entry; isRunAc
   }
 
   if (e.kind === "error") {
+    const h = humanizeRunError(e.detail ? `${e.text} ${e.detail}` : e.text, e.tag);
     return (
       <li className="rise px-4 py-1.5">
-        <div className="flex gap-2.5 rounded-xl border border-red-300/20 bg-red-400/[0.07] px-2.5 py-1.5">
+        <div className="flex gap-2.5 rounded-xl border border-red-300/20 bg-red-400/[0.07] px-3 py-2.5">
           <i className="dot mt-[6px]" style={{ color: "rgb(248 113 113 / 0.9)" }} />
           <div className="min-w-0 flex-1">
-            <div className="flex items-baseline gap-2">
-              <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.12em] text-red-200/60">{e.tag}</span>
-              <span className="min-w-0 flex-1 break-words font-mono text-[11.5px] leading-[1.55] text-red-100/90">{e.text}</span>
+            <div className="text-[13px] font-medium text-red-100">{h.title}</div>
+            <div className="mt-0.5 text-[12px] leading-relaxed text-white/60">{h.next}</div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {onRetry && !isRunActive && <button type="button" onClick={onRetry} className="neo-btn h-8 rounded-full px-3.5 text-[12px]">Retry</button>}
+              {h.raw && h.raw !== h.title && (
+                <details className="min-w-0">
+                  <summary className="cursor-pointer text-[11px] text-white/40 hover:text-white/70">Technical details</summary>
+                  <div className="mt-1 max-w-full break-words font-mono text-[10.5px] leading-relaxed text-red-300/60">{h.raw}</div>
+                </details>
+              )}
             </div>
-            {e.detail && <div className="mt-0.5 truncate font-mono text-[10.5px] text-red-300/50">↳ {e.detail}</div>}
           </div>
+        </div>
+      </li>
+    );
+  }
+  if (e.kind === "status" && e.tag === "router") {
+    return (
+      <li className="rise flex gap-2.5 px-4 py-[7px]">
+        <i className="dot mt-[7px]" style={{ color: `rgb(${c} / 0.5)` }} />
+        <div className="min-w-0 flex-1 text-[11.5px] text-white/50">{humanRoutingLine(e.text)}
+          <details className="inline-block ml-2"><summary className="cursor-pointer text-[10.5px] text-white/30 hover:text-white/60">Technical details</summary>
+          <span className="block break-words font-mono text-[10.5px] text-white/35">{e.text}</span></details>
         </div>
       </li>
     );
@@ -1096,6 +1115,7 @@ export function ActivityLog({
   onSessions,
   starters = [],
   onStarter,
+  onRetry,
   watchdogVerdict = null,
   cursor,
   onCursor,
@@ -1114,6 +1134,8 @@ export function ActivityLog({
   /** First-run starter prompts shown while the conversation is empty. */
   starters?: Starter[];
   onStarter?: (prompt: string) => void;
+  /** Resend the last user prompt after a failed run. */
+  onRetry?: () => void;
   /** Latest Focus Watchdog verdict for the live run (badge when not CONTINUE). */
   watchdogVerdict?: WatchdogVerdict | null;
   /** Workspace-owned selection identity; filtering never moves it. */
@@ -1131,7 +1153,7 @@ export function ActivityLog({
   // session's window only). Toggle persisted; replay hides them because the
   // replay prefix is entry-identity based and audit rows have no seq.
   const [showAudit, setShowAudit] = useState(() => {
-    try { return localStorage.getItem("winkit:audit-in-log") !== "0"; } catch { return true; }
+    try { return localStorage.getItem("winkit:audit-in-log") === "1"; } catch { return true; }
   });
   const [auditEvents, setAuditEvents] = useState<AdapterAuditEvent[]>([]);
   const [auditFetchedAt, setAuditFetchedAt] = useState(0);
@@ -1158,7 +1180,7 @@ export function ActivityLog({
   // Replay prefix is by identity over the FULL list; the filter only hides rows.
   const visible = useMemo(() => {
     const prefix = replayPrefix(cur, entries);
-    return filtered.filter((e) => prefix.includes(e));
+    return filtered.filter((e) => prefix.includes(e) && !(isInternalEntry(e) && e.tag !== "router"));
   }, [cur, entries, filtered]);
   const replayPos = replaying ? cursorIndex(cur, entries) : -1;
   const windowAudit = useMemo(
@@ -1327,7 +1349,7 @@ export function ActivityLog({
               return (
                 <div key={e.id} data-entry-id={e.id} onClick={() => selectEntry(e)}
                   className={cur.seq !== null && e.seq === cur.seq && (e.blockIndex ?? 0) === cur.blockIndex ? "rounded-lg bg-amber-300/[0.05] outline outline-1 outline-amber-300/20" : undefined} tabIndex={0} role="button" aria-label={`Select step ${e.tag}`} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectEntry(e); } if (replaying && ev.key === "ArrowDown") setCursor(stepReplay(cur, entries, 1)); if (replaying && ev.key === "ArrowUp") setCursor(stepReplay(cur, entries, -1)); }}>
-                  <Row e={e} isRunActive={running} onRestored={restored} />
+                  <Row e={e} isRunActive={running} onRestored={restored} onRetry={onRetry} />
                 </div>
               );
             })}

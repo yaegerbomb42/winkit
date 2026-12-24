@@ -44,26 +44,26 @@ export function deriveComputerLens(input: {
   humanControl?: boolean;
 }): { state: ComputerLensState; label: string; detail: string } {
   if (input.status !== 200 || input.enabled === false)
-    return { state: "off", label: "Computer off", detail: "No computer service on this daemon yet." };
+    return { state: "off", label: "VM off", detail: "No VM service on this daemon yet." };
   if (input.access === "denied")
-    return { state: "denied", label: "Your computer runs locally", detail: "The shared persistent computer is admin-only; set up your own below." };
+    return { state: "denied", label: "Your computer runs locally", detail: "The shared persistent VM is admin-only; set up your own below." };
   const s = input.session;
-  if (!s) return { state: "no-session", label: "Computer not started", detail: "Start it and the live screen appears here." };
+  if (!s) return { state: "no-session", label: "VM not started", detail: "Start it and the live screen appears here." };
   if (input.humanControl)
     return { state: "paused-by-human", label: "Paused by you", detail: "You have control — the agent is paused and will re-observe before acting." };
   switch (s.state) {
     case "running":
       return s.evidence?.degraded
         ? { state: "uncertain", label: "Running — unverified", detail: s.evidence.detail || "Claimed state is not container-verified." }
-        : { state: "on", label: "Computer on", detail: "Live screen below. Opening it shares control with you." };
+        : { state: "on", label: "VM on", detail: "Live screen below. Opening it shares control with you." };
     case "queued": case "starting": case "snapshotting":
-      return { state: "starting", label: "Computer starting", detail: `Session is ${s.state}; the screen appears when it is running.` };
+      return { state: "starting", label: "VM starting", detail: `Session is ${s.state}; the screen appears when it is running.` };
     case "paused": case "yielded":
-      return { state: "paused", label: "Computer paused", detail: "Resume to view and let the agent continue." };
+      return { state: "paused", label: "VM paused", detail: "Resume to view and let the agent continue." };
     case "failed": case "stopped":
-      return { state: "crashed", label: "Computer stopped", detail: "The session ended. Start again — the workspace persists." };
+      return { state: "crashed", label: "VM stopped", detail: "The session ended. Start again — the workspace persists." };
     default:
-      return { state: "uncertain", label: "Computer state uncertain", detail: `Daemon reports "${s.state ?? "unknown"}"; not guessing beyond that.` };
+      return { state: "uncertain", label: "VM state uncertain", detail: `Daemon reports "${s.state ?? "unknown"}"; not guessing beyond that.` };
   }
 }
 
@@ -117,7 +117,7 @@ export function computerChoices(input: {
     {
       id: "server",
       title: "On this server",
-      blurb: "Persistent computer that stays on — workspace and browser sign-ins survive between tasks.",
+      blurb: "Persistent VM that stays on — workspace and browser sign-ins survive between tasks.",
       state: input.enabled === false ? "not enabled on this daemon"
         : denied ? "admin-only on this server"
         : input.sessionState ? `session ${input.sessionState}` : "ready to start",

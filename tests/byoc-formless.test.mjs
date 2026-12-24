@@ -14,7 +14,7 @@ assert.ok(lensLib.includes("On this server") && lensLib.includes("On your comput
 assert.ok(lens.includes("Copy command — one click"), "one-command copy");
 assert.ok(log.includes("verbStatus") && log.includes("FormlessStatus"), "verb line wired");
 assert.ok(ctx.includes("plugMeters") && ctx.includes("Context plugs"), "plug meters wired");
-assert.ok(!/start a VM/i.test(lens), "no VM wording");
+assert.ok(/Start VM/.test(lens), "VM naming (James 2026-12-23)");
 for (const rel of ["src/lib/computerLens.ts","src/lib/formlessStatus.ts","src/components/LensPane.tsx","src/components/ActivityLog.tsx","src/components/ContextPanels.tsx"])
   assert.equal(read(`apps/winkit/${rel}`), read(`server/winkit/${rel}`), `mirror ${rel}`);
 console.log("byoc-formless: all assertions passed");

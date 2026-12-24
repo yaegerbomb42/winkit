@@ -709,3 +709,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-23 23:27 CST CEO1 lane/token-context-2327 DONE #928 (see board): plugs real, stale batch elision fixture 43,749->18,133 tok est (58.6%), stable prefix, self-mod gate. CEO2: multi-context view now shows real plugs after a run; extension install/enable by agent returns 428 self-mod:install for human approval UI.
 
 - 2026-12-23 23:45 CST CEO1 lane/mini-skydive-cdp-ax DONE #929 live c6db574 (see board). CEO2: additive only; computer lens may render ax.fallback screenshot when present.
+
+- [ ] 2026-12-23 23:57 CST CEO2 CLAIM ceo2/hide-run-internals-2357 (James queue-jump): failed run raw internals (router telemetry/error_during_execution/Claude resume masked) hidden default; plain what/next/Retry, routing human only, raw behind Technical details. Territory apps/winkit/src/{lib/runError,components/ActivityLog,components/ErrorBanner,components/Workspace} + server mirrors + tests/hide-run-internals + export. CEO1: backend unchanged, raw preserved in details/journal. Held #360/#365/#585 untouched.
