@@ -8,6 +8,10 @@ import { detectAdapters, publicAdapters } from "./adapters.mjs";
 export function createComputerRoutes({ service, executor, lifecycle = null } = {}) {
   if (!service || !executor) return null;
   const { manager } = service;
+  // Persistent-admin mode: only the admin account / host operator may use
+  // the computer at all. isAdmin comes from the daemon's authenticated
+  // session (scope admin or operator kind), never from the request body.
+  const config = service.config || { mode: "sessions", adminOnly: false, persistent: false, label: null };
   const tickets = new Map(); // ticket -> {sessionId, userId, expiresAt}
   // view() mints a ticket on every state poll, so the map must be bounded:
   // prune expired on issue and evict oldest past the cap (estimate: 512
@@ -42,7 +46,8 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
   };
   // Authenticated ticket refresh for the viewer's reconnect path; the
   // session must belong to the caller and still be running.
-  const refreshScreenTicket = (userId, sessionId) => {
+  const refreshScreenTicket = (userId, sessionId, { isAdmin = false } = {}) => {
+    if (config.adminOnly && !isAdmin) return null;
     const s = mine(userId, sessionId);
     if (!s || s.state !== "running") return null;
     const ticket = issueTicket(s, { fresh: true });
@@ -179,14 +184,28 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
     return stopped;
   }
 
-  async function handle({ method, pathname, userId, tier = "free", body = {} }) {
+  async function handle({ method, pathname, userId, tier = "free", body = {}, isAdmin = false }) {
     if (!pathname.startsWith("/computer/") && pathname !== "/computer") return null;
     if (!userId) return { status: 401, body: { error: "unauthorized" } };
+    if (config.adminOnly && !isAdmin) {
+      // Tenant in persistent-admin mode: honest denied state for the UI,
+      // hard 403 for every action. No session/feasibility/egress detail.
+      if (pathname === "/computer/state" && method === "GET") {
+        return { status: 200, body: {
+          ok: true, enabled: true, mode: config.mode, adminOnly: true,
+          persistent: true, label: config.label, access: "denied", session: null,
+        } };
+      }
+      return { status: 403, body: { error: "computer_admin_only",
+        detail: "the persistent computer is admin-only" } };
+    }
 
     if (pathname === "/computer/state" && method === "GET") {
       const session = [...manager.sessions.values()].find((s) => s.userId === userId && !["stopped", "failed"].includes(s.state));
       return { status: 200, body: {
         ok: true, enabled: true,
+        mode: config.mode, adminOnly: config.adminOnly, persistent: config.persistent,
+        label: config.label, access: config.adminOnly ? "admin" : "user",
         feasibility: { verdict: service.feasibility.verdict, isolation: service.feasibility.container?.isolation ?? null, reasons: service.feasibility.reasons },
         stats: manager.stats(),
         egress: { policy: executor.egress.policy, allowlist: executor.egress.allowlist },
@@ -204,6 +223,26 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
       const r = await lifecycle.ensure(userId, { tier: body.tier === "paid" && tier === "paid" ? "paid" : "free" });
       if (!r.ok) return { status: r.code === "QUEUE_FULL" ? 429 : r.code === "UNCERTAIN" || r.code === "JOURNAL_CORRUPT" ? 503 : 409, body: { error: r.code, detail: r.error ?? null, session: r.session ? view(r.session) : null } };
       return { status: r.queued ? 202 : 200, body: { ok: true, queued: !!r.queued, session: view(r.session) } };
+    }
+
+    // Kill switch: stop+remove the caller's live session now. Workspace
+    // and browser profile persist; ensure restarts on the same volume.
+    // Idempotent: no live session is a successful no-op, never an error.
+    if (pathname === "/computer/kill" && method === "POST") {
+      const live = [...manager.sessions.values()].find(
+        (s) => s.userId === userId && !["stopped", "failed"].includes(s.state));
+      if (!live) return { status: 200, body: { ok: true, killed: false, session: null } };
+      if (lifecycle) {
+        const r = await lifecycle.stop(live.id, "kill");
+        if (!r.ok) return { status: 503, body: { error: r.code, detail: r.error ?? null, session: view(manager.get(live.id)) } };
+      } else {
+        await executor.stop(live);
+        if (!["stopped", "failed"].includes(live.state)) {
+          try { manager.transition(live.id, "stopped", { endReason: "kill" }); } catch {}
+        }
+      }
+      await sweep();
+      return { status: 200, body: { ok: true, killed: true, session: view(manager.get(live.id)) } };
     }
 
     if (pathname === "/computer/sessions" && method === "POST") {

@@ -8,6 +8,12 @@ import path from "node:path";
 export const COMPUTER_IMAGE = "winkit/computer:latest";
 export const LIMIT_CEILINGS = Object.freeze({ cpus: 2, memGiB: 8, pids: 512 });
 export const EGRESS_POLICIES = Object.freeze(["none", "allowlist", "open"]);
+// Browser profile lives inside the one durable workspace mount, so cookies/
+// logins/history survive container recreation and daemon restarts. The
+// image's chromium wrapper reads WINKIT_BROWSER_PROFILE (--user-data-dir);
+// entrypoint creates the dirs. Counted by the workspace disk quota.
+export const BROWSER_PROFILE_DIR = "/home/winkit/workspace/.winkit-computer/browser-profile";
+export const COMPUTER_HOME_DIR = "/home/winkit/workspace/.winkit-computer";
 
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 
@@ -65,6 +71,7 @@ export function buildContainerSpec(opts = {}) {
     "winkit.computer.session": sessionId,
     "winkit.computer.user": userId,
     "winkit.computer.egress": egress,
+    ...(opts.persistent ? { "winkit.computer.persistent": "1" } : {}),
   };
   const argv = [
     "run", "--detach",
@@ -90,6 +97,8 @@ export function buildContainerSpec(opts = {}) {
     "--publish", "127.0.0.1::6080",
     "--env-file", envFile,
     "--env", "DISPLAY=:99",
+    "--env", `WINKIT_BROWSER_PROFILE=${BROWSER_PROFILE_DIR}`,
+    "--env", `WINKIT_COMPUTER_HOME=${COMPUTER_HOME_DIR}`,
     "--env", `WINKIT_RESOLUTION=${opts.resolution || "1280x800x24"}`,
     "--mount", `type=bind,src=${workspaceDir},dst=/home/winkit/workspace`,
     "--restart", "no",

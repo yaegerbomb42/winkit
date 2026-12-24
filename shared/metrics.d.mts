@@ -1,4 +1,4 @@
-export type MetricEventType = "visit" | "connect" | "first_run" | "second_task" | "second_task_qualified" | "run_finished" | "waitlist" | "paid" | "landing_vote" | "feedback" | "client_error";
+export type MetricEventType = "visit" | "connect" | "first_run" | "second_task" | "first_task_qualified" | "second_task_qualified" | "run_finished" | "waitlist" | "paid" | "landing_vote" | "feedback" | "client_error";
 export type RunOutcome = "success" | "uncertain" | "error" | "stopped";
 export type MetricEvent = {
   type: MetricEventType;

@@ -1,5 +1,18 @@
 # Enabling the computer service (`WINKIT_COMPUTER=on`)
 
+**Persistent admin computer (production, since 2026-12-23):**
+`deploy-vps.yml` commissions `WINKIT_COMPUTER_PERSISTENT_ADMIN=on` on every
+release; `ops/scripts/vps.mjs` then pulls `ghcr.io/yaegerbomb42/winkit-computer:latest`
+(native `build.sh standard` fallback), retags `winkit/computer:latest`,
+creates `~/winkit-computer` (uid 10001), pins computer env in the runner
+`.env`, and composes with the override. Verify:
+`curl -fsS https://api.winkit.live/winkit/health` shows
+`computer:{enabled:true,mode:"persistent-admin",adminOnly:true,persistent:true,isolation:"container"}`
+and `vmAttach:false` (honest: container, not VM). The desktop itself is
+admin-session-only; until the admin account is seeded
+(`WINKIT_ADMIN_EMAIL` + setup token/hash production secrets) nobody can
+open it — boot-ensure still starts the one container on its volume.
+
 Deploy enablement for the GUI computer sessions described in
 `computer-service.md`. Default remains **off**; nothing here changes a
 plain runner deploy. One operator on the VPS at a time; deploy only via

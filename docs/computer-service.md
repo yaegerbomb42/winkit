@@ -1,5 +1,26 @@
 # Winkit computer service (MVP, behind `WINKIT_COMPUTER=on`)
 
+## Persistent admin computer (`WINKIT_COMPUTER_PERSISTENT_ADMIN=on`, 2026-12-23)
+
+James's single persistent computer on the VPS: implies the service is on,
+forces **one slot**, **admin/host-operator only** (tenants get
+`access:"denied"` state + 403 `computer_admin_only` on actions), **no
+TTL/idle expiry and no idle suspend** (manual pause/suspend/kill only),
+boot auto-ensure for the operator, and a durable workspace whose
+`.winkit-computer/browser-profile` + `downloads` survive container
+recreation and daemon restarts (Chromium wrapper uses
+`--user-data-dir=$WINKIT_BROWSER_PROFILE`). Kill switch:
+`POST /computer/kill` (idempotent; workspace/profile persist, `ensure`
+restarts). State carries `mode:"persistent-admin"`, `adminOnly`,
+`persistent`, and the honest label "persistent computer (hardened GUI
+container, not a VM)" — Oracle Ampere has no nested KVM; the feasibility
+probe would report `microvm` on a host that gains `/dev/kvm`, but no
+microVM launcher exists. Deploy wiring: `deploy-vps.yml` sets the env,
+`ops/scripts/vps.mjs` pulls/builds the image, pins env (slots 1, egress
+allowlist, 20 GiB quota, host-identical root owned by uid 10001, docker
+gid) and composes with `docker-compose.computer.yml`. Rollback/disable:
+unset the env + plain compose up (socket revoked, volume stays).
+
 A free agent computer per user: GUI desktop (browser, terminal, files,
 optional Blender) in a container, queued fairly on one small host.
 **Default off.** Nothing here runs unless `WINKIT_COMPUTER=on`; the daemon
