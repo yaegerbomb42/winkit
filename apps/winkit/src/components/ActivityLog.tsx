@@ -24,6 +24,7 @@ import { formatUsd } from "@/lib/modelRouter";
 import { PHASES, derivePhase, receiptVerdict } from "@/lib/trajectoryPhase";
 import { verbStatus } from "@/lib/formlessStatus";
 import { humanizeRunError, humanRoutingLine, isInternalEntry } from "@/lib/runError";
+import { collapseRepeatedLines, compressToolOutput, isCompressibleKind, outputTotals } from "@/lib/toolOutput";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -603,10 +604,16 @@ function ApprovalCard({ e }: { e: Entry }) {
 
 function Row({ e, isRunActive, onRestored, onRetry, nested = false }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; onRetry?: () => void; nested?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
   const c = COLOR[e.kind];
   const dim = e.kind === "thinking" || e.kind === "status";
   const long = e.text.length > 220 || e.text.split("\n").length > 4;
   const pad = nested ? "px-2 py-1" : "px-4 py-[7px]";
+  // Long tool output compresses to head+tail with the suppressed middle
+  // counted; the full text stays one expand (or copy) away.
+  const comp = isCompressibleKind(e.kind) ? compressToolOutput(e.text) : null;
+  const compressed = !!comp?.compressed;
 
   // Text replies (and legacy "thought" entries from older sessions) render as prose,
   // never as a thought badge; extended thinking gets its own quiet disclosure.
@@ -666,19 +673,79 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false }: { e: Entry
       <i className="dot mt-[7px]" style={{ color: `rgb(${c} / ${dim ? 0.3 : 0.95})` }} />
       <div className="min-w-0 flex-1">
         <div
-          onClick={() => long && setOpen((o) => !o)}
-          className={`break-words font-mono text-[11.5px] leading-[1.55] ${long ? "cursor-pointer" : ""}`}
+          onClick={() => long && !compressed && setOpen((o) => !o)}
+          className={`break-words font-mono text-[11.5px] leading-[1.55] ${long && !compressed ? "cursor-pointer" : ""}`}
           style={{ color: "rgb(255 255 255 / 0.78)" }}
         >
           <span className="mr-2 text-[9.5px] uppercase tracking-[0.12em]" style={{ color: `rgb(${c} / ${dim ? 0.45 : 0.8})` }}>
             {e.tag}
           </span>
-          <span className={long && !open ? "line-clamp-4 whitespace-pre-wrap" : "whitespace-pre-wrap"}>{e.text}</span>
+          {compressed && comp && !open ? (
+            <span className="whitespace-pre-wrap">
+              {collapseRepeatedLines(comp.head).map((line, i) => (
+                <span key={i} className="block">
+                  {line.text}
+                  {line.count > 1 && <span className="ml-2 rounded-full border border-[#ffc43d]/25 px-1.5 py-px text-[9px] tabular-nums text-[#ffc43d]/80">×{line.count}</span>}
+                </span>
+              ))}
+              <button
+                type="button"
+                aria-expanded={false}
+                onClick={() => setOpen(true)}
+                className="my-1 flex w-full items-center gap-2 rounded-md border border-[#ffc43d]/20 bg-[#ffc43d]/[0.04] px-2 py-1 text-left text-[10.5px] tabular-nums text-[#ffc43d]/85 transition hover:bg-[#ffc43d]/[0.09]"
+                title="Full output is kept — this only hides the middle in view"
+              >
+                <ChevronRight size={11} className="shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{comp.label}</span>
+                {comp.repeatedCollapsed > 0 && <span className="shrink-0 text-white/35">{comp.repeatedCollapsed} repeats folded</span>}
+              </button>
+              {collapseRepeatedLines(comp.tail).map((line, i) => (
+                <span key={i} className="block">
+                  {line.text}
+                  {line.count > 1 && <span className="ml-2 rounded-full border border-[#ffc43d]/25 px-1.5 py-px text-[9px] tabular-nums text-[#ffc43d]/80">×{line.count}</span>}
+                </span>
+              ))}
+            </span>
+          ) : (
+            <span className={long && !open ? "line-clamp-4 whitespace-pre-wrap" : "whitespace-pre-wrap"}>{e.text}</span>
+          )}
         </div>
-        {e.detail && (
-          <div className="mt-0.5 truncate font-mono text-[10.5px]" style={{ color: e.err ? "rgb(248 113 113 / 0.8)" : "rgb(255 255 255 / 0.3)" }}>
-            ↳ {e.detail}
+        {compressed && comp && (
+          <div className="mt-1 flex items-center gap-2 font-mono text-[10px] tabular-nums text-white/35">
+            <span>
+              {comp.totalLines.toLocaleString("en-US")} lines · {comp.totalChars.toLocaleString("en-US")} chars
+            </span>
+            {open && (
+              <button type="button" aria-expanded={true} onClick={() => setOpen(false)} className="rounded-full border border-white/10 px-2 py-px text-white/55 transition hover:bg-white/[0.05] hover:text-white/85">
+                collapse output
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(e.text).then(() => {
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1600);
+                }).catch(() => setCopied(false));
+              }}
+              className="rounded-full border border-white/10 px-2 py-px text-white/55 transition hover:bg-white/[0.05] hover:text-white/85"
+            >
+              {copied ? "copied full output" : "copy full output"}
+            </button>
           </div>
+        )}
+        {e.detail && (
+          <button
+            type="button"
+            aria-expanded={detailOpen}
+            onClick={() => e.detail!.length > 140 && setDetailOpen((o) => !o)}
+            title={e.detail}
+            className={`mt-0.5 block max-w-full text-left font-mono text-[10.5px] ${detailOpen ? "whitespace-pre-wrap break-words" : "truncate"} ${e.detail.length > 140 ? "cursor-pointer" : "cursor-default"}`}
+            style={{ color: e.err ? "rgb(248 113 113 / 0.8)" : "rgb(255 255 255 / 0.3)" }}
+          >
+            ↳ {e.detail}
+            {e.detail.length > 140 && !detailOpen && <span className="text-[#ffc43d]/70"> · expand</span>}
+          </button>
         )}
         {e.turn && <TurnCaption turn={e.turn} />}
         {e.kind === "checkpoint" && e.checkpoint && <CheckpointRow cp={e.checkpoint} isRunActive={isRunActive} onRestored={onRestored} />}
@@ -696,6 +763,7 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false }: { e: Entry
 function Step({ entries, isRunActive, onRestored }: { entries: Entry[]; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void }) {
   const [open, setOpen] = useState(false);
   const { title, detail, icon } = stepSummary(entries);
+  const suppressed = outputTotals(entries);
   return (
     <li className="rise px-3 py-1">
       <button
@@ -706,6 +774,11 @@ function Step({ entries, isRunActive, onRestored }: { entries: Entry[]; isRunAct
         <ChevronRight size={11} className={`shrink-0 text-white/25 transition-transform duration-150 ${open ? "rotate-90" : ""}`} />
         <span className="shrink-0 text-white/35">{icon}</span>
         <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/60">{title}</span>
+        {suppressed.suppressedLines > 0 && (
+          <span className="shrink-0 rounded-full border border-[#ffc43d]/25 px-1.5 py-px font-mono text-[9px] tabular-nums text-[#ffc43d]/80" title={`${suppressed.compressed} long outputs compressed in view — expand the step, then the output, for the full text`}>
+            −{suppressed.suppressedLines.toLocaleString("en-US")} lines hidden
+          </span>
+        )}
         <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-white/20">{entries.length}</span>
       </button>
       {!open && detail && <div className="ml-[31px] truncate font-mono text-[10px] text-white/20">{detail}</div>}
