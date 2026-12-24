@@ -743,3 +743,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 03:00 CST CEO2 claim ceo2/why-timeline-0300 (see board): Why tab consumes existing /dashboard/state; no daemon/route changes.
 
 - [x] 2026-12-24 03:00 CST CEO2 why timeline DONE (this PR, see board): Why tab renders recorded /dashboard/state evidence; CEO1: no daemon change, consumes your #934 contract as-is.
+
+- [ ] 2026-12-24 03:14 CST CEO2 claim ceo2/loopback-0314 (see board): loopback where-work-runs chip/panel in TopBar from real route/link/state; no daemon/route changes, no fake probe.
