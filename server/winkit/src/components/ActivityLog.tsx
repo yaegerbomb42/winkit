@@ -25,6 +25,7 @@ import { PHASES, derivePhase, receiptVerdict } from "@/lib/trajectoryPhase";
 import { verbStatus } from "@/lib/formlessStatus";
 import { humanizeRunError, humanRoutingLine, isInternalEntry } from "@/lib/runError";
 import { collapseRepeatedLines, compressToolOutput, isCompressibleKind, outputTotals } from "@/lib/toolOutput";
+import { loopBreakerCard, shouldHideInlineLoopBreaker, type LoopBreakerMeta } from "@/lib/loopBreaker";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -602,7 +603,40 @@ function ApprovalCard({ e }: { e: Entry }) {
   );
 }
 
-function Row({ e, isRunActive, onRestored, onRetry, nested = false }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; onRetry?: () => void; nested?: boolean }) {
+/** Loop-breaker card: daemon evidence only — tool, verbatim identical-failure
+ *  count, short fingerprint; change-or-approve guidance only when the daemon
+ *  actually requires approval. No clearing state is invented. */
+function LoopBreakerCard({ meta }: { meta: LoopBreakerMeta }) {
+  const card = loopBreakerCard(meta);
+  const blocked = meta.state === "blocked";
+  return (
+    <div
+      className={`rounded-[10px] border px-3 py-2 ${blocked ? "border-[#ffc43d]/40 bg-[#ffc43d]/[0.07]" : "border-[#ffc43d]/25 bg-[#ffc43d]/[0.04]"}`}
+      role="group"
+      aria-label={`Loop breaker ${meta.state}: ${card.headline}`}
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <ShieldAlert size={13} className="shrink-0 text-[#ffc43d]" />
+        <span className="font-mono text-[9.5px] uppercase tracking-[0.12em] text-[#ffc43d]/85">
+          Loop breaker · {blocked ? "identical call blocked" : "tripped"}
+        </span>
+        <span className="min-w-0 truncate font-mono text-[11px] text-white/85">{meta.toolId}</span>
+        <span className="shrink-0 rounded-full border border-[#ffc43d]/30 px-1.5 py-px font-mono text-[9.5px] tabular-nums text-[#ffc43d]">
+          {meta.count}× identical failures
+        </span>
+        {card.fingerprintShort && (
+          <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-white/35" title={`Error fingerprint ${meta.fingerprint}`}>
+            fp {card.fingerprintShort}
+          </span>
+        )}
+      </div>
+      <div className="mt-1 break-words text-[12px] leading-relaxed text-white/75">{card.headline}</div>
+      <div className="mt-0.5 text-[11.5px] leading-relaxed text-white/50">{card.guidance}</div>
+    </div>
+  );
+}
+
+function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal = [] }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; onRetry?: () => void; nested?: boolean; loopJournal?: LoopBreakerMeta[] }) {
   const [open, setOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -620,6 +654,13 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false }: { e: Entry
   if (e.kind === "assistant" || e.kind === "thought") return <AssistantRow e={e} />;
   if (e.kind === "thinking") return <ThinkingRow e={e} />;
   if (e.tag === "approval") return <ApprovalCard e={e} />;
+  if (e.tag === "loop-breaker" && e.loopBreaker) {
+    return (
+      <li className="rise px-3 py-1.5">
+        <LoopBreakerCard meta={e.loopBreaker} />
+      </li>
+    );
+  }
   // A checkpoint that changed nothing is noise: keep the pill for real file changes only.
   if (e.kind === "checkpoint" && !(e.checkpoint?.filesChanged)) return null;
 
@@ -747,6 +788,11 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false }: { e: Entry
             {e.detail.length > 140 && !detailOpen && <span className="text-[#ffc43d]/70"> · expand</span>}
           </button>
         )}
+        {e.loopBreaker && e.tag !== "loop-breaker" && !shouldHideInlineLoopBreaker(e.loopBreaker, loopJournal) && (
+          <div className="mt-1.5">
+            <LoopBreakerCard meta={e.loopBreaker} />
+          </div>
+        )}
         {e.turn && <TurnCaption turn={e.turn} />}
         {e.kind === "checkpoint" && e.checkpoint && <CheckpointRow cp={e.checkpoint} isRunActive={isRunActive} onRestored={onRestored} />}
         {e.kind === "rollback" && e.rollback?.backupSha && (
@@ -760,7 +806,7 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false }: { e: Entry
 }
 
 /** Collapsible summary row for a run of low-level tool calls; full detail stays one click away. */
-function Step({ entries, isRunActive, onRestored }: { entries: Entry[]; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void }) {
+function Step({ entries, isRunActive, onRestored, loopJournal = [] }: { entries: Entry[]; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; loopJournal?: LoopBreakerMeta[] }) {
   const [open, setOpen] = useState(false);
   const { title, detail, icon } = stepSummary(entries);
   const suppressed = outputTotals(entries);
@@ -785,7 +831,7 @@ function Step({ entries, isRunActive, onRestored }: { entries: Entry[]; isRunAct
       {open && (
         <ul className="ml-2 mt-0.5 border-l border-white/[0.06]">
           {entries.map((e) => (
-            <Row key={e.id} e={e} isRunActive={isRunActive} onRestored={onRestored} nested />
+            <Row key={e.id} e={e} isRunActive={isRunActive} onRestored={onRestored} nested loopJournal={loopJournal} />
           ))}
         </ul>
       )}
@@ -1264,6 +1310,7 @@ export function ActivityLog({
     () => (showAudit && !replaying ? filterAuditItems(windowAudit, { query, errorsOnly }) : []),
     [showAudit, replaying, windowAudit, query, errorsOnly],
   );
+  const loopJournal = useMemo(() => visible.flatMap((e) => (e.loopBreaker?.source === "journal" ? [e.loopBreaker] : [])), [visible]);
   const timelineRows = useMemo(
     () => mergeAuditIntoBlocks(toBlocks(visible), (b) => (b.kind === "entry" ? b.entry.at ?? null : b.entries[0]?.at ?? null), visibleAudit),
     [visible, visibleAudit],
@@ -1417,12 +1464,12 @@ export function ActivityLog({
             {timelineRows.map((r) => {
               if (r.kind === "audit") return <AuditRow key={r.item.id} item={r.item} />;
               const b = r.block;
-              if (b.kind === "step") return <Step key={b.key} entries={b.entries} isRunActive={running} onRestored={restored} />;
+              if (b.kind === "step") return <Step key={b.key} entries={b.entries} isRunActive={running} onRestored={restored} loopJournal={loopJournal} />;
               const e = b.entry;
               return (
                 <div key={e.id} data-entry-id={e.id} onClick={() => selectEntry(e)}
                   className={cur.seq !== null && e.seq === cur.seq && (e.blockIndex ?? 0) === cur.blockIndex ? "rounded-lg bg-amber-300/[0.05] outline outline-1 outline-amber-300/20" : undefined} tabIndex={0} role="button" aria-label={`Select step ${e.tag}`} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectEntry(e); } if (replaying && ev.key === "ArrowDown") setCursor(stepReplay(cur, entries, 1)); if (replaying && ev.key === "ArrowUp") setCursor(stepReplay(cur, entries, -1)); }}>
-                  <Row e={e} isRunActive={running} onRestored={restored} onRetry={onRetry} />
+                  <Row e={e} isRunActive={running} onRestored={restored} onRetry={onRetry} loopJournal={loopJournal} />
                 </div>
               );
             })}

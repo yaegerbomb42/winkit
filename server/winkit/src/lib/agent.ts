@@ -34,6 +34,7 @@ import { autoTitle, SESSION_TITLE_DEFAULT } from "./sessionHistory";
 import { getSettings, providerConfig } from "./settings";
 import { showWebNotification, startTabPresence, watchNotifications } from "./continuity";
 import { cachedGoalContext } from "./goals";
+import { loopBreakerCard, loopBreakerFromDeniedText, parseLoopBreakerEvent, type LoopBreakerMeta } from "./loopBreaker";
 
 export type EntryKind = "user" | "assistant" | "thought" | "thinking" | "bash" | "file" | "computer" | "browser" | "tool" | "status" | "error" | "checkpoint" | "rollback";
 
@@ -64,6 +65,8 @@ export type Entry = {
   checkpoint?: CheckpointMeta;
   rollback?: RollbackMeta;
   approval?: { approvalId: string; tool: string; status: string };
+  /** Daemon loop-breaker evidence (tripped/blocked identical retry); absent when none. */
+  loopBreaker?: LoopBreakerMeta;
   /** Served-model badge for the turn that produced this entry; absent when unknown (older entries). */
   turn?: TurnBadge;
   /** Daemon identity (runId, seq, blockIndex); id above is presentation-only. */
@@ -875,6 +878,11 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         add({ kind: "error", tag: "journal", text: "Journal gap:" + ranges + " — part of this run was not recorded; the trajectory is incomplete.", err: true });
         return;
       }
+      const loopBreaker = parseLoopBreakerEvent(ev);
+      if (loopBreaker) {
+        add({ kind: "status", tag: "loop-breaker", text: loopBreakerCard(loopBreaker).headline, loopBreaker });
+        return;
+      }
       if (ev.type === "system" && ev.subtype === "init") {
         if (typeof ev.session_id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$/.test(ev.session_id)) session.current = ev.session_id;
         const m = (ev.mcp_servers ?? []) as { name: string; status: string }[];
@@ -949,7 +957,8 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
             }
           }
           const detail = p.kind === "computer" && !b.is_error ? undefined : text.trim() ? oneLine(text) : img ? "image" : undefined;
-          setEntries((l) => l.map((e) => (e.id === p.entry ? { ...e, detail, err: !!b.is_error } : e)));
+          const deniedLoop = b.is_error ? loopBreakerFromDeniedText(text, p.tool) : null;
+          setEntries((l) => l.map((e) => (e.id === p.entry ? { ...e, detail, err: !!b.is_error, ...(deniedLoop && !e.loopBreaker ? { loopBreaker: deniedLoop } : {}) } : e)));
           if (p.tool) observeToolCall(p.tool, p.argsText ?? "", b.is_error ? "error" : "ok");
         }
         return;
