@@ -137,11 +137,47 @@ export function validateToolContract(c) {
   return null;
 }
 
+
+/** Lane H loop-breaker: repeated identical errors (same run+tool+input+
+ * normalized error) trip after LOOP_BREAKER_THRESHOLD; further identical
+ * attempts are approval-gated instead of burning tokens/compute in a
+ * retry loop. Fingerprints are hashes — journal/envelope carry metadata
+ * only, never input values. Approval permits one retry; success clears. */
+export const LOOP_BREAKER_THRESHOLD = 3;
+const LOOP_BREAKER_WINDOW_MS = 10 * 60 * 1000;
+const LOOP_BREAKER_MAX_ENTRIES = 512;
+
+function canonicalForFingerprint(value, depth = 0) {
+  if (depth > 6) return "…";
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return "[" + value.slice(0, 32).map((v) => canonicalForFingerprint(v, depth + 1)).join(",") + "]";
+  return "{" + Object.keys(value).sort().slice(0, 64)
+    .map((k) => JSON.stringify(k) + ":" + canonicalForFingerprint(value[k], depth + 1)).join(",") + "}";
+}
+function fingerprintHash(text) {
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 + c, 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+}
+export function toolErrorFingerprint(toolId, input, errorText) {
+  const normalized = String(errorText ?? "")
+    .replace(/\d+/g, "#").replace(/\s+/g, " ").trim().slice(0, 300);
+  return fingerprintHash(toolId + "\n" + canonicalForFingerprint(input) + "\n" + normalized);
+}
+function inputFingerprint(toolId, input) {
+  return fingerprintHash(toolId + "\n" + canonicalForFingerprint(input));
+}
+
 export class ToolRegistry {
   constructor({ journal = null, now = () => Date.now(), maxConcurrent = TOOL_RUNTIME_LIMITS.maxConcurrent } = {}) {
     this.tools = new Map(); this.journal = journal; this.now = now; this.seq = 0;
     this.maxConcurrent = Number.isInteger(maxConcurrent) && maxConcurrent > 0 ? maxConcurrent : TOOL_RUNTIME_LIMITS.maxConcurrent;
     this.inFlight = 0;
+    this.loopBreaker = new Map(); // key -> { fingerprint, count, lastAt }
   }
   register(contract) {
     const err = validateToolContract(contract);
@@ -176,6 +212,36 @@ export class ToolRegistry {
     return cands[0] || null;
   }
   emit(event) { try { this.journal?.append?.(event); this.journal?.push?.(event); } catch { /* journal never blocks tool */ } }
+  loopKey(runId, toolId, input) { return String(runId ?? "-") + "|" + inputFingerprint(toolId, input); }
+  /** Record an error outcome; returns the entry (count after increment). */
+  recordToolError(runId, toolId, input, errorText) {
+    const key = this.loopKey(runId, toolId, input);
+    const fingerprint = toolErrorFingerprint(toolId, input, errorText);
+    const now = this.now();
+    let entry = this.loopBreaker.get(key);
+    if (!entry || entry.fingerprint !== fingerprint || now - entry.lastAt > LOOP_BREAKER_WINDOW_MS)
+      entry = { fingerprint, count: 0, lastAt: now };
+    entry.count++; entry.lastAt = now;
+    this.loopBreaker.delete(key); this.loopBreaker.set(key, entry);
+    while (this.loopBreaker.size > LOOP_BREAKER_MAX_ENTRIES)
+      this.loopBreaker.delete(this.loopBreaker.keys().next().value);
+    if (entry.count === LOOP_BREAKER_THRESHOLD)
+      this.emit({ type: "tool.loop_breaker_tripped", toolId, runId, fingerprint, count: entry.count });
+    return entry;
+  }
+  clearToolErrors(runId, toolId, input) {
+    try { this.loopBreaker.delete(this.loopKey(runId, toolId, input)); } catch { /* hostile input: nothing recorded */ }
+  }
+  /** Tripped entry for this exact run+tool+input, or null. */
+  loopBreakerTripped(runId, toolId, input) {
+    const entry = this.loopBreaker.get(this.loopKey(runId, toolId, input));
+    if (!entry || entry.count < LOOP_BREAKER_THRESHOLD) return null;
+    if (this.now() - entry.lastAt > LOOP_BREAKER_WINDOW_MS) {
+      this.loopBreaker.delete(this.loopKey(runId, toolId, input));
+      return null;
+    }
+    return entry;
+  }
   /**
    * Invoke with permission gate, schema validation, timeout, journaling,
    * settlement. Returns envelope; never throws for tool-level failure.
@@ -221,6 +287,22 @@ export class ToolRegistry {
         return settle("denied", { error: "destructive/external requires approval", risk });
       const schemaErr = validateAgainstSchema(input, tool.input);
       if (schemaErr) return settle("error", { error: "input schema: " + schemaErr });
+      // Loop-breaker gate: identical input already failed >=threshold times
+      // with the same error fingerprint in this run. Re-running without a
+      // human approval is the retry loop this exists to break.
+      const loopOpt = isObj(opts) ? opts.loopBreaker : undefined;
+      if (loopOpt !== false) {
+        const tripped = this.loopBreakerTripped(runId, id, input);
+        if (tripped && approval !== true && !(isObj(opts) && opts.loopApproval === true)) {
+          this.emit({ type: "tool.loop_breaker", toolId: id, runId,
+            fingerprint: tripped.fingerprint, count: tripped.count, requiresApproval: true });
+          return settle("denied", {
+            error: `loop-breaker: identical call already failed ${tripped.count}× with the same error; approval required to retry (change the input or approve)`,
+            risk, loopBreaker: { fingerprint: tripped.fingerprint, count: tripped.count, requiresApproval: true },
+          });
+        }
+        if (tripped) this.clearToolErrors(runId, id, input); // approved retry starts clean
+      }
       if (typeof tool.handler !== "function") return settle("error", { error: "adapter tool dispatched by host: " + tool.adapter, adapter: tool.adapter });
       if (this.inFlight >= this.maxConcurrent)
         return settle("denied", { error: `tool concurrency limit ${this.maxConcurrent} reached`, risk });
@@ -267,6 +349,13 @@ export class ToolRegistry {
         // programmatic read pass resultBudgetBytes (null disables; the
         // 8 MiB hard cap above already applied).
         const budgetOpt = isObj(opts) && "resultBudgetBytes" in opts ? opts.resultBudgetBytes : undefined;
+        // Loop-breaker accounting: error-field results count as failures;
+        // a clean success clears this input's fingerprint.
+        if (loopOpt !== false) {
+          if (isObj(result) && typeof result.error === "string" && result.error)
+            this.recordToolError(runId, id, input, result.error);
+          else this.clearToolErrors(runId, id, input);
+        }
         const budgeted = budgetToolResult(result, {
           maxBytes: budgetOpt === undefined ? TOOL_RESULT_BUDGET_BYTES : budgetOpt,
         });
@@ -283,6 +372,8 @@ export class ToolRegistry {
         // effect. That is UNCERTAIN (never auto-re-act), not plain error.
         if (e?.code === "TOOL_TIMEOUT")
           return settle("uncertain", { error: "tool timeout (handler may still complete; outcome uncertain, do not auto-retry)", risk, honest: true });
+        if (loopOpt !== false)
+          this.recordToolError(runId, id, input, String(e?.message || e));
         return settle("error", { error: String(e?.message || e), risk });
       } finally {
         clearTimeout(timer);
