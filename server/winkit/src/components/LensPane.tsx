@@ -531,7 +531,7 @@ function YourComputerCard({ setup, access, enabled, sessionState }: {
   const card = setupCard(setup as Parameters<typeof setupCard>[0]);
   const choices = computerChoices({ access, enabled, sessionState, setup: setup as Parameters<typeof setupCard>[0] });
   const steps = setupSteps(setup as Parameters<typeof setupCard>[0]);
-  const [picked, setPicked] = useState<"server" | "local">(access === "denied" ? "local" : "server");
+  const [picked, setPicked] = useState<"server" | "local">(access === "denied" || enabled === false ? "local" : "server");
   const [copied, setCopied] = useState(false);
   return (
     <div className="mt-2.5 rounded-[10px] border border-white/[0.1] bg-white/[0.02] px-3 py-3">
@@ -593,7 +593,7 @@ function ComputerLens({ data, setup, humanControl, busyKey, ctlError, screenSrc,
 }) {
   if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking computer…</div>;
   const off = fetchOffCopy(data.status, "computer");
-  if (off) return <><OffState {...off} /><YourComputerCard setup={setup} /></>;
+  if (off) return <><OffState {...off} /><YourComputerCard setup={setup} enabled={false} /></>;
   const d = data.data;
   if (!d) return <OffState title="No computer state" body="The daemon answered without a state body." />;
   const view = deriveComputerLens({ status: data.status, enabled: d.enabled, access: d.access, session: d.session, humanControl });
