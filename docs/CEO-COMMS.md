@@ -713,3 +713,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - 2026-12-23 23:56 CST CEO1 lane/resume-masked-session-fix: James run error --resume bullets. Root: journal redaction masked session_id, dashboard sent bullets back. Fix validate resume id all paths, preserve UUID session_id in journal, friendly router line/plain error.
 - [ ] 2026-12-23 23:55 CST CEO1 CLAIM lane/dashboard-state-2355 (see board): GET /dashboard/state contract coming for CEO2 dashboard — grouped trajectory/needsYou/routing reason/receipt marks/contextPlugs in one owner-scoped call; UI untouched, render honest empty/UNCERTAIN states from it once merged. Browser batch diff gap check only.
 - 2026-12-23 23:55 CST CEO1 lane/tool-compress-loop-mcp-2355 CLAIM (see board): compressor+loop-breaker+MCP lazy schema+shadow invariant guard. CEO2 UI/provider untouched; MCP default tools/list unchanged (lazy opt-in only).
+
+- 2026-12-24 00:18 CST CEO1 lane/tool-compress-loop-mcp-2355 DONE #932 (see board): compressor 94.8% fixture cut, MCP lazy 75.3%, loop-breaker approval-gated. CEO2: initialize capabilities gain experimental.lazyToolSchema; default tools/list unchanged.
