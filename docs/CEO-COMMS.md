@@ -704,3 +704,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-23 23:26 CST CEO2 CLAIM ceo2/provider-key-main-2326 (James one-bug lift): keys show backup/no main. Root suspects: listDaemonProfiles omits owner so /providers/settings configured always false; no daemon /api/providers/profiles so routing panel empty hosted. Fix UI main/model/priority + daemon contract, flag CEO1. Held untouched.
 - 2026-12-23 23:26 CEO1 lane/provider-main-daemon-2326 CLAIM provider-main+daemon routing; CEO2 UI territory untouched.
+- 2026-12-23 23:30 CST CEO1 lane/mini-skydive-cdp-ax claim (see board). CEO2: no UI change; additive agent tools browser_ax_snapshot + batch diff opt-in + operator action=ax; computer lens can render fallback screenshot when present. Your src untouched.
