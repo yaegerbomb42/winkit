@@ -405,11 +405,13 @@ export type ProjectedEntry = {
   toolUseId?: string;
   /** Agent-reported checklist snapshot (TodoWrite / update_plan), when parsed. */
   plan?: { content: string; status: "pending" | "in_progress" | "completed"; activeForm?: string }[];
+  /** Parsed file change for edit tools, when the payload carried one. */
+  fileEdit?: { path: string; tool: string; added: number | null; removed: number | null };
   /** Tool wall latency once resolved (tool_use t → tool_result t), when both recorded. */
   toolLatencyMs?: number;
 };
 
-export type ToolClassification = { kind: string; tag: string; text: string; ids?: string[]; files?: string[]; plan?: ProjectedEntry["plan"] };
+export type ToolClassification = { kind: string; tag: string; text: string; ids?: string[]; files?: string[]; plan?: ProjectedEntry["plan"]; fileEdit?: ProjectedEntry["fileEdit"] };
 export type ProjectionEffect =
   | { type: "tool-resolved"; entry: ProjectedEntry; tool: string; argsText: string; outcome: "ok" | "error" }
   | { type: "checkpoint"; entry: ProjectedEntry }
@@ -527,6 +529,7 @@ export class TrajectoryProjector {
           const entry = add(i, {
             kind: c.kind === "tool" ? "tool" : c.kind, tag: c.tag, text: c.text, turn: turn(),
             ...(c.plan?.length ? { plan: c.plan } : {}),
+            ...(c.fileEdit ? { fileEdit: c.fileEdit } : {}),
             ...(typeof b.id === "string" ? { toolUseId: b.id } : {}),
           });
           if (typeof b.id === "string") this.pendingTools.set(`${runId}\u0000${b.id}`, entry);
