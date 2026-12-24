@@ -1,6 +1,6 @@
 "use client";
 
-import { BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, Square, Terminal, Volume2 } from "lucide-react";
+import { BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen, History, ListChecks, PanelLeftClose, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, Square, Terminal, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
 import { useAutonomousStatus } from "@/lib/autonomous";
@@ -26,6 +26,7 @@ import { verbStatus } from "@/lib/formlessStatus";
 import { humanizeRunError, humanRoutingLine, isInternalEntry } from "@/lib/runError";
 import { collapseRepeatedLines, compressToolOutput, isCompressibleKind, outputTotals } from "@/lib/toolOutput";
 import { loopBreakerCard, shouldHideInlineLoopBreaker, type LoopBreakerMeta } from "@/lib/loopBreaker";
+import { latestPlan, planSummary, type PlanItem } from "@/lib/planCard";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -636,6 +637,61 @@ function LoopBreakerCard({ meta }: { meta: LoopBreakerMeta }) {
   );
 }
 
+/** Pinned plan checklist: the latest checklist the agent itself reported
+ *  (TodoWrite / update_plan), states verbatim — never inferred progress.
+ *  Renders only when a plan was reported, so first paint pays nothing.
+ *  All-done plans collapse to one line; expandable either way. */
+function PlanCard({ items, running }: { items: PlanItem[]; running: boolean }) {
+  const sum = planSummary(items);
+  const [open, setOpen] = useState<boolean | null>(null);
+  const expanded = open ?? !(sum.allDone && !running);
+  const pct = sum.total ? Math.round((sum.done / sum.total) * 100) : 0;
+  return (
+    <section className="flex-none border-b border-white/[0.05] px-3 py-2" aria-label={`Plan checklist, ${sum.headline}`}>
+      <div className="rounded-[10px] border border-white/[0.08] bg-white/[0.02] px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setOpen(!expanded)}
+          aria-expanded={expanded}
+          className="flex min-h-[28px] w-full items-center gap-2 text-left"
+        >
+          <ListChecks size={13} className="shrink-0 text-[#ffc43d]" />
+          <span className="font-mono text-[9.5px] uppercase tracking-[0.12em] text-white/50">Plan</span>
+          <span className="shrink-0 font-mono text-[10px] tabular-nums text-white/70">{sum.headline}</span>
+          {!expanded && sum.activeLabel && (
+            <span className="min-w-0 truncate text-[11.5px] text-white/55">{sum.activeLabel}…</span>
+          )}
+          <span className="ml-auto flex shrink-0 items-center gap-2">
+            <span className="h-1 w-16 overflow-hidden rounded-full bg-white/[0.08]" aria-hidden>
+              <span className="block h-full rounded-full bg-[#ffc43d]" style={{ width: `${pct}%` }} />
+            </span>
+            {expanded ? <ChevronDown size={12} className="text-white/35" /> : <ChevronRight size={12} className="text-white/35" />}
+          </span>
+        </button>
+        {expanded && (
+          <ul className="mt-1 space-y-0.5">
+            {items.map((item, i) => (
+              <li key={i} className="flex items-start gap-2 py-0.5">
+                {item.status === "completed" ? (
+                  <span className="mt-px flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-[#ffc43d] text-black"><Check size={9} strokeWidth={3} /></span>
+                ) : item.status === "in_progress" ? (
+                  <span className={`mt-px h-3.5 w-3.5 shrink-0 rounded-full border-2 border-[#ffc43d] ${running ? "dot-live text-[#ffc43d]" : ""}`} aria-hidden />
+                ) : (
+                  <span className="mt-px h-3.5 w-3.5 shrink-0 rounded-full border border-white/25" aria-hidden />
+                )}
+                <span className={`min-w-0 break-words text-[12px] leading-snug ${item.status === "completed" ? "text-white/40 line-through decoration-white/25" : item.status === "in_progress" ? "text-white/90" : "text-white/55"}`}>
+                  {item.status === "in_progress" && item.activeForm ? item.activeForm : item.content}
+                </span>
+                <span className="sr-only">{item.status.replace("_", " ")}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal = [] }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; onRetry?: () => void; nested?: boolean; loopJournal?: LoopBreakerMeta[] }) {
   const [open, setOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -654,6 +710,9 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal 
   if (e.kind === "assistant" || e.kind === "thought") return <AssistantRow e={e} />;
   if (e.kind === "thinking") return <ThinkingRow e={e} />;
   if (e.tag === "approval") return <ApprovalCard e={e} />;
+  // Plan updates pin as one checklist card above the stream; the raw
+  // per-update rows would just repeat it.
+  if (e.tag === "plan" && e.plan?.length) return null;
   if (e.tag === "loop-breaker" && e.loopBreaker) {
     return (
       <li className="rise px-3 py-1.5">
@@ -1368,6 +1427,7 @@ export function ActivityLog({
     () => (showAudit && !replaying ? filterAuditItems(windowAudit, { query, errorsOnly }) : []),
     [showAudit, replaying, windowAudit, query, errorsOnly],
   );
+  const planItems = useMemo(() => latestPlan(visible), [visible]);
   const loopJournal = useMemo(() => visible.flatMap((e) => (e.loopBreaker?.source === "journal" ? [e.loopBreaker] : [])), [visible]);
   const timelineRows = useMemo(
     () => mergeAuditIntoBlocks(toBlocks(visible), (b) => (b.kind === "entry" ? b.entry.at ?? null : b.entries[0]?.at ?? null), visibleAudit),
@@ -1507,6 +1567,7 @@ export function ActivityLog({
       )}
       <PhaseRail entries={entries} running={running} />
       <FormlessStatus entries={entries} running={running} />
+      {planItems && <PlanCard items={planItems} running={running} />}
       <WatchdogBadge verdict={watchdogVerdict} />
       <SculptingProgress />
       <div

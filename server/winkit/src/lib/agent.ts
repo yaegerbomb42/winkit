@@ -35,6 +35,7 @@ import { getSettings, providerConfig } from "./settings";
 import { showWebNotification, startTabPresence, watchNotifications } from "./continuity";
 import { cachedGoalContext } from "./goals";
 import { loopBreakerCard, loopBreakerFromDeniedText, parseLoopBreakerEvent, type LoopBreakerMeta } from "./loopBreaker";
+import type { PlanItem } from "./planCard";
 
 export type EntryKind = "user" | "assistant" | "thought" | "thinking" | "bash" | "file" | "computer" | "browser" | "tool" | "status" | "error" | "checkpoint" | "rollback";
 
@@ -67,6 +68,8 @@ export type Entry = {
   approval?: { approvalId: string; tool: string; status: string };
   /** Daemon loop-breaker evidence (tripped/blocked identical retry); absent when none. */
   loopBreaker?: LoopBreakerMeta;
+  /** Agent-reported checklist snapshot (TodoWrite / update_plan); absent when none. */
+  plan?: PlanItem[];
   /** Served-model badge for the turn that produced this entry; absent when unknown (older entries). */
   turn?: TurnBadge;
   /** Daemon identity (runId, seq, blockIndex); id above is presentation-only. */
@@ -928,7 +931,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           if (mapped) add({ ...mapped, turn: turn() });
           else if (b.type === "tool_use") {
             const c = classify(b.name, b.input ?? {});
-            const entry = add({ kind: c.kind === "tool" ? "tool" : c.kind, tag: c.tag, text: c.text, turn: turn() });
+            const entry = add({ kind: c.kind === "tool" ? "tool" : c.kind, tag: c.tag, text: c.text, turn: turn(), ...(c.plan?.length ? { plan: c.plan } : {}) });
             pending.current.set(b.id, { entry, ids: c.ids, kind: c.kind, tool: String(b.name ?? c.tag), argsText: c.text });
             syncLive();
             markUsed(c.ids);
@@ -1445,6 +1448,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
               at: e.at,
               checkpoint: e.checkpoint,
               rollback: e.rollback,
+              ...(e.plan?.length ? { plan: e.plan } : {}),
               turn: e.turn,
               runId: e.identity.runId,
               seq: e.identity.seq,
