@@ -212,7 +212,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 export function validateToolArgs(definition: McpToolDefinition, args: Record<string, unknown>): string | null {
   const schema = rec(definition.inputSchema);
   const properties = rec(schema.properties);
-  const required = Array.isArray(schema.required) ? schema.required.map((r) => String(r)) : [];
+  const required = Array.isArray(schema.required) ? schema.required.map(String) : [];
   for (const key of required) {
     if (args[key] === undefined || args[key] === null) return "missing required argument: " + key;
   }
@@ -259,6 +259,46 @@ export function validateToolArgs(definition: McpToolDefinition, args: Record<str
     if (Array.isArray(spec.enum) && !spec.enum.includes(value)) return "argument " + key + " is not an allowed value";
   }
   return null;
+}
+
+
+/**
+ * Lane H lazy schema discovery (opt-in): `tools/list` with
+ * `{ lazy: true }` returns name+description+required/property names and
+ * a stub inputSchema instead of every full schema; the full definition
+ * is fetched per tool via `tools/schema { name }`. Default tools/list
+ * is unchanged for existing MCP clients. The stub keeps
+ * additionalProperties open because the server still validates calls
+ * against the real schema — a stub must never reject valid args.
+ */
+export type LazyToolDefinition = McpToolDefinition & {
+  _meta: { lazySchema: true; schemaBytes: number; required: string[]; propertyNames: string[] };
+};
+export function lazyToolDefinition(definition: McpToolDefinition): LazyToolDefinition {
+  const schema = rec(definition.inputSchema);
+  const properties = rec(schema.properties);
+  return {
+    name: definition.name,
+    description: definition.description,
+    inputSchema: { type: "object", properties: {}, additionalProperties: true },
+    _meta: {
+      lazySchema: true,
+      schemaBytes: JSON.stringify(definition.inputSchema).length,
+      required: Array.isArray(schema.required) ? schema.required.map(String) : [],
+      propertyNames: Object.keys(properties),
+    },
+  };
+}
+export function measureLazySchemaSavings(definitions: McpToolDefinition[]): {
+  tools: number; fullBytes: number; lazyBytes: number; savedBytes: number; savedPct: number;
+} {
+  const fullBytes = JSON.stringify(definitions).length;
+  const lazyBytes = JSON.stringify(definitions.map(lazyToolDefinition)).length;
+  const savedBytes = Math.max(0, fullBytes - lazyBytes);
+  return {
+    tools: definitions.length, fullBytes, lazyBytes, savedBytes,
+    savedPct: fullBytes ? Math.round((savedBytes / fullBytes) * 1000) / 10 : 0,
+  };
 }
 
 export type McpBridgeOptions = {
@@ -379,7 +419,10 @@ export class McpBridge {
       const protocolVersion = MCP_SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : MCP_PROTOCOL_VERSION;
       return rpcResult(id, {
         protocolVersion,
-        capabilities: { tools: { listChanged: false } },
+        capabilities: {
+          tools: { listChanged: false },
+          experimental: { lazyToolSchema: { method: "tools/schema", listParam: "lazy" } },
+        },
         serverInfo: { name: this.name, version: this.version },
         ...(this.instructions ? { instructions: this.instructions } : {}),
       });
@@ -387,7 +430,26 @@ export class McpBridge {
 
     if (method === "ping") return rpcResult(id, {});
 
-    if (method === "tools/list") return rpcResult(id, { tools: this.tools.map((t) => t.definition) });
+    if (method === "tools/list") {
+      if (params.lazy === true) {
+        const definitions = this.tools.map((t) => t.definition);
+        return rpcResult(id, {
+          tools: definitions.map(lazyToolDefinition),
+          _meta: { lazySchema: measureLazySchemaSavings(definitions) },
+        });
+      }
+      return rpcResult(id, { tools: this.tools.map((t) => t.definition) });
+    }
+
+    if (method === "tools/schema") {
+      const name = str(params.name);
+      const tool = this.tool(name);
+      if (!tool) return rpcError(id, JSONRPC_ERRORS.invalidParams, "unknown tool: " + echoName(name));
+      return rpcResult(id, {
+        tool: tool.definition,
+        _meta: { schemaBytes: JSON.stringify(tool.definition.inputSchema).length },
+      });
+    }
 
     if (method === "tools/call") {
       const name = str(params.name);
