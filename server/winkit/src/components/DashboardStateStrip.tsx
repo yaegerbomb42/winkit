@@ -47,7 +47,7 @@ export function DashboardStateStrip({ running }: { running: boolean }) {
       });
       if (r.status === 401 || r.status === 403) return { kind: "auth" };
       if (!r.ok) return { kind: "offline" };
-      const view = normalizeDashboardState(await r.json().catch(() => null));
+      const view = normalizeDashboardState(JSON.parse(await r.text()));
       return view ? { kind: "ok", view } : { kind: "offline" };
     } catch (e) {
       console.warn("winkit: dashboard state fetch failed, offline", e);
