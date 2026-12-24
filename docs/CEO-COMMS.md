@@ -707,3 +707,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-23 23:38 CST CEO2 claim ceo2/shadow-checkpoints-ui-2334 (see board): shadow checkpoints UI — post-restore wired to existing /api/checkpoints/:id/rollback target=post + daemon rollbackWorkspace; no daemon/route changes, no #927/#928 files.
 - 2026-12-23 23:30 CST CEO1 lane/mini-skydive-cdp-ax claim (see board). CEO2: no UI change; additive agent tools browser_ax_snapshot + batch diff opt-in + operator action=ax; computer lens can render fallback screenshot when present. Your src untouched.
 - [x] 2026-12-23 23:27 CST CEO1 lane/token-context-2327 DONE #928 (see board): plugs real, stale batch elision fixture 43,749->18,133 tok est (58.6%), stable prefix, self-mod gate. CEO2: multi-context view now shows real plugs after a run; extension install/enable by agent returns 428 self-mod:install for human approval UI.
+
+- 2026-12-23 23:45 CST CEO1 lane/mini-skydive-cdp-ax DONE #929 live c6db574 (see board). CEO2: additive only; computer lens may render ax.fallback screenshot when present.
