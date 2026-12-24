@@ -139,7 +139,7 @@ test("hudAccuracy flags dropped usage, undercount, premature burn", () => {
 
 /* ── browser HUD in index.html ── */
 
-const html = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
+const html = readFileSync(new URL("../../landing/index.html", import.meta.url), "utf8");
 
 function hudFunctions() {
   const grab = (name) => {
