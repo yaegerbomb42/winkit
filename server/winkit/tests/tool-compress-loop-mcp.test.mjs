@@ -14,9 +14,9 @@ const bridge = await import("../src/lib/connectors/mcpBridge.ts");
 const ESC = "\u001b";
 function noisyFixture() {
   const lines = ["$ npm test"];
+  for (let i = 0; i < 500; i++) lines.push("warning: cache miss (same)");
   for (let i = 0; i < 4000; i++)
     lines.push(`${ESC}[36m[build]${ESC}[0m compiling module-${i % 50} ${ESC}[2m(${i}ms)${ESC}[0m`);
-  for (let i = 0; i < 500; i++) lines.push("warning: cache miss (same)");
   lines.push("progress 10%\rprogress 55%\rprogress 100%");
   lines.push("", "", "", "");
   for (let i = 0; i < 2000; i++) lines.push(`ok ${i} - assertion passed in suite-${i % 20}`);
@@ -151,7 +151,7 @@ test("mcp lazy schema: list stubs measured, tools/schema returns full, default l
 });
 
 test("shadow checkpoints invariant guard: SerialQueue, no git clean, STATIC_EXCLUDES (audit, no engine change)", () => {
-  for (const rel of ["../public/winkit.mjs", "../../apps/winkit/public/winkit.mjs"]) {
+  for (const rel of ["../public/winkit.mjs", "../../../apps/winkit/public/winkit.mjs"]) {
     const src = fs.readFileSync(new URL(rel, import.meta.url), "utf8");
     const start = src.indexOf("const STATIC_EXCLUDES");
     assert.ok(start > 0, rel + " STATIC_EXCLUDES present");

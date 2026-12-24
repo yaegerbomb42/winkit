@@ -272,7 +272,7 @@ test("mcp core: initialize, tool discovery, calls and JSON-RPC errors", async ()
   const init = await b.handle({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test" } } });
   assert.equal(init.result.serverInfo.name, "winkit");
   assert.equal(init.result.protocolVersion, "2025-06-18");
-  assert.deepEqual(init.result.capabilities, { tools: { listChanged: false } });
+  assert.deepEqual(init.result.capabilities, { tools: { listChanged: false }, experimental: { lazyToolSchema: { method: "tools/schema", listParam: "lazy" } } });
   assert.equal(await b.handle({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
 
   const list = await b.handle({ jsonrpc: "2.0", id: 2, method: "tools/list" });
