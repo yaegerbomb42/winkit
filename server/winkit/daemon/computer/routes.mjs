@@ -4,6 +4,7 @@
 // so the daemon router stays a one-line mount and tests need no socket.
 import crypto from "node:crypto";
 import { detectAdapters, publicAdapters } from "./adapters.mjs";
+import { computerSetupCard } from "./byoc-setup.mjs";
 
 export function createComputerRoutes({ service, executor, lifecycle = null } = {}) {
   if (!service || !executor) return null;
@@ -184,9 +185,21 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
     return stopped;
   }
 
-  async function handle({ method, pathname, userId, tier = "free", body = {}, isAdmin = false }) {
+  async function handle({ method, pathname, userId, tier = "free", body = {}, isAdmin = false, userAgent = "", platform = "" }) {
     if (!pathname.startsWith("/computer/") && pathname !== "/computer") return null;
     if (!userId) return { status: 401, body: { error: "unauthorized" } };
+    // BYOC setup card: admin sees the VPS persistent computer; every
+    // other user gets the one-command local setup. Served to tenants
+    // too — this is guidance, not computer access.
+    if (pathname === "/computer/setup" && method === "GET") {
+      return { status: 200, body: { ok: true, setup: computerSetupCard({
+        isAdmin, adminOnly: config.adminOnly, userAgent, platform,
+        os: typeof body.os === "string" ? body.os : "unknown",
+        installing: body.installing === true,
+        paired: body.paired === true,
+        online: body.online === true,
+      }) } };
+    }
     if (config.adminOnly && !isAdmin) {
       // Tenant in persistent-admin mode: honest denied state for the UI,
       // hard 403 for every action. No session/feasibility/egress detail.
@@ -194,6 +207,7 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
         return { status: 200, body: {
           ok: true, enabled: true, mode: config.mode, adminOnly: true,
           persistent: true, label: config.label, access: "denied", session: null,
+          setup: computerSetupCard({ isAdmin: false, adminOnly: true, userAgent, platform }),
         } };
       }
       return { status: 403, body: { error: "computer_admin_only",
