@@ -306,6 +306,95 @@ export async function fetchWorkspaceFileBlob(s: Settings, path: string, preview 
   return r.blob();
 }
 
+/* ───────────── right-pane lenses (docs/workspace-contracts.md §1/§5) ─────────────
+ * Lens fetchers never throw: they return the HTTP status so the pane can
+ * render the honest state (401 sign-in, 403 denied, 404 older daemon /
+ * service off, 0 unreachable) instead of a fabricated "live" surface. */
+
+export type LensFetch<T> = { status: number; data: T | null; error: string };
+
+export type ComputerStateView = {
+  ok?: boolean;
+  enabled?: boolean;
+  mode?: string | null;
+  adminOnly?: boolean;
+  persistent?: boolean;
+  label?: string;
+  access?: string;
+  feasibility?: { verdict?: string; isolation?: string | null; reasons?: string[] };
+  stats?: { slots?: number; active?: number; queued?: number; byState?: Record<string, number> };
+  egress?: { policy?: string; allowlist?: string[] };
+  quota?: { limitBytes?: number | null };
+  adapters?: unknown[];
+  session?: {
+    id?: string;
+    state?: string;
+    quota?: { bytes?: number; limitBytes?: number; over?: boolean; complete?: boolean; reason?: string };
+    evidence?: { claimed?: string; container?: string; verified?: boolean; degraded?: boolean; detail?: string };
+    screen?: unknown;
+  } | null;
+  durable?: { phase?: string; journalSeq?: number; journalCorruptAt?: string | null; checkpoint?: string | null } | null;
+  error?: string;
+  detail?: string | null;
+};
+
+export type BrowserStatusView = {
+  available?: boolean;
+  reason?: string | null;
+  profilePersisted?: boolean;
+  session?: { id?: string; url?: string | null; title?: string | null; startedAt?: string } | null;
+  lastUrl?: string | null;
+  lastTitle?: string | null;
+  hitl?: boolean;
+  error?: string;
+};
+
+export type DeliverableItem = {
+  id: string;
+  kind: string;
+  title: string;
+  fileName: string;
+  bytes: number;
+  sha256?: string;
+  runId?: string | null;
+  createdAt: string;
+  downloadUrl: string;
+};
+
+async function lensGet<T>(s: Settings, path: string): Promise<LensFetch<T>> {
+  try {
+    const r = await fetch(`${daemonBase(s)}${path}`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
+    const j = (await r.json().catch(() => ({}))) as T & { error?: string };
+    if (!r.ok) return { status: r.status, data: null, error: j.error || `${path} failed (${r.status})` };
+    return { status: r.status, data: j, error: "" };
+  } catch (e) {
+    return { status: 0, data: null, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** GET /computer/state (persistent-admin computer; contract §1). */
+export const fetchComputerState = (s: Settings): Promise<LensFetch<ComputerStateView>> => lensGet<ComputerStateView>(s, "/computer/state");
+
+/** GET /browser/status (signed-in browser operator; contract §5 rank 1). */
+export const fetchBrowserStatus = (s: Settings): Promise<LensFetch<BrowserStatusView>> => lensGet<BrowserStatusView>(s, "/browser/status");
+
+/** GET /deliverables (generated briefs/docs/decks with download links). */
+export async function fetchDeliverables(s: Settings): Promise<LensFetch<{ deliverables: DeliverableItem[] }>> {
+  const r = await lensGet<{ deliverables: DeliverableItem[] }>(s, "/deliverables");
+  if (!r.data) return r;
+  return { ...r, data: { deliverables: Array.isArray(r.data.deliverables) ? r.data.deliverables : [] } };
+}
+
+/** Downloads one deliverable as a Blob (daemon-relative downloadUrl, auth headers). */
+export async function fetchDeliverableBlob(s: Settings, d: DeliverableItem): Promise<Blob> {
+  const r = await fetch(`${daemonBase(s)}${d.downloadUrl}`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
+  if (!r.ok) {
+    const j = (await r.json().catch(() => ({}))) as { error?: string };
+    throw new Error(j.error || `deliverable download failed (${r.status})`);
+  }
+  return r.blob();
+}
+
 export const post = (s: Settings, path: string, body: unknown = {}) =>
   fetch(`${daemonBase(s)}${path}`, { method: "POST", headers: daemonHeaders(s), body: JSON.stringify(body) }).catch(() => null);
 export function runRequest(s: Settings, body: unknown, signal: AbortSignal) {
