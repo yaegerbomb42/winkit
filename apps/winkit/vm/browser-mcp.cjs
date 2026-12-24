@@ -12,6 +12,7 @@ try { fast = require("./browser-fast.cjs"); } catch (e) { fast = null; }
 // Ref map from the latest compact snapshot; batch steps resolve @eN through it.
 let lastRefMap = null;
 let lastSnapshot = null;
+let lastAxSnapshot = null;
 
 async function pageTarget() {
   const list = await (await fetch(CDP + "/json/list")).json();
@@ -21,28 +22,57 @@ async function pageTarget() {
   return created;
 }
 
-async function withPage(fn) {
+// Persistent CDP session (mini-Skydive): one WebSocket reused across tool
+// calls instead of connect/handshake per call. A dead session (tab closed,
+// Chromium restart) is dropped and re-established once per call.
+let cdpSession = null;
+async function openSession() {
   const target = await pageTarget();
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("CDP websocket failed")); });
   let id = 0;
   const pending = new Map();
   const events = [];
+  const session = { ws, targetId: target.id, events, dead: false, calls: 0 };
   ws.onmessage = (m) => {
     const msg = JSON.parse(String(m.data));
     if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
     else if (msg.method) events.push(msg);
   };
-  const send = (method, params = {}) => new Promise((res, rej) => {
+  ws.onclose = () => {
+    session.dead = true;
+    if (cdpSession === session) cdpSession = null;
+    // In-flight commands are UNCERTAIN (may have landed): fail fast, never
+    // auto-retry them. Only a command refused before sending may reconnect.
+    for (const settle of pending.values()) settle({ error: { message: "CDP connection lost mid-command (uncertain, not retried)" } });
+    pending.clear();
+  };
+  session.send = (method, params = {}) => new Promise((res, rej) => {
+    if (session.dead) return rej(new Error("CDP session closed"));
     const i = ++id;
     const t = setTimeout(() => { pending.delete(i); rej(new Error("CDP timeout: " + method)); }, 20000);
     pending.set(i, (msg) => { clearTimeout(t); msg.error ? rej(new Error(msg.error.message)) : res(msg.result); });
-    ws.send(JSON.stringify({ id: i, method, params }));
+    try { ws.send(JSON.stringify({ id: i, method, params })); } catch (e) { clearTimeout(t); pending.delete(i); rej(e); }
   });
-  try {
-    return await fn(send, events);
-  } finally {
-    ws.close();
+  return session;
+}
+async function withPage(fn) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!cdpSession || cdpSession.dead) cdpSession = await openSession();
+    const session = cdpSession;
+    session.calls++;
+    try {
+      return await fn(session.send, session.events);
+    } catch (e) {
+      // Only transport death earns a reconnect+retry; page errors are real.
+      // Retry is safe here because a dead socket means the command may not
+      // have landed — but a landed click retried could double-act, so only
+      // retry when the socket died before/without a CDP response timeout.
+      const transport = /CDP session closed|websocket/i.test(String(e && e.message));
+      try { session.ws.close(); } catch (err) {}
+      if (cdpSession === session) cdpSession = null;
+      if (!transport || attempt === 1) throw e;
+    }
   }
 }
 
@@ -123,6 +153,47 @@ const refExpr = (ref, body) => {
   return "(() => { const el = document.querySelector('[data-winkit-ref=\"" + normalized + "\"]'); if (!el) return { miss: true }; " + body + " })()";
 };
 
+
+// ── AX snapshot + screenshot fallback (mini-Skydive) ──
+async function axSnapshot(send, a) {
+  await send("Accessibility.enable");
+  const [tree, info] = await Promise.all([
+    send("Accessibility.getFullAXTree"),
+    evaluate(send, "({url: location.href, title: document.title, canvas: document.querySelectorAll('canvas').length})"),
+  ]);
+  return fast.formatAxSnapshot(tree.nodes || [], { url: info.url, title: info.title, canvas: info.canvas, maxElements: a.maxElements });
+}
+async function screenshotFallback(send, reason) {
+  const shot = await send("Page.captureScreenshot", { format: "jpeg", quality: 55 });
+  const data = String(shot.data || "");
+  // Cap inline payload: an oversized frame is reported, not dumped into context.
+  if (data.length > 900000) return { fallback: reason, screenshotOmitted: "oversized:" + data.length };
+  return { fallback: reason, screenshot: { mime: "image/jpeg", dataUrl: "data:image/jpeg;base64," + data } };
+}
+// Actuate an AX ref by backendDOMNodeId: scroll, box-model center, real Input
+// events (not el.click()) so canvas-adjacent/framework handlers see a user.
+async function backendClick(send, backendNodeId) {
+  await send("DOM.scrollIntoViewIfNeeded", { backendNodeId }).catch(() => {});
+  const box = await send("DOM.getBoxModel", { backendNodeId });
+  const q = box && box.model && box.model.content;
+  if (!q || q.length < 8) throw new Error("AX element has no box (hidden?)");
+  const x = (q[0] + q[2] + q[4] + q[6]) / 4, y = (q[1] + q[3] + q[5] + q[7]) / 4;
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+  return { clicked: true, x: Math.round(x), y: Math.round(y) };
+}
+async function backendType(send, backendNodeId, text) {
+  await send("DOM.focus", { backendNodeId });
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", modifiers: 2 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", modifiers: 2 });
+  await send("Input.insertText", { text: String(text || "") });
+  return { typed: true };
+}
+function backendIdFor(ref) {
+  const entry = lastRefMap && lastRefMap["@" + String(ref || "").replace(/^@/, "")];
+  return entry && Number.isFinite(entry.backendNodeId) ? entry.backendNodeId : null;
+}
+
 const STEP_SCHEMA = {
   type: "object",
   properties: {
@@ -142,7 +213,8 @@ const STEP_SCHEMA = {
 // Only advertise the fast tools when browser-fast.cjs is available in this install.
 const FAST_TOOLS = [
   { name: "browser_compact_snapshot", description: "Compact semantic snapshot of the VM Chromium tab: visible interactive elements get short refs (@e1, @e2...) with role, accessible label, value/state and rounded bounding boxes. Far fewer tokens than raw HTML; reuse refs with browser_click, browser_type or batch_browser_steps.", inputSchema: { type: "object", properties: { maxElements: { type: "integer" }, maxLabel: { type: "integer" }, maxValue: { type: "integer" }, diff: { type: "boolean", description: "true: return only changes vs the previous snapshot of the same URL (far fewer tokens); falls back to full snapshot on URL change." } } } },
-  { name: "batch_browser_steps", description: "Run several browser steps in one call: fill, click, press, select, wait_for_selector, wait_ms. Targets are @eN refs from browser_compact_snapshot or CSS selectors. Returns per-step results and aborts on the first error by default.", inputSchema: { type: "object", properties: { steps: { type: "array", items: STEP_SCHEMA, minItems: 1, maxItems: 25 }, abortOnError: { type: "boolean", description: "false keeps going after a failed step (default true)." } }, required: ["steps"] } },
+  { name: "batch_browser_steps", description: "Run several browser steps in one call: fill, click, press, select, wait_for_selector, wait_ms. Targets are @eN refs from browser_compact_snapshot or CSS selectors. Returns per-step results and aborts on the first error by default.", inputSchema: { type: "object", properties: { steps: { type: "array", items: STEP_SCHEMA, minItems: 1, maxItems: 25 }, abortOnError: { type: "boolean", description: "false keeps going after a failed step (default true)." }, diff: { type: "boolean", description: "true: append ONE trailing AX diff after the batch instead of re-snapshotting per step." } }, required: ["steps"] } },
+  { name: "browser_ax_snapshot", description: "Accessibility-tree snapshot of the VM Chromium tab (CDP Accessibility.getFullAXTree): interactive elements with @eN refs actuated by backendNodeId via real Input events. Prefer over screenshots; diff:true returns only changes vs previous AX snapshot. screenshot:'auto' (default) attaches a JPEG only when AX cannot ground the page (empty/canvas/unnamed).", inputSchema: { type: "object", properties: { maxElements: { type: "integer" }, diff: { type: "boolean" }, screenshot: { type: "string", enum: ["auto", "always", "never"] } } } },
   { name: "extract_structured_content", description: "Extract clean readable text, tables (headers + rows) and links from the VM Chromium tab under a strict character budget, with explicit truncation markers.", inputSchema: { type: "object", properties: { maxChars: { type: "integer" }, maxTables: { type: "integer" }, maxTableRows: { type: "integer" }, maxLinks: { type: "integer" } } } },
 ];
 
@@ -185,19 +257,53 @@ async function call(name, a) {
       return snap;
     });
   }
+  if (name === "browser_ax_snapshot") {
+    if (!fast) throw new Error("browser-fast.cjs is unavailable in this install");
+    return withPage(async (send) => {
+      const snap = await axSnapshot(send, a);
+      lastRefMap = snap.refMap;
+      const prev = lastAxSnapshot;
+      lastAxSnapshot = snap;
+      let out = snap;
+      if (a && a.diff && prev) {
+        const d = fast.diffCompactSnapshots(prev, snap);
+        if (d.diffable && d.text.length < snap.text.length) out = { url: snap.url, title: snap.title, count: snap.count, total: snap.total, source: "ax", diff: true, changed: d.changed, added: d.added, removed: d.removed, unchanged: d.unchanged, text: d.text, refMap: snap.refMap };
+      }
+      const mode = (a && a.screenshot) || "auto";
+      const verdict = fast.needsScreenshotFallback(snap);
+      if (mode === "always" || (mode === "auto" && verdict.needed)) {
+        Object.assign(out, await screenshotFallback(send, verdict.reason || "requested"));
+      }
+      return out;
+    });
+  }
   if (name === "batch_browser_steps") {
     if (!fast) throw new Error("browser-fast.cjs is unavailable in this install");
-    return withPage((send) => {
+    return withPage(async (send) => {
       const page = fast.createDomPageAdapter((expr) => evaluate(send, expr));
-      return fast.runBatchSteps(a.steps, page, { refMap: lastRefMap, abortOnError: a.abortOnError, maxSteps: 25 });
+      const domClick = page.click, domFill = page.fill;
+      page.click = async (target, step) => { const id = backendIdFor(target); return id != null ? backendClick(send, id) : domClick(target, step); };
+      page.fill = async (target, text) => { const id = backendIdFor(target); return id != null ? backendType(send, id, text) : domFill(target, text); };
+      const result = await fast.runBatchSteps(a.steps, page, { refMap: lastRefMap, abortOnError: a.abortOnError, maxSteps: 25 });
+      if (a && a.diff) {
+        try {
+          const snap = await axSnapshot(send, {});
+          const d = lastAxSnapshot ? fast.diffCompactSnapshots(lastAxSnapshot, snap) : null;
+          lastAxSnapshot = snap; lastRefMap = snap.refMap;
+          result.ax = d && d.diffable
+            ? { diff: true, changed: d.changed, added: d.added, removed: d.removed, unchanged: d.unchanged, text: d.text, refMap: snap.refMap }
+            : { diff: false, count: snap.count, text: snap.text, refMap: snap.refMap };
+        } catch (e) { result.axError = String(e.message || e); }
+      }
+      return result;
     });
   }
   if (name === "extract_structured_content") {
     if (!fast) throw new Error("browser-fast.cjs is unavailable in this install");
     return withPage((send) => fast.extractStructuredContent({ evaluate: (expr) => evaluate(send, expr) }, a));
   }
-  if (name === "browser_click") return withPage((send) => evaluate(send, refExpr(a.ref, "el.scrollIntoView({block:'center'}); el.click(); return { clicked: true };")));
-  if (name === "browser_type") return withPage((send) => evaluate(send, refExpr(a.ref, "el.focus(); if ('value' in el) { el.value = " + JSON.stringify(String(a.text || "")) + "; el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); } else { el.textContent = " + JSON.stringify(String(a.text || "")) + "; } " + (a.submit ? "el.form && el.form.requestSubmit ? el.form.requestSubmit() : el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));" : "") + " return { typed: true };")));
+  if (name === "browser_click") return withPage(async (send) => { const id = backendIdFor(a.ref); return id != null ? backendClick(send, id) : evaluate(send, refExpr(a.ref, "el.scrollIntoView({block:'center'}); el.click(); return { clicked: true };")); });
+  if (name === "browser_type") return withPage(async (send) => { const id = backendIdFor(a.ref); if (id != null) { const r = await backendType(send, id, a.text); if (a.submit) { await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter" }); await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter" }); } return r; } return evaluate(send, refExpr(a.ref, "el.focus(); if ('value' in el) { el.value = " + JSON.stringify(String(a.text || "")) + "; el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); } else { el.textContent = " + JSON.stringify(String(a.text || "")) + "; } " + (a.submit ? "el.form && el.form.requestSubmit ? el.form.requestSubmit() : el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));" : "") + " return { typed: true };")); });
   if (name === "browser_read") return withPage(async (send) => ({ url: await evaluate(send, "location.href"), text: String(await evaluate(send, "document.body ? document.body.innerText : ''")).slice(0, 12000) }));
   throw new Error("unknown tool " + name);
 }
