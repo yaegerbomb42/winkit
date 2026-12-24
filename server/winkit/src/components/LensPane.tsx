@@ -1,0 +1,539 @@
+"use client";
+
+/**
+ * Right-pane lenses (Computer|Browser|Files|Builds|Output): the surface
+ * follows the agent's current trajectory step unless the user pins a lens.
+ * Every lens reads a real contract (docs/workspace-contracts.md §1/§5):
+ * /computer/state, /browser/status, /workspace/files, preview-port poll +
+ * trajectory terminal entries, /deliverables. Off/denied/unreachable states
+ * render as honest empty cards — never a fabricated live view.
+ */
+
+import { Download, File, FileCode2, FileImage, FileOutput, FileText, FolderOpen, Globe, Hammer, Monitor, Pin, PinOff, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  fetchBrowserStatus,
+  fetchComputerState,
+  fetchDeliverableBlob,
+  fetchDeliverables,
+  fetchWorkspaceFileBlob,
+  fetchWorkspaceFiles,
+  type BrowserStatusView,
+  type ComputerStateView,
+  type DeliverableItem,
+  type LensFetch,
+  type WorkspaceFile,
+} from "@/lib/daemon";
+import {
+  LENS_IDS,
+  LENS_LABELS,
+  LENS_PIN_KEY,
+  deriveLens,
+  formatLensNote,
+  lensActivity,
+  lensBadges,
+  lensNoteTime,
+  parseLensPin,
+  recentBuildEntries,
+  serializeLensPin,
+  shouldAutoSwitch,
+  type LensId,
+  type LensNote,
+} from "@/lib/lens";
+import type { Entry } from "@/lib/agent";
+import type { DaemonState } from "@/lib/daemon";
+import { getSettings, type Settings } from "@/lib/settings";
+import type { PreviewPort } from "@/lib/preview";
+import { fmtBytes } from "./ui";
+
+const LENS_ICONS: Record<LensId, typeof Monitor> = {
+  computer: Monitor,
+  browser: Globe,
+  files: FolderOpen,
+  builds: Hammer,
+  output: FileOutput,
+};
+
+const FILE_ICONS = { image: FileImage, markdown: FileText, text: FileText, code: FileCode2, other: File } as const;
+
+const fmtWhen = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+};
+
+const gb = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+
+/** Honest unavailable copy per HTTP status; null when the fetch succeeded. */
+function fetchOffCopy(status: number, surface: string): { title: string; body: string } | null {
+  if (status === 0) return { title: "Daemon unreachable", body: `The ${surface} lens needs a paired daemon. Connect compute and it will check again automatically.` };
+  if (status === 401) return { title: "Sign in to view", body: `The daemon needs a session before it reports ${surface} status.` };
+  if (status === 403) return { title: "Not available for this account", body: `This daemon restricts the ${surface} to admin sessions.` };
+  if (status === 404) return { title: "Not on this daemon yet", body: `This daemon does not mount the ${surface} route. Update the daemon to light this lens up.` };
+  return null;
+}
+
+function OffState({ title, body }: { title: string; body: string }) {
+  return (
+    <div className="rounded-[10px] border border-dashed border-white/[0.12] bg-white/[0.015] px-3 py-3.5">
+      <div className="text-[12px] font-medium text-white/75">{title}</div>
+      <div className="mt-1 text-[11.5px] leading-relaxed text-white/45">{body}</div>
+    </div>
+  );
+}
+
+function Row({ k, v, amber }: { k: string; v: string; amber?: boolean }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 border-b border-white/[0.05] py-1.5 last:border-0">
+      <span className="flex-none font-mono text-[10px] uppercase tracking-wide text-white/35">{k}</span>
+      <span className={`min-w-0 truncate text-right font-mono text-[11px] tabular-nums ${amber ? "text-amber-200/90" : "text-white/75"}`} title={v}>
+        {v}
+      </span>
+    </div>
+  );
+}
+
+function ErrLine({ msg }: { msg: string }) {
+  return <div className="mb-2 rounded-lg border border-red-300/20 bg-red-400/[0.07] px-2.5 py-1.5 font-mono text-[11px] text-red-200/90">{msg}</div>;
+}
+
+function triggerDownload(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function LensPane({
+  entries,
+  running,
+  state,
+  settings,
+}: {
+  entries: Entry[];
+  running: boolean;
+  state: DaemonState | null;
+  settings: Settings;
+}) {
+  const [lens, setLens] = useState<LensId>("computer");
+  const [pinned, setPinned] = useState(false);
+  const [notes, setNotes] = useState<LensNote[]>([]);
+  const [computer, setComputer] = useState<LensFetch<ComputerStateView> | null>(null);
+  const [browser, setBrowser] = useState<LensFetch<BrowserStatusView> | null>(null);
+  const [deliverables, setDeliverables] = useState<LensFetch<{ deliverables: DeliverableItem[] }> | null>(null);
+  const [delivError, setDelivError] = useState("");
+  const [files, setFiles] = useState<WorkspaceFile[] | null>(null);
+  const [filesError, setFilesError] = useState("");
+  const [ports, setPorts] = useState<PreviewPort[]>([]);
+  const [portsNote, setPortsNote] = useState("");
+  const [busyKey, setBusyKey] = useState("");
+
+  const lensRef = useRef(lens);
+  const pinnedRef = useRef(pinned);
+  useEffect(() => {
+    lensRef.current = lens;
+    pinnedRef.current = pinned;
+  }, [lens, pinned]);
+  const workspaceId = getSettings().workspaceId || "default";
+  const vmRunning = state?.vm === "running";
+
+  const pushNote = useCallback((next: LensId, text: string) => {
+    setNotes((cur) => [{ at: Date.now(), lens: next, text }, ...cur].slice(0, 5));
+    window.dispatchEvent(new CustomEvent("winkit:lens", { detail: { lens: next, reason: text } }));
+  }, []);
+
+  /* ── restore pin (deferred a tick, like Workspace layout restore) ── */
+  useEffect(() => {
+    const load = setTimeout(() => {
+      let raw: string | null = null;
+      try {
+        raw = localStorage.getItem(LENS_PIN_KEY);
+      } catch (e) {
+        raw = null;
+        void e;
+      }
+      const pin = parseLensPin(raw);
+      setLens(pin.lens);
+      setPinned(pin.pinned);
+    }, 0);
+    return () => clearTimeout(load);
+  }, []);
+
+  const persistPin = useCallback((nextLens: LensId, nextPinned: boolean) => {
+    try {
+      localStorage.setItem(LENS_PIN_KEY, serializeLensPin({ lens: nextLens, pinned: nextPinned }));
+    } catch (e) {
+      void e;
+    }
+  }, []);
+
+  /* ── auto-switch: follow the agent's surface unless pinned ── */
+  const derived = useMemo(() => deriveLens(entries), [entries]);
+  useEffect(() => {
+    if (!derived) return;
+    const target = derived;
+    const t = setTimeout(() => {
+      if (shouldAutoSwitch(lensRef.current, pinnedRef.current, target)) {
+        setLens(target.lens);
+        pushNote(target.lens, target.reason);
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [derived, pushNote]);
+
+  const selectLens = (id: LensId) => {
+    if (id === lens) return;
+    setLens(id);
+    pushNote(id, "you opened this lens");
+  };
+
+  const togglePin = () => {
+    const next = !pinned;
+    setPinned(next);
+    persistPin(lens, next);
+    pushNote(lens, next ? "pinned — auto-switch off" : "pin released — auto-switch on");
+  };
+
+  /* ── contract polls (10s; ports 6s while the VM runs) ── */
+  const loadAll = useCallback(async () => {
+    const [c, b, d] = await Promise.all([fetchComputerState(settings), fetchBrowserStatus(settings), fetchDeliverables(settings)]);
+    setComputer(c);
+    setBrowser(b);
+    setDeliverables(d);
+    try {
+      const r = await fetchWorkspaceFiles(settings);
+      setFiles(r.files);
+      setFilesError("");
+    } catch (e) {
+      setFiles([]);
+      setFilesError((e as Error).message);
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    const kick = setTimeout(() => void loadAll(), 0);
+    const t = setInterval(() => void loadAll(), 10_000);
+    return () => {
+      clearTimeout(kick);
+      clearInterval(t);
+    };
+  }, [loadAll]);
+
+  const shownPorts = vmRunning ? ports : [];
+  useEffect(() => {
+    if (!vmRunning) return;
+    let alive = true;
+    const poll = async () => {
+      try {
+        const r = await fetch(`/api/preview/ports?workspaceId=${encodeURIComponent(workspaceId)}`, { credentials: "same-origin", cache: "no-store" });
+        const j = (await r.json().catch(() => ({}))) as { ports?: PreviewPort[]; unavailable?: string; error?: string };
+        if (!alive) return;
+        if (!r.ok) {
+          setPortsNote(j.error || `port detection failed (${r.status})`);
+          return;
+        }
+        setPortsNote(j.unavailable || "");
+        setPorts(j.ports ?? []);
+      } catch (e) {
+        if (alive) {
+          setPortsNote("port detection unreachable");
+          void e;
+        }
+      }
+    };
+    void poll();
+    const t = setInterval(poll, 6_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [vmRunning, workspaceId]);
+
+  const downloadFile = async (f: WorkspaceFile) => {
+    setBusyKey(f.path);
+    try {
+      triggerDownload(await fetchWorkspaceFileBlob(settings, f.path), f.name);
+    } catch (e) {
+      setFilesError((e as Error).message);
+    } finally {
+      setBusyKey("");
+    }
+  };
+
+  const downloadDeliverable = async (d: DeliverableItem) => {
+    setBusyKey(d.id);
+    setDelivError("");
+    try {
+      triggerDownload(await fetchDeliverableBlob(settings, d), d.fileName);
+    } catch (e) {
+      setDelivError((e as Error).message);
+    } finally {
+      setBusyKey("");
+    }
+  };
+
+  const badges = lensBadges({ files: files?.length, ports: shownPorts.length, deliverables: deliverables?.data?.deliverables.length });
+  const activity = useMemo(() => lensActivity(entries), [entries]);
+  const builds = useMemo(() => recentBuildEntries(entries), [entries]);
+  const latestNote = notes[0];
+
+  return (
+    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-[10px] border border-white/[0.08] bg-[#0a0a09]" aria-label="Lens pane">
+      <header className="flex flex-none items-center gap-1 border-b border-white/[0.07] px-1.5 py-1.5">
+        <div role="tablist" aria-label="Right pane lenses" className="scroll flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+          {LENS_IDS.map((id) => {
+            const Icon = LENS_ICONS[id];
+            const active = lens === id;
+            const badge = badges[id];
+            return (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={active}
+                data-on={active}
+                onClick={() => selectLens(id)}
+                title={`${LENS_LABELS[id]}${activity[id] ? ` · ${activity[id]} step${activity[id] === 1 ? "" : "s"} in trajectory` : ""}`}
+                className={`flex h-8 flex-none items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition ${
+                  active ? "bg-[#ffc43d] text-[#0a0a09]" : "text-white/55 hover:bg-white/[0.05] hover:text-white"
+                }`}
+              >
+                <Icon size={13} />
+                <span>{LENS_LABELS[id]}</span>
+                {badge ? (
+                  <span className={`rounded-full px-1.5 py-px font-mono text-[10px] tabular-nums ${active ? "bg-black/20 text-[#0a0a09]" : "bg-white/[0.09] text-white/65"}`}>
+                    {badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          onClick={togglePin}
+          aria-pressed={pinned}
+          title={pinned ? "Pinned: auto-switch is off. Click to release." : "Pin this lens: hold it while the agent works"}
+          aria-label={pinned ? "Unpin lens" : "Pin lens"}
+          className={`flex h-8 w-8 flex-none items-center justify-center rounded-[8px] transition ${
+            pinned ? "bg-[#ffc43d] text-[#0a0a09]" : "text-white/45 hover:bg-white/[0.05] hover:text-white"
+          }`}
+        >
+          {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+        </button>
+        <button
+          onClick={() => void loadAll()}
+          title="Refresh lenses"
+          aria-label="Refresh lenses"
+          className="flex h-8 w-8 flex-none items-center justify-center rounded-[8px] text-white/45 transition hover:bg-white/[0.05] hover:text-white"
+        >
+          <RefreshCw size={13} />
+        </button>
+      </header>
+
+      <div className="scroll min-h-0 flex-1 overflow-y-auto px-3 py-2.5">
+        {lens === "computer" && <ComputerLens data={computer} vm={state?.vm ?? null} />}
+        {lens === "browser" && <BrowserLens data={browser} />}
+        {lens === "files" && (
+          <>
+            {filesError && <ErrLine msg={filesError} />}
+            {files === null ? (
+              <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Loading files…</div>
+            ) : files.length === 0 ? (
+              <OffState title="No files yet" body="Files the agent creates in /workspace appear here first. Nothing is shown until the daemon lists real files." />
+            ) : (
+              <ul>
+                {files.slice(0, 40).map((f) => {
+                  const Icon = FILE_ICONS[f.kind];
+                  return (
+                    <li key={f.path} className="flex items-center gap-2 rounded-[8px] px-1.5 py-1.5 hover:bg-white/[0.03]">
+                      <Icon size={14} className="flex-none text-white/40" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-mono text-[12px] text-white/85" title={f.path}>{f.name}</div>
+                        <div className="truncate font-mono text-[10.5px] text-white/35">
+                          {f.path.includes("/") ? `${f.path.slice(0, f.path.lastIndexOf("/"))} · ` : ""}
+                          {fmtBytes(f.size)} · {fmtWhen(f.modifiedAt)}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => void downloadFile(f)}
+                        disabled={busyKey === f.path}
+                        aria-label={`Download ${f.name}`}
+                        className="neo-btn flex h-7 flex-none items-center gap-1 rounded-[8px] px-2 font-mono text-[10.5px] disabled:opacity-30"
+                      >
+                        <Download size={11} />
+                        {busyKey === f.path ? "…" : "Get"}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {files && files.length > 40 && (
+              <div className="px-2 pt-2 font-mono text-[10.5px] text-white/35">Showing newest 40 — open Files in the agent log for the full list.</div>
+            )}
+          </>
+        )}
+        {lens === "builds" && (
+          <>
+            {!vmRunning ? (
+              <OffState title="VM is off" body="Dev-server ports are detected inside the running computer. Recent terminal output below still shows the trajectory." />
+            ) : portsNote ? (
+              <div className="mb-2 font-mono text-[11px] text-amber-200/75">{portsNote}</div>
+            ) : shownPorts.length === 0 ? (
+              <OffState title="No dev server detected yet" body="Start one on the computer (e.g. npm run dev) and its port appears here — the same poll behind Live Preview." />
+            ) : (
+              <div className="mb-2.5">
+                {shownPorts.map((p) => (
+                  <Row key={p.port} k={`port ${p.port}`} v={p.known ? p.label : "listening"} />
+                ))}
+              </div>
+            )}
+            <div className="mt-2 font-mono text-[10px] uppercase tracking-wide text-white/35">Recent terminal / build steps</div>
+            {builds.length === 0 ? (
+              <div className="px-1 py-2 font-mono text-[11px] text-white/35">No shell or build steps in this session yet.</div>
+            ) : (
+              <ul className="mt-1 space-y-1">
+                {builds.map((e, i) => (
+                  <li key={i} className={`truncate font-mono text-[11px] leading-relaxed ${e.err ? "text-red-200/85" : "text-white/60"}`} title={e.text ?? ""}>
+                    <span className="text-white/30">{e.tag ? `${e.tag} ` : ""}</span>
+                    {(e.text ?? "").trim() || "(no output text)"}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+        {lens === "output" && (
+          <>
+            {delivError && <ErrLine msg={delivError} />}
+            {!deliverables ? (
+              <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking deliverables…</div>
+            ) : fetchOffCopy(deliverables.status, "deliverables") ? (
+              <OffState {...(fetchOffCopy(deliverables.status, "deliverables") as { title: string; body: string })} />
+            ) : (deliverables.data?.deliverables.length ?? 0) === 0 ? (
+              <OffState title="No deliverables yet" body="Generated briefs, docs, decks and sheets land here with download links, tied to the run that produced them." />
+            ) : (
+              <ul>
+                {(deliverables.data?.deliverables ?? []).slice(0, 30).map((d) => (
+                  <li key={d.id} className="flex items-center gap-2 rounded-[8px] px-1.5 py-1.5 hover:bg-white/[0.03]">
+                    <FileOutput size={14} className="flex-none text-white/40" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[12px] text-white/85" title={d.title || d.fileName}>{d.title || d.fileName}</div>
+                      <div className="truncate font-mono text-[10.5px] text-white/35">
+                        {d.kind} · {fmtBytes(d.bytes)} · {fmtWhen(d.createdAt)}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => void downloadDeliverable(d)}
+                      disabled={busyKey === d.id}
+                      aria-label={`Download ${d.fileName}`}
+                      className="neo-btn flex h-7 flex-none items-center gap-1 rounded-[8px] px-2 font-mono text-[10.5px] disabled:opacity-30"
+                    >
+                      <Download size={11} />
+                      {busyKey === d.id ? "…" : "Get"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+
+      <footer className="flex flex-none items-center gap-1.5 truncate border-t border-white/[0.07] px-2.5 py-1.5 font-mono text-[10.5px] text-white/40" aria-live="polite">
+        <i className={`dot ${pinned ? "text-[#ffc43d]" : running ? "dot-live text-[#ffc43d]" : "text-white/25"}`} />
+        <span className="truncate" title={latestNote ? formatLensNote(latestNote) : undefined}>
+          {latestNote
+            ? `${pinned ? "Pinned · " : ""}${formatLensNote(latestNote)} · ${lensNoteTime(latestNote.at)}`
+            : pinned
+              ? `Pinned to ${LENS_LABELS[lens]} — auto-switch off`
+              : derived
+                ? `Following the agent · ${derived.reason}`
+                : "Following the agent — start a task and this pane follows its surface"}
+        </span>
+      </footer>
+    </section>
+  );
+}
+
+function ComputerLens({ data, vm }: { data: LensFetch<ComputerStateView> | null; vm: string | null }) {
+  if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking computer…</div>;
+  const off = fetchOffCopy(data.status, "computer");
+  if (off) return <OffState {...off} />;
+  const d = data.data;
+  if (!d) return <OffState title="No computer state" body="The daemon answered without a state body." />;
+  if (d.access === "denied") {
+    return <OffState title="Persistent computer is admin-only" body={d.label || "Sign in with the admin account to use the persistent computer. Your own workspace still runs headless."} />;
+  }
+  const session = d.session ?? null;
+  const verdict = d.feasibility?.verdict ?? "unknown";
+  return (
+    <div>
+      <Row k="computer" v={d.label || "Persistent computer"} />
+      <Row k="mode" v={`${d.mode ?? "—"}${d.persistent ? " · persistent" : ""}${d.adminOnly ? " · admin-only" : ""}`} />
+      <Row k="vm stage" v={vm ?? "unknown"} />
+      <Row k="feasibility" v={`${verdict}${d.feasibility?.isolation ? ` · ${d.feasibility.isolation}` : ""}`} amber={verdict === "unavailable"} />
+      {(d.feasibility?.reasons ?? []).slice(0, 3).map((r, i) => (
+        <div key={i} className="py-0.5 pl-1 font-mono text-[10.5px] leading-relaxed text-white/40">{r}</div>
+      ))}
+      {session ? (
+        <>
+          <Row k="session" v={`${session.state ?? "—"}${session.id ? ` · ${session.id}` : ""}`} />
+          {session.quota?.limitBytes ? (
+            <Row k="disk" v={`${gb(session.quota.bytes ?? 0)} / ${gb(session.quota.limitBytes)}`} amber={session.quota.over === true} />
+          ) : null}
+          {session.evidence?.degraded ? <Row k="evidence" v={session.evidence.detail || "degraded — claimed state not container-verified"} amber /> : null}
+        </>
+      ) : (
+        <Row k="session" v="none live" />
+      )}
+      {d.egress ? <Row k="egress" v={`${d.egress.policy ?? "—"} · ${(d.egress.allowlist ?? []).length} hosts`} /> : null}
+      {d.adapters ? <Row k="adapters" v={`${d.adapters.length} wired`} /> : null}
+      {d.durable?.phase ? <Row k="durable" v={`${d.durable.phase}${d.durable.journalSeq ? ` · seq ${d.durable.journalSeq}` : ""}`} /> : null}
+      <div className="pt-2 text-[11px] leading-relaxed text-white/40">
+        The live screen is the center stage (VM Screen). This lens is status: session, feasibility and quota — computer steps land in the trajectory.
+      </div>
+    </div>
+  );
+}
+
+function BrowserLens({ data }: { data: LensFetch<BrowserStatusView> | null }) {
+  if (!data) return <div className="px-2 py-6 text-center font-mono text-[11px] text-white/35">Checking browser…</div>;
+  const off = fetchOffCopy(data.status, "browser operator");
+  if (off) return <OffState {...off} />;
+  const d = data.data;
+  if (!d) return <OffState title="No browser status" body="The daemon answered without a status body." />;
+  if (d.available === false) {
+    return (
+      <div>
+        <OffState title="Browser operator unavailable on this host" body={d.reason || "No browser driver is configured on this daemon."} />
+        <div className="mt-2">
+          <Row k="saved profile" v={d.profilePersisted ? "present" : "none yet"} />
+        </div>
+      </div>
+    );
+  }
+  const session = d.session ?? null;
+  return (
+    <div>
+      <Row k="operator" v="available" />
+      <Row k="saved profile" v={d.profilePersisted ? "present (sign-ins persist)" : "none yet"} />
+      {session ? (
+        <>
+          <Row k="session" v={session.id ?? "live"} />
+          <Row k="page" v={session.title || session.url || "—"} />
+          {session.startedAt ? <Row k="started" v={fmtWhen(session.startedAt)} /> : null}
+        </>
+      ) : (
+        <>
+          <Row k="session" v="none live" />
+          {d.lastUrl ? <Row k="last page" v={d.lastTitle || d.lastUrl} /> : null}
+        </>
+      )}
+      <Row k="control" v={d.hitl ? "human has control — operator paused" : "agent"} amber={d.hitl === true} />
+      <div className="pt-2 text-[11px] leading-relaxed text-white/40">
+        Page screenshots and DOM reads ride the agent&apos;s browser steps in the trajectory; this lens is status only, never a fabricated view.
+      </div>
+    </div>
+  );
+}
