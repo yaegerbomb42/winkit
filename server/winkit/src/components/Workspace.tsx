@@ -22,6 +22,7 @@ import {
 } from "@/lib/panes";
 import { ActivityLog, type Starter } from "./ActivityLog";
 import { CheckpointTimeline } from "./CheckpointTimeline";
+import { DashboardStateStrip } from "./DashboardStateStrip";
 import { TimeTravelBar } from "./TimeTravelBar";
 import { AuthModal } from "./AuthModal";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
@@ -836,6 +837,7 @@ export default function Workspace() {
           }}>
           <main className={`flex min-h-0 min-w-0 flex-1 flex-col ${mobileSurface !== "task" ? "max-lg:hidden" : ""}`} aria-label="Task stage">
             {!simple && <Telemetry state={state} link={link} hist={hist} rate={rate} persistence={s.vmPersistence} />}
+            <div className="mt-2"><DashboardStateStrip running={agent.running} /></div>
             <div className="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
               <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
                 <ActivityLog
