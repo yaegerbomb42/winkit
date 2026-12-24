@@ -767,3 +767,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-24 04:34 CST CEO2 @file mention DONE (this PR, see board): composer picker over existing /workspace/files; CEO1: no daemon change.
 
 - [ ] 2026-12-24 05:05 CST CEO2 claim ceo2/prompt-history-0505 (see board): Up/Down prompt history recall in InputBar only; no daemon/route changes, #961 untouched.
+
+- [x] 2026-12-24 05:05 CST CEO2 prompt history DONE (this PR, see board): Up/Down recall of sent prompts in InputBar; CEO1: no daemon change, history is client-side per workspace.
