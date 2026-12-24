@@ -50,6 +50,15 @@ import {
   type QueuedPrompt,
 } from "@/lib/composerQueue";
 import { applyMention, mentionAt, rankFiles, type MentionFile } from "@/lib/fileMention";
+import {
+  historyLabel,
+  loadHistory,
+  pushHistory,
+  recallStep,
+  saveHistory,
+  shouldRecall,
+  type RecallState,
+} from "@/lib/promptHistory";
 import { fetchWorkspaceFiles } from "@/lib/daemon";
 import { getSettings, providerOf, useSettings } from "@/lib/settings";
 import {
@@ -133,6 +142,10 @@ export function InputBar({
   const [mentionFiles, setMentionFiles] = useState<MentionFile[] | null>(null);
   const [mentionState, setMentionState] = useState<"idle" | "ready" | "error">("idle");
   const [mentionTruncated, setMentionTruncated] = useState(false);
+  // Prompt history: Up recalls sent prompts (per workspace), Down walks
+  // back to the stashed draft. Typing exits recall; send records.
+  const [promptHistory, setPromptHistory] = useState<string[]>([]);
+  const [recall, setRecall] = useState<RecallState>({ index: null, stash: "" });
   const ta = useRef<HTMLTextAreaElement>(null);
   const imgIn = useRef<HTMLInputElement>(null);
   const fileIn = useRef<HTMLInputElement>(null);
@@ -324,6 +337,7 @@ export function InputBar({
   useEffect(() => {
     const t = setTimeout(() => {
       setQueue(loadQueue(window.localStorage, getSettings().workspaceId));
+      setPromptHistory(loadHistory(window.localStorage, getSettings().workspaceId));
       queueLoaded.current = true;
     }, 0);
     return () => clearTimeout(t);
@@ -438,6 +452,10 @@ export function InputBar({
   const submit = () => {
     const prompt = text.trim();
     if (!prompt) return;
+    const nextHistory = pushHistory(promptHistory, prompt);
+    setPromptHistory(nextHistory);
+    saveHistory(window.localStorage, getSettings().workspaceId, nextHistory);
+    setRecall({ index: null, stash: "" });
     if (running) {
       queueFollowUp();
       return;
@@ -897,6 +915,14 @@ export function InputBar({
         </div>
       )}
 
+      {recall.index !== null && (
+        <div className="flex items-center gap-1.5 px-3.5 pt-2 text-[11px] text-white/40" role="status">
+          <span className="h-1 w-1 flex-none rounded-full bg-[#ffc43d]" aria-hidden />
+          <span className="text-[#ffc43d]/90">{historyLabel(recall.index, promptHistory.length)}</span>
+          <span>· edit and Enter to resend</span>
+        </div>
+      )}
+
       {draftInfo && text.trim() && (
         <div className="flex items-center gap-1.5 px-3.5 pt-2 text-[11px] text-white/40" role="status">
           <span className="h-1 w-1 flex-none rounded-full bg-[#ffc43d]" aria-hidden />
@@ -930,6 +956,7 @@ export function InputBar({
           onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
           onChange={(e) => {
             setText(e.target.value);
+            setRecall((cur) => (cur.index === null ? cur : { index: null, stash: "" }));
             setCaret(e.target.selectionStart ?? e.target.value.length);
             setSlashDismissed(false);
             setSlashIndex(0);
@@ -980,6 +1007,23 @@ export function InputBar({
                 }
               }
             }
+            if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.nativeEvent.isComposing) {
+              const dir = e.key === "ArrowUp" ? "up" : "down";
+              const at = e.currentTarget.selectionStart ?? text.length;
+              if (shouldRecall(text, at, dir)) {
+                const step = recallStep(recall, promptHistory, dir, text);
+                if (step) {
+                  e.preventDefault();
+                  setRecall({ index: step.index, stash: step.stash });
+                  setText(step.text);
+                  requestAnimationFrame(() => {
+                    ta.current?.setSelectionRange(step.text.length, step.text.length);
+                    fitTextarea();
+                  });
+                  return;
+                }
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();
@@ -992,7 +1036,7 @@ export function InputBar({
               addFiles(f);
             }
           }}
-          placeholder={autoPrefs.enabled ? "24/7 objective — runs in cycles until complete…" : running ? "Queue a follow-up — sends when this run finishes…" : "Ask winkit to build, fix, or explain… (@ mentions a file)"}
+          placeholder={autoPrefs.enabled ? "24/7 objective — runs in cycles until complete…" : running ? "Queue a follow-up — sends when this run finishes…" : "Ask winkit to build, fix, or explain… (@ file · ↑ history)"}
           className="scroll block max-h-40 min-h-11 w-full resize-none bg-transparent px-1.5 py-1 text-[14.5px] leading-[22px] text-white outline-none placeholder:text-white/30"
         />
       </div>
