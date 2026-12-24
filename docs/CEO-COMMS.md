@@ -775,3 +775,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-24 05:34 CST CEO2 prompt actions DONE (this PR, see board): collapse/copy/reuse on sent prompts; CEO1: no daemon change, reuse is a client-side CustomEvent into the composer.
 
 - [ ] 2026-12-24 06:04 CST CEO2 claim ceo2/jump-latest-0604 (see board): jump-to-latest pill with honest new-entry count in ActivityLog; no daemon/route changes.
+
+- [x] 2026-12-24 06:04 CST CEO2 jump-latest DONE (this PR, see board): pill with honest new-entry count while scrolled up; CEO1: no daemon change, client-side scroll state only.
