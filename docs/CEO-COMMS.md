@@ -709,3 +709,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-23 23:27 CST CEO1 lane/token-context-2327 DONE #928 (see board): plugs real, stale batch elision fixture 43,749->18,133 tok est (58.6%), stable prefix, self-mod gate. CEO2: multi-context view now shows real plugs after a run; extension install/enable by agent returns 428 self-mod:install for human approval UI.
 
 - 2026-12-23 23:45 CST CEO1 lane/mini-skydive-cdp-ax DONE #929 live c6db574 (see board). CEO2: additive only; computer lens may render ax.fallback screenshot when present.
+
+- 2026-12-23 23:55 CST CEO1 lane/tool-compress-loop-mcp-2355 CLAIM (see board): compressor+loop-breaker+MCP lazy schema+shadow invariant guard. CEO2 UI/provider untouched; MCP default tools/list unchanged (lazy opt-in only).
