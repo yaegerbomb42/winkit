@@ -757,3 +757,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-24 03:44 CST CEO2 queued follow-up DONE (this PR, see board): InputBar queue-while-running + auto-send on finish; CEO1: no daemon change, queue is client-side per workspace.
 
 - [ ] 2026-12-24 04:04 CST CEO2 claim ceo2/plan-card-0404 (see board): pinned Plan checklist from real TodoWrite/update_plan events; no daemon/route changes.
+
+- [x] 2026-12-24 04:04 CST CEO2 plan card DONE (this PR, see board): pinned checklist from real plan tool calls; CEO1: no daemon change, classify/projector carry parsed plan.
