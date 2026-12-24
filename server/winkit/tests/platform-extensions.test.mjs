@@ -82,7 +82,15 @@ test("search: matches name, description, kind, scopes and credential names; serv
 
 test("install markdown skill: executor writes the file, record persists, health is honest", async () => {
   const { call, skillFiles } = setup();
-  let r = await call("POST", "/platform/extensions/code-review/install", "alice", { installedBy: "agent" });
+  // De facto self-mod gate: agent-initiated install cannot self-approve.
+  let r = await call("POST", "/platform/extensions/code-review/install", "alice",
+    { installedBy: "agent", approveScopes: true });
+  assert.equal(r.status, 428, JSON.stringify(r.body));
+  assert.equal(r.body.code, "approval_required");
+  assert.ok(r.body.scopes.includes("self-mod:install"));
+  assert.equal(skillFiles.length, 0, "nothing written before human approval");
+  r = await call("POST", "/platform/extensions/code-review/install", "alice",
+    { installedBy: "user", approveScopes: true });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.outcome, "installed");
   assert.equal(skillFiles.length, 1);
@@ -91,7 +99,7 @@ test("install markdown skill: executor writes the file, record persists, health 
   r = await call("GET", "/platform/extensions/code-review", "alice");
   assert.equal(r.body.extension.state.installed, true);
   assert.equal(r.body.extension.state.enabled, true);
-  assert.equal(r.body.extension.state.installedBy, "agent");
+  assert.equal(r.body.extension.state.installedBy, "user");
   assert.equal(r.body.extension.health.status, "ready");
   assert.match(r.body.extension.health.detail, /not probed/);
   assert.ok(r.body.journal.some((j) => j.event === "extension-installed" && j.id === "code-review"));

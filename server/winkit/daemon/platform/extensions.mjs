@@ -387,6 +387,22 @@ export class ExtensionStore {
    */
   _assertApproval(entry, record, opts) {
     const required = approvalScopesOf(entry);
+    // De facto self-mod gate (lane B): installing/enabling a skill, MCP
+    // server, bundle or connector changes what the agent can do next
+    // run. An agent-initiated install/enable can never satisfy its own
+    // approval — approveScopes in the same agent call is self-approval,
+    // however the scopes are spelled. The human re-issues the action
+    // (installedBy user) approving the exact scopes; agent planning
+    // (plan()) and disable/uninstall (safe direction) stay ungated.
+    // Actor is caller-asserted at this layer; the route derives it from
+    // the authenticated session, and this gate is the state-machine
+    // half of propose -> human approve -> apply.
+    if (opts?.installedBy === "agent") {
+      const scopes = [...new Set(["self-mod:install", ...required])];
+      throw codedError("approval_required",
+        "agent cannot self-approve installing or enabling " + entry.id
+        + "; a human must approve: " + scopes.join(", "), { scopes });
+    }
     let prior = [];
     if (Array.isArray(record?.approvedScopes)) {
       prior = record.approvedScopes.filter((x) => typeof x === "string");
