@@ -35,6 +35,7 @@ import { thinkingMeta } from "@/lib/disclosureMeta";
 import { copyableThinking, thinkingTotal } from "@/lib/thinkingActions";
 import { copyableReply, replyMeta } from "@/lib/replyActions";
 import { codeBlockMeta, copyableCode } from "@/lib/codeBlock";
+import { copyableOutput, outputCopyMeta } from "@/lib/outputCopy";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -916,7 +917,7 @@ function UserRow({ e }: { e: Entry }) {
 function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal = [] }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; onRetry?: () => void; nested?: boolean; loopJournal?: LoopBreakerMeta[] }) {
   const [open, setOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<CopyState>("idle");
   const c = COLOR[e.kind];
   const dim = e.kind === "thinking" || e.kind === "status";
   const long = e.text.length > 220 || e.text.split("\n").length > 4;
@@ -926,6 +927,15 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal 
   const comp = isCompressibleKind(e.kind) ? compressToolOutput(e.text) : null;
   const dur = toolDurationChip(e);
   const compressed = !!comp?.compressed;
+  const outMeta = outputCopyMeta(e.kind, e.text);
+  const doCopyOutput = () => {
+    const exact = copyableOutput(e.kind, e.text);
+    if (exact === null) return;
+    void navigator.clipboard?.writeText(exact).then(() => {
+      setCopyState("copied");
+      setTimeout(() => setCopyState("idle"), 1600);
+    }).catch(() => setCopyState("failed"));
+  };
 
   // Text replies (and legacy "thought" entries from older sessions) render as prose,
   // never as a thought badge; extended thinking gets its own quiet disclosure.
@@ -1036,15 +1046,10 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal 
             )}
             <button
               type="button"
-              onClick={() => {
-                void navigator.clipboard?.writeText(e.text).then(() => {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1600);
-                }).catch(() => setCopied(false));
-              }}
+              onClick={doCopyOutput}
               className="rounded-full border border-white/10 px-2 py-px text-white/55 transition hover:bg-white/[0.05] hover:text-white/85"
             >
-              {copied ? "copied full output" : "copy full output"}
+              {copyState === "copied" ? "copied full output" : copyState === "failed" ? "copy failed" : "copy full output"}
             </button>
           </div>
         )}
@@ -1061,12 +1066,30 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal 
             {e.detail.length > 140 && !detailOpen && <span className="text-[#ffc43d]/70"> · expand</span>}
           </button>
         )}
-        {dur && (
-          <span
-            className={`mt-0.5 inline-block rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums ${dur.slow ? "border-[#ffc43d]/35 text-[#ffc43d]/90" : "border-white/[0.08] text-white/35"}`}
-            title="Measured tool wall time, call to result"
-          >
-            {dur.label}
+        {(dur || (!compressed && outMeta)) && (
+          <span className="mt-0.5 flex flex-wrap items-center gap-1.5">
+            {dur && (
+              <span
+                className={`inline-block rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums ${dur.slow ? "border-[#ffc43d]/35 text-[#ffc43d]/90" : "border-white/[0.08] text-white/35"}`}
+                title="Measured tool wall time, call to result"
+              >
+                {dur.label}
+              </span>
+            )}
+            {!compressed && outMeta && (
+              <>
+                <span className="font-mono text-[9px] tabular-nums text-white/30">{outMeta.label}</span>
+                <button
+                  type="button"
+                  onClick={doCopyOutput}
+                  aria-label="Copy this output"
+                  className={`flex items-center gap-1 rounded-full border px-1.5 py-px font-mono text-[9px] transition hover:bg-white/[0.05] ${copyState === "failed" ? "border-red-300/30 text-red-300/80" : "border-white/[0.08] text-white/45 hover:text-white/85"}`}
+                >
+                  {copyState === "copied" ? <Check size={9} /> : <Copy size={9} />}
+                  {copyLabel(copyState)}
+                </button>
+              </>
+            )}
           </span>
         )}
         {e.loopBreaker && e.tag !== "loop-breaker" && !shouldHideInlineLoopBreaker(e.loopBreaker, loopJournal) && (
