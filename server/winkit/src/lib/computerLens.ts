@@ -85,3 +85,60 @@ export function setupCard(setup: ComputerSetupLike): {
     notes,
   };
 }
+
+export type ComputerChoice = {
+  id: "server" | "local";
+  title: string;
+  blurb: string;
+  state: string;
+  available: boolean;
+  command: string | null;
+};
+
+/**
+ * BYOC choice model: server persistent computer vs your own machine.
+ * Honest availability only — server is admin-only when access is denied,
+ * local needs the daemon's setup contract; no invented one-click install.
+ * Both can exist (admin server + local); the UI picks where work runs.
+ */
+export function computerChoices(input: {
+  access?: string;
+  enabled?: boolean;
+  sessionState?: string;
+  setup?: ComputerSetupLike;
+}): ComputerChoice[] {
+  const card = setupCard(input.setup);
+  const denied = input.access === "denied";
+  return [
+    {
+      id: "server",
+      title: "On this server",
+      blurb: "Persistent computer that stays on — workspace and browser sign-ins survive between tasks.",
+      state: input.enabled === false ? "not enabled on this daemon"
+        : denied ? "admin-only on this server"
+        : input.sessionState ? `session ${input.sessionState}` : "ready to start",
+      available: input.enabled !== false && !denied,
+      command: null,
+    },
+    {
+      id: "local",
+      title: "On your computer",
+      blurb: "The agent works on your machine, with your files and apps. Nothing runs until you start it.",
+      state: card ? card.state : "setup not offered by this daemon yet",
+      available: !!card?.command,
+      command: card?.command ?? null,
+    },
+  ];
+}
+
+/** Three friendly steps for the local path; command verbatim from daemon. */
+export function setupSteps(setup: ComputerSetupLike): string[] {
+  const card = setupCard(setup);
+  if (!card) return [];
+  if (card.state === "online") return ["Your computer is online — pick it above and give the agent a task."];
+  return [
+    "Copy one command below.",
+    "Paste it in a terminal on your computer and press Enter.",
+    "Come back here — this card flips to online when it connects.",
+  ];
+}
