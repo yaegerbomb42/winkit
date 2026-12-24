@@ -24,6 +24,7 @@ export const METRIC_EVENT_TYPES = [
   "connect",
   "first_run",
   "second_task",
+  "first_task_qualified",
   "second_task_qualified",
   "run_finished",
   "waitlist",
@@ -40,7 +41,7 @@ export const RUN_OUTCOMES = ["success", "uncertain", "error", "stopped"];
 /** Event types accepted on the PUBLIC anonymous ingestion route. Funnel-only:
  * run outcomes/feedback/paid stay on the authenticated route so anonymous
  * traffic cannot spoof success rates or revenue. */
-export const PUBLIC_METRIC_EVENT_TYPES = ["visit", "connect", "first_run", "second_task", "second_task_qualified", "landing_vote", "waitlist", "client_error"];
+export const PUBLIC_METRIC_EVENT_TYPES = ["visit", "connect", "first_run", "second_task", "first_task_qualified", "second_task_qualified", "landing_vote", "waitlist", "client_error"];
 /** Client-error categories: counts only. Message/stack/URL/task text are
  * never accepted fields, so they can never be stored. */
 export const CLIENT_ERROR_CATEGORIES = ["script_error", "unhandled_rejection", "resource_error"];
@@ -319,8 +320,15 @@ export function aggregateMetrics(events, now = Date.now()) {
   // second_task event itself does not prove success/distinctness, so the
   // client also forwards second_task_qualified (2nd qualified task within
   // 7d, consent-gated) and qualifiedRate is the quotable ST7; the legacy
-  // rate stays for continuity. Both share the eligible denominator.
+  // rate stays for continuity. The qualified rate anchors on
+  // first_task_qualified (first qualified COMPLETION, the ST7 definition's
+  // first successful task), not first_run (first run START, which may
+  // fail): anchoring on first_run dropped qualified pairs whose first
+  // success landed late, and users with no forwarded first_run never
+  // entered the denominator. Legacy events without the anchor fall back
+  // to first_run so pre-anchor history still counts.
   let st7Eligible = 0, st7Second = 0, st7Qualified = 0, st7Immature = 0;
+  let st7QualifiedEligible = 0, st7QualifiedImmature = 0;
 
   for (const [anonId, list] of byAnon) {
     list.sort((a, b) => a.ts - b.ts);
@@ -333,8 +341,14 @@ export function aggregateMetrics(events, now = Date.now()) {
       if (firstRun.ts <= now - 7 * DAY_MS) {
         st7Eligible += 1;
         if (list.some((e) => e.type === "second_task" && e.ts > firstRun.ts && e.ts <= firstRun.ts + 7 * DAY_MS)) st7Second += 1;
-        if (list.some((e) => e.type === "second_task_qualified" && e.ts > firstRun.ts && e.ts <= firstRun.ts + 7 * DAY_MS)) st7Qualified += 1;
       } else st7Immature += 1;
+    }
+    const qualifiedAnchor = list.find((e) => e.type === "first_task_qualified") || firstRun;
+    if (qualifiedAnchor) {
+      if (qualifiedAnchor.ts <= now - 7 * DAY_MS) {
+        st7QualifiedEligible += 1;
+        if (list.some((e) => e.type === "second_task_qualified" && e.ts > qualifiedAnchor.ts && e.ts <= qualifiedAnchor.ts + 7 * DAY_MS)) st7Qualified += 1;
+      } else st7QualifiedImmature += 1;
     }
     const firstVisit = list.find((e) => e.type === "visit");
     if (firstVisit && list.some((e) => e.ts >= firstVisit.ts + 7 * DAY_MS)) stageUsers.retained_7d.add(anonId);
@@ -423,10 +437,12 @@ export function aggregateMetrics(events, now = Date.now()) {
     st7: {
       eligibleFirstTaskUsers: st7Eligible,
       secondTask7dUsers: st7Second,
+      qualifiedEligibleFirstTaskUsers: st7QualifiedEligible,
       qualifiedSecondTask7dUsers: st7Qualified,
       immatureFirstTaskUsers: st7Immature,
+      qualifiedImmatureFirstTaskUsers: st7QualifiedImmature,
       rate: rate(st7Second, st7Eligible),
-      qualifiedRate: rate(st7Qualified, st7Eligible),
+      qualifiedRate: rate(st7Qualified, st7QualifiedEligible),
     },
     funnel,
     channels: channelRows,
