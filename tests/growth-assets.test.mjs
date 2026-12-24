@@ -324,6 +324,10 @@ assert.match(readme, /only if you opt in/i, "README: funnel sent only on opt-in"
 assert.match(index, /anonymous funnel counts only if you opt in/i, "footer: opt-in qualifier");
 assert.match(index, /second_task_qualified: "second_task_qualified"/,
   "qualified ST7 event forwarded through the consent-gated public funnel, not dropped client-side");
+assert.match(index, /first_task_qualified: "first_task_qualified"/,
+  "ST7 anchor (first qualified completion) forwarded through the same consent gate");
+assert.match(index, /trackEvent\("first_task_qualified"/,
+  "root client emits the ST7 anchor on first qualified completion");
 console.log("growth-assets: funnel consent gate ok");
 
 /* Stranger README first screen (lane/stranger-readme): ELI5 hook, install
@@ -639,6 +643,8 @@ console.log("growth-assets: served bundle one-offer ok");
                "ST7 dashboard SQL must not count raw second_task as ST7");
   assert.match(st7doc, /qualified_second_task_7d_users/,
                "ST7 SQL names the qualified numerator");
+  assert.match(st7doc, /first_task_qualified/,
+               "ST7 SQL anchors eligibility on first qualified completion, not first run start");
   const meta = read("docs/repo-meta.md");
   assert.match(meta, /Verified 2026-12-23/, "repo-meta verification date is current");
   console.log("growth-assets: ST7 qualified SQL ok");
