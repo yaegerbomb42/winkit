@@ -9,7 +9,10 @@ import {
   adminStatus,
   authenticateAdmin,
   buildAdminProviderProfile,
+  ADMIN_CONNECTOR_DEFAULTS,
   hashAdminPassword,
+  parseAdminEnvImport,
+  validateNewsApiKey,
   seedAdminFromEnv,
   setupAdmin,
 } from "../daemon/admin-auth.mjs";
@@ -129,7 +132,55 @@ test("HTTP admin login, provider vault configure, run preflight, persistent stat
 test("admin page is a real login/provider/run surface with no committed email", () => {
   const html = fs.readFileSync(path.join(process.cwd(), "..", "..", "admin", "index.html"), "utf8");
   const js = fs.readFileSync(path.join(process.cwd(), "..", "..", "assets", "admin.js"), "utf8");
-  for (const needle of ["admin-login", "admin-providers", "admin-task", "admin-persistent"]) assert.ok(html.includes(needle), needle);
-  for (const needle of ["/admin/login", "/admin/providers/configure", "/admin/runs", "/admin/persistent/start", "untilDone"]) assert.ok(js.includes(needle), needle);
+  for (const needle of ["admin-login", "admin-providers", "admin-task", "admin-persistent", "admin-bulk-import", "bulk-env"]) assert.ok(html.includes(needle), needle);
+  for (const needle of ["/admin/login", "/admin/providers/configure", "/admin/runs", "/admin/persistent/start", "untilDone", "/admin/providers/import"]) assert.ok(js.includes(needle), needle);
   assert.ok(!/@[a-z0-9.-]+\.[a-z]{2,}/i.test(html + js), "no email address committed in admin UI");
+});
+
+test("bulk .env import parser maps all 13 providers, masked, unknown kept honest", async () => {
+  const text = [
+    "# comment", "export LITELLM_API_KEY='pool-dummy'", 'GROQ_API_KEY="groq-dummy"',
+    "MISTRAL_API_KEY=mistral-dummy", "NVIDIA_API_KEY=nvidia-dummy", "OPENROUTER_API_KEY=or-dummy",
+    "GOOGLE_API_KEY=gemini-dummy", "ZAI_API_KEY=zai-dummy", "SILICONFLOW_API_KEY=sf-dummy",
+    "CLOUDFLARE_API_TOKEN=cf-dummy", "CLOUDFLARE_ACCOUNT_ID=acct-dummy", "BEDROCK_API_KEY=bedrock-dummy",
+    "CRUSOE_API_KEY=crusoe-dummy", "RADIUM_API_KEY=radium-dummy", "NEWSAPI_API_KEY=news-dummy",
+    "SOMETHING_ELSE=ignore-me", "GROQ_API_KEY=groq-second",
+  ].join("\n");
+  const parsed = parseAdminEnvImport(text);
+  assert.equal(parsed.entries.length, 13);
+  assert.equal(parsed.entries[0].providerId, "litellm-pool");
+  assert.equal(parsed.entries.find((e) => e.providerId === "gemini").envName, "GOOGLE_API_KEY");
+  assert.equal(parsed.entries.find((e) => e.providerId === "cloudflare").accountId, "acct-dummy");
+  assert.equal(parsed.entries.find((e) => e.providerId === "newsapi").kind, "connector");
+  assert.equal(parsed.entries.find((e) => e.providerId === "groq").apiKey, "groq-second", "last duplicate wins");
+  assert.deepEqual(parsed.unknown, ["SOMETHING_ELSE"]);
+  for (const e of parsed.entries) assert.ok(!e.masked.includes("dummy"), "masked preview never shows key material");
+  assert.equal(ADMIN_CONNECTOR_DEFAULTS[0].id, "newsapi");
+  assert.equal(ADMIN_CONNECTOR_DEFAULTS[0].chat, false);
+  let seen = null;
+  const ok = await validateNewsApiKey("news-dummy", { fetch: async (url, opts) => { seen = { url, opts }; return { ok: true, status: 200, text: async () => JSON.stringify({ status: "ok", articles: [] }) }; } });
+  assert.equal(ok.ok, true);
+  assert.ok(!seen.url.includes("news-dummy"), "key never in URL");
+  assert.equal(seen.opts.headers["x-api-key"], "news-dummy");
+});
+
+test("HTTP bulk import configures chat + NewsAPI connector, pool stays active, secrets vault-only", async () => {
+  const login = await post("/admin/login", { email: "admin@example.com", password: "correct horse battery" });
+  const auth = { cookie: login.headers.get("set-cookie").split(";")[0] };
+  const envText = "GROQ_API_KEY=groq-bulk-dummy\nLITELLM_API_KEY=pool-bulk-dummy\nNEWSAPI_API_KEY=news-bulk-dummy\nUNKNOWN_X=1";
+  const r = await post("/admin/providers/import", { envText, validate: false }, auth);
+  assert.equal(r.status, 200, await r.clone().text());
+  const body = await r.json();
+  assert.equal(body.results.filter((x) => x.ok).length, 3);
+  assert.deepEqual(body.unknown, ["UNKNOWN_X"]);
+  assert.ok(!JSON.stringify(body).includes("bulk-dummy"), "results never echo secrets");
+  const catalog = await (await fetch(BASE + "/admin/providers", { headers: auth })).json();
+  assert.equal(catalog.providers.find((p) => p.id === "groq").configured, true);
+  assert.equal(catalog.connectors.find((c) => c.id === "newsapi").configured, true);
+  assert.equal(catalog.connectors.find((c) => c.id === "newsapi").chat, false);
+  const profilesRaw = fs.readFileSync(path.join(HOME, "providers.json"), "utf8");
+  assert.ok(!profilesRaw.includes("bulk-dummy"));
+  assert.equal(JSON.parse(profilesRaw).active.local, "admin-litellm-pool", "pool remains default route after bulk import");
+  const vaultRaw = fs.readFileSync(path.join(HOME, "vault.enc"), "utf8");
+  assert.ok(!vaultRaw.includes("bulk-dummy"));
 });

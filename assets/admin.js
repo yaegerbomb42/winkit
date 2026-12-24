@@ -33,6 +33,7 @@ async function refreshStatus() {
   $("login-title").textContent = setupMode ? "Create your admin account" : "Log in";
   $("login-submit").textContent = setupMode ? "Create admin + log in" : "Log in";
   $("setup-token-wrap").hidden = !setupMode;
+  $("login-password").autocomplete = setupMode ? "new-password" : "current-password";
   $("login-note").textContent = s.configured
     ? "Admin account configured. Log in to manage providers and runs."
     : s.setupAvailable
@@ -53,6 +54,7 @@ async function enterApp() {
 async function loadProviders() {
   const data = await call("/admin/providers");
   providers = data.providers;
+  const connectors = data.connectors || [];
   const opts = providers.map((p) => `<option value="${esc(p.id)}"${p.configured ? "" : " disabled"}>${esc(p.label)}${p.configured ? "" : " (no key yet)"}</option>`).join("");
   $("task-provider").innerHTML = opts;
   $("persistent-provider").innerHTML = opts;
@@ -70,6 +72,13 @@ async function loadProviders() {
       </div>
       <button data-configure="${esc(p.id)}">Save key to vault</button>
     </div>`).join("");
+  if (connectors.length) {
+    $("provider-list").innerHTML += connectors.map((c) => `
+    <div class="provider" data-connector="${esc(c.id)}">
+      <h3>${esc(c.label)}<span class="badge ${c.configured ? "ok" : ""}">${c.configured ? "key saved · " + esc(c.fingerprint || "") : "no key"}</span></h3>
+      <p class="note">${esc(c.note || "Connector — not a chat model.")} Add it via the one-paste import above.</p>
+    </div>`).join("");
+  }
   for (const btn of document.querySelectorAll("[data-configure]")) {
     btn.addEventListener("click", async () => {
       const wrap = btn.closest(".provider");
@@ -104,6 +113,37 @@ async function refreshPersistent() {
     $("persistent-status").textContent = JSON.stringify(s, null, 2);
   } catch (e) { $("persistent-status").textContent = String(e.message || e); }
 }
+
+
+const BULK_NAMES = { LITELLM: "LiteLLM Pool", LITELLM_POOL: "LiteLLM Pool", POOL: "LiteLLM Pool", GROQ: "Groq", MISTRAL: "Mistral", NVIDIA: "NVIDIA NIM", OPENROUTER: "OpenRouter", GEMINI: "Google Gemini", GOOGLE: "Google Gemini", ZAI: "Z.AI", SILICONFLOW: "SiliconFlow", CLOUDFLARE: "Cloudflare Workers AI", BEDROCK: "AWS Bedrock (Mantle)", CRUSOE: "Crusoe", RADIUM: "Radium", NEWSAPI: "NewsAPI (connector, not chat)", NEWS_API: "NewsAPI (connector, not chat)" };
+function bulkPreview() {
+  const seen = [];
+  for (const raw of $("bulk-env").value.split(/\r?\n/)) {
+    const m = raw.trim().match(/^(?:export\s+)?([A-Za-z][A-Za-z0-9_.-]*)\s*=\s*\S/);
+    if (!m) continue;
+    const name = m[1].toUpperCase().replace(/[.-]/g, "_");
+    if (name === "CLOUDFLARE_ACCOUNT_ID") { seen.push("Cloudflare account id ••••••••"); continue; }
+    const stem = name.replace(/_(API_KEY|API_TOKEN|ACCESS_TOKEN|TOKEN|KEY)$/, "");
+    seen.push((BULK_NAMES[stem] || name + " (unrecognized, will be ignored)") + " ••••••••");
+  }
+  $("bulk-preview").textContent = seen.length ? "Detected: " + seen.join(" · ") : "";
+}
+$("bulk-env").addEventListener("input", bulkPreview);
+$("bulk-import").addEventListener("click", async () => {
+  const btn = $("bulk-import");
+  btn.disabled = true;
+  try {
+    const r = await call("/admin/providers/import", { method: "POST", body: { envText: $("bulk-env").value } });
+    $("bulk-env").value = "";
+    bulkPreview();
+    const lines = r.results.map((x) => (x.ok ? "✓ " : "✗ ") + x.label + " — " + (x.ok ? (x.note || "saved") : x.error));
+    if (r.unknown?.length) lines.push("Ignored unrecognized: " + r.unknown.join(", "));
+    msg("bulk-msg", lines.join("\n"), r.results.every((x) => x.ok));
+    await loadProviders();
+  } catch (e) {
+    msg("bulk-msg", String(e.message || e));
+  } finally { btn.disabled = false; }
+});
 
 $("login-submit").addEventListener("click", async () => {
   try {

@@ -50,9 +50,19 @@ pre{background:#0b0b14;border:1px solid var(--line);border-radius:10px;padding:1
   </section>
 
   <div id="admin-app" hidden>
+    <section class="card" id="admin-bulk-import">
+      <h2>All providers, one paste</h2>
+      <p class="note">Paste a .env block with any of LITELLM_API_KEY, GROQ_API_KEY, MISTRAL_API_KEY, NVIDIA_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY (or GOOGLE_API_KEY), ZAI_API_KEY, SILICONFLOW_API_KEY, CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID, BEDROCK_API_KEY, CRUSOE_API_KEY, RADIUM_API_KEY, NEWSAPI_API_KEY. Each key is validated, then stored only in the daemon's encrypted vault. NewsAPI is a headlines connector, not a chat model. LiteLLM Pool stays the default route. Pool-only shortcut: paste just LITELLM_API_KEY.</p>
+      <label for="bulk-env">.env paste</label>
+      <textarea id="bulk-env" autocomplete="off" spellcheck="false" placeholder="LITELLM_API_KEY=...&#10;GROQ_API_KEY=..."></textarea>
+      <div id="bulk-preview" class="note" role="status"></div>
+      <button id="bulk-import">Validate + save all to vault</button>
+      <div class="msg" id="bulk-msg" role="status"></div>
+    </section>
+
     <section class="card" id="admin-providers">
       <h2>Providers</h2>
-      <p class="note">Paste each key once. Keys go to the daemon's encrypted vault, never back to this page. LiteLLM Pool is the default route.</p>
+      <p class="note">Or paste each key once below. Keys go to the daemon's encrypted vault, never back to this page. LiteLLM Pool is the default route.</p>
       <div id="provider-list"></div>
       <div class="msg" id="provider-msg" role="status"></div>
     </section>
