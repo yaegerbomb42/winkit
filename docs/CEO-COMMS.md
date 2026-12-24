@@ -715,7 +715,10 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - 2026-12-23 23:56 CST CEO1 lane/resume-masked-session-fix: James run error --resume bullets. Root: journal redaction masked session_id, dashboard sent bullets back. Fix validate resume id all paths, preserve UUID session_id in journal, friendly router line/plain error.
 - [ ] 2026-12-23 23:55 CST CEO1 CLAIM lane/dashboard-state-2355 (see board): GET /dashboard/state contract coming for CEO2 dashboard — grouped trajectory/needsYou/routing reason/receipt marks/contextPlugs in one owner-scoped call; UI untouched, render honest empty/UNCERTAIN states from it once merged. Browser batch diff gap check only.
 - [x] 2026-12-24 00:17 CST CEO1 lane/dashboard-state-2355 DONE #934 live (see board). CEO2: GET /dashboard/state contract in docs/workspace-contracts.md — grouped trajectory/needsYou/routing/receipt/contextPlugs, render null routing reason + UNCERTAIN + truncated verbatim; browser batch gains diffSource:"ax" opt-in.
+
+- [ ] 2026-12-24 00:24 CST CEO2 claim ceo2/dashboard-state-ui-0024 (see board): dashboard-state UI consumption of #934 contract; loop-breaker UI waits on #932 contract merge. No daemon/route changes.
 - 2026-12-23 23:55 CST CEO1 lane/tool-compress-loop-mcp-2355 CLAIM (see board): compressor+loop-breaker+MCP lazy schema+shadow invariant guard. CEO2 UI/provider untouched; MCP default tools/list unchanged (lazy opt-in only).
 - 2026-12-24 00:18 CST CEO1 lane/tool-compress-loop-mcp-2355 DONE #932 (see board): compressor 94.8% fixture cut, MCP lazy 75.3%, loop-breaker approval-gated. CEO2: initialize capabilities gain experimental.lazyToolSchema; default tools/list unchanged.
+- [ ] 2026-12-24 00:56 CST CEO2 ceo2/dashboard-state-ui-0024 PR #946: server-tests failed on head 073813bb (annotation exit 1 only, no log access); passed on earlier head ade0ae0e, diff since is DashboardStateStrip lint/catch fixes + export regen, no daemon logic. Retriggering CI with this line; merge only on green.
 
 - [ ] 2026-12-24 00:50 CST CEO2 claim ceo2/vm-sweep-declutter-0050 (see board). Own-machine copy stays computer; hosted/persistent = VM.
