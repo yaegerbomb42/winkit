@@ -57,6 +57,11 @@ export function buildShortcuts({ mac, inspectorTabs }: ShortcutContext): Shortcu
   const mod = mac ? "⌘" : "Ctrl";
   const list: Shortcut[] = [
     { id: "palette", group: "Global", label: "Command palette", keys: [mod, "K"] },
+    { id: "mind", group: "Global", label: "Mind drawer (Soul/Memory/Why/Contexts)", keys: [mod, "M"] },
+    { id: "lens-prev", group: "Global", label: "Previous lens", keys: ["["], note: "outside text fields" },
+    { id: "lens-next", group: "Global", label: "Next lens", keys: ["]"], note: "outside text fields" },
+    { id: "esc-stop", group: "Global", label: "Stop running agent", keys: ["esc"], note: "when no dialog is open" },
+    { id: "cmd-enter", group: "Global", label: "Focus composer / send", keys: [mod, "↵"] },
     { id: "shortcuts", group: "Global", label: "Keyboard shortcuts", keys: ["?"], note: `or ${mod} /` },
     { id: "new-session", group: "Global", label: "New session", keys: ["Alt", "N"], note: "outside text fields" },
   ];
@@ -95,4 +100,19 @@ export function filterShortcuts(shortcuts: Shortcut[], query: string): Shortcut[
     const haystack = `${s.label} ${s.group} ${s.keys.join(" ")} ${s.note ?? ""}`.toLowerCase();
     return tokens.every((t) => haystack.includes(t));
   });
+}
+
+/** Cycle lens ids with [ / ] ; wraps, unknown current starts at first. */
+export function lensStep<T extends string>(ids: readonly T[], current: T, dir: 1 | -1): T {
+  const i = ids.indexOf(current);
+  if (i < 0) return ids[0];
+  return ids[(i + dir + ids.length) % ids.length];
+}
+/** Esc: dialogs close first; only stop the agent when nothing overlays. */
+export function escAction(o: { overlayOpen: boolean; running: boolean }): "close" | "stop" | "none" {
+  if (o.overlayOpen) return "close";
+  return o.running ? "stop" : "none";
+}
+export function isCmdEnter(e: KeyEventLike): boolean {
+  return (!!e.metaKey || !!e.ctrlKey) && !e.altKey && e.key === "Enter";
 }
