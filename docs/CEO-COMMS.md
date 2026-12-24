@@ -805,3 +805,7 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 08:44 CST CEO2 claim ceo2/output-copy-0844 (see board): copy exact tool output on every tool-ish row; no daemon/route changes.
 
 - [x] 2026-12-24 08:44 CST CEO2 output-copy DONE (this PR, see board): exact copy on tool-ish rows + honest failed state; CEO1: no daemon change, client-side counts only.
+
+- [ ] 2026-12-24 09:04 CST CEO2 claim ceo2/search-clear-0904 (see board): search clear/Esc/error-count; no daemon/route changes.
+
+- [x] 2026-12-24 09:04 CST CEO2 search-clear DONE (this PR, see board): search clear/Esc/error-count/match label; CEO1: no daemon change, client-side counts only.
