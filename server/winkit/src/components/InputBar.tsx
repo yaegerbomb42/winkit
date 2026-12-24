@@ -28,6 +28,13 @@ import {
   type AutonomousConfig,
 } from "@/lib/autonomous";
 import { DEPTH_LEVELS, depthInfo, inferDepthLevel, normalizeDepthLevel } from "@/lib/sculptor";
+import {
+  clearDraft as clearStoredDraft,
+  draftLabel,
+  loadDraft,
+  saveDraft,
+  type ComposerDraft,
+} from "@/lib/composerDraft";
 import { getSettings, providerOf, useSettings } from "@/lib/settings";
 import {
   cancelSpeech,
@@ -76,6 +83,10 @@ export function InputBar({
   const model = s.model || provider.model;
 
   const [text, setText] = useState("");
+  // Draft autosave (v2): unsent prompt survives reload, per workspace.
+  // Text only — attachments are File objects, honestly not persisted.
+  const [draftInfo, setDraftInfo] = useState<{ draft: ComposerDraft; restored: boolean } | null>(null);
+  const lastSavedDraft = useRef<string | null>(null);
   const [atts, setAtts] = useState<Attachment[]>([]);
   const [repoOpen, setRepoOpen] = useState(false);
   const [repo, setRepo] = useState("");
@@ -255,9 +266,47 @@ export function InputBar({
     if (ta.current) ta.current.style.height = "auto";
   };
 
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const draft = loadDraft(window.localStorage, getSettings().workspaceId);
+      if (draft) {
+        lastSavedDraft.current = draft.text;
+        setText((cur) => (cur ? cur : draft.text));
+        setDraftInfo({ draft, restored: true });
+        requestAnimationFrame(fitTextarea);
+      } else {
+        lastSavedDraft.current = "";
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    if (lastSavedDraft.current === null || text === lastSavedDraft.current) return;
+    const t = setTimeout(() => {
+      const draft = saveDraft(window.localStorage, getSettings().workspaceId, text);
+      lastSavedDraft.current = draft ? draft.text : "";
+      setDraftInfo(draft ? { draft, restored: false } : null);
+    }, 400);
+    return () => clearTimeout(t);
+  }, [text]);
+
+  const discardDraft = () => {
+    clearStoredDraft(window.localStorage, getSettings().workspaceId);
+    lastSavedDraft.current = "";
+    setDraftInfo(null);
+    setText("");
+    resetHeight();
+    ta.current?.focus();
+  };
+
+
   const submit = () => {
     const prompt = text.trim();
     if (!prompt || running) return;
+    clearStoredDraft(window.localStorage, getSettings().workspaceId);
+    lastSavedDraft.current = "";
+    setDraftInfo(null);
     if (listening) stopDictation();
     if (autoPrefs.enabled) {
       // The prompt becomes the 24/7 objective; the daemon supervisor runs bounded
@@ -295,6 +344,9 @@ export function InputBar({
   })();
 
   const clearDraft = () => {
+    clearStoredDraft(window.localStorage, getSettings().workspaceId);
+    lastSavedDraft.current = "";
+    setDraftInfo(null);
     setAtts([]);
     setDropNote("");
     setAutoNote("");
@@ -553,6 +605,22 @@ export function InputBar({
               />
             </label>
           </div>
+        </div>
+      )}
+
+      {draftInfo && text.trim() && (
+        <div className="flex items-center gap-1.5 px-3.5 pt-2 text-[11px] text-white/40" role="status">
+          <span className="h-1 w-1 flex-none rounded-full bg-[#ffc43d]" aria-hidden />
+          <span className="text-[#ffc43d]/90">{draftLabel(draftInfo.draft, draftInfo.restored)}</span>
+          {atts.length > 0 && <span>· attachments aren&rsquo;t saved</span>}
+          <button
+            type="button"
+            onClick={discardDraft}
+            className="rounded-full border border-white/[0.12] px-1.5 py-px text-white/55 transition-colors duration-150 hover:border-white/25 hover:text-white motion-reduce:transition-none"
+            aria-label="Discard saved draft"
+          >
+            Discard
+          </button>
         </div>
       )}
 

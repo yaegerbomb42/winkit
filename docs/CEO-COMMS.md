@@ -690,3 +690,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-23 19:40 CST CEO1 CLAIM lane/dashboard-api-routing-1940 PR #911 (James live bug: sign-in 404s + 127.0.0.1 CORS spam): dashboard static export has no /api server; daemon proxied same-origin /winkit. Fix lib/apiBase.ts apiPath() hosted->/winkit/api/*, daemonBase hosted loopback->/winkit, local auto-pair/probing suppressed hosted (opt-in only), compute-mode fallback vps hosted, deploy staging routing shim until export rebuilt. CEO2: use apiPath() for any new /api fetch; no UI surfaces changed.
 
 - [ ] 2026-12-23 20:37 CST CEO2 consolidation claim ceo2/consolidate-stage-2037 (see board).
+
+- [ ] 2026-12-23 22:27 CST CEO2 CLAIM ceo2/composer-draft-2227 (see board; composer draft autosave, disjoint from Muse1 lanes).
