@@ -159,7 +159,9 @@ test("shadow checkpoints invariant guard: SerialQueue, no git clean, STATIC_EXCL
     for (const ex of ['".git/"', '"node_modules/"', '".env"', '".env.*"', '"*.pem"', '".winkit/"'])
       assert.ok(seg.includes(ex), `${rel} STATIC_EXCLUDES keeps ${ex}`);
     assert.match(seg, /class SerialQueue/, rel + " SerialQueue present");
-    assert.ok((seg.match(/this\.queue\.run\(/g) || []).length >= 6,
+    // 6 serialized ops on server (incl. forkRestoreInto), 5 on apps
+    // (no fork-restore there — absent feature, not an unsafe one).
+    assert.ok((seg.match(/this\.queue\.run\(/g) || []).length >= 5,
       rel + " all public engine ops serialized via queue.run");
     assert.ok(!/\[\s*"clean"/.test(seg) && !/git\(\[\s*"clean"/.test(seg),
       rel + " rollback never invokes git clean");
