@@ -7,6 +7,7 @@ import {
   GitBranch,
   Image as ImageIcon,
   Infinity as InfinityIcon,
+  ListPlus,
   Mic,
   Paperclip,
   Square,
@@ -35,6 +36,18 @@ import {
   saveDraft,
   type ComposerDraft,
 } from "@/lib/composerDraft";
+import {
+  dequeuePrompt,
+  enqueuePrompt,
+  loadQueue,
+  makeQueuedPrompt,
+  queueChipLabel,
+  queueSummary,
+  removeQueued,
+  saveQueue,
+  shouldAutoSend,
+  type QueuedPrompt,
+} from "@/lib/composerQueue";
 import { getSettings, providerOf, useSettings } from "@/lib/settings";
 import {
   cancelSpeech,
@@ -88,6 +101,22 @@ export function InputBar({
   const [draftInfo, setDraftInfo] = useState<{ draft: ComposerDraft; restored: boolean } | null>(null);
   const lastSavedDraft = useRef<string | null>(null);
   const [atts, setAtts] = useState<Attachment[]>([]);
+  // Queued follow-ups: type the next prompt while a run is live; it sends
+  // FIFO when the run finishes. Text persists per workspace; attachment
+  // Files stay in memory (queueAtts) and chips label that honestly.
+  const [queue, setQueue] = useState<QueuedPrompt[]>([]);
+  const [queueNote, setQueueNote] = useState("");
+  const queueAtts = useRef(new Map<string, Attachment[]>());
+  const [queueHeldIds, setQueueHeldIds] = useState<ReadonlySet<string>>(new Set());
+  const markHeld = (id: string, held: boolean) =>
+    setQueueHeldIds((cur) => {
+      const next = new Set(cur);
+      if (held) next.add(id); else next.delete(id);
+      return next;
+    });
+  const queueLoaded = useRef(false);
+  const prevRunning = useRef(running);
+  const lastAutoSent = useRef<string | null>(null);
   const [repoOpen, setRepoOpen] = useState(false);
   const [repo, setRepo] = useState("");
   const [drag, setDrag] = useState(false);
@@ -282,6 +311,19 @@ export function InputBar({
   }, []);
 
   useEffect(() => {
+    const t = setTimeout(() => {
+      setQueue(loadQueue(window.localStorage, getSettings().workspaceId));
+      queueLoaded.current = true;
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    if (!queueLoaded.current) return;
+    saveQueue(window.localStorage, getSettings().workspaceId, queue);
+  }, [queue]);
+
+  useEffect(() => {
     if (lastSavedDraft.current === null || text === lastSavedDraft.current) return;
     const t = setTimeout(() => {
       const draft = saveDraft(window.localStorage, getSettings().workspaceId, text);
@@ -301,9 +343,94 @@ export function InputBar({
   };
 
 
+  const withRepoAtts = (prompt: string, base: Attachment[]): Attachment[] => {
+    const all = [...base];
+    for (const u of prompt.match(GH) ?? []) {
+      const url = parseRepo(u);
+      if (url && !all.some((a) => a.url === url)) all.push({ id: uid(), kind: "repo", name: url.replace("https://github.com/", ""), url });
+    }
+    return all;
+  };
+
+  const sendQueued = (item: QueuedPrompt) => {
+    const held = queueAtts.current.get(item.id) ?? [];
+    queueAtts.current.delete(item.id);
+    markHeld(item.id, false);
+    onSend(item.text, withRepoAtts(item.text, held));
+  };
+
+  // Auto-send on the running -> idle edge only; a restored queue in an
+  // idle composer waits for "Send next" instead of firing on reload.
+  useEffect(() => {
+    const was = prevRunning.current;
+    prevRunning.current = running;
+    if (!shouldAutoSend(was, running, queue)) return;
+    const { next, rest } = dequeuePrompt(queue);
+    if (!next || lastAutoSent.current === next.id) return;
+    lastAutoSent.current = next.id;
+    setQueue(rest);
+    setQueueNote("");
+    sendQueued(next);
+    // sendQueued/onSend are stable enough for this edge; queue+running drive it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running, queue]);
+
+  const queueFollowUp = () => {
+    const prompt = text.trim();
+    if (!prompt) return;
+    if (autoPrefs.enabled) {
+      setQueueNote("24/7 mode is on — queued follow-ups send as normal prompts, so turn 24/7 off to queue.");
+      return;
+    }
+    const item = makeQueuedPrompt(uid(), prompt, atts.map((a) => a.name));
+    const r = enqueuePrompt(queue, item);
+    if (!r.accepted) {
+      setQueueNote(r.reason);
+      return;
+    }
+    if (atts.length > 0) {
+      queueAtts.current.set(item.id, [...atts]);
+      markHeld(item.id, true);
+    }
+    setQueue(r.queue);
+    setQueueNote("");
+    clearStoredDraft(window.localStorage, getSettings().workspaceId);
+    lastSavedDraft.current = "";
+    setDraftInfo(null);
+    if (listening) stopDictation();
+    setText("");
+    setAtts([]);
+    resetHeight();
+    ta.current?.focus();
+  };
+
+  const editQueued = (item: QueuedPrompt) => {
+    if (text.trim() || atts.length > 0) {
+      setQueueNote("Composer isn't empty — send or clear it before editing a queued prompt.");
+      return;
+    }
+    setQueue((cur) => removeQueued(cur, item.id));
+    const held = queueAtts.current.get(item.id);
+    queueAtts.current.delete(item.id);
+    markHeld(item.id, false);
+    setText(item.text);
+    setAtts(held ?? []);
+    setQueueNote(
+      !held && item.attachmentNames.length > 0
+        ? `Attachments didn't survive reload (${item.attachmentNames.join(", ")}) — re-attach before sending.`
+        : "",
+    );
+    requestAnimationFrame(fitTextarea);
+    ta.current?.focus();
+  };
+
   const submit = () => {
     const prompt = text.trim();
-    if (!prompt || running) return;
+    if (!prompt) return;
+    if (running) {
+      queueFollowUp();
+      return;
+    }
     clearStoredDraft(window.localStorage, getSettings().workspaceId);
     lastSavedDraft.current = "";
     setDraftInfo(null);
@@ -325,12 +452,7 @@ export function InputBar({
       });
       return;
     }
-    const all = [...atts];
-    for (const u of prompt.match(GH) ?? []) {
-      const url = parseRepo(u);
-      if (url && !all.some((a) => a.url === url)) all.push({ id: uid(), kind: "repo", name: url.replace("https://github.com/", ""), url });
-    }
-    onSend(prompt, all);
+    onSend(prompt, withRepoAtts(prompt, atts));
     setText("");
     setAtts([]);
     resetHeight();
@@ -608,6 +730,80 @@ export function InputBar({
         </div>
       )}
 
+      {queue.length > 0 && (
+        <div className="px-3.5 pt-2" role="status" aria-label="Queued follow-ups">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-white/40">
+            <ListPlus size={12} className="flex-none text-[#ffc43d]/90" aria-hidden />
+            <span className="text-[#ffc43d]/90">{queueSummary(queue, running)}</span>
+            {!running && (
+              <button
+                type="button"
+                onClick={() => {
+                  const { next, rest } = dequeuePrompt(queue);
+                  if (!next) return;
+                  setQueue(rest);
+                  setQueueNote("");
+                  sendQueued(next);
+                }}
+                className="rounded-full border border-[#ffc43d]/40 px-2 py-px text-[#ffc43d] transition-colors duration-150 hover:border-[#ffc43d]/70 motion-reduce:transition-none"
+              >
+                Send next
+              </button>
+            )}
+          </div>
+          <ol className="mt-1.5 flex flex-col gap-1">
+            {queue.map((item, i) => (
+              <li
+                key={item.id}
+                className="rise flex min-w-0 items-center gap-2 rounded-[10px] border border-white/[0.07] bg-white/[0.03] px-2 py-1 text-[12px] text-white/70"
+              >
+                <span className="flex-none font-mono text-[10px] uppercase tracking-wide text-[#ffc43d]/80">
+                  {queueChipLabel(item, i, queue.length)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => editQueued(item)}
+                  className="min-w-0 flex-1 truncate text-left transition-colors duration-150 hover:text-white motion-reduce:transition-none"
+                  title={`Edit queued prompt: ${item.text}`}
+                  aria-label={`Edit queued prompt ${i + 1}: ${item.text}`}
+                >
+                  {item.text}
+                </button>
+                {item.attachmentNames.length > 0 && (
+                  <span
+                    className="max-w-[140px] flex-none truncate text-[10.5px] text-white/35"
+                    title={
+                      queueHeldIds.has(item.id)
+                        ? `Attached: ${item.attachmentNames.join(", ")}`
+                        : `Attachment names only after reload: ${item.attachmentNames.join(", ")}`
+                    }
+                  >
+                    {item.attachmentNames.join(", ")}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    queueAtts.current.delete(item.id);
+                    markHeld(item.id, false);
+                    setQueue((cur) => removeQueued(cur, item.id));
+                  }}
+                  className="icon-btn h-5 w-5 flex-none rounded-full"
+                  aria-label={`Remove queued prompt ${i + 1}`}
+                >
+                  <X size={11} />
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {queueNote && (
+        <div className="px-3.5 pt-2 text-[11.5px] text-amber-200/80" role="alert">
+          {queueNote}
+        </div>
+      )}
+
       {draftInfo && text.trim() && (
         <div className="flex items-center gap-1.5 px-3.5 pt-2 text-[11px] text-white/40" role="status">
           <span className="h-1 w-1 flex-none rounded-full bg-[#ffc43d]" aria-hidden />
@@ -675,7 +871,7 @@ export function InputBar({
               addFiles(f);
             }
           }}
-          placeholder={autoPrefs.enabled ? "24/7 objective — runs in cycles until complete…" : "Ask winkit to build, fix, or explain…"}
+          placeholder={autoPrefs.enabled ? "24/7 objective — runs in cycles until complete…" : running ? "Queue a follow-up — sends when this run finishes…" : "Ask winkit to build, fix, or explain…"}
           className="scroll block max-h-40 min-h-11 w-full resize-none bg-transparent px-1.5 py-1 text-[14.5px] leading-[22px] text-white outline-none placeholder:text-white/30"
         />
       </div>
@@ -786,9 +982,22 @@ export function InputBar({
             <span className="whitespace-nowrap">{depthInfo(depth).label}</span>
           </div>
           {running ? (
-            <button type="button" onClick={onStop} className="stop-btn flex h-9 w-9 flex-none items-center justify-center rounded-full" aria-label="Stop">
-              <Square size={13} fill="currentColor" />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={queueFollowUp}
+                disabled={!text.trim()}
+                className="go-btn flex h-9 flex-none items-center gap-1.5 rounded-full px-3 text-[12px] font-medium disabled:opacity-40"
+                aria-label="Queue follow-up"
+                title="Queue follow-up — sends when this run finishes (Enter)"
+              >
+                <ListPlus size={15} />
+                <span className="max-sm:hidden">Queue</span>
+              </button>
+              <button type="button" onClick={onStop} className="stop-btn flex h-9 w-9 flex-none items-center justify-center rounded-full" aria-label="Stop">
+                <Square size={13} fill="currentColor" />
+              </button>
+            </>
           ) : (
             <button
               type="button"
