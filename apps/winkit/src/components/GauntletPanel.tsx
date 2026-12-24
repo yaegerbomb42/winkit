@@ -111,7 +111,7 @@ export default function GauntletPanel({ className = "" }: { className?: string }
     <>
       <button
         onClick={() => setOpen((o) => !o)}
-        className={`fixed right-5 bottom-5 z-40 inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-black/70 px-4 py-3 text-sm font-medium text-white/85 shadow-2xl backdrop-blur-xl transition hover:border-white/20 hover:text-white ${open ? "opacity-40" : ""}`}
+        className={`fixed right-5 bottom-5 z-40 inline-flex max-lg:right-3 max-lg:bottom-24 items-center gap-2 rounded-2xl border border-white/10 bg-black/70 px-4 py-3 text-sm font-medium text-white/85 shadow-2xl backdrop-blur-xl transition hover:border-white/20 hover:text-white ${open ? "opacity-40" : ""}`}
         aria-label="Toggle Winkit Gauntlet scoreboard" aria-expanded={open}
       >
         <Gauge className="h-4 w-4 text-emerald-300/80" />
@@ -123,7 +123,7 @@ export default function GauntletPanel({ className = "" }: { className?: string }
         <div className="fixed inset-0 z-30 bg-black/40 backdrop-blur-[2px]" onClick={() => setOpen(false)} aria-hidden="true" />
       ) : null}
 
-      <aside className={`fixed bottom-5 right-5 z-40 max-h-[82vh] w-[min(92vw,420px)] overflow-hidden rounded-3xl border border-white/10 bg-[#0b0c0f]/95 shadow-2xl backdrop-blur-2xl transition-all duration-300 ${open ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-4 opacity-0"} ${className}`}>
+      <aside className={`fixed bottom-5 right-5 z-40 max-h max-lg:bottom-24-[82vh] w-[min(92vw,420px)] overflow-hidden rounded-3xl border border-white/10 bg-[#0b0c0f]/95 shadow-2xl backdrop-blur-2xl transition-all duration-300 ${open ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-4 opacity-0"} ${className}`}>
         <header className="flex items-center justify-between border-b border-white/8 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Gauge className="h-4 w-4 text-emerald-300/80" />
