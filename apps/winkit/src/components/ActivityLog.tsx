@@ -34,6 +34,7 @@ import { stepToolTime, toolDurationChip } from "@/lib/toolDuration";
 import { thinkingMeta } from "@/lib/disclosureMeta";
 import { copyableThinking, thinkingTotal } from "@/lib/thinkingActions";
 import { copyableReply, replyMeta } from "@/lib/replyActions";
+import { codeBlockMeta, copyableCode } from "@/lib/codeBlock";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -376,6 +377,45 @@ function inlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
   return parts;
 }
 
+/** Fenced code block: language + exact size header, exact-text copy. */
+function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const [copy, setCopy] = useState<CopyState>("idle");
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
+  const meta = codeBlockMeta(lang, code);
+  const doCopy = async () => {
+    const text = copyableCode(code);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopy("copied");
+    } catch {
+      setCopy("failed");
+    }
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopy("idle"), 1600);
+  };
+  return (
+    <div className="my-2 overflow-hidden rounded-lg border border-white/[0.07] bg-black/35">
+      <div className="flex items-center gap-2 border-b border-white/[0.05] px-2.5 py-1">
+        <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-white/25">{meta?.lang ?? "code"}</span>
+        {meta && <span className="font-mono text-[9px] tabular-nums text-white/25" title="Exact size of this code block">{meta.label}</span>}
+        {meta && (
+          <button type="button" onClick={() => void doCopy()} aria-label="Copy this code block"
+            title={`Copy the exact code (${meta.label})`}
+            className={`ml-auto flex items-center gap-1 font-mono text-[9.5px] hover:text-white/70 ${copy === "failed" ? "text-red-300/80" : "text-white/30"}`}>
+            {copy === "copied" ? <Check size={10} /> : <Copy size={10} />}
+            {copyLabel(copy)}
+          </button>
+        )}
+      </div>
+      <pre className="scroll overflow-x-auto px-2.5 py-2 font-mono text-[11px] leading-[1.6] text-white/80">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
 /** Minimal, safe markdown for replies: fenced code, headings, quotes, lists and paragraphs. */
 function Markdown({ text }: { text: string }) {
   const lines = text.split("\n");
@@ -389,14 +429,7 @@ function Markdown({ text }: { text: string }) {
       i++;
       while (i < lines.length && !lines[i].trim().startsWith("```")) buf.push(lines[i++]);
       i++;
-      blocks.push(
-        <div key={blocks.length} className="my-2 overflow-hidden rounded-lg border border-white/[0.07] bg-black/35">
-          {lang && <div className="border-b border-white/[0.05] px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.14em] text-white/25">{lang}</div>}
-          <pre className="scroll overflow-x-auto px-2.5 py-2 font-mono text-[11px] leading-[1.6] text-white/80">
-            <code>{buf.join("\n")}</code>
-          </pre>
-        </div>,
-      );
+      blocks.push(<CodeBlock key={blocks.length} lang={lang} code={buf.join("\n")} />);
     } else if (/^#{1,6}\s/.test(line)) {
       const level = line.match(/^#+/)![0].length;
       blocks.push(
