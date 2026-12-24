@@ -363,7 +363,7 @@ export class BrowserOperator {
     return {};
   }
 
-  async runBatch(steps) {
+  async runBatch(steps, { diffSource = "dom" } = {}) {
     const canonical = canonicalBatchSteps(steps); // all-or-nothing validation
     const results = [];
     let aborted = false;
@@ -384,17 +384,29 @@ export class BrowserOperator {
     }
     // One trailing diff instead of a DOM dump per step. A snapshot failure
     // must not erase the step results the model needs to recover.
+    // diffSource:"ax" (lane G gap: batch trailed DOM even on the AX-first
+    // path) returns one trailing AX diff instead; default stays DOM so
+    // existing callers keep their shape. No screenshot in a batch trailer.
     let dom = null;
     let domError = null;
-    try { dom = await this.snapshotDom(true); }
-    catch (e) { domError = String(e?.message || e); }
+    let ax = null;
+    let axError = null;
+    if (diffSource === "ax" && typeof this.driver.ax === "function") {
+      try { ax = (await this.snapshotAx(true, "never")).ax; }
+      catch (e) { axError = String(e?.message || e); }
+    } else {
+      try { dom = await this.snapshotDom(true); }
+      catch (e) { domError = String(e?.message || e); }
+    }
     return {
       ok: !aborted,
       steps: results,
       dom,
+      ...(ax ? { ax } : {}),
       ...(domError ? { domError } : {}),
-      url: dom?.url || last.url || null,
-      title: dom?.title || last.title || null,
+      ...(axError ? { axError } : {}),
+      url: ax?.url || dom?.url || last.url || null,
+      title: ax?.title || dom?.title || last.title || null,
     };
   }
 
@@ -431,7 +443,7 @@ export class BrowserOperator {
       if (typeof this.driver.ax !== "function") throw new BrowserOperatorError("AX snapshot unavailable on this driver", 503);
       result = await this.snapshotAx(input.diff === true, input.screenshot === "never" ? "never" : "auto");
     } else if (action === "batch") {
-      result = await this.runBatch(input.steps);
+      result = await this.runBatch(input.steps, { diffSource: input.diffSource === "ax" ? "ax" : "dom" });
     } else {
       result = { dom: await this.snapshotDom(input.diff === true) };
     }
@@ -449,6 +461,7 @@ export class BrowserOperator {
       ...(result?.ax ? { ax: result.ax } : {}),
       ...(result?.steps ? { steps: result.steps } : {}),
       ...(result?.domError ? { domError: result.domError } : {}),
+      ...(result?.axError ? { axError: result.axError } : {}),
       ...(result?.screenshot ? { screenshot: result.screenshot } : {}),
       ...(morph ? { morph } : {}),
     };

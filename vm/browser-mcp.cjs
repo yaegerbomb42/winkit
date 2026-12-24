@@ -290,7 +290,7 @@ async function call(name, a) {
           const snap = await axSnapshot(send, {});
           const d = lastAxSnapshot ? fast.diffCompactSnapshots(lastAxSnapshot, snap) : null;
           lastAxSnapshot = snap; lastRefMap = snap.refMap;
-          result.ax = d && d.diffable
+          result.ax = d && d.diffable && d.text.length < snap.text.length
             ? { diff: true, changed: d.changed, added: d.added, removed: d.removed, unchanged: d.unchanged, text: d.text, refMap: snap.refMap }
             : { diff: false, count: snap.count, text: snap.text, refMap: snap.refMap };
         } catch (e) { result.axError = String(e.message || e); }
