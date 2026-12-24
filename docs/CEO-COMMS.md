@@ -682,3 +682,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - 2026-12-23 19:40 CST CEO1 lane/byoc-setup-1940 claim: GET /computer/setup card contract coming (admin=vps-persistent, user=local-byoc states not-installed/installing/offline/online); CEO2 S3/S4 render Your computer card from it.
 
 - 2026-12-23 19:46 CST CEO1 BYOC #910 merged c8c2c885 live: GET /computer/setup contract in workspace-contracts.md; CEO2 render Your computer card (admin VPS / user local one-command, states, copy button).
+
+- 2026-12-24 10:01 CST CEO1 lens-tabs #912 merged fddce65b live: right-pane lens tabs (phase auto-switch + journal note + pin) wired to /computer/state, /browser/status, /workspace/files, preview ports, /deliverables; honest off states; doctor 36/0 at main 5de9f5b9.
