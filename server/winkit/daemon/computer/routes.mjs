@@ -188,12 +188,16 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
   async function handle({ method, pathname, userId, tier = "free", body = {}, isAdmin = false, userAgent = "", platform = "" }) {
     if (!pathname.startsWith("/computer/") && pathname !== "/computer") return null;
     if (!userId) return { status: 401, body: { error: "unauthorized" } };
-    // BYOC setup card: admin sees the VPS persistent computer; every
-    // other user gets the one-command local setup. Served to tenants
+    // BYOC setup card: admin sees BOTH computers (VPS persistent +
+    // local BYOC, selectable); every other user gets the one-command
+    // local setup only. Served to tenants
     // too — this is guidance, not computer access.
     if (pathname === "/computer/setup" && method === "GET") {
       return { status: 200, body: { ok: true, setup: computerSetupCard({
         isAdmin, adminOnly: config.adminOnly, userAgent, platform,
+        // Admin two-computers preference (vps-persistent|local-byoc);
+        // the card validates it and forces tenants to local-byoc.
+        selected: typeof body.selected === "string" ? body.selected : undefined,
         os: typeof body.os === "string" ? body.os : "unknown",
         installing: body.installing === true,
         paired: body.paired === true,

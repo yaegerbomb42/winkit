@@ -437,3 +437,71 @@ their agent's computer locally (BYOC), one command.
 - CEO2 UI: render "Your computer" card from `setup` exactly; copy
   button for `install.command`; poll local daemon for state; never
   claim VM for the VPS container or local daemon.
+
+### Two computers for admin (2026-12-23 21:37 CST, lane/two-computers-admin-2137)
+
+James: admin may choose the VPS persistent computer **or** local BYOC
+like other users — ideally both, selectable. `GET /computer/setup`
+now carries that choice on the same card; the selector UI is CEO2's
+(`ceo2/byoc-formless-2138`), this is the backend contract it renders.
+
+- **Admin** (`isAdmin && adminOnly`): top level stays backward
+  compatible (`kind:"vps-persistent"`, `state:"ready"`,
+  `install:null`, honest container-not-VM label) and gains:
+  - `bothAvailable:true` — both computers exist and stay available;
+    selecting one never disables, stops, or hides the other.
+  - `selected:"vps-persistent"|"local-byoc"` — the admin's
+    preference. Pass it back as `selected` on the next
+    `GET /computer/setup` (dashboard persists the preference;
+    server validates — an invalid value falls back to
+    `"vps-persistent"`, never an error or empty card).
+  - `active:"vps-persistent"|"local-byoc"` — where work can run
+    **right now**. `selected` is preference, `active` is reality:
+    if local is picked but not yet `online`, `active` stays
+    `"vps-persistent"` (the ready fallback) until the local
+    computer pairs and comes online. UI must show both honestly
+    (e.g. "On this computer — finish the one command; running on
+    your VPS until then"), never claim local is active pre-pairing.
+  - `choiceNote` — one friendly sentence explaining the above for
+    the current selection; render as-is.
+  - `choices[2]`, in order:
+    1. `{id/kind:"vps-persistent", title:"On your VPS",
+       headline:"Always on, even when this computer is off.",
+       state:"ready", available:true, selected, active,
+       isolation:"container", honestLabel (not a VM),
+       recommendedFor, steps[3] (nothing to install → pick it →
+       watch/take over/walk away), permissions[] (admin-only,
+       takeover/kill/approvals/egress), limits[] (VPS files only,
+       one persistent computer), install:null, pairing:null,
+       controls[]}`
+    2. `{id/kind:"local-byoc", title:"On this computer",
+       headline:"Use this computer. Paste one command, done.",
+       state:"not-installed"|"installing"|"offline"|"online"
+       (client-reported, `stateSource:"client-reported"`,
+       `stateDetail`), available:true, selected, active,
+       isolation:"local", honestLabel, recommendedFor,
+       steps/permissions/limits = the per-OS install plan's,
+       install:{os,label,command,shell,steps,permissions,limits}
+       (macOS/Linux one `curl …/winkit-source/scripts/install.sh |
+       bash -s -- --helper`; Windows PowerShell `install.ps1
+       -Helper` then WSL2 — two pastes, disclosed; unknown OS →
+       `command:null` + 3 `install.choices`), pairing:{url
+       "https://winkit.live/#pair=", detail}, controls[]}`
+- **Non-admin**: unchanged local-only semantics, additive fields
+  only — `kind:"local-byoc"`, `bothAvailable:false`,
+  `selected:"local-byoc"`, `active:"local-byoc"|null` (online or
+  not), `choices` has exactly the one local choice. A tenant
+  passing `selected:"vps-persistent"` is forced to local; the VPS
+  choice is never present in a tenant card. Tenant computer
+  actions (`ensure`/`kill`/`pause`/…) stay `403
+  computer_admin_only`; tenant `GET /computer/state` denied body
+  still carries the local setup card.
+- **CEO2 selector UI**: render two selectable cards/segmented
+  control from `choices` when `bothAvailable` (hide the selector
+  when `choices.length===1`); copy button for the local
+  `install.command`; show `steps` numbered, `permissions` and
+  `limits` plainly (macOS TCC, WSL2 admin/restart, unsigned
+  installer — never hidden); badge `selected` vs `active`
+  distinctly; persist `selected` and pass it on setup polls along
+  with the loopback-probe `installing/paired/online` report.
+  Never label the VPS container or the local daemon a VM.
