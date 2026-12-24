@@ -14,6 +14,9 @@ services:
         INSTALL_DOCKER_CLI: "1"
     environment:
       WINKIT_COMPUTER: "on"
+      # Single persistent admin computer (admin-only, 1 slot, no expiry).
+      # Default off; deploy sets it via the runner .env when commissioned.
+      WINKIT_COMPUTER_PERSISTENT_ADMIN: "${WINKIT_COMPUTER_PERSISTENT_ADMIN:-off}"
       # 1-3, further capped by probed host capacity (see feasibility).
       WINKIT_COMPUTER_SLOTS: "${WINKIT_COMPUTER_SLOTS:-3}"
       WINKIT_COMPUTER_EGRESS: "${WINKIT_COMPUTER_EGRESS:-allowlist}"

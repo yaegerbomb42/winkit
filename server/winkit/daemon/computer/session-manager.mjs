@@ -63,7 +63,8 @@ export function clampSlots(n) {
 let seq = 0;
 
 export class ComputerSessionManager {
-  constructor({ slots, ttlMs, idleMs, queueTtlMs, agingMs, maxQueue, journal = () => {}, now = Date.now } = {}) {
+  constructor({ slots, ttlMs, idleMs, queueTtlMs, agingMs, maxQueue, persistentAdmin = false, journal = () => {}, now = Date.now } = {}) {
+    this.persistentAdmin = persistentAdmin === true;
     this.slots = clampSlots(slots);
     this.ttlMs = ttlMs ?? DEFAULTS.ttlMs;
     this.idleMs = idleMs ?? DEFAULTS.idleMs;
@@ -118,6 +119,9 @@ export class ComputerSessionManager {
     const s = {
       id: `cs-${++seq}-${this.now().toString(36)}`,
       seq, userId, tier, state: "queued",
+      // Persistent-admin mode: the one admin computer does not expire.
+      persistent: this.persistentAdmin,
+      expiresAt: this.persistentAdmin ? null : this.now() + this.ttlMs,
       requestedAt: this.now(), admittedAt: null, startedAt: null,
       lastActivityAt: this.now(), endedAt: null, endReason: null,
       snapshots: [], snapshotsTotal: 0, history: [{ state: "queued", at: this.now() }], historyTotal: 1,
@@ -218,6 +222,7 @@ export class ComputerSessionManager {
    * admission) or idle. Returns expired ids. Caller stops the containers.
    */
   #expiryReason(s, at) {
+    if (s.persistent) return null; // persistent admin computer: no TTL/idle/queue expiry
     if (s.state === "queued" && at - s.requestedAt > this.queueTtlMs) return "queue_ttl";
     if (s.admittedAt && at - s.admittedAt > this.ttlMs) return "ttl";
     if ((SLOT_HOLDING.has(s.state) || s.state === "yielded") && at - s.lastActivityAt > this.idleMs) return "idle";
@@ -271,7 +276,8 @@ export class ComputerSessionManager {
   stats() {
     const byState = Object.fromEntries(SESSION_STATES.map((st) => [st, 0]));
     for (const s of this.sessions.values()) byState[s.state]++;
-    return { slots: this.slots, active: this.#activeCount(), queued: byState.queued, byState };
+    return { slots: this.slots, active: this.#activeCount(), queued: byState.queued, byState,
+      persistentAdmin: this.persistentAdmin };
   }
 }
 
@@ -281,20 +287,51 @@ export function computerEnabled(env = process.env) {
 }
 
 /**
+ * Persistent admin computer (James 2026-12-23): exactly "on" enables the
+ * single-admin mode — one slot, admin/host-operator only (enforced in
+ * routes.mjs), no TTL/idle expiry, no idle suspend, durable workspace +
+ * browser profile. It implies the computer service is enabled so deploy
+ * wiring is one env var; WINKIT_COMPUTER alone keeps the multi-session
+ * queue behavior. Honest label: a hardened GUI container, not a VM —
+ * the Oracle Ampere host has no nested KVM (feasibility.mjs probes and
+ * would report "microvm" on a host that gains /dev/kvm; no microVM
+ * launcher is claimed).
+ */
+export function persistentAdminEnabled(env = process.env) {
+  return String(env.WINKIT_COMPUTER_PERSISTENT_ADMIN || "").trim().toLowerCase() === "on";
+}
+
+export const PERSISTENT_ADMIN_LABEL = "persistent computer (hardened GUI container, not a VM)";
+
+/**
  * Wire feasibility + queue + spec builder. Returns null when the flag is
  * off (default) so the daemon can mount routes only when enabled.
  * Slot count: WINKIT_COMPUTER_SLOTS clamped 1..3, further capped by what
  * the probed host actually fits.
  */
 export function createComputerService({ env = process.env, journal, now, probe } = {}) {
-  if (!computerEnabled(env)) return null;
+  const persistentAdmin = persistentAdminEnabled(env);
+  if (!computerEnabled(env) && !persistentAdmin) return null;
   const feasibility = probeFeasibility(probe);
   const requested = clampSlots(env.WINKIT_COMPUTER_SLOTS);
-  const slots = Math.max(1, Math.min(requested, feasibility.capacity.slots || 1));
-  const manager = new ComputerSessionManager({ slots, journal, now });
+  // Persistent-admin is a single computer for one admin: exactly one slot
+  // whatever the operator set, and no expiry clocks at all.
+  const slots = persistentAdmin ? 1 : Math.max(1, Math.min(requested, feasibility.capacity.slots || 1));
+  const manager = new ComputerSessionManager({
+    slots, journal, now, persistentAdmin,
+    ...(persistentAdmin ? { ttlMs: Infinity, idleMs: Infinity, queueTtlMs: Infinity } : {}),
+  });
+  const config = Object.freeze({
+    mode: persistentAdmin ? "persistent-admin" : "sessions",
+    adminOnly: persistentAdmin,
+    persistent: persistentAdmin,
+    label: persistentAdmin ? PERSISTENT_ADMIN_LABEL : "computer sessions (hardened GUI containers, not VMs)",
+    idleSuspendMs: persistentAdmin ? Infinity : undefined,
+  });
   return {
     feasibility,
     manager,
+    config,
     specFor(session, opts) {
       return buildContainerSpec({
         sessionId: session.id,

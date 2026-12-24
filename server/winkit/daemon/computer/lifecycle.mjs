@@ -706,6 +706,7 @@ export class VmLifecycle {
     const suspended = [];
     for (const s of [...this.manager.sessions.values()]) {
       if (!["running", "paused"].includes(s.state)) continue;
+      if (s.persistent) continue; // persistent admin computer: manual suspend/kill only
       if (at - s.lastActivityAt <= this.idleSuspendMs) continue;
       const r = await this.suspend(s.id, "idle");
       if (r.ok) suspended.push(s.id);
