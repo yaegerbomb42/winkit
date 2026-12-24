@@ -86,6 +86,7 @@ export function buildContainerSpec(opts = {}) {
     "--tmpfs", "/home/winkit/.cache:rw,noexec,nosuid,uid=10001,gid=10001,size=1g",
     "--tmpfs", "/home/winkit/.vnc:rw,noexec,nosuid,uid=10001,gid=10001,size=16m",
     "--tmpfs", "/home/winkit/.config:rw,noexec,nosuid,uid=10001,gid=10001,size=64m",
+    "--tmpfs", "/home/winkit/.fluxbox:rw,noexec,nosuid,uid=10001,gid=10001,size=16m",
     "--user", "10001:10001",
     "--cpus", String(limits.cpus),
     "--memory", `${limits.memGiB}g`,
