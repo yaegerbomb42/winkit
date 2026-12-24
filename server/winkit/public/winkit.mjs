@@ -22233,10 +22233,27 @@ const server = http.createServer(async (req, res) => {
       const op = browserOperatorFor(target.id);
       try {
         if (!op.status().available) throw new BrowserOperatorError(op.status().reason, 503);
-        if (body.action === "click" && body.selector) await op.start();
-        const label = body.action === "click" && body.selector ? await op.labelFor(String(body.selector)) : "";
-        if (isConsequentialBrowserAction(body, label)) {
-          const payload = JSON.stringify({ action: body.action, selector: body.selector || null, x: body.x ?? null, y: body.y ?? null, label });
+        // Batch actions go through the same approval gate: batchGate labels
+        // every click step (refs resolved to selectors, typed text hashed
+        // out of the payload) so a consequential step cannot hide in a batch.
+        let label = "";
+        let gatePayload = null;
+        let actBody = body;
+        if (body.action === "batch") {
+          await op.start();
+          const gate = await op.batchGate(body.steps, { consequential: body.consequential === true });
+          label = gate.label;
+          actBody = { ...body, steps: gate.canonical };
+          if (gate.consequential) gatePayload = JSON.stringify({ action: "batch", steps: gate.payloadSteps, label });
+        } else {
+          if (body.action === "click" && body.selector) await op.start();
+          label = body.action === "click" && body.selector ? await op.labelFor(String(body.selector)) : "";
+          if (isConsequentialBrowserAction(body, label)) {
+            gatePayload = JSON.stringify({ action: body.action, selector: body.selector || null, x: body.x ?? null, y: body.y ?? null, label });
+          }
+        }
+        if (gatePayload) {
+          const payload = gatePayload;
           const payloadSha256 = crypto.createHash("sha256").update(payload).digest("hex");
           const approvalId = typeof body.approvalId === "string" ? body.approvalId : null;
           const pending = approvalId ? browserPendingApprovals.get(approvalId) : null;
@@ -22257,7 +22274,14 @@ const server = http.createServer(async (req, res) => {
           atomicWrite(path.join(approvalsDir(target), approvalId + ".json"),
             JSON.stringify({ ...rec, status: "consumed", consumedAt: new Date().toISOString() }));
         }
-        return json(res, 200, await op.act(body));
+        const actResult = await op.act(actBody);
+        // Formless morph journal: browser subagent engaged for this run.
+        if (actResult.morph && typeof body.runId === "string" && body.runId) {
+          try {
+            journalFor(body.runId)?.append({ type: "winkit", event: "morph:browser-operator", form: "browser-operator", workspaceId: target.id, runId: body.runId });
+          } catch { /* journal is best-effort; the act already succeeded */ }
+        }
+        return json(res, 200, actResult);
       } catch (e) {
         if (e instanceof BrowserOperatorError) return json(res, e.status, { error: e.message });
         throw e;
