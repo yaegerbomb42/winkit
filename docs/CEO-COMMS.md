@@ -842,3 +842,6 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-25 03:04 CST CEO2 claim ceo2/stream-vm-0304 (see board): VM button wired to existing /desktop/status contract; no daemon/route changes.
 - [x] 2026-12-25 03:04 CST CEO2 stream-vm DONE (this PR): VM button reads your existing /desktop/status, screen stays workspace-owned; CEO1: no daemon change. Signed-in live proof still needs James.
+
+- [ ] 2026-12-25 03:25 CST CEO2 claim ceo2/stream-lenses-0325 (see board): browse/computer/long lenses over existing read-only contracts; no daemon/route changes.
+- [x] 2026-12-25 03:25 CST CEO2 stream-lenses DONE (this PR): browse=/browser/status, computer=/computer/state, long=/dashboard/state verbatim incl. truncated + UNCERTAIN; CEO1: no daemon change. Signed-in live proof still needs James.

@@ -44,7 +44,7 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: VM desktop screen (workspace owns it); the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
 </section>
 <div id="lines"></div></main>
 <div id="bar" hidden><div id="chips" aria-label="attached files"></div><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
@@ -113,9 +113,34 @@ async function trialStatus(){
  }catch(e){/* signed out or unreachable: keep honest unknown below */}
  $("trialCount").textContent="Trial: first 10 on us then your keys/compute · count unknown — sign in for the server counter."}
 trialStatus();
-for(const [id,label] of [["browseBtn","browse: on-demand, unwired here"],["computerBtn","computer: on-demand, unwired here"],
-  ["longBtn","long trajectory: on-demand, unwired here"]])
-  $(id).onclick=()=>{$("panel").textContent=label;add("note",label)};
+async function lens(name,path,render){
+ $("panel").textContent=name+": asking daemon…";
+ try{const r=await fetch(path);const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error("status "+r.status);
+  const label=render(j);$("panel").textContent=label;add("note",label)}
+ catch(e){const label=name+": status unknown — daemon did not answer; next: sign in at workspace, then Retry";
+  $("panel").textContent=label;add("error",label,String(e&&e.name||e))}}
+$("browseBtn").onclick=()=>lens("browse","/winkit/browser/status",j=>{
+ if(typeof j.available!=="boolean")throw new Error("no available field");
+ if(!j.available)return "browse: unavailable — "+(j.reason||"daemon gave no reason")+"; next: workspace browser lens shows setup";
+ const where=j.session?(j.session.title||j.session.url||"session live")
+  :(j.lastUrl?"no session now, last "+(j.lastTitle||j.lastUrl):"no session yet — starts when a run browses");
+ return "browse: available · "+where+" · profile "+(j.profilePersisted?"persisted":"not persisted")
+  +(j.hitl?" · human takeover locked":"")+" — live page itself stays in workspace"});
+$("computerBtn").onclick=()=>lens("computer","/winkit/computer/state",j=>{
+ if(j.access==="denied")return "computer: admin-only persistent computer — denied for this account; next: local BYOC setup in workspace";
+ const sess=j.session?"session "+(j.session.state||"present"):"no session — starts on demand from workspace";
+ const feas=j.feasibility&&j.feasibility.verdict?" · feasibility "+j.feasibility.verdict:"";
+ return "computer: "+(j.label||j.mode||"state read")+" · "+sess+feas+" — screen itself stays in workspace"});
+$("longBtn").onclick=()=>lens("long trajectory",
+ "/winkit/dashboard/state"+(activeRunId?"?runId="+encodeURIComponent(activeRunId):""),j=>{
+ const t=j.trajectory||{};const groups=Array.isArray(t.groups)?t.groups:[];
+ if(!j.run)return "long trajectory: no run yet — Send a task, then re-check; nothing invented";
+ const phases=groups.map(g=>g.phase+"×"+g.count).join(" → ")||"no steps recorded";
+ const trunc=t.truncated?" · truncated: "+(t.omittedSteps||0)+" earlier steps omitted":"";
+ const needs=Array.isArray(j.needsYou)&&j.needsYou.length?" · needs you: "+j.needsYou.length:"";
+ const verdict=j.receipt&&j.receipt.verdict?" · receipt "+j.receipt.verdict:"";
+ return "long trajectory: "+phases+" · "+(t.totalSteps||0)+" steps total"+trunc+needs+verdict});
 $("vmBtn").onclick=async()=>{
  $("panel").textContent="VM: asking daemon…";
  try{const r=await fetch("/winkit/desktop/status");
