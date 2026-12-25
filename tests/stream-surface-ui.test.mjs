@@ -166,3 +166,12 @@ test("stream surface: Stop state honest — disabled without live run, cancelled
   assert.match(page, /cancelled.*nothing sent|nothing sent.*cancelled/i, "cancelled confirm is said out loud");
   assert.doesNotMatch(page, /confirm:\/\^\\\/\(stop\|revert\)\/\.test\(v\)\?confirm/, "cancelled confirm must not still POST confirm:false to daemon");
 });
+test("stream surface: Send state + model-pick honesty — no silent no-op, no silent label pick", () => {
+  assert.match(page, /id="send"[^>]*disabled/, "Send starts disabled: empty input, nothing to send");
+  assert.match(page, /updateSend/, "Send state recomputed on input/attach/start");
+  assert.match(page, /type a task or attach a file/i, "disabled Send says why");
+  assert.match(page, /Starting/, "Send shows in-flight state while run starts");
+  assert.match(page, /label only/i, "preset model labels named label-only, not silently ignored");
+  assert.match(page, /model.*onchange|onchange.*model|\$\("model"\)\.onchange/, "model change acknowledged like mode change");
+  assert.match(page, /workspace active profile/, "label pick says what actually runs");
+});
