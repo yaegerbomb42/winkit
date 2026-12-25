@@ -158,3 +158,11 @@ test("stream surface: recent runs rejoin over existing GET /winkit/runs", () => 
   assert.match(page, /following/, "the run already being followed is marked, not duplicated");
   assert.match(page, /\.slice\(0,8\)/, "recent list capped, daemon order kept");
 });
+test("stream surface: Stop state honest — disabled without live run, cancelled confirm sends nothing", () => {
+  assert.match(page, /id="stop"[^>]*disabled/, "Stop starts disabled: no run followed yet, nothing to stop");
+  assert.match(page, /updateStop/, "Stop state recomputed when run starts/ends");
+  assert.match(page, /no live run to stop/i, "disabled Stop says why, never a dead-looking live button");
+  assert.match(page, /Stopping/, "Stop shows in-flight state, no double-stop");
+  assert.match(page, /cancelled.*nothing sent|nothing sent.*cancelled/i, "cancelled confirm is said out loud");
+  assert.doesNotMatch(page, /confirm:\/\^\\\/\(stop\|revert\)\/\.test\(v\)\?confirm/, "cancelled confirm must not still POST confirm:false to daemon");
+});
