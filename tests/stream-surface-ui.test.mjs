@@ -411,3 +411,15 @@ test("stream surface: left rail scrubber + loopback — verb index, real counts,
   const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
   assert.match(mobile, /#rail\{[^}]*overflow-x:auto/, "rail becomes sideways-scroll row on mobile, never eats stream width");
 });
+
+test("stream surface: receipt scrubber — verdict/marks/artifacts/routing/needs sections, real counts", () => {
+  assert.match(page, /id="receiptScrub"/, "receipt scrubber strip present");
+  assert.match(page, /aria-label="receipt scrubber[^"]*"/, "scrubber labelled");
+  assert.match(page, /function renderReceiptScrub\(/, "scrubber rendered from receipt sections");
+  assert.match(page, /data-section/, "receipt lines tagged by section for scrub targets");
+  assert.match(page, /scrollIntoView/, "scrub button scrolls to its section line");
+  assert.match(page, /receipt scrubber[^<]*verdict|verdict[^<]*receipt scrubber/i, "technical details describe receipt scrubber");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /#receiptScrub\{[^}]*overflow-x:auto/, "scrubber is one sideways-scroll row on mobile");
+  assert.match(mobile, /#receiptScrub button\{[^}]*min-height:44px/, "scrubber buttons 44px on mobile");
+});
