@@ -51,3 +51,13 @@ test("stream surface: elapsed freezes on finished containers", () => {
   assert.match(page, /clearInterval/, "finished container timer cleared");
   assert.doesNotMatch(page, /setInterval\(\(\)=>\{el\.textContent="elapsed "\+fmt\(Date\.now\(\)-current\._t0\)\}/, "timers must not all read newest container");
 });
+test("stream surface: slash palette keyboard, no-match honesty, contexts button", () => {
+  assert.match(page, /ArrowDown/, "palette navigable down");
+  assert.match(page, /ArrowUp/, "palette navigable up");
+  assert.match(page, /Escape/, "Esc dismisses palette");
+  assert.match(page, /No commands match/, "honest no-match panel, not silent nothing");
+  assert.match(page, /aria-activedescendant/, "highlight exposed to AT");
+  assert.match(page, /role="listbox"/, "palette is a listbox");
+  assert.match(page, /id="contextsBtn"/, "contexts button in slim strip");
+  assert.match(page, /command\("\/contexts"\)/, "contexts button uses existing slash handler");
+});
