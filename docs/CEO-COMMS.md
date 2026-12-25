@@ -859,3 +859,6 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-25 05:14 CST CEO2 claim ceo2/stream-attach-0514 (see board): attach count/cap state + duplicate guard; no daemon/route changes.
 - [x] 2026-12-25 05:14 CST CEO2 stream-attach DONE (this PR, see board): attach N/5 + total size, disabled at cap, exact duplicate refused. Signed-in live proof still needs James.
+
+- [ ] 2026-12-25 05:24 CST CEO2 claim ceo2/stream-lens-0524 (see board): lens buttons in-flight guard, no duplicate daemon reads; no daemon/route changes.
+- [x] 2026-12-25 05:24 CST CEO2 stream-lens DONE (this PR, see board): six lens buttons disable asking… in flight, restore on success/failure. Signed-in live proof still needs James.

@@ -49,7 +49,7 @@ button{cursor:pointer}button:disabled{color:#9a9587;cursor:default}button.primar
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button" disabled title="paste a Groq key and tick consent first — keys are never sent without consent">Validate + enter</button> <span id="gateMsg" class="muted">paste a key and tick consent — keys are never sent without consent</span></p>
-<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. When a run ends, its receipt is fetched from the daemon dashboard state and shown verbatim — verdict (UNCERTAIN stays UNCERTAIN), marks with notes collapsed, artifact count, routing model/reason or the daemon's no-reason note, and needs-you items without action bodies; if the daemon does not answer, the receipt says unknown instead of guessing. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. The stream only auto-scrolls while you are near the bottom; scrolled up reading history, new lines count into a jump-to-latest pill instead of yanking the view. Error lines carry a one-shot Retry button that re-runs the exact failed read, command, receipt fetch, or run start (prompt and attachments kept); where nothing can be retried, no button is shown. Slash commands without a daemon handler say so — nothing is faked. The runs button lists your recent daemon runs (status and start time as recorded) and tapping one follows its telemetry here, so a run started earlier can be rejoined without remembering its URL; the run already being followed is marked and disabled. Stop is disabled with its reason when no live run is followed or the run already ended, names the followed run while live, and shows Stopping while the daemon stop is in flight; cancelling a /stop or /revert confirm sends nothing to the daemon. Send is disabled with its reason until a task is typed or a file attached, and shows Starting while a run start is in flight; preset model labels (groq / auto, openrouter / free, own keys) are label only — the workspace active profile runs unless a ranked Groq model is picked, and the starting line says which. Gate Validate stays disabled until a key is pasted and consent is ticked — keys are never sent without consent, and a second click while validating sends nothing again; after validation the values are cleared, so a failed key must be pasted again to retry. Attach button carries the real attached count (N/5) and total size, disables at the 5-file cap naming remove-one as the next step, and an exact duplicate file (same name, size and modified time) is refused as already attached instead of silently doubling toward the cap.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. When a run ends, its receipt is fetched from the daemon dashboard state and shown verbatim — verdict (UNCERTAIN stays UNCERTAIN), marks with notes collapsed, artifact count, routing model/reason or the daemon's no-reason note, and needs-you items without action bodies; if the daemon does not answer, the receipt says unknown instead of guessing. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. The stream only auto-scrolls while you are near the bottom; scrolled up reading history, new lines count into a jump-to-latest pill instead of yanking the view. Error lines carry a one-shot Retry button that re-runs the exact failed read, command, receipt fetch, or run start (prompt and attachments kept); where nothing can be retried, no button is shown. Slash commands without a daemon handler say so — nothing is faked. The runs button lists your recent daemon runs (status and start time as recorded) and tapping one follows its telemetry here, so a run started earlier can be rejoined without remembering its URL; the run already being followed is marked and disabled. Stop is disabled with its reason when no live run is followed or the run already ended, names the followed run while live, and shows Stopping while the daemon stop is in flight; cancelling a /stop or /revert confirm sends nothing to the daemon. Send is disabled with its reason until a task is typed or a file attached, and shows Starting while a run start is in flight; preset model labels (groq / auto, openrouter / free, own keys) are label only — the workspace active profile runs unless a ranked Groq model is picked, and the starting line says which. Gate Validate stays disabled until a key is pasted and consent is ticked — keys are never sent without consent, and a second click while validating sends nothing again; after validation the values are cleared, so a failed key must be pasted again to retry. Attach button carries the real attached count (N/5) and total size, disables at the 5-file cap naming remove-one as the next step, and an exact duplicate file (same name, size and modified time) is refused as already attached instead of silently doubling toward the cap. Lens buttons (contexts, VM, browse, computer, long trajectory, runs) disable with an asking label while their daemon read is in flight — a second click sends nothing again — and restore on success or failure; other lenses stay usable.</p></details>
 </section>
 <div id="lines"></div></main>
 <button id="jump" type="button" hidden></button>
@@ -166,13 +166,21 @@ async function trialStatus(){
  }catch(e){/* signed out or unreachable: keep honest unknown below */}
  $("trialCount").textContent="Trial: first 10 on us then your keys/compute · count unknown — sign in for the server counter."}
 trialStatus();
-async function lens(name,path,render){jumpLatest();
+const lensBusy=new Set();
+const LENS_BTNS={contexts:"contextsBtn",VM:"vmBtn",browse:"browseBtn",computer:"computerBtn","long trajectory":"longBtn",runs:"runsBtn"};
+function setLensBusy(name,busy){const b=$(LENS_BTNS[name]);if(!b)return;
+ if(busy){b.dataset.label=b.textContent;b.disabled=true;b.textContent=b.dataset.label+" \u2026";
+  b.title="asking daemon \u2014 wait for the reply, a second click sends nothing again"}
+ else{b.disabled=false;b.textContent=b.dataset.label||b.textContent;b.removeAttribute("title")}}
+async function guardedLens(name,fn){if(lensBusy.has(name))return;lensBusy.add(name);setLensBusy(name,true);
+ try{await fn()}finally{lensBusy.delete(name);setLensBusy(name,false)}}
+async function lens(name,path,render){jumpLatest();return guardedLens(name,async()=>{
  $("panel").textContent=name+": asking daemon…";
  try{const r=await fetch(path);const j=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error("status "+r.status);
   const label=render(j);$("panel").textContent=label;add("note",label)}
  catch(e){const label=name+": status unknown — daemon did not answer; next: sign in at workspace, then Retry";
-  $("panel").textContent=label;add("error",label,String(e&&e.name||e),true,()=>lens(name,path,render))}}
+  $("panel").textContent=label;add("error",label,String(e&&e.name||e),true,()=>lens(name,path,render))}})}
 $("browseBtn").onclick=()=>lens("browse","/winkit/browser/status",j=>{
  if(typeof j.available!=="boolean")throw new Error("no available field");
  if(!j.available)return "browse: unavailable — "+(j.reason||"daemon gave no reason")+"; next: workspace browser lens shows setup";
@@ -194,7 +202,7 @@ $("longBtn").onclick=()=>lens("long trajectory",
  const needs=Array.isArray(j.needsYou)&&j.needsYou.length?" · needs you: "+j.needsYou.length:"";
  const verdict=j.receipt&&j.receipt.verdict?" · receipt "+j.receipt.verdict:"";
  return "long trajectory: "+phases+" · "+(t.totalSteps||0)+" steps total"+trunc+needs+verdict});
-async function vmStatus(){jumpLatest();
+async function vmStatus(){return guardedLens("VM",async()=>{jumpLatest();
  $("panel").textContent="VM: asking daemon…";
  try{const r=await fetch("/winkit/desktop/status");
   const j=await r.json().catch(()=>({}));
@@ -211,9 +219,9 @@ async function vmStatus(){jumpLatest();
    ?"next: start the VM from workspace, then re-check here"
    :"next: VM attach is disabled on this daemon — workspace shows the honest starting state");
  }catch(e){const label="VM: status unknown — daemon did not answer; next: sign in at workspace, then Retry";
-  $("panel").textContent=label;add("error",label,String(e&&e.name||e),true,()=>vmStatus())}}
+  $("panel").textContent=label;add("error",label,String(e&&e.name||e),true,()=>vmStatus())}})}
 $("vmBtn").onclick=()=>vmStatus();
-async function recentRuns(){jumpLatest();
+async function recentRuns(){return guardedLens("runs",async()=>{jumpLatest();
  $("panel").textContent="runs: asking daemon\u2026";
  try{const res=await fetch("/winkit/runs");const j=await res.json().catch(()=>({}));
   if(!res.ok||!Array.isArray(j.runs))throw new Error("status "+res.status);
@@ -230,9 +238,9 @@ async function recentRuns(){jumpLatest();
    b.onclick=()=>{history.replaceState(null,"","?runId="+encodeURIComponent(r.runId));receiptFor=null;connectTelemetry(r.runId)};
    current.appendChild(b)});jumpLatest();
  }catch(e){const label="runs: status unknown \u2014 daemon did not answer; next: sign in at workspace, then Retry";
-  $("panel").textContent=label;add("error",label,String(e&&e.name||e),true,()=>recentRuns())}}
+  $("panel").textContent=label;add("error",label,String(e&&e.name||e),true,()=>recentRuns())}})}
 $("runsBtn").onclick=()=>recentRuns();
-$("contextsBtn").onclick=()=>{$("panel").textContent="contexts: daemon reply in stream below";add("working","/contexts");command("/contexts")};
+$("contextsBtn").onclick=()=>guardedLens("contexts",async()=>{$("panel").textContent="contexts: daemon reply in stream below";add("working","/contexts");await command("/contexts")});
 let validating=false;
 function updateGate(){const b=$("validate");const hasKey=!!$("key").value.trim();const consent=$("consent").checked;
  b.disabled=validating||!hasKey||!consent;
