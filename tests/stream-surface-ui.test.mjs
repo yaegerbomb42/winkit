@@ -592,3 +592,20 @@ test("stream surface: keyboard shortcuts overlay — ? toggle, real handlers onl
   assert.match(mobile, /#keysClose\{[^}]*min-height:44px/, "close 44px on mobile");
   assert.match(mobile, /#keysPanel\{[^}]*left:12px/, "panel fits narrow screens, no overflow");
 });
+
+test("stream surface: error jump — real count, cycles errors, unhides/expands, honest empty", () => {
+  assert.match(page, /id="errorsBtn"/, "visible errors button beside find/keys");
+  assert.match(page, /function errorLines\(/, "error lines collected from real stream lines");
+  assert.match(page, /function updateErrors\(/, "count refreshes as lines arrive");
+  assert.match(page, /function jumpError\(/, "one jump path for next/previous");
+  assert.match(page, /no errors in stream yet/i, "empty state disabled with reason, never a fake count");
+  assert.match(page, /error .* of .*|errors? \\\u00b7|errors? ·/i, "label names real position/count incl grouped repeats");
+  assert.match(page, /shiftKey[^}]*jumpError\(-1\)|jumpError\(e\.shiftKey\?-1:1\)/, "shift-click goes to previous error");
+  const jump = page.slice(page.indexOf("function jumpError("));
+  assert.match(jump.slice(0, 900), /verbFilter="all"/, "jump to a filtered-out error clears filter instead of flashing invisible line");
+  assert.match(jump.slice(0, 900), /setCollapsed\(box,false\)/, "jump expands a collapsed error block");
+  assert.match(jump.slice(0, 900), /scrollIntoView/, "jump scrolls the error into view");
+  assert.match(page, /error jump|jump to (the )?next error/i, "technical details describe error jump honestly");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /#errorsBtn\{[^}]*min-height:44px/, "errors button 44px on mobile");
+});
