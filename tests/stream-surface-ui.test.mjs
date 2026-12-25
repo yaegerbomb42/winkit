@@ -307,3 +307,11 @@ test("stream surface: browse panel pretty-print — title and url, session, cont
   assert.match(page, /last page/, "no-session state names last page title and url");
   assert.match(page, /status only, never a fabricated view|never a fabricated/, "technical details: browse is status only, no fake page view");
 });
+test("stream surface: long trajectory pretty-print — phase rows, needs-you named, receipt marks", () => {
+  assert.match(page, /longLens/, "long button renders structured panel, not one cramped line");
+  assert.match(page, /of shown steps|% of shown/, "per-phase share of shown steps named");
+  assert.match(page, /showing last .* of .* steps|earlier steps omitted/, "truncated trajectory says shown-of-total, never whole run");
+  assert.match(page, /needs you:/, "needs-you items named in long panel, not just a count");
+  assert.match(page, /no steps recorded/, "run with no steps says so honestly");
+  assert.match(page, /long-trajectory button pretty-prints|long trajectory button pretty-prints/i, "technical details describe the panel");
+});
