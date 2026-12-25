@@ -97,12 +97,13 @@ test("stream surface: attach wired to daemon run attachments contract", () => {
   assert.match(page, /id="chips"/, "attachment chips with remove");
   assert.match(page, /10 MB|15 MB/, "honest size caps stated");
 });
-test("stream surface: VM button wired to daemon desktop status, screen stays unwired", () => {
+test("stream surface: VM button wired to daemon desktop status, points to computer lens for screen", () => {
   assert.match(page, /\/winkit\/desktop\/status/, "VM button reads existing GET /winkit/desktop/status");
   for (const s of ["vmAttached", "vmAttachEnabled", "computerUse", "liveView"])
     assert.ok(page.includes(s), s + " rendered from daemon reply, not assumed");
   assert.doesNotMatch(page, /desktop unwired here — open workspace VM \(honest starting state there\)/, "old static VM label gone");
-  assert.match(page, /desktop screen.*unwired|screen itself.*workspace/i, "desktop screen honestly still workspace-owned");
+  assert.match(page, /computer button.*screen|screen.*computer button/i, "VM button points to computer lens, which embeds the screen here");
+  assert.doesNotMatch(page, /desktop screen itself stays in workspace, unwired here/, "old unwired-here VM copy gone");
 });
 test("stream surface: browse/computer/long lenses wired to read-only daemon contracts", () => {
   assert.doesNotMatch(page, /on-demand, unwired here/, "no lens button left as a static unwired label");
@@ -242,4 +243,40 @@ test("stream surface: elapsed ticks only while work is live, freezes at end", ()
   assert.match(page, /replay may predate/, "followed duration never claimed as total run time");
   assert.match(page, /aria-hidden/, "1s elapsed ticks are not announced by the aria-live stream");
   assert.doesNotMatch(page, /const box=current/, "no unconditional timer at container birth (gate/idle/done ticked forever)");
+});
+
+test("stream surface: computer lens embeds live VM screen only from exact ticketed daemon path", () => {
+  const m = page.match(/SCREEN_RE=\/(.+)\/;/);
+  assert.ok(m, "screen path gate named SCREEN_RE, same contract as workspace screenPath");
+  const re = new RegExp(m[1]);
+  assert.ok(re.test("/computer/sessions/fake-session/screen/view?ticket=FAKE-TICKET"), "exact daemon form accepted (fake fixture ticket)");
+  assert.ok(!re.test("https://evil.example/computer/sessions/x/screen/view?ticket=FAKE"), "absolute URL refused");
+  assert.ok(!re.test("//evil.example/computer/sessions/x/screen/view?ticket=FAKE"), "protocol-relative refused");
+  assert.ok(!re.test("/computer/sessions/x/screen/view"), "ticketless path refused");
+  assert.ok(!re.test("/computer/sessions/x/screen/view?ticket=FAKE&extra=1"), "extra params refused");
+  assert.ok(!re.test("/computer/sessions/x/screen/view?ticket=FAKE#frag"), "fragment refused");
+  assert.ok(!re.test("/computer/sessions/x/y/screen/view?ticket=FAKE"), "extra path segment refused");
+  assert.match(page, /"\/winkit"\+p/, "iframe src is hosted daemonBase /winkit + validated path, like workspace");
+  assert.match(page, /<iframe id="vmFrame" title="VM screen"/, "live screen iframe titled VM screen");
+  assert.match(page, /#vmFrame\{[^}]*width:100%[^}]*aspect-ratio:4\/3/, "screen fills width at 4/3, no mobile overflow");
+  assert.match(page, /live VM screen/i, "screen labelled live, session state named");
+  assert.match(page, /shares control with you/i, "opening shares control — never claimed view-only");
+  assert.doesNotMatch(page, /screen itself stays in workspace/, "old workspace-only screen copy gone");
+});
+test("stream surface: VM screen honest states — starting/paused/denied/invalid show no fake frame", () => {
+  assert.match(page, /Desktop starting/, "running without a frame says desktop starting");
+  assert.match(page, /no desktop frame yet/i, "no-frame state named, nothing faked");
+  assert.match(page, /paused.*resume in workspace|resume in workspace.*paused/i, "paused names resume-in-workspace, no screen");
+  assert.match(page, /hideVmScreen\(\)/, "denied/no-session removes any prior frame");
+  assert.match(page, /renderVmScreen\([^,]+,null\)/, "honest states render label with no iframe src");
+  assert.match(page, /removeAttribute\("src"\)/, "frame src removed when screen goes away, ticket not left loaded");
+});
+test("stream surface: VM screen ticket hygiene + stable ticket does not reload frame", () => {
+  assert.doesNotMatch(page, /add\([^)]*novncPath/, "ticketed path never written to transcript lines");
+  assert.doesNotMatch(page, /textContent=[^;]*novncPath/, "ticketed path never written to panel/label text");
+  assert.doesNotMatch(page, /console\.[a-z]+\([^)]*novncPath/, "ticketed path never logged");
+  assert.match(page, /vmScreenSrc!==src/, "same stable ticket keeps the loaded frame, no teardown/reload on re-click");
+  assert.match(page, /ticket.*only in the frame|never in transcript/i, "technical details state ticket hygiene");
+  assert.doesNotMatch(page, /Unwired here: VM desktop screen/, "technical details no longer call VM screen unwired");
+  assert.match(page, /Unwired here: live browser page/, "live browser page still honestly workspace-owned");
 });
