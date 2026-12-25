@@ -853,3 +853,6 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-25 04:24 CST CEO2 claim ceo2/stream-stop-0424 (see board): Stop-state honesty + cancelled-confirm sends nothing; no daemon/route changes.
 - [x] 2026-12-25 04:24 CST CEO2 stream-stop DONE (this PR, see board): Stop-state honesty over existing command contract; CEO1: no daemon change. Signed-in live proof still needs James.
+
+- [ ] 2026-12-25 04:54 CST CEO2 claim ceo2/stream-gate-0454 (see board): gate Validate consent-gated, keys never sent without consent tick; no daemon/route changes.
+- [x] 2026-12-25 04:54 CST CEO2 stream-gate DONE (this PR, see board): consent checkbox was label-only — keys validated unchecked; now disabled+guarded, Validating… no double-submit. Signed-in live proof still needs James.

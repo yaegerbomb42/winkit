@@ -175,3 +175,11 @@ test("stream surface: Send state + model-pick honesty — no silent no-op, no si
   assert.match(page, /model.*onchange|onchange.*model|\$\("model"\)\.onchange/, "model change acknowledged like mode change");
   assert.match(page, /workspace active profile/, "label pick says what actually runs");
 });
+test("stream surface: gate Validate consent-gated — keys never sent without consent tick", () => {
+  assert.match(page, /id="validate"[^>]*disabled/, "Validate starts disabled: no key pasted, no consent yet");
+  assert.match(page, /updateGate/, "Validate state recomputed on key input / consent / validate");
+  assert.match(page, /tick consent/i, "disabled Validate says consent is required before keys are sent");
+  assert.match(page, /Validating/, "Validate shows in-flight state, no double-validate");
+  assert.match(page, /without consent.*nothing sent|nothing sent.*without consent/i, "guard says out loud that no key left the page");
+  assert.match(page, /paste it again to retry/i, "cleared values are named — Retry needs a re-paste, not a dead button");
+});

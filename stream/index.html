@@ -48,8 +48,8 @@ button{cursor:pointer}button:disabled{color:#9a9587;cursor:default}button.primar
 <textarea id="key" rows="3" placeholder="gsk_… (one key per line, up to 5)" autocomplete="off" spellcheck="false" style="width:100%" aria-label="Groq keys, one per line"></textarea>
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
-<p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. When a run ends, its receipt is fetched from the daemon dashboard state and shown verbatim — verdict (UNCERTAIN stays UNCERTAIN), marks with notes collapsed, artifact count, routing model/reason or the daemon's no-reason note, and needs-you items without action bodies; if the daemon does not answer, the receipt says unknown instead of guessing. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. The stream only auto-scrolls while you are near the bottom; scrolled up reading history, new lines count into a jump-to-latest pill instead of yanking the view. Error lines carry a one-shot Retry button that re-runs the exact failed read, command, receipt fetch, or run start (prompt and attachments kept); where nothing can be retried, no button is shown. Slash commands without a daemon handler say so — nothing is faked. The runs button lists your recent daemon runs (status and start time as recorded) and tapping one follows its telemetry here, so a run started earlier can be rejoined without remembering its URL; the run already being followed is marked and disabled. Stop is disabled with its reason when no live run is followed or the run already ended, names the followed run while live, and shows Stopping while the daemon stop is in flight; cancelling a /stop or /revert confirm sends nothing to the daemon. Send is disabled with its reason until a task is typed or a file attached, and shows Starting while a run start is in flight; preset model labels (groq / auto, openrouter / free, own keys) are label only — the workspace active profile runs unless a ranked Groq model is picked, and the starting line says which.</p></details>
+<p><button class="primary" id="validate" type="button" disabled title="paste a Groq key and tick consent first — keys are never sent without consent">Validate + enter</button> <span id="gateMsg" class="muted">paste a key and tick consent — keys are never sent without consent</span></p>
+<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. When a run ends, its receipt is fetched from the daemon dashboard state and shown verbatim — verdict (UNCERTAIN stays UNCERTAIN), marks with notes collapsed, artifact count, routing model/reason or the daemon's no-reason note, and needs-you items without action bodies; if the daemon does not answer, the receipt says unknown instead of guessing. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. The stream only auto-scrolls while you are near the bottom; scrolled up reading history, new lines count into a jump-to-latest pill instead of yanking the view. Error lines carry a one-shot Retry button that re-runs the exact failed read, command, receipt fetch, or run start (prompt and attachments kept); where nothing can be retried, no button is shown. Slash commands without a daemon handler say so — nothing is faked. The runs button lists your recent daemon runs (status and start time as recorded) and tapping one follows its telemetry here, so a run started earlier can be rejoined without remembering its URL; the run already being followed is marked and disabled. Stop is disabled with its reason when no live run is followed or the run already ended, names the followed run while live, and shows Stopping while the daemon stop is in flight; cancelling a /stop or /revert confirm sends nothing to the daemon. Send is disabled with its reason until a task is typed or a file attached, and shows Starting while a run start is in flight; preset model labels (groq / auto, openrouter / free, own keys) are label only — the workspace active profile runs unless a ranked Groq model is picked, and the starting line says which. Gate Validate stays disabled until a key is pasted and consent is ticked — keys are never sent without consent, and a second click while validating sends nothing again; after validation the values are cleared, so a failed key must be pasted again to retry.</p></details>
 </section>
 <div id="lines"></div></main>
 <button id="jump" type="button" hidden></button>
@@ -233,9 +233,25 @@ async function recentRuns(){jumpLatest();
   $("panel").textContent=label;add("error",label,String(e&&e.name||e),true,()=>recentRuns())}}
 $("runsBtn").onclick=()=>recentRuns();
 $("contextsBtn").onclick=()=>{$("panel").textContent="contexts: daemon reply in stream below";add("working","/contexts");command("/contexts")};
+let validating=false;
+function updateGate(){const b=$("validate");const hasKey=!!$("key").value.trim();const consent=$("consent").checked;
+ b.disabled=validating||!hasKey||!consent;
+ b.textContent=validating?"Validating\u2026":"Validate + enter";
+ b.title=validating?"validation in flight \u2014 wait for the ranking"
+  :!hasKey?"paste a Groq key first"
+  :!consent?"tick consent first \u2014 keys are never sent without consent"
+  :"validate and rank your keys";
+ if(!validating)$("gateMsg").textContent=!hasKey?"paste a key and tick consent \u2014 keys are never sent without consent"
+  :!consent?"tick consent to send keys for validation \u2014 without consent nothing sent"
+  :"ready \u2014 consent given, keys validate then clear"}
+$("key").addEventListener("input",updateGate);
+$("consent").addEventListener("change",updateGate);
 $("validate").onclick=async()=>{
+ if(validating)return;
  const keys=[...new Set($("key").value.split(/\n/).map(s=>s.trim()).filter(Boolean))].slice(0,5);
  if(!keys.length){$("gateMsg").textContent="Paste a Groq key first";return}
+ if(!$("consent").checked){$("gateMsg").textContent="tick consent first \u2014 without consent nothing sent";return}
+ validating=true;updateGate();
  $("gateMsg").textContent="validating "+keys.length+" key"+(keys.length>1?"s":"")+"…";
  const results=[];
  for(const key of keys){const t0=performance.now();
@@ -243,12 +259,12 @@ $("validate").onclick=async()=>{
    const j=await r.json();
    results.push({...j,ok:!!(r.ok&&j.ok),ms:Math.round(performance.now()-t0)})}
   catch(e){results.push({ok:false,error:"sign in at workspace first",ms:Math.round(performance.now()-t0)})}}
- $("key").value="";
+ $("key").value="";validating=false;
  const ranked=results.filter(r=>r.ok).sort((a,b)=>(b.modelCount||0)-(a.modelCount||0)||a.ms-b.ms);
  const failed=results.filter(r=>!r.ok);
  if(!ranked.length){const f=failed[0]||{};
-  $("gateMsg").textContent=(f.error||"Invalid key")+" — check the key, then Retry";
-  add("error",(f.error||"invalid key")+" — next: check key, Retry");return}
+  updateGate();$("gateMsg").textContent=(f.error||"Invalid key")+" — values cleared, paste it again to retry";
+  add("error",(f.error||"invalid key")+" — next: check key, paste it again to retry (values cleared)");return}
  $("gate").hidden=true;$("bar").hidden=false;
  add("connecting","your keys ranked by models reachable, then validate latency — quota unknown");
  ranked.forEach((r,i)=>add("connecting","#"+(i+1)+" groq "+(r.masked||"gsk_••••")+" · "+(r.modelCount||0)+" models reachable · validated in "+r.ms+"ms"
@@ -257,7 +273,7 @@ $("validate").onclick=async()=>{
  const models=Array.isArray(ranked[0].models)?ranked[0].models:[];
  if(models.length)$("model").replaceChildren(new Option("groq / auto","groq / auto"),
   ...models.map(m=>new Option("groq / "+m,m)),new Option("own keys","own keys"));
- add("note","type a task and Send starts a real run here, or /help");trialStatus();$("input").focus()};
+ add("note","type a task and Send starts a real run here, or /help");updateGate();trialStatus();$("input").focus()};
 let attached=[];
 function fmtSize(n){return n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB"}
 function renderChips(){const box=$("chips");box.textContent="";
@@ -332,7 +348,7 @@ $("stop").onclick=async()=>{if(!activeRunId||streamEnded||stopping)return;
  stopping=true;updateStop();add("working","/stop \u2014 asking daemon to stop run "+String(activeRunId).slice(0,12));
  const sent=await command("/stop");
  if(!sent||streamEnded){stopping=false;updateStop()}};
-updateStop();updateSend();
+updateStop();updateSend();updateGate();
 $("input").addEventListener("keydown",e=>{
  if(palOpen&&e.key==="Escape"){e.preventDefault();palDismissed=true;palette();return}
  if(palItems.length&&(e.key==="ArrowDown"||e.key==="ArrowUp")){e.preventDefault();
