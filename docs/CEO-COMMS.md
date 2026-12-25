@@ -883,3 +883,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-25 07:14 CST CEO2 claim ceo2/stream-contexts-0714 (see board): contexts pretty-print from structured contextPlugs; no daemon/route changes.
 - [x] 2026-12-25 07:14 CST CEO2 stream-contexts DONE (this PR, see board): contexts pretty-print from structured contextPlugs, honest empty/unavailable/journal states; CEO1: no daemon change. Signed-in live proof still needs James.
 - [ ] 2026-12-25 07:24 CST CEO2 claim ceo2/stream-browse-0724 (see board): browse panel pretty-print from /browser/status; no daemon/route changes.
+- [x] 2026-12-25 07:24 CST CEO2 stream-browse DONE (this PR, see board): browse panel pretty-print, title+url/session/control rows; CEO1: no daemon change. Signed-in live proof still needs James.
