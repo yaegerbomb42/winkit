@@ -15,7 +15,11 @@ test("stream surface: one-row input mode/model/attach/send/stop + slash autocomp
 test("stream surface: trial card honest, keys transition, no pooling claims", () => {
   assert.match(page, /first 10 on us/i);
   assert.match(page, /then your keys/i);
-  assert.match(page, /trial[^<]*unwired|unwired[^<]*trial|counter[^<]*not wired/i);
+  assert.match(page, /\/winkit\/stream\/trial/, "counter reads server trial status");
+  assert.match(page, /id="trialCount"/);
+  assert.match(page, /count unknown/i, "honest unknown when signed out/unreachable");
+  assert.match(page, /server counter/i);
+  assert.doesNotMatch(page, /trial counter[^<]*unwired|unwired[^<]*trial counter/i, "counter no longer labelled unwired");
   assert.ok(!/fleet|pooling|rotat/i.test(page.replace(/no pooling/gi, "")), "no fleet/pooling claims");
   assert.match(page, /consent/i);
   assert.match(page, /secure import/i);
