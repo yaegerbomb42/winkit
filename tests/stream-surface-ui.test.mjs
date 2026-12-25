@@ -609,3 +609,18 @@ test("stream surface: error jump — real count, cycles errors, unhides/expands,
   const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
   assert.match(mobile, /#errorsBtn\{[^}]*min-height:44px/, "errors button 44px on mobile");
 });
+
+test("stream surface: checkpoint button — shadow checkpoint via real /checkpoint, honest restore", () => {
+  assert.match(page, /id="checkpointBtn"/, "visible checkpoint button in the lens row, not slash-only");
+  assert.match(page, /checkpointBtn[^>]*title="[^"]*shadow checkpoint/i, "title says shadow checkpoint of the workspace");
+  assert.match(page, /restore[^<"]*workspace|workspace[^<"]*restore/i, "honest: restore stays in workspace, no fake revert here");
+  assert.match(page, /checkpoint:"checkpointBtn"/, "checkpoint joins the lens busy guard — second click sends nothing");
+  const handler = page.slice(page.indexOf('$("checkpointBtn").onclick'));
+  assert.ok(handler.length > 0 && handler.slice(0, 500).includes('command("/checkpoint")'),
+    "button runs the exact existing /checkpoint daemon command, no new route");
+  assert.match(handler.slice(0, 500), /guardedLens\("checkpoint"/, "in-flight guard disables the button while asking");
+  assert.match(page, /checkpoint button[^<]*shadow|shadow checkpoint[^<]*checkpoint button/i,
+    "technical details describe the checkpoint button honestly");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /#checkpointBtn\{[^}]*min-height:44px/, "checkpoint button 44px on mobile");
+});
