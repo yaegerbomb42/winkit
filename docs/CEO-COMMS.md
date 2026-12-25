@@ -889,3 +889,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-25 07:44 CST CEO2 claim ceo2/stream-computer-0744 (see board): computer panel pretty-print from /computer/state; no daemon/route changes.
 - [x] 2026-12-25 07:44 CST CEO2 stream-computer DONE (this PR, see board): computer panel pretty-print, allowlist count only + ticket hygiene preserved; CEO1: no daemon change. Signed-in live proof still needs James.
 - [ ] 2026-12-25 07:54 CST CEO2 claim ceo2/stream-receipt-0754 (see board): receipt pretty-print from dashboard/state; no daemon/route changes.
+- [x] 2026-12-25 07:54 CST CEO2 stream-receipt DONE (this PR, see board): receipt pretty-print, mark notes visible + artifact rows named/capped; CEO1: no daemon change. Signed-in live proof still needs James.
