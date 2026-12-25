@@ -88,3 +88,12 @@ test("stream surface: mode select wired to daemon run-config, receipt echoes con
   assert.match(page, /j\.config/, "receipt echoes daemon-returned config, not assumed");
   assert.match(page, /mode.*sent as run-config on next Send/, "mode change acknowledged honestly");
 });
+test("stream surface: attach wired to daemon run attachments contract", () => {
+  assert.doesNotMatch(page, /attach upload/i, "attach no longer labelled unwired");
+  assert.doesNotMatch(page, /upload unwired/i, "old unwired attach note gone");
+  assert.match(page, /body\.attachments=/, "files sent as body.attachments on run start");
+  assert.match(page, /arrayBuffer|readAsDataURL/, "file bytes read client-side for base64 payload");
+  assert.match(page, /multiple/, "multi-file attach");
+  assert.match(page, /id="chips"/, "attachment chips with remove");
+  assert.match(page, /10 MB|15 MB/, "honest size caps stated");
+});
