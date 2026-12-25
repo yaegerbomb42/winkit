@@ -375,3 +375,22 @@ test("stream surface: mini-skydive watch/dive-in/hand-back, honest latency", () 
   assert.match(page, /takeover lock.*workspace|workspace.*takeover/i, "daemon takeover lock lives in workspace, named");
   assert.match(page, /performance\.now\(\)/, "round-trip measured with performance.now");
 });
+
+test("stream surface: mobile gauntlet — scroll rows, thumb bar, no iOS zoom, 44px targets", () => {
+  assert.match(page, /viewport-fit=cover/, "viewport opts into safe-area insets");
+  assert.match(page, /env\(safe-area-inset-bottom\)/, "bar clears the home indicator");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.ok(mobile.length > 200, "mobile media block carries the gauntlet rules");
+  assert.match(mobile, /font-size:16px/, "inputs 16px on mobile so iOS does not zoom on focus");
+  assert.match(mobile, /min-height:44px/, "tap targets at least 44px on mobile");
+  assert.match(mobile, /#palette\{[^}]*overflow-x:auto/, "slash palette is one sideways-scroll row, not five wrapped rows eating the stream");
+  assert.match(mobile, /#palette\{[^}]*flex-wrap:nowrap/, "palette never wraps on mobile");
+  assert.match(mobile, /#contexts\{[^}]*overflow-x:auto/, "lens row scrolls sideways in one row on mobile");
+  assert.match(mobile, /#input\{[^}]*flex:1 1 100%/, "task input takes its own full-width row on mobile");
+  assert.match(mobile, /#stop,#send\{[^}]*flex:1/, "Stop and Send are half-width thumb targets, never orphaned");
+  assert.match(mobile, /text-overflow:ellipsis/, "long attachment names ellipsize in chips instead of growing the bar");
+  assert.match(page, /\.title=f\.name|title.*f\.name/, "full attachment name kept on chip title while ellipsized");
+  assert.match(page, /scroll sideways in one row/i, "technical details describe mobile scroll rows");
+  assert.match(page, /does not zoom|no iOS zoom/i, "technical details name the 16px no-zoom rule");
+  assert.match(page, /44px/, "technical details name the tap-target floor");
+});
