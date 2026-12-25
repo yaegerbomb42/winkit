@@ -128,3 +128,11 @@ test("stream surface: run-end receipt auto-fetched, verdict/marks/routing/needsY
   assert.match(page, /no routing reason|routing.*note/, "null routing reason renders daemon note, never invented why");
   assert.doesNotMatch(page, /\.action\.body|action\.path/, "approval action bodies never rendered");
 });
+test("stream surface: scroll stick + jump pill, reading history never yanked", () => {
+  assert.doesNotMatch(page, /if\(scroll\)\$\("stream"\)\.scrollTop=1e9/, "unconditional yank-to-bottom gone");
+  assert.match(page, /id="jump"/, "jump pill present");
+  assert.match(page, /nearBottom|scrollHeight-.*scrollTop/, "stick decided from real scroll position");
+  assert.match(page, /unseen/, "unseen lines counted while scrolled up");
+  assert.match(page, /new.*jump to latest|jump to latest/i, "pill says count + action honestly");
+  assert.match(page, /addEventListener\("scroll"/, "manual scroll back to bottom clears pill");
+});
