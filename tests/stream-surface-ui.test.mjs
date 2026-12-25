@@ -59,7 +59,7 @@ test("stream surface: slash palette keyboard, no-match honesty, contexts button"
   assert.match(page, /aria-activedescendant/, "highlight exposed to AT");
   assert.match(page, /role="listbox"/, "palette is a listbox");
   assert.match(page, /id="contextsBtn"/, "contexts button in slim strip");
-  assert.match(page, /command\("\/contexts"\)/, "contexts button uses existing slash handler");
+  assert.match(page, /contextsLens/, "contexts button reads structured context plugs, not raw slash JSON");
 });
 test("stream surface: paste-keys validated + ranked, top key models in select", () => {
   assert.doesNotMatch(page, /[Kk]ey ranking: unwired/, "ranking no longer labelled unwired");
@@ -279,4 +279,23 @@ test("stream surface: VM screen ticket hygiene + stable ticket does not reload f
   assert.match(page, /ticket.*only in the frame|never in transcript/i, "technical details state ticket hygiene");
   assert.doesNotMatch(page, /Unwired here: VM desktop screen/, "technical details no longer call VM screen unwired");
   assert.match(page, /Unwired here: live browser page/, "live browser page still honestly workspace-owned");
+});
+
+test("stream surface: contexts pretty-print from structured contextPlugs, no raw truncated JSON", () => {
+  assert.match(page, /contextPlugs/, "reads CEO1 structured contextPlugs field");
+  assert.match(page, /\/winkit\/dashboard\/state/, "contexts read rides existing dashboard/state contract");
+  assert.match(page, /residentTokens/, "per-plug resident tokens shown");
+  assert.match(page, /budgetTokens/, "per-plug budget tokens shown");
+  assert.match(page, /capUsedPct/, "turn cap meter percent shown");
+  assert.match(page, /savedVsNaivePct/, "compaction savings shown when measured");
+  assert.match(page, /none plugged/i, "honest empty state, nothing invented");
+  assert.match(page, /source.*journal|journal.*record/i, "journal-sourced plugs labelled after daemon restart");
+  assert.doesNotMatch(page, /contexts handler reply as-is/, "old raw-reply copy gone");
+  assert.doesNotMatch(page, /add\([^)]*JSON\.stringify\(v\)/, "no raw JSON dump into the stream");
+});
+test("stream surface: contexts honesty — unavailable/disabled/unknown named, bodies never shown", () => {
+  assert.match(page, /contexts unavailable|unavailable.*contexts/i, "manager-off state named with reason");
+  assert.match(page, /disabled/, "disabled plugs named disabled, not hidden");
+  assert.match(page, /tokens unknown|unknown.*tokens/i, "journal plugs say tokens unknown instead of inventing numbers");
+  assert.match(page, /bodies never|never.*bodies/i, "technical details: plug bodies never shown here");
 });
