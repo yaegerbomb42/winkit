@@ -104,3 +104,18 @@ test("stream surface: VM button wired to daemon desktop status, screen stays unw
   assert.doesNotMatch(page, /desktop unwired here — open workspace VM \(honest starting state there\)/, "old static VM label gone");
   assert.match(page, /desktop screen.*unwired|screen itself.*workspace/i, "desktop screen honestly still workspace-owned");
 });
+test("stream surface: browse/computer/long lenses wired to read-only daemon contracts", () => {
+  assert.doesNotMatch(page, /on-demand, unwired here/, "no lens button left as a static unwired label");
+  assert.match(page, /\/winkit\/browser\/status/, "browse reads existing GET /winkit/browser/status");
+  for (const s of ["available", "profilePersisted", "lastUrl"])
+    assert.ok(page.includes(s), s + " rendered from daemon reply, not assumed");
+  assert.match(page, /\/winkit\/computer\/state/, "computer reads existing GET /winkit/computer/state");
+  for (const s of ["access", "feasibility", "session"])
+    assert.ok(page.includes(s), s + " rendered from daemon reply, not assumed");
+  assert.match(page, /admin-only|denied/, "tenant-denied computer state said honestly");
+  assert.match(page, /\/winkit\/dashboard\/state/, "long trajectory reads existing GET /winkit/dashboard/state");
+  for (const s of ["trajectory", "totalSteps", "needsYou", "verdict"])
+    assert.ok(page.includes(s), s + " rendered from daemon reply, not assumed");
+  assert.match(page, /truncated|omitted/, "truncated trajectory said out loud, never whole-run pretence");
+  assert.match(page, /status unknown/, "lens fetch failure is honest unknown + Retry, not fake state");
+});
