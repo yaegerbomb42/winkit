@@ -57,3 +57,11 @@ test("robots allows crawl and points at sitemap; sitemap generator lists public 
   for(const slug of PAGES) assert.ok(seo.includes(`"/${slug}/"`),"sitemap core "+slug);
   assert.match(read("sitemap.xml"),/sitemapindex/);
 });
+
+test("deploy SITE_PATHS allowlist ships public pages (missing entry = live 404)",()=>{
+  const vps=read("ops/scripts/vps.mjs");
+  for(const slug of PAGES){
+    assert.ok(vps.includes(`"${slug}"`),"SITE_PATHS "+slug);
+    assert.ok(vps.includes(`"${slug}/index.html"`),"SITE_PUBLIC_PATHS "+slug);
+  }
+});
