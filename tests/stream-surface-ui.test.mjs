@@ -525,6 +525,6 @@ test("stream surface: verb filter chips — real counts, display-only, find/rail
   assert.ok(find.indexOf('verbFilter="all"') > -1 && find.indexOf('verbFilter="all"') < 900,
     "find jump unhides a filtered-out match instead of flashing invisible line");
   const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
-  assert.match(mobile, /#verbFilter\{[^}]*overflow-x:auto/, "filter chips one scroll row on mobile");
+  assert.match(mobile, /#verbFilterChips\{[^}]*overflow-x:auto/, "filter chips one scroll row on mobile, status own row");
   assert.match(mobile, /#verbFilter button\{[^}]*min-height:44px/, "filter chips 44px on mobile");
 });
