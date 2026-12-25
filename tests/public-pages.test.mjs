@@ -93,3 +93,4 @@ test("legal pages name operator and cross-link public pages; llms lists them",()
   assert.match(llms,/James Yaeger, solo founder/);
   assert.match(read("humans.txt"),/James Yaeger \(solo founder/);
 });
+
