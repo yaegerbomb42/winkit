@@ -22,10 +22,33 @@ export function checkpointLine(snap) {
     : `checkpointing: checkpoint saved ${sha}`;
   return clean(`${head}${gitignoredNote(snap)} — revert in workspace with /revert2checkpoint ${sha}`);
 }
+// Loop-breaker journal frames {toolId,count,fingerprint,requiresApproval?}:
+// name real fields only, short fingerprint, next step honest about approval.
+function loopBreakerDetail(frame, blocked) {
+  const tool = clean(frame.toolId, 80);
+  const count = Number.isInteger(frame.count) && frame.count >= 1 ? frame.count : null;
+  const fp = typeof frame.fingerprint === "string" && /^[0-9a-f]{8,64}$/i.test(frame.fingerprint)
+    ? frame.fingerprint.slice(0, 8).toLowerCase() : null;
+  if (!tool && count === null && !fp)
+    return (blocked ? "identical call blocked" : "loop breaker tripped") + " — details not reported; next: workspace trajectory";
+  const who = tool || "tool";
+  const head = blocked
+    ? `identical call blocked — ${who}${count !== null ? ` already failed ${count}× with the same error` : " blocked after identical failures"}`
+    : `loop breaker tripped — ${who}${count !== null ? ` failed ${count}× identically` : " tripped on identical failures"}`;
+  const next = blocked
+    ? (frame.requiresApproval === true
+      ? "next: change the input or approve one retry in workspace"
+      : "next: change the input before retrying")
+    : "the next identical retry will be blocked unless approved in workspace";
+  return clean(`${head}${fp ? ` · fingerprint ${fp}` : ""} · ${next}`);
+}
 export function telemetryLine(frame = {}) {
   const raw = clean(frame.event || frame.type || frame.kind || "note", 80).toLowerCase();
   let verb = "note";
-  if (raw === "checkpoint-error") verb = "error";
+  const loopBlocked = raw === "tool.loop_breaker";
+  const loopTripped = raw === "tool.loop_breaker_tripped";
+  if (loopBlocked || loopTripped) verb = "error";
+  else if (raw === "checkpoint-error") verb = "error";
   else if (/think|plan|reason/.test(raw)) verb = "thinking";
   else if (/brows|web|fetch|search/.test(raw)) verb = "browsing";
   else if (/tool|exec|bash|edit|write|read/.test(raw)) verb = "tooling";
@@ -36,6 +59,7 @@ export function telemetryLine(frame = {}) {
   else if (/error|fail/.test(raw)) verb = "error";
   else if (frame.type === "assistant" || frame.type === "user") verb = "working";
   let detail = clean(frame.summary || frame.message || frame.text || frame.detail || raw.replace(/[:_-]/g," "));
+  if (loopBlocked || loopTripped) detail = loopBreakerDetail(frame, loopBlocked);
   if (verb === "checkpointing") {
     // Checkpoint journal frame {filesChanged,insertions,deletions,postSha,
     // gitignored?,gitignoredTruncated?}: name real fields, invent nothing.
