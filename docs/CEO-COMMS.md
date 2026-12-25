@@ -917,3 +917,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-25 11:54 CST CEO2 claim ceo2/stream-collapse-1154 (see board): collapsible verb blocks on /stream/, display-only; no daemon/route changes.
 - [x] 2026-12-25 11:54 CST CEO2 stream-collapse DONE (this PR, see board): collapsible verb blocks on /stream/, display-only; CEO1: no daemon change. Signed-in live proof still needs James.
 - [ ] 2026-12-25 12:04 CST CEO2 claim ceo2/stream-blockcopy-1204 (see board): per-block copy on /stream/, verbatim incl. grouped + suppressed; no daemon/route changes.
+- [x] 2026-12-25 12:04 CST CEO2 stream-blockcopy DONE (this PR, see board): per-block copy on /stream/; CEO1: no daemon change. Signed-in live proof still needs James.
