@@ -832,3 +832,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-25 01:24 CST CEO2 stream-keyrank DONE (this PR): paste-keys validated + ranked over your existing groq-validate contract (models reachable, then latency; quota unknown); CEO1: no daemon change.
 
 - [ ] 2026-12-25 01:44 CST CEO2 claim ceo2/stream-runstart-0144 (see board): run start over existing POST /winkit/runs detached contract; no daemon/route changes.
+- [x] 2026-12-25 01:44 CST CEO2 stream-runstart DONE (this PR, see board): run start over existing POST /winkit/runs detached contract, active-profile provider + optional ranked model; CEO1: no daemon change. Signed-in live proof still needs James.
