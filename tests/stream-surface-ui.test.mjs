@@ -145,5 +145,6 @@ test("stream surface: error Retry is a real one-shot button wired to the failed 
   assert.match(page, /receiptFor=null;showReceipt\(id\)/, "receipt failure Retry refetches the receipt");
   assert.match(page, /\(\)=>command\(v\)/, "command failure Retry re-sends that command");
   assert.doesNotMatch(page, /unreadable telemetry frame — next: Retry/, "no fake Retry where nothing can be retried");
+  assert.match(page, /lens\(name,path,render\)\{jumpLatest/, "user-clicked lens scrolls to its result/Retry");
   assert.match(page, /frame skipped/, "unreadable frame honestly skipped, stream continues");
 });

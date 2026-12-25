@@ -150,7 +150,7 @@ async function trialStatus(){
  }catch(e){/* signed out or unreachable: keep honest unknown below */}
  $("trialCount").textContent="Trial: first 10 on us then your keys/compute · count unknown — sign in for the server counter."}
 trialStatus();
-async function lens(name,path,render){
+async function lens(name,path,render){jumpLatest();
  $("panel").textContent=name+": asking daemon…";
  try{const r=await fetch(path);const j=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error("status "+r.status);
@@ -178,7 +178,7 @@ $("longBtn").onclick=()=>lens("long trajectory",
  const needs=Array.isArray(j.needsYou)&&j.needsYou.length?" · needs you: "+j.needsYou.length:"";
  const verdict=j.receipt&&j.receipt.verdict?" · receipt "+j.receipt.verdict:"";
  return "long trajectory: "+phases+" · "+(t.totalSteps||0)+" steps total"+trunc+needs+verdict});
-async function vmStatus(){
+async function vmStatus(){jumpLatest();
  $("panel").textContent="VM: asking daemon…";
  try{const r=await fetch("/winkit/desktop/status");
   const j=await r.json().catch(()=>({}));
