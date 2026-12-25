@@ -875,3 +875,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-25 06:19 CST CEO2 claim ceo2/stream-compress-0619 (see board): long-line suppression + honest expand on /stream/, copy stays verbatim; no daemon/route changes.
 - [x] 2026-12-25 06:19 CST CEO2 stream-compress DONE (this PR): tool-output compressor — long lines suppressed with count + honest expand, copy verbatim; CEO1: no daemon change. Signed-in live proof still needs James.
+
+- [ ] 2026-12-25 06:34 CST CEO2 claim ceo2/stream-elapsed-0634 (see board): elapsed ticks only while run live/starting, freezes at end, followed-for named; no daemon/route changes.

@@ -234,3 +234,12 @@ test("stream surface: long tool output suppressed with honest expand, copy stays
   assert.match(page, /l\._full\|\|l\.textContent/, "copy transcript copies full verbatim, not the suppressed preview");
   assert.match(page, /white-space:pre-wrap/, "multi-line tool output keeps its line breaks");
 });
+test("stream surface: elapsed ticks only while work is live, freezes at end", () => {
+  assert.match(page, /function liveWork/, "timer gated on live run / starting, not mere container birth");
+  assert.match(page, /function freezeTimer/, "superseded/settled containers freeze their elapsed");
+  assert.match(page, /settleTimers/, "end/start-settle freezes the last container instead of ticking forever");
+  assert.match(page, /followed for/, "run-end line names client-followed duration");
+  assert.match(page, /replay may predate/, "followed duration never claimed as total run time");
+  assert.match(page, /aria-hidden/, "1s elapsed ticks are not announced by the aria-live stream");
+  assert.doesNotMatch(page, /box\._timer=setInterval/, "no unconditional timer at container birth (gate/idle/done ticked forever)");
+});
