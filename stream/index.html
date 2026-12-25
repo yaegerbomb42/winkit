@@ -44,7 +44,7 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. When a run ends, its receipt is fetched from the daemon dashboard state and shown verbatim — verdict (UNCERTAIN stays UNCERTAIN), marks with notes collapsed, artifact count, routing model/reason or the daemon's no-reason note, and needs-you items without action bodies; if the daemon does not answer, the receipt says unknown instead of guessing. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
 </section>
 <div id="lines"></div></main>
 <div id="bar" hidden><div id="chips" aria-label="attached files"></div><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
@@ -83,7 +83,28 @@ function add(verb,text,detail,scroll=true){
 }
 function addLine(line,scroll){const i=line.indexOf(":");add(i>0?line.slice(0,i).trim():"note",i>0?line.slice(i+1).trim():line,null,scroll)}
 if(!activeRunId)addLine("thinking: waiting for your Groq key — or start in workspace",false);
-let lastSeq=0,streamEnded=false,reconnectNote=false;
+let lastSeq=0,streamEnded=false,reconnectNote=false,receiptFor=null;
+async function showReceipt(id){
+ if(!id||receiptFor===id)return;receiptFor=id;
+ try{const r=await fetch("/winkit/dashboard/state?runId="+encodeURIComponent(id));
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error("status "+r.status);
+  const rec=j.receipt;
+  if(!j.run||!rec||!rec.verdict){add("note","receipt unknown — daemon returned no receipt for this run; next: long trajectory button, or workspace replay");return}
+  const marks=Array.isArray(rec.marks)?rec.marks:[];
+  const arts=Array.isArray(rec.artifacts)?rec.artifacts.length:0;
+  const notes=marks.filter(m=>m.note).map(m=>m.label+": "+m.note).join(" · ");
+  add("verifying","receipt "+rec.verdict+" · "+arts+" artifact"+(arts===1?"":"s")
+   +(marks.length?" · "+marks.map(m=>m.label+" "+m.state).join(" · "):" · no marks recorded"),
+   notes||null);
+  const rt=j.routing;
+  if(rt)add("note","routing: "+(rt.model?rt.model+" · ":"")+(rt.reason||rt.note||"no routing reason recorded in journal")
+   +(rt.source?" (source "+rt.source+")":""));
+  const needs=Array.isArray(j.needsYou)?j.needsYou:[];
+  needs.forEach(n=>add("error","needs you: "+(n.kind||"item")
+   +(n.tool?" · "+n.tool:"")+(n.title?" · "+n.title:"")+(n.reason?" — "+n.reason:"")
+   +" · next: resolve in workspace"));
+ }catch(e){add("error","receipt unknown — daemon did not answer; next: sign in at workspace, then long trajectory",String(e&&e.name||e))}}
 function connectTelemetry(id){
  if(!id)return;
  activeRunId=id;lastSeq=0;streamEnded=false;reconnectNote=false;
@@ -99,7 +120,8 @@ function connectTelemetry(id){
   }catch(err){add("error","unreadable telemetry frame — next: Retry",String(err&&err.name||err))}});
  es.addEventListener("end",e=>{streamEnded=true;es.close();let s="finished";
   try{s=JSON.parse(e.data).status||s}catch(err){/* keep honest default */}
-  add(s==="failed"?"error":"done","run "+s+" — stream ended; receipt and replay stay in workspace")});
+  add(s==="failed"?"error":"done","run "+s+" — stream ended; fetching receipt, replay stays in workspace");
+  showReceipt(id)});
  es.onerror=()=>{if(streamEnded||reconnectNote)return;reconnectNote=true;
   add("note","telemetry connection dropped — reconnecting automatically; if this persists, sign in at workspace first")};
 }
