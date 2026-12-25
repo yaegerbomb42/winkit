@@ -148,3 +148,13 @@ test("stream surface: error Retry is a real one-shot button wired to the failed 
   assert.match(page, /lens\(name,path,render\)\{jumpLatest/, "user-clicked lens scrolls to its result/Retry");
   assert.match(page, /frame skipped/, "unreadable frame honestly skipped, stream continues");
 });
+test("stream surface: recent runs rejoin over existing GET /winkit/runs", () => {
+  assert.match(page, /id="runsBtn"/, "runs button in slim strip — rejoin without remembering a runId URL");
+  assert.match(page, /fetch\("\/winkit\/runs"\)/, "reads existing daemon runs list, no new route");
+  assert.match(page, /startedAt/, "run start time rendered from daemon reply, not assumed");
+  assert.match(page, /no runs yet/i, "empty list said honestly, nothing invented");
+  assert.match(page, /runs: status unknown/, "fetch failure is honest unknown + Retry");
+  assert.match(page, /connectTelemetry\(r\.runId\)/, "clicking a run follows its telemetry in-page");
+  assert.match(page, /following/, "the run already being followed is marked, not duplicated");
+  assert.match(page, /\.slice\(0,8\)/, "recent list capped, daemon order kept");
+});
