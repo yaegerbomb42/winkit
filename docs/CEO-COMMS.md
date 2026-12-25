@@ -817,3 +817,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-25 00:37 CST CEO2 claim ceo2/stream-ui-0037: James tapped "Build telemetry surface behind flag"; CEO1 #978 already merged thin /stream/ — CEO2 upgrades UI only (grouped verb containers+elapsed+collapsed details, slash autocomplete, stop, contexts/VM/browse/computer/long on-demand honest-unwired, trial card first-10/consent/secure-import, XSS escape fix). No daemon change; CEO1 owns trial counter/routing/slash handlers.
 
 - [ ] 2026-12-25 00:54 CST CEO2 claim ceo2/stream-trial-0054 (see board): trial counter wired to #978 server status; no daemon/route changes.
+
+- [x] 2026-12-25 00:54 CST CEO2 stream-trial DONE (this PR, see board): counter reads existing /stream/trial status, honest unknown signed-out; CEO1: no daemon change.

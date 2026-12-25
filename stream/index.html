@@ -31,14 +31,14 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <main id="stream" aria-live="polite">
 <section id="gate"><h1>First 10 on us, then your keys/compute</h1>
 <p>First 10 commands on us. Then paste your keys and the agent sets config — after that your compute, your keys, one key or many.</p>
-<p class="muted">Trial counter: unwired in this surface until the server counter contract lands — no number shown is invented. Trial routing/counters/abuse are server-side.</p>
+<p class="muted" id="trialCount">Trial: first 10 on us then your keys/compute · count unknown — sign in for the server counter. Trial routing/counters/abuse are server-side; no number shown is invented.</p>
 <p><a href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:#ffc43d">Get a free Groq key</a>
 <span class="muted">— validates you as a real user; masked, never logged or shown back. Key ranking: unwired.</span></p>
 <input id="key" type="password" placeholder="gsk_…" autocomplete="off" style="width:100%" aria-label="Groq key">
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: trial counter, key ranking, run start from this surface, VM desktop, context token meters. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: key ranking, run start from this surface, VM desktop, context token meters. Trial count reads the server counter when signed in. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
 </section>
 <div id="lines"></div></main>
 <div id="bar" hidden><div id="palette" aria-label="slash autocomplete"></div>
@@ -71,6 +71,15 @@ function add(verb,text,detail,scroll=true){
 }
 function addLine(line,scroll){const i=line.indexOf(":");add(i>0?line.slice(0,i).trim():"note",i>0?line.slice(i+1).trim():line,null,scroll)}
 addLine("thinking: waiting for your Groq key — or start in workspace",false);
+async function trialStatus(){
+ try{const r=await fetch("/winkit/stream/trial",{method:"POST",headers:{"content-type":"application/json"},body:"{}"});
+  const j=await r.json();
+  if(r.ok&&typeof j.remaining==="number"){$("trialCount").textContent=j.remaining>0
+   ?"Trial: first 10 on us then your keys/compute · "+j.remaining+" of 10 left (server counter)"
+   :"Trial done — paste your keys and the agent sets config, then your compute/keys (server counter)";return}
+ }catch(e){/* signed out or unreachable: keep honest unknown below */}
+ $("trialCount").textContent="Trial: first 10 on us then your keys/compute · count unknown — sign in for the server counter."}
+trialStatus();
 for(const [id,label] of [["vmBtn","VM: on-demand; desktop unwired here — open workspace VM (honest starting state there)"],
   ["browseBtn","browse: on-demand, unwired here"],["computerBtn","computer: on-demand, unwired here"],
   ["longBtn","long trajectory: on-demand, unwired here"]])
@@ -81,7 +90,7 @@ $("validate").onclick=async()=>{const key=$("key").value.trim();$("gateMsg").tex
  if(!r.ok||!j.ok){$("gateMsg").textContent=(j.error||"Invalid key")+" — check the key, then Retry";add("error",(j.error||"invalid key")+" — next: check key, Retry");return}
  $("gate").hidden=true;$("bar").hidden=false;
  add("connecting","groq "+j.masked+" · "+j.modelCount+" models"+($("consent").checked?" · consent: agent sets config":" · no paste-consent given"));
- add("note","type a task, or /help — run start is unwired here, workspace runs it today");$("input").focus();
+ add("note","type a task, or /help — run start is unwired here, workspace runs it today");trialStatus();$("input").focus();
  }catch(e){$("gateMsg").textContent="Sign in at workspace first, then Retry";add("error","sign in first — next: workspace login, then Retry",String(e&&e.name||e))}};
 $("attach").onclick=()=>$("file").click();
 $("file").onchange=e=>{if(e.target.files[0])add("note","attached "+e.target.files[0].name+" (upload unwired here)")};
