@@ -41,11 +41,11 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <details><summary>Technical details</summary><p>Unwired here: trial counter, key ranking, run start from this surface, VM desktop, context token meters. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
 </section>
 <div id="lines"></div></main>
-<div id="bar" hidden><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
+<div id="bar" hidden><div id="palette" aria-label="slash autocomplete"></div>
 <div class="bar-in">
 <select id="mode" aria-label="mode"><option>Ask</option><option>Auto-edit</option><option>Plan</option><option>Autonomous</option></select>
 <select id="model" aria-label="model"><option>groq / auto</option><option>openrouter / free</option><option>own keys</option></select>
-<button id="attach" type="button" title="attach">attach</button><input id="file" type="file" hidden>
+<button id="attach" type="button" title="attach">attach</button><input id="file" type="file" hidden aria-label="attach file">
 <input id="input" placeholder="Type what you want… or /help" autocomplete="off" aria-label="task input">
 <button id="stop" type="button">Stop</button>
 <button class="primary" id="send" type="button">Send</button></div></div>
@@ -82,13 +82,13 @@ $("validate").onclick=async()=>{const key=$("key").value.trim();$("gateMsg").tex
  $("gate").hidden=true;$("bar").hidden=false;
  add("connecting","groq "+j.masked+" · "+j.modelCount+" models"+($("consent").checked?" · consent: agent sets config":" · no paste-consent given"));
  add("note","type a task, or /help — run start is unwired here, workspace runs it today");$("input").focus();
- }catch(e){$("gateMsg").textContent="Sign in at workspace first, then Retry";add("error","sign in first — next: workspace login, then Retry")}};
+ }catch(e){$("gateMsg").textContent="Sign in at workspace first, then Retry";add("error","sign in first — next: workspace login, then Retry",String(e&&e.name||e))}};
 $("attach").onclick=()=>$("file").click();
 $("file").onchange=e=>{if(e.target.files[0])add("note","attached "+e.target.files[0].name+" (upload unwired here)")};
 function palette(){const v=$("input").value;const box=$("palette");box.textContent="";
  if(!v.startsWith("/")||v.includes(" "))return;
  for(const c of COMMANDS.filter(c=>c.startsWith(v))){
-  const b=document.createElement("button");b.type="button";b.textContent=c;b.setAttribute("role","option");
+  const b=document.createElement("button");b.type="button";b.textContent=c;
   b.onclick=()=>{$("input").value=c+" ";$("input").focus();palette()};box.appendChild(b)}}
 $("input").addEventListener("input",palette);
 async function command(v){
@@ -97,11 +97,11 @@ async function command(v){
   const j=await r.json();
   if(j.queued)add("note",v+" — unwired: no daemon handler yet, nothing ran");
   else addLine(j.line||j.error||"note: done");
- }catch{add("error","command failed — next: Retry")}}
+ }catch(e){add("error","command failed — next: Retry",String(e&&e.name||e))}}
 async function send(){const v=$("input").value.trim();if(!v)return;$("input").value="";palette();
  if(v==="/clear"){lines.textContent="";current=null;add("note","stream view cleared");return}
  add("working",v);
- if(v.startsWith("/"))return command(v);
+ if(v.startsWith("/")){return command(v)}
  add("thinking",$("mode").value+" · "+$("model").value+" — run start unwired here; start this run from workspace until wiring lands")}
 $("send").onclick=send;
 $("stop").onclick=()=>{add("working","/stop");command("/stop")};
