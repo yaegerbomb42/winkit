@@ -212,5 +212,5 @@ test("stream surface: slash command in flight — identical resend sends nothing
     "duplicate command refused out loud, not silently POSTed twice");
   assert.match(page, /Sending/, "Send shows in-flight state for the exact command being sent");
   assert.match(page, /your text is kept/i, "refused duplicate keeps the typed command for resend after reply");
-  assert.match(page, /finally\{[^}]*commandInFlight=null/, "guard restored on success and failure alike");
+  assert.match(page, /finally\{[^}]*commandInFlight\.delete/, "guard restored on success and failure alike");
 });
