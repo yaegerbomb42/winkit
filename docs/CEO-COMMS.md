@@ -914,3 +914,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-25 11:34 CST CEO2 stream-find DONE (this PR, see board): find-in-stream bar + Ctrl/Cmd+F, real matching-line counts; CEO1: no daemon change. Signed-in live proof still needs James.
 - [ ] 2026-12-25 11:44 CST CEO2 claim ceo2/stream-filter-1144 (see board): verb filter chips on /stream/, real counts, display-only; no daemon/route changes.
 - [x] 2026-12-25 11:44 CST CEO2 stream-filter DONE (this PR, see board): verb filter chips on /stream/, real counts, display-only; CEO1: no daemon change. Signed-in live proof still needs James.
+- [ ] 2026-12-25 11:54 CST CEO2 claim ceo2/stream-collapse-1154 (see board): collapsible verb blocks on /stream/, display-only; no daemon/route changes.
+- [x] 2026-12-25 11:54 CST CEO2 stream-collapse DONE (this PR, see board): collapsible verb blocks on /stream/, display-only; CEO1: no daemon change. Signed-in live proof still needs James.

@@ -528,3 +528,19 @@ test("stream surface: verb filter chips — real counts, display-only, find/rail
   assert.match(mobile, /#verbFilterChips\{[^}]*overflow-x:auto/, "filter chips one scroll row on mobile, status own row");
   assert.match(mobile, /#verbFilter button\{[^}]*min-height:44px/, "filter chips 44px on mobile");
 });
+
+test("stream surface: collapsible verb blocks — hidden count honest, jumps expand, copy/find keep lines", () => {
+  assert.match(page, /collapseBtn/, "per-block collapse toggle in the verb head");
+  assert.match(page, /aria-expanded/, "toggle state exposed, not color/glyph only");
+  assert.match(page, /function setCollapsed\(/, "one collapse path for toggle, all/expand-all and jumps");
+  assert.match(page, /lines hidden[^<]*copy|copy[^<]*lines hidden/i, "collapsed head names real hidden count, copy keeps every line");
+  assert.match(page, /id="collapseAll"/, "collapse all control");
+  assert.match(page, /id="expandAll"/, "expand all control");
+  assert.match(page, /\.container\.collapsed>\*:not\(\.head\)\{display:none\}/, "collapsed hides block body, head stays");
+  const find = page.slice(page.indexOf("function showFindCurrent"));
+  assert.ok(find.indexOf("setCollapsed") > -1 && find.indexOf("setCollapsed") < 900,
+    "find jump expands a collapsed match instead of flashing an invisible line");
+  assert.match(page, /collapse[^<]*display only|display only[^<]*collapse/i, "technical details: collapse is display-only");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /\.collapseBtn\{[^}]*min-height:44px/, "collapse toggle 44px on mobile");
+});
