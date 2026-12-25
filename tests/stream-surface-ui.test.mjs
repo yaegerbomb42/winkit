@@ -226,3 +226,11 @@ test("stream surface: no silent drops — in-flight attachments and extra keys n
   assert.match(page, /duplicate key/i,
     "deduped pasted keys are named, not silently dropped");
 });
+test("stream surface: long tool output suppressed with honest expand, copy stays verbatim", () => {
+  assert.match(page, /LONG_LINE|600/, "long-line threshold named, short lines untouched");
+  assert.match(page, /suppressed/i, "suppressed char count said out loud, never silent truncation");
+  assert.match(page, /show all|expand/i, "expand control restores the full verbatim line");
+  assert.match(page, /_full/, "full text retained client-side for expand + copy");
+  assert.match(page, /l\._full\|\|l\.textContent/, "copy transcript copies full verbatim, not the suppressed preview");
+  assert.match(page, /white-space:pre-wrap/, "multi-line tool output keeps its line breaks");
+});
