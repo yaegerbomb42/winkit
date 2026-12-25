@@ -41,7 +41,7 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: VM desktop, attach upload, mode select (not sent yet). Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: VM desktop, attach upload. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
 </section>
 <div id="lines"></div></main>
 <div id="bar" hidden><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
@@ -54,6 +54,8 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <button class="primary" id="send" type="button">Send</button></div></div>
 <script>
 const $=id=>document.getElementById(id), lines=$("lines");
+const MODES={"Ask":{autonomy:"supervised",tools:"approve-each"},"Auto-edit":{autonomy:"balanced",tools:"agent-managed"},"Plan":{shipping:"plan",tools:"off"},"Autonomous":{autonomy:"autonomous",oversight:"overnight"}};
+$("mode").onchange=()=>add("note","mode "+$("mode").value+" — sent as run-config on next Send");
 const COMMANDS=["/compact","/summarize","/goal","/autonomous","/revert2checkpoint","/start","/stop","/model","/keys","/vm","/contexts","/checkpoint","/receipt","/help","/clear"];
 let current=null,starting=false,telemetrySource=null;
 let activeRunId=new URLSearchParams(location.search).get("runId");
@@ -171,12 +173,12 @@ async function send(){const v=$("input").value.trim();if(!v)return;
  if(v.startsWith("/")){return command(v)}
  starting=true;$("send").disabled=true;
  const picked=$("model").value;
- const body={prompt:v,provider:{useActiveProfile:true}};
+ const mode=$("mode").value;const body={prompt:v,provider:{useActiveProfile:true}};body.config=MODES[mode]||MODES["Auto-edit"];
  if(picked&&!picked.includes(" / ")&&picked!=="own keys")body.provider.model=picked;
- add("connecting","starting run · workspace provider profile"+(body.provider.model?" · model "+picked:""));
+ add("connecting","starting run · mode "+mode+" · workspace provider profile"+(body.provider.model?" · model "+picked:""));
  try{const r=await fetch("/winkit/runs",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
-  if(r.ok&&j.runId){add("connecting","run started — receipt "+j.runId);
+  if(r.ok&&j.runId){add("connecting","run started — receipt "+j.runId+(j.config?" · daemon config autonomy="+j.config.autonomy+" tools="+j.config.tools+" shipping="+j.config.shipping:" · daemon config not echoed"));
    history.replaceState(null,"","?runId="+encodeURIComponent(j.runId));
    connectTelemetry(j.runId)}
   else{$("input").value=v;

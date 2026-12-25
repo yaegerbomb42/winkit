@@ -79,3 +79,12 @@ test("stream surface: run start wired to existing detached-runs contract", () =>
   assert.match(page, /replaceState/, "URL carries ?runId= so reload rejoins the run");
   assert.match(page, /starting/, "double-send guard while start is in flight");
 });
+test("stream surface: mode select wired to daemon run-config, receipt echoes config", () => {
+  assert.doesNotMatch(page, /mode select \(not sent/i, "mode no longer labelled not-sent");
+  assert.match(page, /MODES/, "mode map present");
+  for (const s of ["supervised", "approve-each", "agent-managed", "autonomous", "overnight"])
+    assert.ok(page.includes(s), s + " is a daemon run-config enum value");
+  assert.match(page, /body\.config=/, "mode config sent on run start");
+  assert.match(page, /j\.config/, "receipt echoes daemon-returned config, not assumed");
+  assert.match(page, /mode.*sent as run-config on next Send/, "mode change acknowledged honestly");
+});
