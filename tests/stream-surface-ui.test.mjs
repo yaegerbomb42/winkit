@@ -468,3 +468,24 @@ test("stream surface: Esc-stop gesture — same stop path, palette/details first
   const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
   assert.match(mobile, /\.escHint\{display:none\}/, "mobile unchanged: no Esc hint, Stop button stays");
 });
+
+test("stream surface: honest follow-up queue — Queue while live, FIFO new run, never steering", () => {
+  assert.match(page, /id="queueStrip"/, "queue strip present above the bar");
+  assert.match(page, /aria-label="follow-up queue[^"]*"/, "queue strip labelled");
+  assert.match(page, /let followUpQueue=\[\]/, "in-memory FIFO queue, nothing persisted or faked server-side");
+  assert.match(page, /function renderQueue\(\)/, "strip rendered from the real queue");
+  assert.match(page, /function startNextQueued\(\)/, "dequeue path exists");
+  assert.match(page, /does not steer|not steering/i, "honest: queued task does not steer the live run");
+  assert.match(page, /daemon cannot steer|no daemon steer/i, "honest reason: daemon has no steer handler");
+  assert.match(page, /starts as a new run/i, "queued task starts as a new run when current ends");
+  assert.match(page, /"Queue"/, "Send becomes Queue while a run is live");
+  assert.match(page, /QUEUE_MAX/, "queue cap named, overflow refused with text kept");
+  assert.match(page, /attachments are not queued|not queued.*kept attached/i, "attachments honestly not captured into queue");
+  assert.match(page, /follow-up queue/i, "technical details describe the queue");
+  const end = page.slice(page.indexOf('es.addEventListener("end"'));
+  assert.ok(end.indexOf("startNextQueued()") > -1 && end.indexOf("startNextQueued()") < 900,
+    "telemetry end dequeues FIFO into a new run");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /#queueStrip\{[^}]*overflow-x:auto/, "queue strip is one sideways-scroll row on mobile");
+  assert.match(mobile, /#queueStrip button\{[^}]*min-height:44px/, "queue remove/clear buttons 44px on mobile");
+});
