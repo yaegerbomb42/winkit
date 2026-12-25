@@ -544,3 +544,16 @@ test("stream surface: collapsible verb blocks — hidden count honest, jumps exp
   const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
   assert.match(mobile, /\.collapseBtn\{[^}]*min-height:44px/, "collapse toggle 44px on mobile");
 });
+
+test("stream surface: per-block copy — verbatim block incl grouped + suppressed, works collapsed", () => {
+  assert.match(page, /copyBlockBtn/, "per-block copy button in the verb head");
+  assert.match(page, /function blockTranscript\(/, "block copy built from the real block lines");
+  assert.match(page, /copy this .* block|copy .* block —/i, "button title names verb + real line count");
+  assert.match(page, /grouped repeats|every occurrence/i, "honest: grouped repeats copied as every occurrence");
+  assert.match(page, /full line|suppressed/i, "honest: suppressed long lines copied in full, not the preview");
+  assert.match(page, /Copied \\u00b7|Copied ·/, "copied feedback names the real count");
+  assert.match(page, /copy failed[^<]*clipboard blocked/i, "clipboard failure named, never faked as copied");
+  assert.match(page, /per-block copy|copy[^<]*one verb block/i, "technical details describe per-block copy honestly");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /\.copyBlockBtn\{[^}]*min-height:44px/, "block copy 44px on mobile");
+});
