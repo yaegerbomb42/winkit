@@ -119,3 +119,12 @@ test("stream surface: browse/computer/long lenses wired to read-only daemon cont
   assert.match(page, /truncated|omitted/, "truncated trajectory said out loud, never whole-run pretence");
   assert.match(page, /status unknown/, "lens fetch failure is honest unknown + Retry, not fake state");
 });
+test("stream surface: run-end receipt auto-fetched, verdict/marks/routing/needsYou verbatim", () => {
+  assert.match(page, /showReceipt/, "receipt fetched when telemetry ends, not left in workspace");
+  assert.doesNotMatch(page, /receipt and replay stay in workspace/, "old end line gone");
+  assert.match(page, /receipt unknown/, "fetch failure/no receipt is honest unknown");
+  for (const s of ["marks", "artifacts", "routing", "needsYou"])
+    assert.ok(page.includes(s), s + " rendered from daemon reply, not assumed");
+  assert.match(page, /no routing reason|routing.*note/, "null routing reason renders daemon note, never invented why");
+  assert.doesNotMatch(page, /\.action\.body|action\.path/, "approval action bodies never rendered");
+});
