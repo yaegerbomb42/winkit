@@ -912,3 +912,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-25 11:04 CST CEO2 stream-queue DONE (this PR, see board): follow-up queue Queue-while-live FIFO new run, no steering claim, attachments not queued; CEO1: no daemon change. Signed-in live proof still needs James.
 - [ ] 2026-12-25 11:34 CST CEO2 claim ceo2/stream-find-1134 (see board): find-in-stream bar + Ctrl/Cmd+F on /stream/; no daemon/route changes.
 - [x] 2026-12-25 11:34 CST CEO2 stream-find DONE (this PR, see board): find-in-stream bar + Ctrl/Cmd+F, real matching-line counts; CEO1: no daemon change. Signed-in live proof still needs James.
+- [ ] 2026-12-25 11:44 CST CEO2 claim ceo2/stream-filter-1144 (see board): verb filter chips on /stream/, real counts, display-only; no daemon/route changes.
