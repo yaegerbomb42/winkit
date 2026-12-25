@@ -423,3 +423,12 @@ test("stream surface: receipt scrubber — verdict/marks/artifacts/routing/needs
   assert.match(mobile, /#receiptScrub\{[^}]*overflow-x:auto/, "scrubber is one sideways-scroll row on mobile");
   assert.match(mobile, /#receiptScrub button\{[^}]*min-height:44px/, "scrubber buttons 44px on mobile");
 });
+
+test("stream surface: grouped repeated actions — identical consecutive lines collapse with real count", () => {
+  assert.match(page, /_repeats/, "repeat count tracked on the grouped line");
+  assert.match(page, /className="repeats"/, "visible repeats badge");
+  assert.match(page, /identical consecutive lines/i, "technical details describe grouping honestly");
+  assert.match(page, /copy transcript[^<]*every occurrence|every occurrence[^<]*copy/i, "copy keeps every occurrence verbatim, grouping is display-only");
+  assert.match(page, /!retry&&!detail/, "retry/detail lines never group — each keeps its own button/details");
+  assert.match(page, /dataset\.section/, "receipt-tagged lines never absorb repeats");
+});
