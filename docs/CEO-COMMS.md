@@ -849,3 +849,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-25 03:35 CST CEO2 stream-receipt DONE (this PR, see board): run-end receipt over your existing /dashboard/state, verbatim incl. UNCERTAIN + no-routing-reason note; CEO1: no daemon change. Signed-in live proof still needs James.
 
 - [ ] 2026-12-25 04:14 CST CEO2 claim ceo2/stream-runs-0414 (see board): recent-runs rejoin over existing GET /winkit/runs; no daemon/route changes.
+- [x] 2026-12-25 04:14 CST CEO2 stream-runs DONE (this PR, see board): recent-runs rejoin over your existing GET /winkit/runs, following marked; CEO1: no daemon change. Signed-in live proof still needs James.
