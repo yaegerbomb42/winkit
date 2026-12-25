@@ -197,3 +197,12 @@ test("stream surface: lens buttons honest in flight — no duplicate daemon read
     assert.match(page, new RegExp(id), id + " covered by lens guard");
   assert.match(page, /finally\{[^}]*lensBusy\.delete/, "lens button restored on success and failure alike");
 });
+test("stream surface: copy transcript verbatim + long-token overflow wrap", () => {
+  assert.match(page, /id="copyBtn"/, "copy button in slim strip");
+  assert.match(page, /navigator\.clipboard\.writeText/, "real clipboard write");
+  assert.match(page, /copy transcript/i, "labelled copy transcript");
+  assert.match(page, /Copied \\u00b7 |Copied · /, "honest copied feedback with count");
+  assert.match(page, /copy failed/i, "honest failure feedback");
+  assert.match(page, /nothing to copy/i, "disabled reason when stream empty");
+  assert.match(page, /overflow-wrap:anywhere/, "long ids/urls wrap instead of mobile overflow");
+});
