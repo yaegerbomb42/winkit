@@ -299,3 +299,11 @@ test("stream surface: contexts honesty — unavailable/disabled/unknown named, b
   assert.match(page, /tokens unknown|unknown.*tokens/i, "journal plugs say tokens unknown instead of inventing numbers");
   assert.match(page, /bodies never|never.*bodies/i, "technical details: plug bodies never shown here");
 });
+test("stream surface: browse panel pretty-print — title and url, session, control", () => {
+  assert.match(page, /browseLens/, "browse button renders structured panel, not one truncated line");
+  assert.match(page, /session\.startedAt|startedAt/, "live session start time shown when daemon records it");
+  assert.match(page, /sign-ins persist/, "saved profile meaning named, not bare persisted flag");
+  assert.match(page, /human has control|operator paused/, "takeover state named as human control, agent paused");
+  assert.match(page, /last page/, "no-session state names last page title and url");
+  assert.match(page, /status only, never a fabricated view|never a fabricated/, "technical details: browse is status only, no fake page view");
+});
