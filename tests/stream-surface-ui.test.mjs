@@ -393,4 +393,5 @@ test("stream surface: mobile gauntlet — scroll rows, thumb bar, no iOS zoom, 4
   assert.match(page, /scroll sideways in one row/i, "technical details describe mobile scroll rows");
   assert.match(page, /does not zoom|no iOS zoom/i, "technical details name the 16px no-zoom rule");
   assert.match(page, /44px/, "technical details name the tap-target floor");
+  assert.match(page, /\.bar-in select\{max-width:280px\}/, "long model names cannot widen the select and break the one-row bar");
 });

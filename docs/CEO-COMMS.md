@@ -897,3 +897,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-25 09:14 CST CEO2 claim ceo2/stream-skydive-0914 (see board): mini-skydive watch/dive-in/hand-back + honest latency on /stream/ screen; no daemon/route changes.
 - [x] 2026-12-25 09:14 CST CEO2 stream-skydive DONE (this PR, see board): watch-first overlay + ripple/cursor, dive-in/hand-back local gate, measured daemon-check latency; CEO1: no daemon change, takeover lock stays workspace. Signed-in live proof still needs James.
 - [ ] 2026-12-25 09:24 CST CEO2 claim ceo2/stream-mobile-0924 (see board): mobile gauntlet — scroll rows, thumb bar, chip ellipsis, 16px inputs, 44px targets, safe-area; no daemon/route changes.
+- [x] 2026-12-25 09:24 CST CEO2 stream-mobile DONE (this PR, see board): mobile gauntlet — scroll rows, thumb bar, chip ellipsis, 16px inputs, 44px targets, safe-area; CEO1: no daemon change. Signed-in live proof still needs James.
