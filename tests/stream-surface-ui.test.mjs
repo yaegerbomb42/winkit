@@ -572,3 +572,23 @@ test("stream surface: download transcript — verbatim .md export, honest empty/
   const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
   assert.match(mobile, /#downloadBtn\{[^}]*min-height:44px/, "download 44px on mobile");
 });
+
+test("stream surface: keyboard shortcuts overlay — ? toggle, real handlers only, Esc precedence", () => {
+  assert.match(page, /id="keysBtn"/, "visible keys button for touch/mouse");
+  assert.match(page, /id="keysPanel"/, "shortcuts panel");
+  assert.match(page, /role="dialog"/, "panel is a dialog, not color/glyph only");
+  assert.match(page, /aria-haspopup="dialog"/, "button announces the dialog");
+  assert.match(page, /function toggleKeys\(/, "one toggle path for button, ? and close");
+  assert.match(page, /e\.key==="\?"/, "? toggles the overlay");
+  assert.match(page, /closest\("input,textarea,select"\)/, "? never hijacks typing in a field");
+  assert.match(page, /Ctrl\/Cmd\+F/, "lists the real find shortcut");
+  assert.match(page, /Shift\+Enter/, "lists real find-prev / palette keys");
+  assert.match(page, /Esc[^<]*stop|stop[^<]*Esc/i, "lists Esc-stop honestly with precedence");
+  const esc = page.slice(page.indexOf('document.addEventListener("keydown"'));
+  assert.ok(esc.indexOf("keysPanel") > -1 && esc.indexOf("keysPanel") < esc.indexOf("palOpen"),
+    "Esc closes shortcuts before palette/details/stop — never stops a run to close help");
+  assert.match(page, /shortcuts[^<]*only|only[^<]*shortcuts/i, "technical details: lists only shortcuts this page really handles");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /#keysClose\{[^}]*min-height:44px/, "close 44px on mobile");
+  assert.match(mobile, /#keysPanel\{[^}]*left:12px/, "panel fits narrow screens, no overflow");
+});
