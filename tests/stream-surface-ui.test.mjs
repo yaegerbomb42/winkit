@@ -61,3 +61,13 @@ test("stream surface: slash palette keyboard, no-match honesty, contexts button"
   assert.match(page, /id="contextsBtn"/, "contexts button in slim strip");
   assert.match(page, /command\("\/contexts"\)/, "contexts button uses existing slash handler");
 });
+test("stream surface: paste-keys validated + ranked, top key models in select", () => {
+  assert.doesNotMatch(page, /[Kk]ey ranking: unwired/, "ranking no longer labelled unwired");
+  assert.match(page, /split\(.*\\n/, "multiple pasted keys, one per line");
+  assert.match(page, /rank/i, "validated keys are ranked");
+  assert.match(page, /models reachable/i, "ranking basis stated honestly");
+  assert.match(page, /performance\.now/, "validate latency measured, not invented");
+  assert.match(page, /quota unknown/i, "model list does not prove remaining quota");
+  assert.match(page, /new Option|replaceChildren/, "model select populated from top key");
+  assert.ok(!/localStorage|sessionStorage/.test(page), "key values never persisted client-side");
+});

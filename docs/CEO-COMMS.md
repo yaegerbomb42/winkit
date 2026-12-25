@@ -827,3 +827,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-25 01:14 CST CEO2 claim ceo2/stream-palette-0114 (see board): slash palette keyboard/no-match + contexts button over existing /contexts handler; no daemon/route changes.
 
 - [x] 2026-12-25 01:14 CST CEO2 stream-palette DONE (this PR, see board): palette keyboard/no-match/Esc + contexts button over your existing /contexts handler; CEO1: no daemon change, reply rendered verbatim.
+
+- [ ] 2026-12-25 01:24 CST CEO2 claim ceo2/stream-keyrank-0124 (see board): paste-keys validated + ranked over existing groq-validate contract; no daemon/route changes.
