@@ -190,3 +190,10 @@ test("stream surface: attach state honest — count/cap on button, duplicate gua
   assert.match(page, /already attached/i, "exact duplicate file is refused out loud, not silently doubled toward cap");
   assert.match(page, /lastModified/, "duplicate check uses name+size+lastModified, same-name different files still attach");
 });
+test("stream surface: lens buttons honest in flight — no duplicate daemon reads", () => {
+  assert.match(page, /lensBusy/, "in-flight lens reads tracked per lens");
+  assert.match(page, /asking daemon.*second click sends nothing again/i, "disabled lens button says why and that re-click sends nothing");
+  for (const id of ["contextsBtn", "vmBtn", "browseBtn", "computerBtn", "longBtn", "runsBtn"])
+    assert.match(page, new RegExp(id), id + " covered by lens guard");
+  assert.match(page, /finally\{[^}]*lensBusy\.delete/, "lens button restored on success and failure alike");
+});
