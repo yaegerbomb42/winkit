@@ -183,3 +183,10 @@ test("stream surface: gate Validate consent-gated — keys never sent without co
   assert.match(page, /without consent.*nothing sent|nothing sent.*without consent/i, "guard says out loud that no key left the page");
   assert.match(page, /paste it again to retry/i, "cleared values are named — Retry needs a re-paste, not a dead button");
 });
+test("stream surface: attach state honest — count/cap on button, duplicate guard", () => {
+  assert.match(page, /updateAttach/, "attach state recomputed on attach/remove");
+  assert.match(page, /attach.*\/5|attached\.length\+"\/5"/, "button carries real N/5 count, not a bare label at cap");
+  assert.match(page, /5 files attached.*remove one|remove one.*attach more/i, "disabled-at-cap attach says why and the next step");
+  assert.match(page, /already attached/i, "exact duplicate file is refused out loud, not silently doubled toward cap");
+  assert.match(page, /lastModified/, "duplicate check uses name+size+lastModified, same-name different files still attach");
+});
