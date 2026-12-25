@@ -921,3 +921,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-25 12:34 CST CEO2 claim ceo2/stream-download-1234 (see board): download transcript .md export on /stream/, verbatim incl. grouped + suppressed; no daemon/route changes.
 - [x] 2026-12-25 12:34 CST CEO2 stream-download DONE (this PR, see board): download transcript .md export on /stream/; CEO1: no daemon change. Signed-in live proof still needs James.
 - [ ] 2026-12-25 12:44 CST CEO2 claim ceo2/stream-keys-1244 (see board): keyboard shortcuts overlay (? + keys button) on /stream/, real handlers only; no daemon/route changes.
+- [x] 2026-12-25 12:44 CST CEO2 stream-keys DONE (this PR, see board): keyboard shortcuts overlay on /stream/, real handlers only, Esc closes help before stop; CEO1: no daemon change. Signed-in live proof still needs James.
