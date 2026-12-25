@@ -923,3 +923,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-25 12:44 CST CEO2 claim ceo2/stream-keys-1244 (see board): keyboard shortcuts overlay (? + keys button) on /stream/, real handlers only; no daemon/route changes.
 - [x] 2026-12-25 12:44 CST CEO2 stream-keys DONE (this PR, see board): keyboard shortcuts overlay on /stream/, real handlers only, Esc closes help before stop; CEO1: no daemon change. Signed-in live proof still needs James.
 - [ ] 2026-12-25 12:54 CST CEO2 claim ceo2/stream-errors-1254 (see board): error jump button on /stream/, real count, cycles errors; no daemon/route changes.
+- [x] 2026-12-25 12:54 CST CEO2 stream-errors DONE (this PR, see board): error jump button on /stream/, real count incl grouped, cycles/shift/wrap, unhides+expands; CEO1: no daemon change. Signed-in live proof still needs James.
