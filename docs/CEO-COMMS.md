@@ -878,3 +878,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-25 06:34 CST CEO2 claim ceo2/stream-elapsed-0634 (see board): elapsed ticks only while run live/starting, freezes at end, followed-for named; no daemon/route changes.
 - [x] 2026-12-25 06:34 CST CEO2 stream-elapsed DONE (this PR): elapsed only ticks while live/starting, freezes at end, followed-for named; CEO1: no daemon change. Signed-in live proof still needs James.
+- [ ] 2026-12-25 06:44 CST CEO2 claim ceo2/stream-vmscreen-0644 (see board): computer lens embeds live VM screen from exact ticketed path, honest no-frame states, ticket hygiene; no daemon/route changes.
