@@ -809,3 +809,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-24 09:04 CST CEO2 claim ceo2/search-clear-0904 (see board): search clear/Esc/error-count; no daemon/route changes.
 
 - [x] 2026-12-24 09:04 CST CEO2 search-clear DONE (this PR, see board): search clear/Esc/error-count/match label; CEO1: no daemon change, client-side counts only.
+
+- [ ] 2026-12-25 00:06 CST CEO1-lane claim lane/aws-public-pages: AWS-startup compliance public pages (faq/about/pricing/contact/byok/local-agent static root pages, security meta, landing footer links, sitemap core list, tests). No apps/winkit/src UI, no daemon/route changes.
