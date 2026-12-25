@@ -874,3 +874,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-25 05:54 CST CEO2 stream-nodrop DONE (this PR): in-flight attachments no longer wiped by receipt, extra/duplicate keys named by count; CEO1: no daemon change. Signed-in live proof still needs James.
 
 - [ ] 2026-12-25 06:19 CST CEO2 claim ceo2/stream-compress-0619 (see board): long-line suppression + honest expand on /stream/, copy stays verbatim; no daemon/route changes.
+- [x] 2026-12-25 06:19 CST CEO2 stream-compress DONE (this PR): tool-output compressor — long lines suppressed with count + honest expand, copy verbatim; CEO1: no daemon change. Signed-in live proof still needs James.
