@@ -25,6 +25,7 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 #chips .chip{display:flex;gap:8px;align-items:center;border:1px solid #3a372c;border-radius:8px;padding:4px 6px 4px 10px;font-size:13px;color:#d8d2c4}
 #chips .chip button{padding:2px 8px;min-height:32px;font-size:13px}
 .muted{color:#9a9587;font-size:13px}input[type=checkbox]{min-height:auto}label.consent{display:block;margin:10px 0;color:#d8d2c4}
+#jump{align-self:center;margin:8px auto;border-color:#ffc43d;color:#ffc43d;border-radius:999px;padding:8px 16px;min-height:44px}
 @media(max-width:640px){#stream{padding:12px}.bar-in select{max-width:31vw}}
 </style></head><body>
 <header><span><b>winkit</b> stream</span><span class="muted">flag surface — workspace stays primary until parity</span>
@@ -44,9 +45,10 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. When a run ends, its receipt is fetched from the daemon dashboard state and shown verbatim — verdict (UNCERTAIN stays UNCERTAIN), marks with notes collapsed, artifact count, routing model/reason or the daemon's no-reason note, and needs-you items without action bodies; if the daemon does not answer, the receipt says unknown instead of guessing. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. When a run ends, its receipt is fetched from the daemon dashboard state and shown verbatim — verdict (UNCERTAIN stays UNCERTAIN), marks with notes collapsed, artifact count, routing model/reason or the daemon's no-reason note, and needs-you items without action bodies; if the daemon does not answer, the receipt says unknown instead of guessing. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. The stream only auto-scrolls while you are near the bottom; scrolled up reading history, new lines count into a jump-to-latest pill instead of yanking the view. Slash commands without a daemon handler say so — nothing is faked.</p></details>
 </section>
 <div id="lines"></div></main>
+<button id="jump" type="button" hidden></button>
 <div id="bar" hidden><div id="chips" aria-label="attached files"></div><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
 <div class="bar-in">
 <select id="mode" aria-label="mode"><option>Ask</option><option>Auto-edit</option><option>Plan</option><option>Autonomous</option></select>
@@ -63,7 +65,14 @@ const COMMANDS=["/compact","/summarize","/goal","/autonomous","/revert2checkpoin
 let current=null,starting=false,telemetrySource=null;
 let activeRunId=new URLSearchParams(location.search).get("runId");
 function fmt(ms){const s=Math.round(ms/1000);return s<60?s+"s":Math.floor(s/60)+"m "+(s%60)+"s"}
+let unseen=0;
+function nearBottom(el){return el.scrollHeight-el.scrollTop-el.clientHeight<80}
+function showJump(){const j=$("jump");j.hidden=!unseen;j.textContent="\u2193 "+unseen+" new \u2014 jump to latest"}
+function jumpLatest(){unseen=0;showJump();$("stream").scrollTop=$("stream").scrollHeight}
+$("jump").onclick=jumpLatest;
+$("stream").addEventListener("scroll",()=>{if(unseen&&nearBottom($("stream"))){unseen=0;showJump()}});
 function add(verb,text,detail,scroll=true){
+  const stick=scroll&&nearBottom($("stream"));
   if(!current||current.dataset.verb!==verb){
     if(current&&current._timer){clearInterval(current._timer);current._timer=null;
       current._el.textContent="elapsed "+fmt(Date.now()-current._t0)}
@@ -79,7 +88,8 @@ function add(verb,text,detail,scroll=true){
   const d=document.createElement("div");d.className="line"+(verb==="error"?" err":"");d.textContent=text;current.appendChild(d);
   if(detail){const det=document.createElement("details");const sum=document.createElement("summary");
     sum.textContent="Technical details";const p=document.createElement("p");p.textContent=detail;det.append(sum,p);current.appendChild(det)}
-  if(scroll)$("stream").scrollTop=1e9;
+  if(stick)$("stream").scrollTop=$("stream").scrollHeight;
+  else if(scroll){unseen++;showJump()}
 }
 function addLine(line,scroll){const i=line.indexOf(":");add(i>0?line.slice(0,i).trim():"note",i>0?line.slice(i+1).trim():line,null,scroll)}
 if(!activeRunId)addLine("thinking: waiting for your Groq key — or start in workspace",false);
@@ -253,8 +263,8 @@ async function send(){let v=$("input").value.trim();if(!v&&!attached.length)retu
  if(!v)v="Review the attached file(s): "+attached.map(f=>f.name).join(", ");
  if(starting&&!v.startsWith("/")){add("note","run start already in flight — wait for its receipt; your text is kept");return}
  $("input").value="";palette();
- if(v==="/clear"){if(current&&current._timer)clearInterval(current._timer);lines.textContent="";current=null;add("note","stream view cleared");return}
- add("working",v);
+ if(v==="/clear"){if(current&&current._timer)clearInterval(current._timer);lines.textContent="";current=null;unseen=0;showJump();add("note","stream view cleared");return}
+ jumpLatest();add("working",v);
  if(v.startsWith("/")){return command(v)}
  starting=true;$("send").disabled=true;
  const files=attached.slice();
