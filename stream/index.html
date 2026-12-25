@@ -13,7 +13,8 @@ header b{color:#ffc43d}header nav{margin-left:auto;display:flex;gap:14px}header 
 .container .elapsed{color:#9a9587;font-weight:400;font-size:13px;margin-left:8px}
 .line{padding:2px 0;color:#d8d2c4}.err{color:#ff8a7a}details{color:#9a9587;font-size:13px}
 #gate{max-width:560px;margin:8vh auto;padding:24px;border:1px solid #2a2822;border-radius:10px}
-input,select,button{background:#141310;color:#f5f0e6;border:1px solid #3a372c;border-radius:8px;padding:10px;font:inherit;min-height:44px}
+input,select,button,textarea{background:#141310;color:#f5f0e6;border:1px solid #3a372c;border-radius:8px;padding:10px;font:inherit;min-height:44px}
+textarea{resize:vertical}
 button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;font-weight:700}
 #bar{border-top:1px solid #2a2822;padding:12px}.bar-in{max-width:900px;margin:0 auto;display:flex;gap:8px;flex-wrap:wrap}
 #input{flex:1;min-width:160px}#palette{max-width:900px;margin:0 auto 8px;display:flex;gap:6px;flex-wrap:wrap}
@@ -35,12 +36,12 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <p>First 10 commands on us. Then paste your keys and the agent sets config — after that your compute, your keys, one key or many.</p>
 <p class="muted" id="trialCount">Trial: first 10 on us then your keys/compute · count unknown — sign in for the server counter. Trial routing/counters/abuse are server-side; no number shown is invented.</p>
 <p><a href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:#ffc43d">Get a free Groq key</a>
-<span class="muted">— validates you as a real user; masked, never logged or shown back. Key ranking: unwired.</span></p>
-<input id="key" type="password" placeholder="gsk_…" autocomplete="off" style="width:100%" aria-label="Groq key">
+<span class="muted">— validates you as a real user; masked, never logged or shown back. Paste up to 5 of your keys, one per line: each is validated and ranked by models reachable, then validate latency. Quota unknown — a model list proves a key is accepted, not what remains.</span></p>
+<textarea id="key" rows="3" placeholder="gsk_… (one key per line, up to 5)" autocomplete="off" spellcheck="false" style="width:100%" aria-label="Groq keys, one per line"></textarea>
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: key ranking, run start from this surface, VM desktop. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: run start from this surface, VM desktop. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
 </section>
 <div id="lines"></div></main>
 <div id="bar" hidden><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
@@ -109,14 +110,31 @@ for(const [id,label] of [["vmBtn","VM: on-demand; desktop unwired here — open 
   ["longBtn","long trajectory: on-demand, unwired here"]])
   $(id).onclick=()=>{$("panel").textContent=label;add("note",label)};
 $("contextsBtn").onclick=()=>{$("panel").textContent="contexts: daemon reply in stream below";add("working","/contexts");command("/contexts")};
-$("validate").onclick=async()=>{const key=$("key").value.trim();$("gateMsg").textContent="connecting…";
- try{const r=await fetch("/winkit/stream/groq-validate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({key})});
- const j=await r.json();$("key").value="";
- if(!r.ok||!j.ok){$("gateMsg").textContent=(j.error||"Invalid key")+" — check the key, then Retry";add("error",(j.error||"invalid key")+" — next: check key, Retry");return}
+$("validate").onclick=async()=>{
+ const keys=[...new Set($("key").value.split(/\n/).map(s=>s.trim()).filter(Boolean))].slice(0,5);
+ if(!keys.length){$("gateMsg").textContent="Paste a Groq key first";return}
+ $("gateMsg").textContent="validating "+keys.length+" key"+(keys.length>1?"s":"")+"…";
+ const results=[];
+ for(const key of keys){const t0=performance.now();
+  try{const r=await fetch("/winkit/stream/groq-validate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({key})});
+   const j=await r.json();
+   results.push({...j,ok:!!(r.ok&&j.ok),ms:Math.round(performance.now()-t0)})}
+  catch(e){results.push({ok:false,error:"sign in at workspace first",ms:Math.round(performance.now()-t0)})}}
+ $("key").value="";
+ const ranked=results.filter(r=>r.ok).sort((a,b)=>(b.modelCount||0)-(a.modelCount||0)||a.ms-b.ms);
+ const failed=results.filter(r=>!r.ok);
+ if(!ranked.length){const f=failed[0]||{};
+  $("gateMsg").textContent=(f.error||"Invalid key")+" — check the key, then Retry";
+  add("error",(f.error||"invalid key")+" — next: check key, Retry");return}
  $("gate").hidden=true;$("bar").hidden=false;
- add("connecting","groq "+j.masked+" · "+j.modelCount+" models"+($("consent").checked?" · consent: agent sets config":" · no paste-consent given"));
- add("note","type a task, or /help — run start is unwired here, workspace runs it today");trialStatus();$("input").focus();
- }catch(e){$("gateMsg").textContent="Sign in at workspace first, then Retry";add("error","sign in first — next: workspace login, then Retry",String(e&&e.name||e))}};
+ add("connecting","your keys ranked by models reachable, then validate latency — quota unknown");
+ ranked.forEach((r,i)=>add("connecting","#"+(i+1)+" groq "+(r.masked||"gsk_••••")+" · "+(r.modelCount||0)+" models reachable · validated in "+r.ms+"ms"
+  +(i===0?($("consent").checked?" · consent: agent sets config":" · no paste-consent given"):"")));
+ failed.forEach(r=>add("error",(r.masked?r.masked+" · ":"")+(r.error||"invalid key")+" — not ranked"));
+ const models=Array.isArray(ranked[0].models)?ranked[0].models:[];
+ if(models.length)$("model").replaceChildren(new Option("groq / auto","groq / auto"),
+  ...models.map(m=>new Option("groq / "+m,m)),new Option("own keys","own keys"));
+ add("note","type a task, or /help — run start is unwired here, workspace runs it today");trialStatus();$("input").focus()};
 $("attach").onclick=()=>$("file").click();
 $("file").onchange=e=>{if(e.target.files[0])add("note","attached "+e.target.files[0].name+" (upload unwired here)")};
 let palItems=[],palIndex=-1,palOpen=false,palDismissed=false;
