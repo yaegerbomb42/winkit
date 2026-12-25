@@ -892,8 +892,9 @@ $("copyBtn").onclick=async()=>{const b=$("copyBtn");const rows=transcriptLines()
   b.textContent="Copied \u00b7 "+n+" line"+(n===1?"":"s")}
  catch(e){b.textContent="copy failed \u2014 clipboard blocked"}
  setTimeout(()=>{b.textContent="copy transcript";updateCopy()},2500)};
-function updateDownload(){const b=$("downloadBtn");if(!b||b._feedback)return;const n=lineTotal();
- b.disabled=!n;b.title=n?"download transcript \u2014 "+n+" visible line"+(n===1?"":"s")+" verbatim as a .md file, grouped by verb"
+function updateDownload(){const b=$("downloadBtn");if(!b||b._feedback){return}
+ const n=lineTotal(),plural=n===1?"":"s";b.disabled=!n;
+ b.title=n?"download transcript \u2014 "+n+" visible line"+plural+" verbatim as a .md file, grouped by verb"
   :"nothing to download yet \u2014 stream lines appear here first"}
 $("downloadBtn").onclick=()=>{const b=$("downloadBtn");const rows=transcriptLines();
  const n=lineTotal();if(!n)return;
@@ -902,7 +903,8 @@ $("downloadBtn").onclick=()=>{const b=$("downloadBtn");const rows=transcriptLine
   const a=document.createElement("a");a.href=url;a.download="winkit-stream-"+(stamp||"transcript")+".md";
   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   b.textContent="Downloaded \u00b7 "+n+" line"+(n===1?"":"s")}
- catch(e){b.textContent="download failed \u2014 browser blocked it"}
+ catch(e){/* browser blocked the download: name it in the button, never fake success */
+  b.textContent="download failed \u2014 browser blocked it"}
  b._feedback=true;setTimeout(()=>{b._feedback=false;b.textContent="download transcript";updateDownload()},2500)};
 updateStop();updateSend();updateGate();updateAttach();updateCopy();renderQueue();
 document.addEventListener("keydown",e=>{
