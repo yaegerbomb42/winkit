@@ -315,3 +315,18 @@ test("stream surface: long trajectory pretty-print — phase rows, needs-you nam
   assert.match(page, /no steps recorded/, "run with no steps says so honestly");
   assert.match(page, /long-trajectory button pretty-prints|long trajectory button pretty-prints/i, "technical details describe the panel");
 });
+test("stream surface: computer panel pretty-print — rows from ComputerStateView, ticket never in text", () => {
+  assert.match(page, /computerLens/, "computer button renders structured panel, not one cramped line");
+  assert.match(page, /fmtBytes/, "byte sizes human-readable, exact bytes kept alongside");
+  for (const s of ["adminOnly", "persistent", "isolation", "byState", "egress", "allowlist", "limitBytes", "evidence", "durable", "journalSeq", "checkpoint", "headline"])
+    assert.ok(page.includes(s), s + " rendered from daemon reply, not assumed");
+  assert.match(page, /egress policy/, "egress row names policy");
+  assert.match(page, /allowlist[^"]*count only|count only[^"]*allowlist/i, "allowlist shown as count only, host names never listed");
+  assert.match(page, /quota limit/, "quota limit row named");
+  assert.match(page, /journal seq/, "durable journal position named");
+  assert.match(page, /not reported/, "missing daemon fields say not reported, never invented");
+  assert.match(page, /denied for this account/, "existing denied line preserved exactly");
+  assert.match(page, /computer button pretty-prints/i, "technical details describe the panel rows");
+  assert.doesNotMatch(page, /add\([^)]*(novncPath|ticket)/, "ticketed path never written to transcript lines");
+  assert.doesNotMatch(page, /textContent=[^;]*(novncPath|ticket)/, "ticketed path never written to panel/label text");
+});
