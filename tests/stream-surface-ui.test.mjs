@@ -353,3 +353,11 @@ test("stream surface: shadow checkpoints — /checkpoint wired copy, revert unwi
   assert.match(page, /restore happens in the workspace/i, "workspace owns restore");
   assert.match(page, /older daemons reply queued/i, "daemon-version honesty before deploy");
 });
+
+test("stream surface: loop-breaker telemetry detail described honestly", () => {
+  assert.match(page, /loop breaker tripped/i, "technical details: tripped line named");
+  assert.match(page, /identical call blocked/i, "technical details: blocked line named");
+  assert.match(page, /short fingerprint/i, "only short fingerprint shown");
+  assert.match(page, /approve one retry in workspace|change the input/i, "next step named, approval lives in workspace");
+  assert.match(page, /details not reported/i, "missing loop-breaker fields degrade honestly");
+});

@@ -110,3 +110,34 @@ test("daemon wires /checkpoint to shadow snapshot, revert unwired", () => {
   assert.match(daemon, /checkpointLine\(/, "reply uses shared formatter");
   assert.ok(!/revert2checkpoint\s*:/.test(daemon), "no revert handler wired in daemon (destructive, workspace owns restore)");
 });
+
+test("loop-breaker telemetry: tripped/blocked name tool, count, short fingerprint, next step", () => {
+  const fp = "0123456789abcdef0123456789abcdef01234567";
+  const tripped = telemetryLine({ type:"tool.loop_breaker_tripped", toolId:"shell.exec", runId:"r1", fingerprint:fp, count:3 });
+  assert.equal(tripped.verb, "error");
+  assert.match(tripped.line, /loop breaker tripped/);
+  assert.match(tripped.line, /shell\.exec failed 3× identically/);
+  assert.match(tripped.line, /fingerprint 01234567/);
+  assert.ok(!tripped.line.includes(fp), "full fingerprint never leaks into the line");
+  assert.match(tripped.line, /next identical retry will be blocked/);
+  const blocked = telemetryLine({ type:"tool.loop_breaker", toolId:"shell.exec", fingerprint:fp, count:3, requiresApproval:true });
+  assert.equal(blocked.verb, "error");
+  assert.match(blocked.line, /identical call blocked/);
+  assert.match(blocked.line, /already failed 3× with the same error/);
+  assert.match(blocked.line, /change the input or approve one retry in workspace/);
+  const noApproval = telemetryLine({ event:"tool.loop_breaker", toolId:"fs.write", fingerprint:fp, count:4, requiresApproval:false });
+  assert.match(noApproval.line, /change the input before retrying/);
+  assert.doesNotMatch(noApproval.line, /approve one retry/);
+});
+test("loop-breaker telemetry degrades honestly, never invents tool/count/fingerprint", () => {
+  const bare = telemetryLine({ type:"tool.loop_breaker_tripped" });
+  assert.equal(bare.verb, "error");
+  assert.match(bare.line, /loop breaker tripped/);
+  assert.match(bare.line, /details not reported/);
+  assert.doesNotMatch(bare.line, /failed \d+×|fingerprint [0-9a-f]{8}/, "no invented count/fingerprint");
+  const badFp = telemetryLine({ type:"tool.loop_breaker", toolId:"shell.exec", count:3, fingerprint:"not-hex!!", requiresApproval:true });
+  assert.match(badFp.line, /shell\.exec/);
+  assert.doesNotMatch(badFp.line, /fingerprint/, "malformed fingerprint omitted, not echoed");
+  const badCount = telemetryLine({ type:"tool.loop_breaker_tripped", toolId:"shell.exec", count:0, fingerprint:"0123456789abcdef" });
+  assert.doesNotMatch(badCount.line, /failed 0×/, "zero count never claimed as failures");
+});
