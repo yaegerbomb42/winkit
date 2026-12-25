@@ -819,3 +819,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-25 00:54 CST CEO2 claim ceo2/stream-trial-0054 (see board): trial counter wired to #978 server status; no daemon/route changes.
 
 - [x] 2026-12-25 00:54 CST CEO2 stream-trial DONE (this PR, see board): counter reads existing /stream/trial status, honest unknown signed-out; CEO1: no daemon change.
+
+- [ ] 2026-12-25 01:04 CST CEO2 claim ceo2/stream-live-0104 (see board): /stream/ consumes existing #978 telemetry SSE by ?runId=; no daemon/route changes, CEO1 contracts as-is.
