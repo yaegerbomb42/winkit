@@ -71,3 +71,11 @@ test("stream surface: paste-keys validated + ranked, top key models in select", 
   assert.match(page, /new Option|replaceChildren/, "model select populated from top key");
   assert.ok(!/localStorage|sessionStorage/.test(page), "key values never persisted client-side");
 });
+test("stream surface: run start wired to existing detached-runs contract", () => {
+  assert.match(page, /\/winkit\/runs/, "send posts to existing POST /winkit/runs (detached)");
+  assert.match(page, /prompt:/, "task sent as prompt");
+  assert.doesNotMatch(page, /run start (is )?unwired/i, "run start no longer labelled unwired");
+  assert.match(page, /activeRunId/, "started run becomes the active run for Stop/telemetry");
+  assert.match(page, /replaceState/, "URL carries ?runId= so reload rejoins the run");
+  assert.match(page, /starting/, "double-send guard while start is in flight");
+});
