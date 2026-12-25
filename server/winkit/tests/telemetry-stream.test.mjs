@@ -40,3 +40,12 @@ test("route wiring + flag surface", () => {
   const vps = fs.readFileSync(new URL("../../../ops/scripts/vps.mjs", import.meta.url), "utf8");
   assert.match(vps, /"stream"/);
 });
+import { createTrialLedger, TRIAL } from "../daemon/core/telemetry-stream.mjs";
+test("trial 10 commands budget/rate/exhaust", () => {
+  let t=0; const led=createTrialLedger({now:()=>t});
+  assert.equal(led.claim("u1","hi").remaining,9);
+  assert.equal(led.claim("u1","hi").ok,false); // rate
+  for(let i=0;i<9;i++){t+=6000;assert.equal(led.claim("u1","hi").ok,true);}
+  t+=6000; const done=led.claim("u1","hi"); assert.equal(done.exhausted,true); assert.match(done.error,/paste your keys/);
+  assert.equal(TRIAL.commands,10); assert.equal(led.status("u2").remaining,10);
+});

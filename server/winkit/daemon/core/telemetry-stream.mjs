@@ -92,3 +92,31 @@ export async function validateGroqKey(key, { fetchImpl = fetch, timeoutMs = 8000
       note:"Model list proves key accepted, not remaining quota" };
   } catch { return { ok:false, error:"Could not reach Groq — retry", masked, fingerprint }; }
 }
+
+// First-10 trial: ONE server LiteLLM pool key, server-side only, budgeted.
+// NOT fleet rotation/pooling to evade provider limits. ToS flag: trial use
+// must comply with upstream providers' terms; pool key owner bears cost/abuse.
+export const TRIAL = Object.freeze({ commands:10, maxInputChars:8000, maxEstTokensPerCommand:20000,
+  maxEstTokensTotal:100000, minIntervalMs:5000, windowMs:7*24*3600e3, model:"pool",
+  endpoint:"https://litellm.winkit.live/v1" });
+export function createTrialLedger({ now=()=>Date.now(), limits=TRIAL }={}) {
+  const users=new Map();
+  return {
+    status(userId){ const u=users.get(userId); const used=u?.used||0;
+      return { userId, used, remaining:Math.max(0,limits.commands-used), estTokens:u?.estTokens||0,
+        exhausted:used>=limits.commands, next:used>=limits.commands?"paste your keys — agent sets config, then your compute/keys":"server pool trial" }; },
+    claim(userId, input=""){
+      if(!userId) return {ok:false,error:"sign in required"};
+      const text=String(input); if(text.length>limits.maxInputChars) return {ok:false,error:`command too long (max ${limits.maxInputChars} chars)`};
+      const estTokens=Math.ceil(text.length/4)+4000;
+      if(estTokens>limits.maxEstTokensPerCommand) return {ok:false,error:"command over trial token cap"};
+      const t=now(); let u=users.get(userId);
+      if(!u||t-u.firstAt>limits.windowMs){u={used:0,estTokens:0,firstAt:t,lastAt:-1e15};users.set(userId,u);}
+      if(u.used>=limits.commands) return {ok:false,exhausted:true,remaining:0,error:"Trial done — paste your keys, agent sets config, then your compute/keys"};
+      if(u.estTokens+estTokens>limits.maxEstTokensTotal) return {ok:false,exhausted:true,remaining:limits.commands-u.used,error:"Trial token budget exhausted — paste your keys"};
+      if(t-u.lastAt<limits.minIntervalMs) return {ok:false,error:"Slow down — trial rate limit",retryAfterMs:limits.minIntervalMs-(t-u.lastAt)};
+      u.used++; u.estTokens+=estTokens; u.lastAt=t;
+      return {ok:true,used:u.used,remaining:limits.commands-u.used,estTokens,model:limits.model,
+        container:`telemetry-${userId}-${u.used}`,line:`connecting: server pool trial ${u.used}/${limits.commands}`};
+    } };
+}

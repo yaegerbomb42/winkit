@@ -46,7 +46,7 @@ import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, resume
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore, normalizeTaskContract, amendTaskContract, summarizeRunMeta } from "../daemon/runs/library.mjs";
 import { buildDashboardState } from "../daemon/runs/dashboard-state.mjs";
-import { telemetryLine, sseFrame, executeSlash, validateGroqKey } from "../daemon/core/telemetry-stream.mjs";
+import { telemetryLine, sseFrame, executeSlash, validateGroqKey, createTrialLedger } from "../daemon/core/telemetry-stream.mjs";
 export { buildDashboardState };
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
 import { createOpsRoutes } from "../daemon/ops/routes.mjs";
@@ -22138,6 +22138,14 @@ const server = http.createServer(async (req, res) => {
 
     // Telemetry stream surface (flag /stream/): verb lines + slash + Groq check.
     // Authenticated + owner-scoped like dashboard/state; key never stored/logged.
+    if (sub === "/stream/trial" && req.method === "POST") {
+      const body = await bodyFor().catch(() => ({}));
+      const target = w || workspaceFrom(req, url, body, auth);
+      globalThis.__winkitTrialLedger ||= createTrialLedger();
+      const result = body && body.claim ? globalThis.__winkitTrialLedger.claim(target.id, body.input || "")
+        : { ok: true, ...globalThis.__winkitTrialLedger.status(target.id) };
+      return json(res, result.ok ? 200 : 429, result, { "cache-control": "no-store" });
+    }
     if (sub === "/stream/groq-validate" && req.method === "POST") {
       const body = await bodyFor().catch(() => ({}));
       const result = await validateGroqKey(body && body.key);
