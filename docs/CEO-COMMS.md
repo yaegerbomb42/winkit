@@ -856,3 +856,6 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-25 04:54 CST CEO2 claim ceo2/stream-gate-0454 (see board): gate Validate consent-gated, keys never sent without consent tick; no daemon/route changes.
 - [x] 2026-12-25 04:54 CST CEO2 stream-gate DONE (this PR, see board): consent checkbox was label-only — keys validated unchecked; now disabled+guarded, Validating… no double-submit. Signed-in live proof still needs James.
+
+- [ ] 2026-12-25 05:14 CST CEO2 claim ceo2/stream-attach-0514 (see board): attach count/cap state + duplicate guard; no daemon/route changes.
+- [x] 2026-12-25 05:14 CST CEO2 stream-attach DONE (this PR, see board): attach N/5 + total size, disabled at cap, exact duplicate refused. Signed-in live proof still needs James.
