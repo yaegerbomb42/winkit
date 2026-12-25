@@ -330,3 +330,15 @@ test("stream surface: computer panel pretty-print — rows from ComputerStateVie
   assert.doesNotMatch(page, /add\([^)]*(novncPath|ticket)/, "ticketed path never written to transcript lines");
   assert.doesNotMatch(page, /textContent=[^;]*(novncPath|ticket)/, "ticketed path never written to panel/label text");
 });
+test("stream surface: receipt pretty-print — mark rows with notes visible, artifact rows named", () => {
+  assert.match(page, /marks summary|mark.*pass|pass.*unknown/i, "header summarises mark states, not one cramped inline list");
+  assert.match(page, / {2}mark |"  mark/, "one indented row per mark");
+  assert.match(page, /m\.note/, "mark note rendered on its row, visible not buried in details");
+  assert.doesNotMatch(page, /marks with notes collapsed/, "old collapsed-notes copy gone");
+  for (const s of ["a.kind", "a.path", "a.tool", "a.edits"])
+    assert.ok(page.includes(s), s + " artifact field rendered from daemon reply shape {kind,path,tool,firstSeq,lastSeq,edits}");
+  assert.match(page, /\+.*more artifact|more artifacts/i, "artifact list capped with honest +N more");
+  assert.match(page, /no artifacts recorded/i, "empty artifact list said honestly");
+  assert.match(page, /no marks recorded/, "empty marks said honestly");
+  assert.match(page, /receipt pretty-prints|receipt.*mark rows/i, "technical details describe receipt rows");
+});
