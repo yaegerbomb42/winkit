@@ -97,3 +97,10 @@ test("stream surface: attach wired to daemon run attachments contract", () => {
   assert.match(page, /id="chips"/, "attachment chips with remove");
   assert.match(page, /10 MB|15 MB/, "honest size caps stated");
 });
+test("stream surface: VM button wired to daemon desktop status, screen stays unwired", () => {
+  assert.match(page, /\/winkit\/desktop\/status/, "VM button reads existing GET /winkit/desktop/status");
+  for (const s of ["vmAttached", "vmAttachEnabled", "computerUse", "liveView"])
+    assert.ok(page.includes(s), s + " rendered from daemon reply, not assumed");
+  assert.doesNotMatch(page, /desktop unwired here — open workspace VM \(honest starting state there\)/, "old static VM label gone");
+  assert.match(page, /desktop screen.*unwired|screen itself.*workspace/i, "desktop screen honestly still workspace-owned");
+});
