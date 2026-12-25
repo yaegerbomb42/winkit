@@ -214,3 +214,15 @@ test("stream surface: slash command in flight — identical resend sends nothing
   assert.match(page, /your text is kept/i, "refused duplicate keeps the typed command for resend after reply");
   assert.match(page, /finally\{[^}]*commandInFlight\.delete/, "guard restored on success and failure alike");
 });
+test("stream surface: no silent drops — in-flight attachments and extra keys named", () => {
+  assert.doesNotMatch(page, /if\(r\.ok&&j\.runId\)\{attached=\[\]/,
+    "receipt must not wipe files attached while the start was in flight");
+  assert.match(page, /attached=attached\.filter\(a=>!files\.includes\(a\)\)/,
+    "only the files actually sent are cleared on receipt");
+  assert.match(page, /attached while starting|kept for your next Send/i,
+    "files attached mid-flight are named as kept, not silently dropped");
+  assert.match(page, /not validated.*5|5.*not validated/i,
+    "keys past the 5 cap are named as not validated, not silently sliced");
+  assert.match(page, /duplicate key/i,
+    "deduped pasted keys are named, not silently dropped");
+});
