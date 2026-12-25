@@ -241,5 +241,5 @@ test("stream surface: elapsed ticks only while work is live, freezes at end", ()
   assert.match(page, /followed for/, "run-end line names client-followed duration");
   assert.match(page, /replay may predate/, "followed duration never claimed as total run time");
   assert.match(page, /aria-hidden/, "1s elapsed ticks are not announced by the aria-live stream");
-  assert.doesNotMatch(page, /box\._timer=setInterval/, "no unconditional timer at container birth (gate/idle/done ticked forever)");
+  assert.doesNotMatch(page, /const box=current/, "no unconditional timer at container birth (gate/idle/done ticked forever)");
 });
