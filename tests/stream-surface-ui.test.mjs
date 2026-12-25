@@ -447,3 +447,24 @@ test("stream surface: routing-reason depth — human headline/why/source, attemp
   assert.match(page, /rt\.outcome|outcome\.attribution/, "outcome row with attribution when reported");
   assert.match(page, /routing[^<]*human|human[^<]*routing/i, "technical details describe routing depth");
 });
+
+test("stream surface: Esc-stop gesture — same stop path, palette/details first, idle no-op", () => {
+  assert.match(page, /async function requestStop\(viaEsc\)/, "one shared stop path for button and Esc");
+  assert.match(page, /\$\("stop"\)\.onclick=\(\)=>requestStop\(false\)/, "Stop button uses the shared path");
+  assert.match(page, /document\.addEventListener\("keydown"/, "Esc heard outside the task input too");
+  assert.match(page, /e\.key!=="Escape"\|\|e\.repeat/, "only plain Escape, held-key repeat ignored");
+  const esc = page.slice(page.indexOf('document.addEventListener("keydown"'));
+  assert.ok(esc.indexOf("palOpen") < esc.indexOf("requestStop(true)"), "open slash palette closes first, run keeps going");
+  assert.match(esc, /details\[open\]/, "open Technical details closes before any stop");
+  assert.match(esc, /select,textarea/, "Esc while selecting/typing keys never stops a run");
+  assert.match(page, /palOpen&&e\.key==="Escape"\)\{e\.preventDefault\(\);e\.stopPropagation\(\)/, "palette Esc in input does not fall through to stop");
+  assert.match(page, /if\(!activeRunId\|\|streamEnded\|\|stopping\)return/, "idle/done/already-stopping guard shared — double Esc sends once");
+  assert.match(page, /Stop <span class="escHint">/, "Stop names the Esc gesture while stop is available");
+  assert.match(page, /press Esc to stop/, "Stop title names the gesture while live");
+  assert.match(page, /Esc[^"]*stop requested/, "stream line confirms stop requested via Esc");
+  assert.match(page, /not stopped until the daemon/, "honest: requested, not stopped, until daemon ends it");
+  assert.doesNotMatch(esc.slice(0, 600), /\$\("input"\)\.value=""/, "Esc-stop never clears typed task text");
+  assert.match(page, /Esc[^<]*slash palette|slash palette[^<]*Esc/i, "technical details describe Esc-stop honestly");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /\.escHint\{display:none\}/, "mobile unchanged: no Esc hint, Stop button stays");
+});

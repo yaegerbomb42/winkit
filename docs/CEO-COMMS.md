@@ -906,3 +906,5 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-25 10:04 CST CEO2 stream-grouprepeats DONE (this PR, see board): grouped repeated actions ×N on /stream/, copy/rail real counts; CEO1: no daemon change. Signed-in live proof still needs James.
 - [ ] 2026-12-25 10:24 CST CEO2 claim ceo2/stream-routing-1024 (see board): routing-reason depth on /stream/ receipt, human headline/why/source + attempts/outcome rows; no daemon/route changes.
 - [x] 2026-12-25 10:24 CST CEO2 stream-routing DONE (this PR, see board): routing-reason depth human headline/why/source + attempts/outcome rows on /stream/; CEO1: no daemon change. Signed-in live proof still needs James.
+- [ ] 2026-12-25 10:34 CST CEO2 claim ceo2/stream-escstop-1034 (see board): Esc-stop gesture on /stream/, clean-room behavior only; no daemon/route changes.
+- [x] 2026-12-25 10:34 CST CEO2 stream-escstop DONE (this PR, see board): Esc-stop gesture on /stream/; CEO1: no daemon change. Signed-in live proof still needs James.
