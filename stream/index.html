@@ -44,7 +44,7 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: VM desktop. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: VM desktop screen (workspace owns it); the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
 </section>
 <div id="lines"></div></main>
 <div id="bar" hidden><div id="chips" aria-label="attached files"></div><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
@@ -113,10 +113,27 @@ async function trialStatus(){
  }catch(e){/* signed out or unreachable: keep honest unknown below */}
  $("trialCount").textContent="Trial: first 10 on us then your keys/compute · count unknown — sign in for the server counter."}
 trialStatus();
-for(const [id,label] of [["vmBtn","VM: on-demand; desktop unwired here — open workspace VM (honest starting state there)"],
-  ["browseBtn","browse: on-demand, unwired here"],["computerBtn","computer: on-demand, unwired here"],
+for(const [id,label] of [["browseBtn","browse: on-demand, unwired here"],["computerBtn","computer: on-demand, unwired here"],
   ["longBtn","long trajectory: on-demand, unwired here"]])
   $(id).onclick=()=>{$("panel").textContent=label;add("note",label)};
+$("vmBtn").onclick=async()=>{
+ $("panel").textContent="VM: asking daemon…";
+ try{const r=await fetch("/winkit/desktop/status");
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok||typeof j.vmAttached!=="boolean")throw new Error("status "+r.status);
+  const state=j.vmAttached?"VM running":"VM not running";
+  const detail="vmAttach "+(j.vmAttachEnabled?"enabled":"disabled")
+   +" · computer use "+(j.computerUse?"healthy":"unavailable")
+   +" · live view "+(j.liveView?"available in workspace":"unavailable")
+   +(j.hitl?" · human takeover locked":"");
+  const label=state+" ("+detail+") — desktop screen itself stays in workspace, unwired here";
+  $("panel").textContent=label;
+  add(j.vmAttached?"connecting":"note",label);
+  if(!j.vmAttached)add("note",j.vmAttachEnabled
+   ?"next: start the VM from workspace, then re-check here"
+   :"next: VM attach is disabled on this daemon — workspace shows the honest starting state");
+ }catch(e){const label="VM: status unknown — daemon did not answer; next: sign in at workspace, then Retry";
+  $("panel").textContent=label;add("error",label,String(e&&e.name||e))}};
 $("contextsBtn").onclick=()=>{$("panel").textContent="contexts: daemon reply in stream below";add("working","/contexts");command("/contexts")};
 $("validate").onclick=async()=>{
  const keys=[...new Set($("key").value.split(/\n/).map(s=>s.trim()).filter(Boolean))].slice(0,5);

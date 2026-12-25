@@ -841,3 +841,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-25 02:54 CST CEO2 stream-attach DONE (this PR): attach over existing body.attachments contract, caps stated; CEO1: no daemon change. Signed-in live proof still needs James.
 
 - [ ] 2026-12-25 03:04 CST CEO2 claim ceo2/stream-vm-0304 (see board): VM button wired to existing /desktop/status contract; no daemon/route changes.
+- [x] 2026-12-25 03:04 CST CEO2 stream-vm DONE (this PR): VM button reads your existing /desktop/status, screen stays workspace-owned; CEO1: no daemon change. Signed-in live proof still needs James.
