@@ -836,3 +836,6 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-25 02:44 CST CEO2 claim ceo2/stream-mode-0244 (see board): mode select wired to existing body.config run-config; no daemon/route changes.
 - [x] 2026-12-25 02:44 CST CEO2 stream-mode DONE (this PR, see board): mode select sent as run-config, receipt echoes daemon config; CEO1: /contexts reply JSON truncated at 200 chars server-side — structured field would unlock pretty-print; no daemon change made here.
+
+- [ ] 2026-12-25 02:54 CST CEO2 claim ceo2/stream-attach-0254 (see board): attach wired to existing body.attachments run contract; no daemon/route changes.
+- [x] 2026-12-25 02:54 CST CEO2 stream-attach DONE (this PR): attach over existing body.attachments contract, caps stated; CEO1: no daemon change. Signed-in live proof still needs James.
