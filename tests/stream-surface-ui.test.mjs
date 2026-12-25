@@ -38,3 +38,16 @@ test("stream surface: honest unwired labels, no fake run", () => {
   assert.match(page, /unwired/i);
   assert.ok(!/queued for agent/i.test(page));
 });
+test("stream surface: live telemetry SSE by runId, dedupe, honest end/reconnect, stop carries runId", () => {
+  assert.match(page, /EventSource/, "consumes daemon telemetry SSE");
+  assert.match(page, /\/winkit\/stream\/telemetry\?runId=/, "existing #978 contract");
+  assert.match(page, /URLSearchParams\(location\.search\)/, "deep-link ?runId=");
+  assert.match(page, /lastSeq/, "seq dedupe on reconnect replay");
+  assert.match(page, /addEventListener\("end"/, "honest end state");
+  assert.match(page, /reconnecting/i, "honest reconnect note");
+  assert.match(page, /runId/, "stop/command carries runId");
+});
+test("stream surface: elapsed freezes on finished containers", () => {
+  assert.match(page, /clearInterval/, "finished container timer cleared");
+  assert.doesNotMatch(page, /setInterval\(\(\)=>\{el\.textContent="elapsed "\+fmt\(Date\.now\(\)-current\._t0\)\}/, "timers must not all read newest container");
+});
