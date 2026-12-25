@@ -65,3 +65,31 @@ test("deploy SITE_PATHS allowlist ships public pages (missing entry = live 404)"
     assert.ok(vps.includes(`"${slug}/index.html"`),"SITE_PUBLIC_PATHS "+slug);
   }
 });
+test("founder is named honestly; no fake team/funding/revenue",()=>{
+  for(const slug of ["about","contact","faq"]){
+    const h=read(`${slug}/index.html`);
+    assert.match(h,/James Yaeger/,slug+" names founder");
+    assert.match(h,/solo founder/i,slug+" solo founder");
+    assert.doesNotMatch(h,/our team|funded by|raised \$|series [a-z]\b/i,slug+" no fake org");
+  }
+  const i=read("index.html");
+  assert.match(i,/Built by James Yaeger, solo founder/);
+  const ld=JSON.parse(i.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
+  const app=ld["@graph"].find((n)=>n["@type"]==="SoftwareApplication");
+  assert.equal(app.author.name,"James Yaeger");
+  assert.match(read("about/index.html"),/Who it is for/);
+});
+test("legal pages name operator and cross-link public pages; llms lists them",()=>{
+  for(const p of ["legal/privacy.html","legal/terms.html"]){
+    const h=read(p);
+    assert.match(h,/operated by James Yaeger/,p+" operator");
+    for(const href of ["/about/","/pricing/","/faq/","/contact/"]) assert.ok(h.includes(href),p+" "+href);
+    assert.match(h,/Last updated 2026-12-25/,p+" date");
+  }
+  assert.match(read("legal/terms.html"),/no checkout/);
+  const llms=read("llms.txt");
+  for(const u of ["/about/","/pricing/","/faq/","/contact/","/byok/","/local-agent/","/security/"])
+    assert.ok(llms.includes("https://winkit.live"+u),"llms "+u);
+  assert.match(llms,/James Yaeger, solo founder/);
+  assert.match(read("humans.txt"),/James Yaeger \(solo founder/);
+});

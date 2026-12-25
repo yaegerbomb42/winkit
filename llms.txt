@@ -21,11 +21,18 @@ labeled as such, not live benchmarks.
 ## Links
 
 - Live app: https://winkit.live/
+- Founder: James Yaeger, solo founder (early, personal-first; no paid tier, revenue, or customer claims)
+- About: https://winkit.live/about/
+- Pricing: https://winkit.live/pricing/ (free core; Pro $12/month test price, waitlist-only, nothing charged today)
+- FAQ: https://winkit.live/faq/
+- Contact: https://winkit.live/contact/ (GitHub issues / security advisories; no company mailbox yet)
+- Bring your own key: https://winkit.live/byok/
+- Local agent: https://winkit.live/local-agent/
+- Security: https://winkit.live/security/
 - Source and docs: https://github.com/yaegerbomb42/winkit
 - Privacy: https://winkit.live/legal/privacy.html
 - Terms: https://winkit.live/legal/terms.html
 - Acceptable use: https://winkit.live/legal/aup.html
-- FAQ: https://winkit.live/#faq
 - Status: https://winkit.live/status.html
 - Sitemap: https://winkit.live/sitemap.xml
 
