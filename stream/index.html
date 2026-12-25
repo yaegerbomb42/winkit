@@ -18,14 +18,16 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 #bar{border-top:1px solid #2a2822;padding:12px}.bar-in{max-width:900px;margin:0 auto;display:flex;gap:8px;flex-wrap:wrap}
 #input{flex:1;min-width:160px}#palette{max-width:900px;margin:0 auto 8px;display:flex;gap:6px;flex-wrap:wrap}
 #palette button{padding:4px 10px;min-height:36px;font-size:13px;color:#d8d2c4}
+#palette button[aria-selected="true"]{border-color:#ffc43d;color:#ffc43d}
+#palette .nomatch{color:#9a9587;font-size:13px;padding:6px 2px}
 .muted{color:#9a9587;font-size:13px}input[type=checkbox]{min-height:auto}label.consent{display:block;margin:10px 0;color:#d8d2c4}
 @media(max-width:640px){#stream{padding:12px}.bar-in select{max-width:31vw}}
 </style></head><body>
 <header><span><b>winkit</b> stream</span><span class="muted">flag surface — workspace stays primary until parity</span>
 <nav><a href="/">workspace</a><a href="/admin/">admin</a><a href="/?settings=providers">provider settings</a></nav></header>
 <div id="contexts" aria-label="contexts">
-<span>contexts: main</span><span class="muted">token meters unwired here</span>
-<button id="vmBtn" type="button">VM</button><button id="browseBtn" type="button">browse</button>
+<span>contexts: main</span><span class="muted">slim · meters on demand</span>
+<button id="contextsBtn" type="button">contexts</button><button id="vmBtn" type="button">VM</button><button id="browseBtn" type="button">browse</button>
 <button id="computerBtn" type="button">computer</button><button id="longBtn" type="button">long trajectory</button>
 <span id="panel" class="muted"></span></div>
 <main id="stream" aria-live="polite">
@@ -38,15 +40,15 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: key ranking, run start from this surface, VM desktop, context token meters. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: key ranking, run start from this surface, VM desktop. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
 </section>
 <div id="lines"></div></main>
-<div id="bar" hidden><div id="palette" aria-label="slash autocomplete"></div>
+<div id="bar" hidden><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
 <div class="bar-in">
 <select id="mode" aria-label="mode"><option>Ask</option><option>Auto-edit</option><option>Plan</option><option>Autonomous</option></select>
 <select id="model" aria-label="model"><option>groq / auto</option><option>openrouter / free</option><option>own keys</option></select>
 <button id="attach" type="button" title="attach">attach</button><input id="file" type="file" hidden aria-label="attach file">
-<input id="input" placeholder="Type what you want… or /help" autocomplete="off" aria-label="task input">
+<input id="input" placeholder="Type what you want… or /help" autocomplete="off" aria-label="task input" role="combobox" aria-expanded="false" aria-controls="palette" aria-autocomplete="list">
 <button id="stop" type="button">Stop</button>
 <button class="primary" id="send" type="button">Send</button></div></div>
 <script>
@@ -106,6 +108,7 @@ for(const [id,label] of [["vmBtn","VM: on-demand; desktop unwired here — open 
   ["browseBtn","browse: on-demand, unwired here"],["computerBtn","computer: on-demand, unwired here"],
   ["longBtn","long trajectory: on-demand, unwired here"]])
   $(id).onclick=()=>{$("panel").textContent=label;add("note",label)};
+$("contextsBtn").onclick=()=>{$("panel").textContent="contexts: daemon reply in stream below";add("working","/contexts");command("/contexts")};
 $("validate").onclick=async()=>{const key=$("key").value.trim();$("gateMsg").textContent="connecting…";
  try{const r=await fetch("/winkit/stream/groq-validate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({key})});
  const j=await r.json();$("key").value="";
@@ -116,12 +119,22 @@ $("validate").onclick=async()=>{const key=$("key").value.trim();$("gateMsg").tex
  }catch(e){$("gateMsg").textContent="Sign in at workspace first, then Retry";add("error","sign in first — next: workspace login, then Retry",String(e&&e.name||e))}};
 $("attach").onclick=()=>$("file").click();
 $("file").onchange=e=>{if(e.target.files[0])add("note","attached "+e.target.files[0].name+" (upload unwired here)")};
-function palette(){const v=$("input").value;const box=$("palette");box.textContent="";
- if(!v.startsWith("/")||v.includes(" "))return;
- for(const c of COMMANDS.filter(c=>c.startsWith(v))){
-  const b=document.createElement("button");b.type="button";b.textContent=c;
-  b.onclick=()=>{$("input").value=c+" ";$("input").focus();palette()};box.appendChild(b)}}
-$("input").addEventListener("input",palette);
+let palItems=[],palIndex=-1,palOpen=false,palDismissed=false;
+function pick(c){$("input").value=c+" ";palIndex=-1;palDismissed=false;$("input").focus();palette()}
+function palette(){const v=$("input").value;const box=$("palette");box.textContent="";palItems=[];palOpen=false;
+ $("input").setAttribute("aria-expanded","false");$("input").removeAttribute("aria-activedescendant");
+ if(palDismissed||!v.startsWith("/")||v.includes(" ")){palIndex=-1;return}
+ palOpen=true;$("input").setAttribute("aria-expanded","true");
+ palItems=COMMANDS.filter(c=>c.startsWith(v));
+ if(!palItems.length){palIndex=-1;const n=document.createElement("span");n.className="nomatch";
+  n.textContent='No commands match "'+v+'" — Enter sends it as-is (daemon replies unknown), Esc dismisses';
+  box.appendChild(n);return}
+ if(palIndex>=palItems.length)palIndex=palItems.length-1;
+ palItems.forEach((c,i)=>{const b=document.createElement("button");b.type="button";b.textContent=c;
+  b.id="pal-"+i;b.setAttribute("role","option");b.setAttribute("aria-selected",i===palIndex?"true":"false");
+  b.onclick=()=>pick(c);box.appendChild(b)});
+ if(palIndex>=0)$("input").setAttribute("aria-activedescendant","pal-"+palIndex)}
+$("input").addEventListener("input",()=>{palDismissed=false;palIndex=-1;palette()});
 async function command(v){
  try{const r=await fetch("/winkit/stream/command",{method:"POST",headers:{"content-type":"application/json"},
   body:JSON.stringify({input:v,runId:runId||undefined,confirm:/^\/(stop|revert)/.test(v)?confirm(v+" — confirm?"):undefined})});
@@ -136,5 +149,11 @@ async function send(){const v=$("input").value.trim();if(!v)return;$("input").va
  add("thinking",$("mode").value+" · "+$("model").value+" — run start unwired here; start this run from workspace until wiring lands")}
 $("send").onclick=send;
 $("stop").onclick=()=>{add("working","/stop");command("/stop")};
-$("input").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey)send()});
+$("input").addEventListener("keydown",e=>{
+ if(palOpen&&e.key==="Escape"){e.preventDefault();palDismissed=true;palette();return}
+ if(palItems.length&&(e.key==="ArrowDown"||e.key==="ArrowUp")){e.preventDefault();
+  palIndex=e.key==="ArrowDown"?(palIndex+1)%palItems.length:(palIndex<=0?palItems.length-1:palIndex-1);
+  palette();return}
+ if(palIndex>=0&&(e.key==="Tab"||(e.key==="Enter"&&!e.shiftKey))){e.preventDefault();pick(palItems[palIndex]);return}
+ if(e.key==="Enter"&&!e.shiftKey)send()});
 </script></body></html>
