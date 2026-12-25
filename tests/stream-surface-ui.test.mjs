@@ -489,3 +489,25 @@ test("stream surface: honest follow-up queue — Queue while live, FIFO new run,
   assert.match(mobile, /#queueStrip \.qhead\{flex:1 1 100%\}/, "queue head takes its own row on mobile so queued items and remove stay visible, never scrolled off");
   assert.match(mobile, /#queueStrip button\{[^}]*min-height:44px/, "queue remove/clear buttons 44px on mobile");
 });
+
+test("stream surface: find-in-stream — real match count, wrap navigation, Esc precedence", () => {
+  assert.match(page, /id="findBtn"/, "visible find button, not keyboard-only");
+  assert.match(page, /id="findBar"/, "find bar strip present");
+  assert.match(page, /id="findInput"/, "find input present");
+  assert.match(page, /id="findCount"/, "real match count element");
+  assert.match(page, /id="findPrev"/, "previous-match button");
+  assert.match(page, /id="findNext"/, "next-match button");
+  assert.match(page, /id="findClose"/, "close button");
+  assert.match(page, /\(e\.ctrlKey\|\|e\.metaKey\)&&.*key.*[fF]/, "Ctrl/Cmd+F opens find");
+  assert.match(page, /function refreshFind\(/, "matches recomputed from real lines");
+  assert.match(page, /_full/, "search covers full line text, not the suppressed preview");
+  assert.match(page, /toLowerCase\(\)/, "case-insensitive match");
+  assert.match(page, /matching lines|no matches/, "count names matching lines or honest no matches");
+  assert.match(page, /findStep\(1\)|findStep\(-1\)/, "next/prev step with wrap");
+  const esc = page.slice(page.indexOf('document.addEventListener("keydown"'));
+  assert.ok(esc.indexOf("closeFind") > -1 && esc.indexOf("closeFind") < esc.indexOf("requestStop(true)"),
+    "Esc closes find before any stop");
+  assert.match(page, /find[^<]*full line|full line[^<]*find/i, "technical details describe find honestly");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /#findBar button\{[^}]*min-height:44px/, "find buttons 44px on mobile");
+});
