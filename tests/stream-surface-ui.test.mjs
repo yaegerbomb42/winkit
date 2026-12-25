@@ -361,3 +361,17 @@ test("stream surface: loop-breaker telemetry detail described honestly", () => {
   assert.match(page, /approve one retry in workspace|change the input/i, "next step named, approval lives in workspace");
   assert.match(page, /details not reported/i, "missing loop-breaker fields degrade honestly");
 });
+
+test("stream surface: mini-skydive watch/dive-in/hand-back, honest latency", () => {
+  assert.match(page, /id="vmWatch"/, "watch overlay covers screen until dive-in");
+  assert.match(page, /id="vmDive"/, "dive-in / hand-back control present");
+  assert.match(page, /Dive in — take control/, "dive-in named");
+  assert.match(page, /Hand back/, "hand-back named");
+  assert.match(page, /click not sent|clicks aren't sent|not sent to the screen/i, "watching clicks named not sent");
+  assert.match(page, /ripple/i, "click ripple rendered at pointer position");
+  assert.match(page, /daemon check ~/, "latency chip is measured daemon-check round-trip");
+  assert.match(page, /input latency not measured/i, "input latency honesty, never invented");
+  assert.match(page, /local (input )?gate only/i, "dive-in is a local gate, not daemon takeover");
+  assert.match(page, /takeover lock.*workspace|workspace.*takeover/i, "daemon takeover lock lives in workspace, named");
+  assert.match(page, /performance\.now\(\)/, "round-trip measured with performance.now");
+});
