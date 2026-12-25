@@ -862,3 +862,6 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-25 05:24 CST CEO2 claim ceo2/stream-lens-0524 (see board): lens buttons in-flight guard, no duplicate daemon reads; no daemon/route changes.
 - [x] 2026-12-25 05:24 CST CEO2 stream-lens DONE (this PR, see board): six lens buttons disable asking… in flight, restore on success/failure. Signed-in live proof still needs James.
+
+- [ ] 2026-12-25 05:34 CST CEO2 claim ceo2/stream-copy-0534 (see board): copy transcript verbatim + long-token wrap; no daemon/route changes.
+- [x] 2026-12-25 05:34 CST CEO2 stream-copy DONE (this PR, see board): copy transcript byte-exact grouped by verb, honest copied/failed/empty states, mobile long-token overflow fixed. Signed-in live proof still needs James.
