@@ -1,6 +1,7 @@
 /* TEAM */
   Founder: James Yaeger (solo founder, yaegerbomb42)
-  Contact: https://github.com/yaegerbomb42
+  Contact: winkit@zoho.com
+  GitHub profile: https://github.com/yaegerbomb42
   GitHub: https://github.com/yaegerbomb42/winkit
 
 /* SITE */

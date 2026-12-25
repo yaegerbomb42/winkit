@@ -38,6 +38,8 @@ test("company email published; GitHub routes kept; no other addresses",()=>{
   assert.match(h,/github\.com\/yaegerbomb42\/winkit\/issues/);
   assert.match(h,/security\/advisories/);
   assert.match(h,/Never email provider keys/);
+  assert.match(read("index.html"),/href="mailto:winkit@zoho\.com"/,"footer company email");
+  assert.match(read("humans.txt"),/winkit@zoho\.com/,"humans company email");
 });
 test("no fake social proof on public pages",()=>{
   for(const slug of PAGES){
