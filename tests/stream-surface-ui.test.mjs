@@ -486,6 +486,6 @@ test("stream surface: honest follow-up queue — Queue while live, FIFO new run,
   assert.ok(end.indexOf("startNextQueued()") > -1 && end.indexOf("startNextQueued()") < 900,
     "telemetry end dequeues FIFO into a new run");
   const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
-  assert.match(mobile, /#queueStrip\{[^}]*overflow-x:auto/, "queue strip is one sideways-scroll row on mobile");
+  assert.match(mobile, /#queueStrip \.qhead\{flex:1 1 100%\}/, "queue head takes its own row on mobile so queued items and remove stay visible, never scrolled off");
   assert.match(mobile, /#queueStrip button\{[^}]*min-height:44px/, "queue remove/clear buttons 44px on mobile");
 });
