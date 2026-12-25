@@ -21,6 +21,9 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 #palette button{padding:4px 10px;min-height:36px;font-size:13px;color:#d8d2c4}
 #palette button[aria-selected="true"]{border-color:#ffc43d;color:#ffc43d}
 #palette .nomatch{color:#9a9587;font-size:13px;padding:6px 2px}
+#chips{max-width:900px;margin:0 auto 8px;display:flex;gap:6px;flex-wrap:wrap}
+#chips .chip{display:flex;gap:8px;align-items:center;border:1px solid #3a372c;border-radius:8px;padding:4px 6px 4px 10px;font-size:13px;color:#d8d2c4}
+#chips .chip button{padding:2px 8px;min-height:32px;font-size:13px}
 .muted{color:#9a9587;font-size:13px}input[type=checkbox]{min-height:auto}label.consent{display:block;margin:10px 0;color:#d8d2c4}
 @media(max-width:640px){#stream{padding:12px}.bar-in select{max-width:31vw}}
 </style></head><body>
@@ -41,14 +44,14 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: VM desktop, attach upload. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: VM desktop. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. Slash commands without a daemon handler say so — nothing is faked.</p></details>
 </section>
 <div id="lines"></div></main>
-<div id="bar" hidden><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
+<div id="bar" hidden><div id="chips" aria-label="attached files"></div><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
 <div class="bar-in">
 <select id="mode" aria-label="mode"><option>Ask</option><option>Auto-edit</option><option>Plan</option><option>Autonomous</option></select>
 <select id="model" aria-label="model"><option>groq / auto</option><option>openrouter / free</option><option>own keys</option></select>
-<button id="attach" type="button" title="attach">attach</button><input id="file" type="file" hidden aria-label="attach file">
+<button id="attach" type="button" title="attach up to 5 files, 10 MB each, 15 MB total">attach</button><input id="file" type="file" multiple hidden aria-label="attach files">
 <input id="input" placeholder="Type what you want… or /help" autocomplete="off" aria-label="task input" role="combobox" aria-expanded="false" aria-controls="palette" aria-autocomplete="list">
 <button id="stop" type="button">Stop</button>
 <button class="primary" id="send" type="button">Send</button></div></div>
@@ -140,8 +143,25 @@ $("validate").onclick=async()=>{
  if(models.length)$("model").replaceChildren(new Option("groq / auto","groq / auto"),
   ...models.map(m=>new Option("groq / "+m,m)),new Option("own keys","own keys"));
  add("note","type a task and Send starts a real run here, or /help");trialStatus();$("input").focus()};
+let attached=[];
+function fmtSize(n){return n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB"}
+function renderChips(){const box=$("chips");box.textContent="";
+ attached.forEach((f,i)=>{const c=document.createElement("span");c.className="chip";
+  const t=document.createElement("span");t.textContent=f.name+" · "+fmtSize(f.size);
+  const x=document.createElement("button");x.type="button";x.textContent="remove";
+  x.setAttribute("aria-label","remove "+f.name);
+  x.onclick=()=>{attached.splice(i,1);renderChips();add("note","removed "+f.name)};
+  c.append(t,x);box.appendChild(c)})}
 $("attach").onclick=()=>$("file").click();
-$("file").onchange=e=>{if(e.target.files[0])add("note","attached "+e.target.files[0].name+" (upload unwired here)")};
+$("file").onchange=e=>{for(const f of e.target.files){
+  if(attached.length>=5){add("error",f.name+" not attached — 5 files max; next: remove one, then attach");continue}
+  if(f.size>10*1048576){add("error",f.name+" not attached — "+fmtSize(f.size)+" over the 10 MB per-file cap; next: attach a smaller file");continue}
+  if(attached.reduce((n,a)=>n+a.size,0)+f.size>15*1048576){add("error",f.name+" not attached — would pass the 15 MB total cap; next: remove a file first");continue}
+  attached.push(f);add("note","attached "+f.name+" · "+fmtSize(f.size)+" — sent with your next Send")}
+ renderChips();e.target.value=""};
+async function fileData(f){const buf=new Uint8Array(await f.arrayBuffer());let bin="";
+ for(let i=0;i<buf.length;i+=32768)bin+=String.fromCharCode(...buf.subarray(i,i+32768));
+ return btoa(bin)}
 let palItems=[],palIndex=-1,palOpen=false,palDismissed=false;
 function pick(c){$("input").value=c+" ";palIndex=-1;palDismissed=false;$("input").focus();palette()}
 function palette(){const v=$("input").value;const box=$("palette");box.textContent="";palItems=[];palOpen=false;
@@ -165,24 +185,27 @@ async function command(v){
   if(j.queued)add("note",v+" — unwired: no daemon handler yet, nothing ran");
   else addLine(j.line||j.error||"note: done");
  }catch(e){add("error","command failed — next: Retry",String(e&&e.name||e))}}
-async function send(){const v=$("input").value.trim();if(!v)return;
+async function send(){let v=$("input").value.trim();if(!v&&!attached.length)return;
+ if(!v)v="Review the attached file(s): "+attached.map(f=>f.name).join(", ");
  if(starting&&!v.startsWith("/")){add("note","run start already in flight — wait for its receipt; your text is kept");return}
  $("input").value="";palette();
  if(v==="/clear"){if(current&&current._timer)clearInterval(current._timer);lines.textContent="";current=null;add("note","stream view cleared");return}
  add("working",v);
  if(v.startsWith("/")){return command(v)}
  starting=true;$("send").disabled=true;
+ const files=attached.slice();
  const picked=$("model").value;
  const mode=$("mode").value;const body={prompt:v,provider:{useActiveProfile:true}};body.config=MODES[mode]||MODES["Auto-edit"];
  if(picked&&!picked.includes(" / ")&&picked!=="own keys")body.provider.model=picked;
- add("connecting","starting run · mode "+mode+" · workspace provider profile"+(body.provider.model?" · model "+picked:""));
+ if(files.length)body.attachments=await Promise.all(files.map(async f=>({name:f.name,data:await fileData(f)})));
+ add("connecting","starting run · mode "+mode+" · workspace provider profile"+(body.provider.model?" · model "+picked:"")+(files.length?" · "+files.length+" attachment(s): "+files.map(f=>f.name).join(", "):""));
  try{const r=await fetch("/winkit/runs",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
-  if(r.ok&&j.runId){add("connecting","run started — receipt "+j.runId+(j.config?" · daemon config autonomy="+j.config.autonomy+" tools="+j.config.tools+" shipping="+j.config.shipping:" · daemon config not echoed"));
+  if(r.ok&&j.runId){attached=[];renderChips();add("connecting","run started — receipt "+j.runId+(j.config?" · daemon config autonomy="+j.config.autonomy+" tools="+j.config.tools+" shipping="+j.config.shipping:" · daemon config not echoed"));
    history.replaceState(null,"","?runId="+encodeURIComponent(j.runId));
    connectTelemetry(j.runId)}
   else{$("input").value=v;
-   add("error","run did not start: "+(j.error||("daemon replied "+r.status))+" — next: sign in at workspace, check provider settings, then Retry")}}
+   add("error","run did not start: "+(j.error||("daemon replied "+r.status))+" — next: sign in at workspace, check provider settings, then Retry"+(files.length?" (attachments kept)":""))}}
  catch(e){$("input").value=v;
   add("error","run did not start: daemon unreachable — next: sign in at workspace, then Retry",String(e&&e.name||e))}
  finally{starting=false;$("send").disabled=false;$("input").focus()}}
