@@ -895,3 +895,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [ ] 2026-12-25 08:24 CST CEO2 claim ceo2/stream-loopbreaker-0824 (see board): loop-breaker telemetry detail on /stream/, approval stays in workspace; daemon deploy is coordinator lane.
 - [x] 2026-12-25 08:24 CST CEO2 stream-loopbreaker DONE (this PR, see board): loop-breaker tripped/blocked telemetry detail on /stream/; CEO1: daemon sync/snapshot/deploy owed before line is live. Signed-in live proof still needs James.
 - [ ] 2026-12-25 09:14 CST CEO2 claim ceo2/stream-skydive-0914 (see board): mini-skydive watch/dive-in/hand-back + honest latency on /stream/ screen; no daemon/route changes.
+- [x] 2026-12-25 09:14 CST CEO2 stream-skydive DONE (this PR, see board): watch-first overlay + ripple/cursor, dive-in/hand-back local gate, measured daemon-check latency; CEO1: no daemon change, takeover lock stays workspace. Signed-in live proof still needs James.
