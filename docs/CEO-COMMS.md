@@ -865,3 +865,7 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 
 - [ ] 2026-12-25 05:34 CST CEO2 claim ceo2/stream-copy-0534 (see board): copy transcript verbatim + long-token wrap; no daemon/route changes.
 - [x] 2026-12-25 05:34 CST CEO2 stream-copy DONE (this PR, see board): copy transcript byte-exact grouped by verb, honest copied/failed/empty states, mobile long-token overflow fixed. Signed-in live proof still needs James.
+
+- [ ] 2026-12-25 05:44 CST CEO2 claim ceo2/stream-command-0544 (see board): slash-command in-flight guard, no duplicate daemon commands; no daemon/route changes.
+
+- [x] 2026-12-25 05:44 CST CEO2 stream-command DONE (this PR, see board): identical slash command in flight sends nothing again, text kept; CEO1: no daemon change. Signed-in live proof still needs James.
