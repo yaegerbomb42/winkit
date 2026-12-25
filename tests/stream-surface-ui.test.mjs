@@ -557,3 +557,18 @@ test("stream surface: per-block copy — verbatim block incl grouped + suppresse
   const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
   assert.match(mobile, /\.copyBlockBtn\{[^}]*min-height:44px/, "block copy 44px on mobile");
 });
+
+test("stream surface: download transcript — verbatim .md export, honest empty/failure", () => {
+  assert.match(page, /id="downloadBtn"/, "download button beside copy transcript");
+  assert.match(page, /download transcript/i, "button named download transcript");
+  assert.match(page, /transcriptLines\(\)/, "export built from the same verbatim transcript lines as copy");
+  assert.match(page, /new Blob\(/, "export is a real file blob, not a fake link");
+  assert.match(page, /winkit-stream-/, "filename names winkit-stream");
+  assert.match(page, /\.md/, "markdown file extension");
+  assert.match(page, /Downloaded \\u00b7|Downloaded ·/, "feedback names the real line count");
+  assert.match(page, /nothing to download yet/i, "empty stream disabled with reason");
+  assert.match(page, /download failed/i, "failure named, never faked as downloaded");
+  assert.match(page, /download transcript[^<]*verbatim|verbatim[^<]*download/i, "technical details describe download honestly");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /#downloadBtn\{[^}]*min-height:44px/, "download 44px on mobile");
+});
