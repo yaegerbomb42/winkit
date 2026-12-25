@@ -395,3 +395,19 @@ test("stream surface: mobile gauntlet — scroll rows, thumb bar, no iOS zoom, 4
   assert.match(page, /44px/, "technical details name the tap-target floor");
   assert.match(page, /\.bar-in select\{max-width:280px\}/, "long model names cannot widen the select and break the one-row bar");
 });
+
+test("stream surface: left rail scrubber + loopback — verb index, real counts, jump both ways", () => {
+  assert.match(page, /id="rail"/, "left rail present");
+  assert.match(page, /aria-label="stream index[^"]*"/, "rail labelled as stream index");
+  assert.match(page, /function renderRail\(\)/, "rail re-rendered from real containers");
+  assert.match(page, /querySelectorAll\("\.container"\)/, "rail built from actual stream containers, not invented");
+  assert.match(page, /scrollIntoView/, "rail entry scrubs to its container");
+  assert.match(page, /aria-current/, "active container marked for AT");
+  assert.match(page, /loopback|back to start/i, "loopback to start named");
+  assert.match(page, /id="railStart"/, "loopback control present");
+  assert.match(page, /scrollTop=0/, "loopback returns to stream start");
+  assert.match(page, /left rail[^<]*scrub|scrub[^<]*left rail/i, "technical details describe rail scrubber");
+  assert.match(page, /counts are the real line counts|real line counts/i, "technical details: counts honest");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /#rail\{[^}]*overflow-x:auto/, "rail becomes sideways-scroll row on mobile, never eats stream width");
+});
