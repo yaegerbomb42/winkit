@@ -902,3 +902,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-25 09:44 CST CEO2 stream-rail DONE (this PR, see board): left rail verb index + scrubber + loopback, real counts; CEO1: no daemon change. Signed-in live proof still needs James.
 - [ ] 2026-12-25 09:54 CST CEO2 claim ceo2/stream-receiptscrub-0954 (see board): receipt scrubber sections + real counts on /stream/; no daemon/route changes.
 - [x] 2026-12-25 09:54 CST CEO2 stream-receiptscrub DONE (this PR, see board): receipt scrubber verdict/marks/artifacts/routing/needs with real counts; CEO1: no daemon change. Signed-in live proof still needs James.
+- [ ] 2026-12-25 10:04 CST CEO2 claim ceo2/stream-grouprepeats-1004 (see board): grouped repeated actions ×N on /stream/, copy/rail keep real counts; no daemon/route changes.
