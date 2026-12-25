@@ -46,6 +46,7 @@ import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, resume
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore, normalizeTaskContract, amendTaskContract, summarizeRunMeta } from "../daemon/runs/library.mjs";
 import { buildDashboardState } from "../daemon/runs/dashboard-state.mjs";
+import { telemetryLine, sseFrame, executeSlash, validateGroqKey } from "../daemon/core/telemetry-stream.mjs";
 export { buildDashboardState };
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
 import { createOpsRoutes } from "../daemon/ops/routes.mjs";
@@ -22133,6 +22134,43 @@ const server = http.createServer(async (req, res) => {
         verification: meta?.verification === "verified" || meta?.verification?.verified ? "verified"
           : meta?.verification?.status === "failed" ? "failed" : null,
       }), { "cache-control": "no-store" });
+    }
+
+    // Telemetry stream surface (flag /stream/): verb lines + slash + Groq check.
+    // Authenticated + owner-scoped like dashboard/state; key never stored/logged.
+    if (sub === "/stream/groq-validate" && req.method === "POST") {
+      const body = await bodyFor().catch(() => ({}));
+      const result = await validateGroqKey(body && body.key);
+      return json(res, result.ok ? 200 : 400, result, { "cache-control": "no-store" });
+    }
+    if (sub === "/stream/command" && req.method === "POST") {
+      const body = await bodyFor().catch(() => ({}));
+      const namespace = effectiveNamespace(auth, req.headers);
+      const runId = body && body.runId;
+      if (runId && !namespaceAllows(namespace, runWorkspaceId(runId))) return json(res, 404, { error: "run not found" });
+      const result = executeSlash(body && body.input, { confirm: body && body.confirm === true, handlers: {
+        stop: () => { for (const x of workspaces.values()) if (runId && activeRuns(x).some((r) => r.runId === runId)) { stopRun(x, runId); return { line: "done: stopped" }; } return { ok: false, line: "error: no active run to stop" }; },
+        contexts: () => { const target = w || workspaceFrom(req, url, body, auth); const v = multiContextView(target); return { line: "note: contexts " + JSON.stringify(v).slice(0, 200) }; },
+      }});
+      const journal = runId ? journalFor(runId) : null;
+      if (journal) journal.append({ type: "winkit", event: "slash:command", runId, name: result.name || null, ok: result.ok, line: result.line || null });
+      return json(res, result.ok ? 200 : 400, result, { "cache-control": "no-store" });
+    }
+    if (sub === "/stream/telemetry" && req.method === "GET") {
+      const runId = url.searchParams.get("runId");
+      if (!runId || !namespaceAllows(effectiveNamespace(auth, req.headers), runWorkspaceId(runId)))
+        return json(res, 404, { error: "run not found" });
+      const journal = journalFor(runId);
+      if (!journal) return json(res, 404, { error: "run not found" });
+      const after = Math.max(0, Number.parseInt(url.searchParams.get("after") || "0", 10) || 0);
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", "x-accel-buffering": "no" });
+      const writer = createSseWriter(res);
+      writer.write(": connected\n\n");
+      const unsubscribe = journal.replay(after, (f) => { const t = telemetryLine(f); writer.write(sseFrame("telemetry", t, t.seq)); },
+        () => writer.end(sseFrame("end", { status: journal.meta.status, lastSeq: journal.seq })));
+      const ka = setInterval(() => { if (!res.writableEnded) writer.write(": keepalive\n\n", false, { droppable: true }); }, 15000);
+      req.on("close", () => { clearInterval(ka); unsubscribe(); });
+      return;
     }
     const shareRevoke = sub.match(/^\/runs\/([^/]+)\/share\/([^/]+)$/);
     if (shareRevoke && req.method === "DELETE") {

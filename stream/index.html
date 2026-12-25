@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Winkit — stream</title><meta name="description" content="Give your agent a task, not a chat window.">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a0a09;color:#f5f0e6;font:15px/1.5 ui-monospace,Menlo,monospace;height:100dvh;display:flex;flex-direction:column}
+header{padding:14px 18px;border-bottom:1px solid #2a2822;display:flex;justify-content:space-between}header b{color:#ffc43d}
+#stream{flex:1;overflow:auto;padding:18px;max-width:900px;width:100%;margin:0 auto}
+.line{padding:3px 0;color:#d8d2c4}.line b{color:#ffc43d;font-weight:600}.err{color:#ff8a7a}
+#gate{max-width:520px;margin:12vh auto;padding:24px;border:1px solid #2a2822;border-radius:10px}
+input,select,button{background:#141310;color:#f5f0e6;border:1px solid #3a372c;border-radius:8px;padding:10px;font:inherit}
+button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;font-weight:700}
+#bar{border-top:1px solid #2a2822;padding:12px}.bar-in{max-width:900px;margin:0 auto;display:flex;gap:8px;flex-wrap:wrap}
+#input{flex:1;min-width:200px}#palette{max-width:900px;margin:0 auto 8px;color:#9a9587;font-size:13px}
+</style></head><body>
+<header><span><b>winkit</b> stream</span><a href="/" style="color:#9a9587">workspace</a></header>
+<main id="stream" aria-live="polite">
+<section id="gate"><h1>Start with Groq</h1>
+<p>Paste your own Groq key. We validate it, mask it, never log it. No pooling.</p>
+<p><a href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:#ffc43d">Get a free Groq key</a></p>
+<input id="key" type="password" placeholder="gsk_…" autocomplete="off" style="width:100%">
+<p><button class="primary" id="validate">Validate + enter</button> <span id="gateMsg"></span></p></section>
+<div id="lines"></div></main>
+<div id="bar" hidden><div id="palette">/compact /summarize /goal /autonomous 2h /revert2checkpoint /start /stop /help</div>
+<div class="bar-in">
+<select id="mode" aria-label="mode"><option>Ask</option><option>Auto-edit</option><option>Plan</option><option>Autonomous</option></select>
+<select id="model" aria-label="model"><option>groq / auto</option><option>openrouter / free</option><option>pool</option></select>
+<button id="attach" title="attach">attach</button><input id="file" type="file" hidden>
+<input id="input" placeholder="Type what you want… or /help" autocomplete="off">
+<button class="primary" id="send">Send</button></div></div>
+<script>
+const $=id=>document.getElementById(id), lines=$("lines");
+function add(line,err){const d=document.createElement("div");d.className="line"+(err?" err":"");
+ const i=line.indexOf(":");d.innerHTML=i>0?`<b>${line.slice(0,i)}:</b> ${line.slice(i+1).replace(/</g,"&lt;")}`:line.replace(/</g,"&lt;");
+ lines.appendChild(d);$("stream").scrollTop=1e9}
+add("thinking: waiting for your Groq key");
+$("validate").onclick=async()=>{const key=$("key").value.trim();$("gateMsg").textContent="connecting…";
+ try{const r=await fetch("/winkit/stream/groq-validate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({key})});
+ const j=await r.json();$("key").value="";
+ if(!r.ok||!j.ok){$("gateMsg").textContent=j.error||"Invalid key";add("error: "+(j.error||"invalid key"),1);return}
+ $("gate").hidden=true;$("bar").hidden=false;
+ add(`connecting: groq ${j.masked} · ${j.modelCount} models`);
+ add("note: type a task, or /help for commands");$("input").focus();
+ }catch(e){$("gateMsg").textContent="Sign in at workspace first, then retry";add("error: sign in first",1)}};
+$("attach").onclick=()=>$("file").click();
+$("file").onchange=e=>{if(e.target.files[0])add("note: attached "+e.target.files[0].name)};
+async function send(){const v=$("input").value.trim();if(!v)return;$("input").value="";add("working: "+v);
+ if(v.startsWith("/")){try{const r=await fetch("/winkit/stream/command",{method:"POST",headers:{"content-type":"application/json"},
+  body:JSON.stringify({input:v,confirm:confirm(v+" — confirm?")&&v.match(/stop|revert/)})});
+  const j=await r.json();add(j.line||j.error||"note: done",!j.ok)}catch{add("error: command failed — retry",1)}return}
+ add(`thinking: ${$("mode").value} · ${$("model").value} — start this run from workspace until run wiring lands here`)}
+$("send").onclick=send;$("input").addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey||!e.shiftKey))send()});
+</script></body></html>
