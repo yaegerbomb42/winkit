@@ -206,3 +206,11 @@ test("stream surface: copy transcript verbatim + long-token overflow wrap", () =
   assert.match(page, /nothing to copy/i, "disabled reason when stream empty");
   assert.match(page, /overflow-wrap:anywhere/, "long ids/urls wrap instead of mobile overflow");
 });
+test("stream surface: slash command in flight — identical resend sends nothing again", () => {
+  assert.match(page, /commandInFlight/, "in-flight slash command tracked by exact text");
+  assert.match(page, /already in flight.*nothing sent again|nothing sent again.*already in flight/i,
+    "duplicate command refused out loud, not silently POSTed twice");
+  assert.match(page, /Sending/, "Send shows in-flight state for the exact command being sent");
+  assert.match(page, /your text is kept/i, "refused duplicate keeps the typed command for resend after reply");
+  assert.match(page, /finally\{[^}]*commandInFlight=null/, "guard restored on success and failure alike");
+});
