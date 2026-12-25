@@ -136,3 +136,15 @@ test("stream surface: scroll stick + jump pill, reading history never yanked", (
   assert.match(page, /new.*jump to latest|jump to latest/i, "pill says count + action honestly");
   assert.match(page, /addEventListener\("scroll"/, "manual scroll back to bottom clears pill");
 });
+test("stream surface: error Retry is a real one-shot button wired to the failed action", () => {
+  assert.match(page, /className="retry"/, "error lines render a Retry button, not just copy");
+  assert.match(page, /retryBtn\.disabled=true/, "Retry is one-shot: disabled on tap, no double-fire");
+  assert.match(page, /Retry sent/, "tapped Retry says so instead of looking live");
+  assert.match(page, /\(\)=>lens\(name,path,render\)/, "lens failure Retry re-runs that lens read");
+  assert.match(page, /vmStatus/, "VM failure Retry re-runs the desktop-status read");
+  assert.match(page, /receiptFor=null;showReceipt\(id\)/, "receipt failure Retry refetches the receipt");
+  assert.match(page, /\(\)=>command\(v\)/, "command failure Retry re-sends that command");
+  assert.doesNotMatch(page, /unreadable telemetry frame — next: Retry/, "no fake Retry where nothing can be retried");
+  assert.match(page, /lens\(name,path,render\)\{jumpLatest/, "user-clicked lens scrolls to its result/Retry");
+  assert.match(page, /frame skipped/, "unreadable frame honestly skipped, stream continues");
+});
