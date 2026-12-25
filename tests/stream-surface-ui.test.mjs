@@ -342,3 +342,14 @@ test("stream surface: receipt pretty-print — mark rows with notes visible, art
   assert.match(page, /no marks recorded/, "empty marks said honestly");
   assert.match(page, /receipt pretty-prints|receipt.*mark rows/i, "technical details describe receipt rows");
 });
+
+test("stream surface: shadow checkpoints — /checkpoint wired copy, revert unwired, telemetry detail", () => {
+  assert.match(page, /\/checkpoint saves a shadow checkpoint/i, "technical details: /checkpoint wired to shadow checkpoint");
+  assert.match(page, /no changes since the last checkpoint/i, "no-changes reply named");
+  assert.match(page, /gitignored files not included/i, "gitignored honesty named");
+  assert.match(page, /checkpointing telemetry lines name files changed/i, "checkpoint telemetry detail described");
+  assert.match(page, /\+insertions\/-deletions/, "ins/del named in copy");
+  assert.match(page, /\/revert2checkpoint stays unwired here/i, "revert honestly unwired on /stream/");
+  assert.match(page, /restore happens in the workspace/i, "workspace owns restore");
+  assert.match(page, /older daemons reply queued/i, "daemon-version honesty before deploy");
+});

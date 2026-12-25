@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { telemetryLine, sseFrame, parseSlash, executeSlash, validateGroqKey, SLASH_COMMANDS } from "../daemon/core/telemetry-stream.mjs";
+import { telemetryLine, sseFrame, parseSlash, executeSlash, validateGroqKey, SLASH_COMMANDS, checkpointLine } from "../daemon/core/telemetry-stream.mjs";
 
 test("telemetry verb lines plain", () => {
   assert.equal(telemetryLine({event:"tool:exec",summary:"npm test"}).line, "tooling: npm test");
@@ -48,4 +48,65 @@ test("trial 10 commands budget/rate/exhaust", () => {
   for(let i=0;i<9;i++){t+=6000;assert.equal(led.claim("u1","hi").ok,true);}
   t+=6000; const done=led.claim("u1","hi"); assert.equal(done.exhausted,true); assert.match(done.error,/paste your keys/);
   assert.equal(TRIAL.commands,10); assert.equal(led.status("u2").remaining,10);
+});
+
+test("checkpoint telemetry line names files, +ins/-del, short sha, gitignored", () => {
+  const sha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4";
+  const t = telemetryLine({ event:"checkpoint", turnId:"t1", preSha:"0".repeat(40), postSha:sha,
+    filesChanged:3, insertions:42, deletions:7, gitignored:[".env.local","dist/x"], gitignoredTruncated:true });
+  assert.equal(t.verb, "checkpointing");
+  assert.match(t.line, /3 files changed/);
+  assert.match(t.line, /\+42\/-7/);
+  assert.match(t.line, /a1b2c3d/);
+  assert.ok(!t.line.includes(sha), "full sha never leaks into the line");
+  assert.match(t.line, /2 gitignored files not included/);
+  assert.match(t.line, /truncated/);
+  const one = telemetryLine({ event:"checkpoint", postSha:sha, filesChanged:1, insertions:0, deletions:0 });
+  assert.match(one.line, /1 file changed \+0\/-0/);
+  assert.doesNotMatch(one.line, /gitignored/);
+});
+test("checkpoint telemetry degrades honestly, never invents counts", () => {
+  const bare = telemetryLine({ event:"checkpoint" });
+  assert.equal(bare.verb, "checkpointing");
+  assert.doesNotMatch(bare.line, /\d+ files? changed|\+\d+\/-\d+/, "no invented counts");
+  assert.match(bare.line, /not reported|checkpoint/);
+  const partial = telemetryLine({ event:"checkpoint", filesChanged:2 });
+  assert.match(partial.line, /2 files changed/);
+  assert.doesNotMatch(partial.line, /\+\d+\/-\d+/, "missing ins/del not invented");
+  const err = telemetryLine({ event:"checkpoint-error", message:"git failed" });
+  assert.equal(err.line, "error: git failed");
+});
+test("checkpointLine reply: saved / no-changes / gitignored / missing sha", () => {
+  const sha = "b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5";
+  const saved = checkpointLine({ sha, created:true, gitignored:["a","b","c"], gitignoredTruncated:false });
+  assert.match(saved, /checkpoint saved b2c3d4e/);
+  assert.match(saved, /3 gitignored files not included/);
+  assert.match(saved, /revert in workspace with \/revert2checkpoint b2c3d4e/);
+  assert.ok(!saved.includes(sha), "short sha only");
+  const same = checkpointLine({ sha, created:false, gitignored:[], gitignoredTruncated:false });
+  assert.match(same, /no changes since last checkpoint b2c3d4e/);
+  assert.doesNotMatch(same, /gitignored/);
+  const trunc = checkpointLine({ sha, created:true, gitignored:["a"], gitignoredTruncated:true });
+  assert.match(trunc, /1 gitignored file not included/);
+  assert.match(trunc, /truncated/);
+  assert.match(checkpointLine({}), /error: checkpoint failed/);
+  assert.match(checkpointLine(null), /error: checkpoint failed/);
+});
+test("executeSlash awaits async handlers, rejection is an error line, sync unchanged", async () => {
+  const ok = await executeSlash("/checkpoint", { handlers:{ checkpoint: async () => ({ line:"checkpointing: checkpoint saved abc1234" }) } });
+  assert.equal(ok.ok, true); assert.match(ok.line, /saved abc1234/);
+  const bad = await executeSlash("/checkpoint", { handlers:{ checkpoint: async () => { throw new Error("git exploded"); } } });
+  assert.equal(bad.ok, false); assert.match(bad.line, /^error: .*git exploded/);
+  const syncBad = await executeSlash("/checkpoint", { handlers:{ checkpoint: () => { throw new Error("sync boom"); } } });
+  assert.equal(syncBad.ok, false); assert.match(syncBad.line, /sync boom/);
+  assert.equal(executeSlash("/stop",{confirm:true,handlers:{stop:()=>({line:"done: stopped"})}}).line, "done: stopped");
+  assert.equal(executeSlash("/revert2checkpoint abc",{confirm:true}).queued, true, "revert stays unwired/queued, never faked");
+});
+test("daemon wires /checkpoint to shadow snapshot, revert unwired", () => {
+  const daemon = fs.readFileSync(new URL("../public/winkit.mjs", import.meta.url), "utf8");
+  assert.match(daemon, /await executeSlash\(/, "command route awaits async handlers");
+  assert.match(daemon, /checkpoint:\s*async/, "checkpoint handler wired");
+  assert.match(daemon, /checkpoints\.snapshot\(/, "handler snapshots caller workspace shadow engine");
+  assert.match(daemon, /checkpointLine\(/, "reply uses shared formatter");
+  assert.ok(!/revert2checkpoint\s*:/.test(daemon), "no revert handler wired in daemon (destructive, workspace owns restore)");
 });
