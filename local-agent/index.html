@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local agent — Winkit</title><meta name="description" content="Run the Winkit agent in your browser or on a daemon paired to your own computer: local models, checkpoints, honest limits.">
+<link rel="canonical" href="https://winkit.live/local-agent/">
+<meta property="og:title" content="Local agent — Winkit"><meta property="og:description" content="Run the Winkit agent in your browser or on a daemon paired to your own computer: local models, checkpoints, honest limits.">
+<meta property="og:type" content="website"><meta property="og:url" content="https://winkit.live/local-agent/">
+<meta property="og:image" content="https://winkit.live/assets/og-card.png">
+<meta name="twitter:card" content="summary_large_image"><meta name="theme-color" content="#07080d">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "@id": "https://winkit.live/local-agent/#page", "url": "https://winkit.live/local-agent/", "name": "Local agent \u2014 Winkit", "description": "Browser-tab and paired-daemon local agent modes, honestly described.", "isPartOf": {"@id": "https://winkit.live/#website"}, "about": {"@id": "https://winkit.live/#app"}}</script>
+<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#f4f2ff;background:#07080d}a{color:#ffc43d}h1{letter-spacing:-.02em}h2{margin-top:1.6em}.muted{color:#aaa4c4;font-size:14px}code{background:#10101a;padding:1px 5px;border-radius:4px}nav a{margin-right:14px}nav{margin-bottom:2em;line-height:2}footer{margin-top:3em;border-top:1px solid #26263a;padding-top:1em}.card{border:1px solid #26263a;border-radius:12px;padding:16px 20px;margin:14px 0}</style></head><body><nav><a href="/">← winkit.live</a><a href="/about/">About</a><a href="/pricing/">Pricing</a><a href="/faq/">FAQ</a><a href="/byok/">Bring your own key</a><a href="/local-agent/">Local agent</a><a href="/security/">Security</a><a href="/docs/">Docs</a><a href="/contact/">Contact</a></nav><main><h1>Local agent, your computer</h1>
+<p>Winkit's agent can run where your work already lives: in your browser tab for a quick start, or on a daemon paired to your own machine (bring your own computer) so runs continue while the tab is closed and files stay on hardware you control.</p>
+<h2>Two ways to run</h2>
+<ul>
+<li><strong>Browser tab.</strong> No install, no account: connect a key or local Ollama and start. The honest limit: closing the tab, sleeping the machine, or losing network stops the run. Checkpoints and the run journal let you replay or resume instead of starting over.</li>
+<li><strong>Paired daemon on your machine.</strong> A small daemon you run locally stores provider profiles and keys in its vault under <code>~/.winkit</code>, works on your files, and can keep going while the browser is closed — as long as the machine stays awake and online. Setup aims for one command; treat install polish on every platform as in-progress until you have run it yourself.</li>
+</ul>
+<h2>Why local</h2>
+<ul>
+<li><strong>Privacy:</strong> with a local model, task content never leaves your machine. With a cloud provider, content goes to that provider under its policies — your choice, per provider.</li>
+<li><strong>Cost:</strong> local inference is $0; cloud inference is billed by your provider to you. Winkit never charges for tokens it does not supply.</li>
+<li><strong>Control:</strong> visible trajectory, shadow checkpoints with diffs and rollback, and UNCERTAIN reporting when an external action's outcome cannot be confirmed.</li>
+</ul>
+<p>See <a href="/byok/">bring your own key</a>, <a href="/security/">security</a>, and the <a href="/faq/">FAQ</a>. Source: <a href="https://github.com/yaegerbomb42/winkit">GitHub (MIT)</a>.</p></main><footer><p class="muted"><a href="/legal/privacy.html">Privacy</a> · <a href="/legal/terms.html">Terms</a> · <a href="/legal/aup.html">Acceptable use</a> · <a href="/security/">Security</a> · <a href="/contact/">Contact</a> · <a href="https://github.com/yaegerbomb42/winkit">Source on GitHub (MIT)</a></p><p class="muted">Winkit is an early, personal-first project. No paid tier is available today; nothing on this site charges you. Last updated 2026-12-25.</p></footer></body></html>

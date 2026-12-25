@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bring your own key — Winkit</title><meta name="description" content="BYOK in Winkit: your provider keys stay in your browser vault or your daemon vault, one active key per provider, honest free-tier labels.">
+<link rel="canonical" href="https://winkit.live/byok/">
+<meta property="og:title" content="Bring your own key — Winkit"><meta property="og:description" content="BYOK in Winkit: your provider keys stay in your browser vault or your daemon vault, one active key per provider, honest free-tier labels.">
+<meta property="og:type" content="website"><meta property="og:url" content="https://winkit.live/byok/">
+<meta property="og:image" content="https://winkit.live/assets/og-card.png">
+<meta name="twitter:card" content="summary_large_image"><meta name="theme-color" content="#07080d">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "@id": "https://winkit.live/byok/#page", "url": "https://winkit.live/byok/", "name": "Bring your own key \u2014 Winkit", "description": "How Winkit handles provider keys you supply.", "isPartOf": {"@id": "https://winkit.live/#website"}, "about": {"@id": "https://winkit.live/#app"}}</script>
+<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#f4f2ff;background:#07080d}a{color:#ffc43d}h1{letter-spacing:-.02em}h2{margin-top:1.6em}.muted{color:#aaa4c4;font-size:14px}code{background:#10101a;padding:1px 5px;border-radius:4px}nav a{margin-right:14px}nav{margin-bottom:2em;line-height:2}footer{margin-top:3em;border-top:1px solid #26263a;padding-top:1em}.card{border:1px solid #26263a;border-radius:12px;padding:16px 20px;margin:14px 0}</style></head><body><nav><a href="/">← winkit.live</a><a href="/about/">About</a><a href="/pricing/">Pricing</a><a href="/faq/">FAQ</a><a href="/byok/">Bring your own key</a><a href="/local-agent/">Local agent</a><a href="/security/">Security</a><a href="/docs/">Docs</a><a href="/contact/">Contact</a></nav><main><h1>Bring your own key (BYOK)</h1>
+<p>Winkit does not sell model inference. You connect providers you already have — a free-tier key, a paid API key, or a local model such as Ollama that needs no key at all — and the agent routes work across the providers you enabled.</p>
+<h2>How keys are handled</h2>
+<ul>
+<li><strong>Browser mode:</strong> keys stay in your browser's local storage, or in an optional encrypted vault (passphrase-derived key, PBKDF2-HMAC-SHA256, AES-256-GCM per entry) that only your passphrase unlocks. Keys are sent over TLS only to the provider you selected.</li>
+<li><strong>Paired daemon:</strong> keys live in the daemon's local vault under <code>~/.winkit</code> on your own machine. Whoever operates that host can access its files — only pair with a machine you trust.</li>
+<li><strong>One active key per provider.</strong> Extra numbered keys are inactive backups, promoted only if the active key is revoked or invalid — never rotated or pooled to evade rate limits.</li>
+<li><strong>Honest free labels.</strong> Tiers that are trials, or free web tiers with no API usage, are labeled that way in the UI instead of being marketed as free API access.</li>
+</ul>
+<h2>What it costs</h2>
+<p>Your provider bills you directly under its own pricing and terms; local models cost $0 in inference. Winkit's core is free, and the planned Pro tier sells continuity, not quota — see <a href="/pricing/">pricing</a>.</p>
+<h2>Safety basics</h2>
+<p>Never paste provider keys into public issues, shared runs, or task text. Use the encrypted vault on shared machines, and remember unencrypted local storage is readable by anyone with access to your unlocked browser profile. Full detail: <a href="/security/">security</a> and the <a href="/legal/privacy.html">privacy policy</a>.</p></main><footer><p class="muted"><a href="/legal/privacy.html">Privacy</a> · <a href="/legal/terms.html">Terms</a> · <a href="/legal/aup.html">Acceptable use</a> · <a href="/security/">Security</a> · <a href="/contact/">Contact</a> · <a href="https://github.com/yaegerbomb42/winkit">Source on GitHub (MIT)</a></p><p class="muted">Winkit is an early, personal-first project. No paid tier is available today; nothing on this site charges you. Last updated 2026-12-25.</p></footer></body></html>
