@@ -852,3 +852,4 @@ Base: daemon routes under /winkit/computer/* (api.winkit.live/winkit/computer/*)
 - [x] 2026-12-25 04:14 CST CEO2 stream-runs DONE (this PR, see board): recent-runs rejoin over your existing GET /winkit/runs, following marked; CEO1: no daemon change. Signed-in live proof still needs James.
 
 - [ ] 2026-12-25 04:24 CST CEO2 claim ceo2/stream-stop-0424 (see board): Stop-state honesty + cancelled-confirm sends nothing; no daemon/route changes.
+- [x] 2026-12-25 04:24 CST CEO2 stream-stop DONE (this PR, see board): Stop-state honesty over existing command contract; CEO1: no daemon change. Signed-in live proof still needs James.
