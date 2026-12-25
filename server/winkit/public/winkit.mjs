@@ -46,7 +46,7 @@ import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, resume
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore, normalizeTaskContract, amendTaskContract, summarizeRunMeta } from "../daemon/runs/library.mjs";
 import { buildDashboardState } from "../daemon/runs/dashboard-state.mjs";
-import { telemetryLine, sseFrame, executeSlash, validateGroqKey, createTrialLedger } from "../daemon/core/telemetry-stream.mjs";
+import { telemetryLine, sseFrame, executeSlash, validateGroqKey, createTrialLedger, checkpointLine } from "../daemon/core/telemetry-stream.mjs";
 export { buildDashboardState };
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
 import { createOpsRoutes } from "../daemon/ops/routes.mjs";
@@ -22156,9 +22156,20 @@ const server = http.createServer(async (req, res) => {
       const namespace = effectiveNamespace(auth, req.headers);
       const runId = body && body.runId;
       if (runId && !namespaceAllows(namespace, runWorkspaceId(runId))) return json(res, 404, { error: "run not found" });
-      const result = executeSlash(body && body.input, { confirm: body && body.confirm === true, handlers: {
+      const result = await executeSlash(body && body.input, { confirm: body && body.confirm === true, handlers: {
         stop: () => { for (const x of workspaces.values()) if (runId && activeRuns(x).some((r) => r.runId === runId)) { stopRun(x, runId); return { line: "done: stopped" }; } return { ok: false, line: "error: no active run to stop" }; },
         contexts: () => { const target = w || workspaceFrom(req, url, body, auth); const v = multiContextView(target); return { line: "note: contexts " + JSON.stringify(v).slice(0, 200) }; },
+        // Shadow checkpoint of the caller's workspace (same resolution as
+        // contexts). Reply names short sha / no-changes / gitignored-not-
+        // included; failure is an error line, never fake success. Restore
+        // (/revert2checkpoint) stays unwired here — workspace owns it.
+        checkpoint: async () => { const target = w || workspaceFrom(req, url, body, auth);
+          const snap = await target.checkpoints.snapshot("stream /checkpoint");
+          const line = checkpointLine(snap);
+          return { ok: !line.startsWith("error:"), line,
+            checkpoint: { sha: String(snap.sha || "").slice(0, 7), created: snap.created !== false,
+              gitignored: Array.isArray(snap.gitignored) ? snap.gitignored.length : 0,
+              gitignoredTruncated: !!snap.gitignoredTruncated } }; },
       }});
       const journal = runId ? journalFor(runId) : null;
       if (journal) journal.append({ type: "winkit", event: "slash:command", runId, name: result.name || null, ok: result.ok, line: result.line || null });

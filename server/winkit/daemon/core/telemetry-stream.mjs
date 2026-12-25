@@ -5,10 +5,28 @@ import crypto from "node:crypto";
 export const TELEMETRY_VERBS = ["thinking","browsing","tooling","connecting","checkpointing","verifying","working","done","error","note"];
 const clean = (s, n=240) => String(s ?? "").replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim().slice(0,n);
 
+const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : null);
+const shortSha = (v) => { const m = String(v ?? "").match(/^[0-9a-f]{7,64}$/i); return m ? m[0].slice(0, 7).toLowerCase() : null; };
+const gitignoredNote = (frame) => {
+  const n = Array.isArray(frame.gitignored) ? frame.gitignored.length : num(frame.gitignored);
+  if (!n) return "";
+  return ` · ${n} gitignored file${n === 1 ? "" : "s"} not included${frame.gitignoredTruncated ? " (list truncated)" : ""}`;
+};
+// Shadow checkpoint reply for /checkpoint: real snapshot fields only,
+// short sha, created vs no-changes, gitignored-not-included named honestly.
+export function checkpointLine(snap) {
+  const sha = snap && shortSha(snap.sha);
+  if (!sha) return "error: checkpoint failed — daemon returned no checkpoint sha";
+  const head = snap.created === false
+    ? `checkpointing: no changes since last checkpoint ${sha}`
+    : `checkpointing: checkpoint saved ${sha}`;
+  return clean(`${head}${gitignoredNote(snap)} — revert in workspace with /revert2checkpoint ${sha}`);
+}
 export function telemetryLine(frame = {}) {
   const raw = clean(frame.event || frame.type || frame.kind || "note", 80).toLowerCase();
   let verb = "note";
-  if (/think|plan|reason/.test(raw)) verb = "thinking";
+  if (raw === "checkpoint-error") verb = "error";
+  else if (/think|plan|reason/.test(raw)) verb = "thinking";
   else if (/brows|web|fetch|search/.test(raw)) verb = "browsing";
   else if (/tool|exec|bash|edit|write|read/.test(raw)) verb = "tooling";
   else if (/connect|provider|model|session:start|run:start/.test(raw)) verb = "connecting";
@@ -17,7 +35,19 @@ export function telemetryLine(frame = {}) {
   else if (/done|complete|finish|run:end/.test(raw)) verb = "done";
   else if (/error|fail/.test(raw)) verb = "error";
   else if (frame.type === "assistant" || frame.type === "user") verb = "working";
-  const detail = clean(frame.summary || frame.message || frame.text || frame.detail || raw.replace(/[:_-]/g," "));
+  let detail = clean(frame.summary || frame.message || frame.text || frame.detail || raw.replace(/[:_-]/g," "));
+  if (verb === "checkpointing") {
+    // Checkpoint journal frame {filesChanged,insertions,deletions,postSha,
+    // gitignored?,gitignoredTruncated?}: name real fields, invent nothing.
+    const files = num(frame.filesChanged), ins = num(frame.insertions), del = num(frame.deletions);
+    const sha = shortSha(frame.postSha || frame.sha);
+    const parts = [];
+    if (files !== null) parts.push(`${files} file${files === 1 ? "" : "s"} changed`);
+    if (ins !== null && del !== null) parts.push(`+${ins}/-${del}`);
+    if (sha) parts.push(sha);
+    detail = parts.length ? clean(parts.join(" ") + gitignoredNote(frame))
+      : (frame.summary || frame.message ? detail : "checkpoint recorded — details not reported");
+  }
   return { seq: Number(frame.seq) || 0, verb, line: `${verb}: ${detail || verb}`, at: frame.at || frame.ts || null };
 }
 export function sseFrame(event, data, id) {
@@ -64,8 +94,17 @@ export function executeSlash(input, ctx = {}) {
       commands:Object.entries(SLASH_COMMANDS).map(([name,c])=>({name,...c})) };
   const handler = ctx.handlers?.[parsed.name];
   if (typeof handler === "function") {
-    const r = handler(parsed.arg, ctx) || {};
-    return { ok:r.ok !== false, name:parsed.name, arg:parsed.arg, line:r.line || `working: ${parsed.name}`, ...r };
+    const settle = (r) => ({ ok:(r || {}).ok !== false, name:parsed.name, arg:parsed.arg,
+      line:(r || {}).line || `working: ${parsed.name}`, ...(r || {}) });
+    const fail = (e) => ({ ok:false, name:parsed.name, arg:parsed.arg,
+      error:clean(e && e.message ? e.message : e, 160) || "handler failed",
+      line:`error: /${parsed.name} failed — ${clean(e && e.message ? e.message : e, 160) || "handler failed"}` });
+    try {
+      const r = handler(parsed.arg, ctx);
+      // Async handlers (e.g. /checkpoint snapshot) settle to the same shape;
+      // sync handlers keep returning synchronously for existing callers.
+      return r && typeof r.then === "function" ? r.then(settle, fail) : settle(r);
+    } catch (e) { return fail(e); }
   }
   // No handler wired: honest queued note, never fake execution.
   return { ok:true, queued:true, name:parsed.name, arg:parsed.arg,
