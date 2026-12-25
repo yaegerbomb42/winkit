@@ -30,11 +30,14 @@ test("pricing is honest: free core, Pro waitlist-only, nothing charged",()=>{
   assert.match(h,/nothing .* charges you today|nothing is charged/i);
   assert.doesNotMatch(h,/checkout now|subscribe now|buy now/i);
 });
-test("no invented contact email; GitHub routes only",()=>{
+test("company email published; GitHub routes kept; no other addresses",()=>{
   const h=read("contact/index.html");
-  assert.doesNotMatch(h,/mailto:|@[a-z0-9.-]+\.(com|io|live|dev)\b/i);
+  assert.match(h,/href="mailto:winkit@zoho\.com"/);
+  const addrs=[...h.matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi)].map((m)=>m[0].toLowerCase());
+  assert.ok(addrs.length>=2 && addrs.every((a)=>a==="winkit@zoho.com"),"only company email: "+addrs);
   assert.match(h,/github\.com\/yaegerbomb42\/winkit\/issues/);
   assert.match(h,/security\/advisories/);
+  assert.match(h,/Never email provider keys/);
 });
 test("no fake social proof on public pages",()=>{
   for(const slug of PAGES){
@@ -85,6 +88,7 @@ test("legal pages name operator and cross-link public pages; llms lists them",()
     assert.match(h,/operated by James Yaeger/,p+" operator");
     for(const href of ["/about/","/pricing/","/faq/","/contact/"]) assert.ok(h.includes(href),p+" "+href);
     assert.match(h,/Last updated 2026-12-25/,p+" date");
+    assert.match(h,/href="mailto:winkit@zoho\.com"/,p+" company email");
   }
   assert.match(read("legal/terms.html"),/no checkout/);
   const llms=read("llms.txt");

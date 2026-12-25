@@ -25,7 +25,7 @@ labeled as such, not live benchmarks.
 - About: https://winkit.live/about/
 - Pricing: https://winkit.live/pricing/ (free core; Pro $12/month test price, waitlist-only, nothing charged today)
 - FAQ: https://winkit.live/faq/ (landing FAQ: https://winkit.live/#faq)
-- Contact: https://winkit.live/contact/ (GitHub issues / security advisories; no company mailbox yet)
+- Contact: https://winkit.live/contact/ (email winkit@zoho.com; GitHub issues / security advisories)
 - Bring your own key: https://winkit.live/byok/
 - Local agent: https://winkit.live/local-agent/
 - Security: https://winkit.live/security/
