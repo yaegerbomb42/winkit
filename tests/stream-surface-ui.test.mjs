@@ -432,3 +432,18 @@ test("stream surface: grouped repeated actions — identical consecutive lines c
   assert.match(page, /!retry&&!detail/, "retry/detail lines never group — each keeps its own button/details");
   assert.match(page, /dataset\.section/, "receipt-tagged lines never absorb repeats");
 });
+
+test("stream surface: routing-reason depth — human headline/why/source, attempts+outcome rows", () => {
+  assert.match(page, /Using ".*for this task|Using .* for this task/, "human routing headline names the model");
+  assert.match(page, /model not recorded/i, "null model named honestly, never invented");
+  assert.match(page, /why: /, "why row carries reason or daemon note verbatim");
+  for (const s of ["planned route", "fallback route", "recorded model attempt", "recorded route outcome", "run record"])
+    assert.ok(page.includes(s), "source humanized: " + s);
+  assert.match(page, /route source: /, "humanized source row, raw source only in technical details");
+  assert.doesNotMatch(page, /" \(source "\+rt\.source/, "old raw (source brain:plan) headline line gone");
+  assert.match(page, /providerKind/, "provider kind row when daemon reported it");
+  assert.match(page, /rt\.attempts|attempts\.length/, "attempts rows with real count");
+  assert.match(page, /unverified/, "unverified attempt note kept verbatim");
+  assert.match(page, /rt\.outcome|outcome\.attribution/, "outcome row with attribution when reported");
+  assert.match(page, /routing[^<]*human|human[^<]*routing/i, "technical details describe routing depth");
+});
