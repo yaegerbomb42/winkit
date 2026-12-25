@@ -15,7 +15,7 @@ header b{color:#ffc43d}header nav{margin-left:auto;display:flex;gap:14px}header 
 #gate{max-width:560px;margin:8vh auto;padding:24px;border:1px solid #2a2822;border-radius:10px}
 input,select,button,textarea{background:#141310;color:#f5f0e6;border:1px solid #3a372c;border-radius:8px;padding:10px;font:inherit;min-height:44px}
 textarea{resize:vertical}
-button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;font-weight:700}
+button{cursor:pointer}button:disabled{color:#9a9587;cursor:default}button.primary{background:#ffc43d;color:#0a0a09;border:0;font-weight:700}
 #bar{border-top:1px solid #2a2822;padding:12px}.bar-in{max-width:900px;margin:0 auto;display:flex;gap:8px;flex-wrap:wrap}
 #input{flex:1;min-width:160px}#palette{max-width:900px;margin:0 auto 8px;display:flex;gap:6px;flex-wrap:wrap}
 #palette button{padding:4px 10px;min-height:36px;font-size:13px;color:#d8d2c4}
@@ -49,7 +49,7 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <label class="consent"><input type="checkbox" id="consent"> Consent: paste keys to the agent and it sets config for me.</label>
 <p class="muted">Prefer the agent never sees values? Use secure import in <a href="/" style="color:#ffc43d">workspace provider settings</a> instead.</p>
 <p><button class="primary" id="validate" type="button">Validate + enter</button> <span id="gateMsg"></span></p>
-<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. When a run ends, its receipt is fetched from the daemon dashboard state and shown verbatim — verdict (UNCERTAIN stays UNCERTAIN), marks with notes collapsed, artifact count, routing model/reason or the daemon's no-reason note, and needs-you items without action bodies; if the daemon does not answer, the receipt says unknown instead of guessing. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. The stream only auto-scrolls while you are near the bottom; scrolled up reading history, new lines count into a jump-to-latest pill instead of yanking the view. Error lines carry a one-shot Retry button that re-runs the exact failed read, command, receipt fetch, or run start (prompt and attachments kept); where nothing can be retried, no button is shown. Slash commands without a daemon handler say so — nothing is faked. The runs button lists your recent daemon runs (status and start time as recorded) and tapping one follows its telemetry here, so a run started earlier can be rejoined without remembering its URL; the run already being followed is marked and disabled.</p></details>
+<details><summary>Technical details</summary><p>Unwired here: VM desktop screen, live browser page and computer screen (workspace owns them); browse/computer/long-trajectory buttons read real daemon state (browser status, computer state, dashboard trajectory/receipt) and say unknown honestly when signed out; the VM button reads real daemon desktop status (attached, attach enabled, computer-use health, live view, takeover lock) and says not-running or unknown honestly. Attach sends up to 5 files (10 MB each, 15 MB total) as run attachments the daemon writes into the workspace uploads dir; chips show exact sizes and can be removed before Send. Mode select is sent as daemon run-config (Ask=supervised, approvals before state-changing actions; Plan=no tools, plan only; Autonomous=autonomous, overnight oversight) and the receipt echoes the config the daemon accepted. Send starts a real detached run via the daemon runs contract and follows its journal telemetry here; the run uses your workspace active provider profile (a ranked Groq model pick is sent as the model on that profile, so it needs a Groq profile active) and this surface does not charge the trial ledger. Key ranking validates each pasted key against the daemon check and orders by models reachable, then measured validate latency; values are cleared after validation and never stored. Contexts button reads the daemon /contexts handler reply as-is. Trial count reads the server counter when signed in. Live run: open /stream/?runId=&lt;id&gt; for daemon-journal telemetry here; Stop then targets that run. When a run ends, its receipt is fetched from the daemon dashboard state and shown verbatim — verdict (UNCERTAIN stays UNCERTAIN), marks with notes collapsed, artifact count, routing model/reason or the daemon's no-reason note, and needs-you items without action bodies; if the daemon does not answer, the receipt says unknown instead of guessing. Stream verbs: thinking / browsing / tooling / connecting / checkpointing / verifying / working / done / error. The stream only auto-scrolls while you are near the bottom; scrolled up reading history, new lines count into a jump-to-latest pill instead of yanking the view. Error lines carry a one-shot Retry button that re-runs the exact failed read, command, receipt fetch, or run start (prompt and attachments kept); where nothing can be retried, no button is shown. Slash commands without a daemon handler say so — nothing is faked. The runs button lists your recent daemon runs (status and start time as recorded) and tapping one follows its telemetry here, so a run started earlier can be rejoined without remembering its URL; the run already being followed is marked and disabled. Stop is disabled with its reason when no live run is followed or the run already ended, names the followed run while live, and shows Stopping while the daemon stop is in flight; cancelling a /stop or /revert confirm sends nothing to the daemon.</p></details>
 </section>
 <div id="lines"></div></main>
 <button id="jump" type="button" hidden></button>
@@ -59,7 +59,7 @@ button{cursor:pointer}button.primary{background:#ffc43d;color:#0a0a09;border:0;f
 <select id="model" aria-label="model"><option>groq / auto</option><option>openrouter / free</option><option>own keys</option></select>
 <button id="attach" type="button" title="attach up to 5 files, 10 MB each, 15 MB total">attach</button><input id="file" type="file" multiple hidden aria-label="attach files">
 <input id="input" placeholder="Type what you want… or /help" autocomplete="off" aria-label="task input" role="combobox" aria-expanded="false" aria-controls="palette" aria-autocomplete="list">
-<button id="stop" type="button">Stop</button>
+<button id="stop" type="button" disabled title="no live run to stop — Send a task or follow a run first">Stop</button>
 <button class="primary" id="send" type="button">Send</button></div></div>
 <script>
 const $=id=>document.getElementById(id), lines=$("lines");
@@ -100,7 +100,13 @@ function add(verb,text,detail,scroll=true,retry){
 }
 function addLine(line,scroll){const i=line.indexOf(":");add(i>0?line.slice(0,i).trim():"note",i>0?line.slice(i+1).trim():line,null,scroll)}
 if(!activeRunId)addLine("thinking: waiting for your Groq key — or start in workspace",false);
-let lastSeq=0,streamEnded=false,reconnectNote=false,receiptFor=null;
+let lastSeq=0,streamEnded=false,reconnectNote=false,receiptFor=null,stopping=false;
+function updateStop(){const b=$("stop");const live=!!activeRunId&&!streamEnded;
+ b.disabled=!live||stopping;
+ b.textContent=stopping?"Stopping\u2026":"Stop";
+ b.title=stopping?"stop sent to daemon \u2014 waiting for the run to end"
+  :live?"stop run "+String(activeRunId).slice(0,12)
+  :"no live run to stop \u2014 Send a task or follow a run first"}
 async function showReceipt(id){
  if(!id||receiptFor===id)return;receiptFor=id;
  try{const r=await fetch("/winkit/dashboard/state?runId="+encodeURIComponent(id));
@@ -124,7 +130,7 @@ async function showReceipt(id){
  }catch(e){add("error","receipt unknown — daemon did not answer; next: sign in at workspace, then Retry",String(e&&e.name||e),true,()=>{receiptFor=null;showReceipt(id)})}}
 function connectTelemetry(id){
  if(!id)return;
- activeRunId=id;lastSeq=0;streamEnded=false;reconnectNote=false;
+ activeRunId=id;lastSeq=0;streamEnded=false;reconnectNote=false;stopping=false;updateStop();
  if(telemetrySource)telemetrySource.close();
  $("gate").hidden=true;$("bar").hidden=false;
  add("connecting","live run "+id+" — telemetry from the daemon journal, replay deduped by seq");
@@ -135,7 +141,7 @@ function connectTelemetry(id){
    if(typeof t.seq==="number"&&t.seq>0){if(t.seq<=lastSeq)return;lastSeq=t.seq}
    if(t.line)addLine(t.line);
   }catch(err){add("error","unreadable telemetry frame skipped — stream continues",String(err&&err.name||err))}});
- es.addEventListener("end",e=>{streamEnded=true;es.close();let s="finished";
+ es.addEventListener("end",e=>{streamEnded=true;stopping=false;updateStop();es.close();let s="finished";
   try{s=JSON.parse(e.data).status||s}catch(err){/* keep honest default */}
   add(s==="failed"?"error":"done","run "+s+" — stream ended; fetching receipt, replay stays in workspace");
   showReceipt(id)});
@@ -280,12 +286,15 @@ function palette(){const v=$("input").value;const box=$("palette");box.textConte
  if(palIndex>=0)$("input").setAttribute("aria-activedescendant","pal-"+palIndex)}
 $("input").addEventListener("input",()=>{palDismissed=false;palIndex=-1;palette()});
 async function command(v){
+ const needsConfirm=/^\/(stop|revert)/.test(v);
+ if(needsConfirm&&!confirm(v+" \u2014 confirm?")){add("note",v+" cancelled \u2014 nothing sent to the daemon");return false}
  try{const r=await fetch("/winkit/stream/command",{method:"POST",headers:{"content-type":"application/json"},
-  body:JSON.stringify({input:v,runId:activeRunId||undefined,confirm:/^\/(stop|revert)/.test(v)?confirm(v+" — confirm?"):undefined})});
+  body:JSON.stringify({input:v,runId:activeRunId||undefined,confirm:needsConfirm?true:undefined})});
   const j=await r.json();
-  if(j.queued)add("note",v+" — unwired: no daemon handler yet, nothing ran");
+  if(j.queued)add("note",v+" \u2014 unwired: no daemon handler yet, nothing ran");
   else addLine(j.line||j.error||"note: done");
- }catch(e){add("error","command failed — next: Retry",String(e&&e.name||e),true,()=>command(v))}}
+  return !j.queued&&!j.error;
+ }catch(e){add("error","command failed \u2014 next: Retry",String(e&&e.name||e),true,()=>command(v));return false}}
 async function send(){let v=$("input").value.trim();if(!v&&!attached.length)return;
  if(!v)v="Review the attached file(s): "+attached.map(f=>f.name).join(", ");
  if(starting&&!v.startsWith("/")){add("note","run start already in flight — wait for its receipt; your text is kept");return}
@@ -311,7 +320,11 @@ async function send(){let v=$("input").value.trim();if(!v&&!attached.length)retu
   add("error","run did not start: daemon unreachable — next: sign in at workspace, then Retry",String(e&&e.name||e),true,()=>send())}
  finally{starting=false;$("send").disabled=false;$("input").focus()}}
 $("send").onclick=send;
-$("stop").onclick=()=>{add("working","/stop");command("/stop")};
+$("stop").onclick=async()=>{if(!activeRunId||streamEnded||stopping)return;
+ stopping=true;updateStop();add("working","/stop \u2014 asking daemon to stop run "+String(activeRunId).slice(0,12));
+ const sent=await command("/stop");
+ if(!sent||streamEnded){stopping=false;updateStop()}};
+updateStop();
 $("input").addEventListener("keydown",e=>{
  if(palOpen&&e.key==="Escape"){e.preventDefault();palDismissed=true;palette();return}
  if(palItems.length&&(e.key==="ArrowDown"||e.key==="ArrowUp")){e.preventDefault();
