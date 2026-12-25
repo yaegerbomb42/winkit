@@ -511,3 +511,20 @@ test("stream surface: find-in-stream — real match count, wrap navigation, Esc 
   const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
   assert.match(mobile, /#findBar button\{[^}]*min-height:44px/, "find buttons 44px on mobile");
 });
+
+test("stream surface: verb filter chips — real counts, display-only, find/rail unhide", () => {
+  assert.match(page, /id="verbFilter"/, "visible verb filter strip");
+  assert.match(page, /id="verbFilterStatus"/, "showing X of Y status");
+  assert.match(page, /function renderVerbFilter\(/, "chips recomputed from real lines");
+  assert.match(page, /aria-pressed/, "active chip is pressed, not color-only");
+  assert.match(page, /data-filter/, "chip per verb present in stream");
+  assert.match(page, /showing .* of .* lines/, "status names real shown/total counts");
+  assert.match(page, /display only[^<]*copy|copy[^<]*display only/i, "filter is display-only, copy keeps every line");
+  assert.match(page, /verbFilter="all"/, "all chip / clear resets filter");
+  const find = page.slice(page.indexOf("function showFindCurrent"));
+  assert.ok(find.indexOf('verbFilter="all"') > -1 && find.indexOf('verbFilter="all"') < 900,
+    "find jump unhides a filtered-out match instead of flashing invisible line");
+  const mobile = page.slice(page.indexOf("@media(max-width:640px)"));
+  assert.match(mobile, /#verbFilterChips\{[^}]*overflow-x:auto/, "filter chips one scroll row on mobile, status own row");
+  assert.match(mobile, /#verbFilter button\{[^}]*min-height:44px/, "filter chips 44px on mobile");
+});
