@@ -155,7 +155,7 @@ input,select,textarea{font-size:16px}
 input[type=checkbox]{width:20px;height:20px;vertical-align:-4px}
 label.consent{padding:10px 0}
 }
-</style></head><body>
+</style><link rel="stylesheet" href="/assets/loop/glass.css"></head><body>
 <header><span><b>winkit</b> stream</span><span class="muted">flag surface — workspace stays primary until parity</span>
 <nav><a href="/">workspace</a><a href="/admin/">admin</a><a href="/?settings=providers">provider settings</a></nav></header>
 <div id="contexts" aria-label="contexts">
@@ -841,7 +841,9 @@ function palette(){const v=$("input").value;const box=$("palette");box.textConte
  $("input").setAttribute("aria-expanded","false");$("input").removeAttribute("aria-activedescendant");
  if(palDismissed||!v.startsWith("/")||v.includes(" ")){palIndex=-1;return}
  palOpen=true;$("input").setAttribute("aria-expanded","true");
- palItems=COMMANDS.filter(c=>c.startsWith(v));
+ // No handler anywhere yet: not offered. Typed by hand they still answer "nothing ran".
+ const UNWIRED=["/compact","/summarize","/model","/keys","/vm","/receipt"];
+ palItems=COMMANDS.filter(c=>c.startsWith(v)&&!UNWIRED.includes(c));
  if(!palItems.length){palIndex=-1;const n=document.createElement("span");n.className="nomatch";
   n.textContent='No commands match "'+v+'" — Enter sends it as-is (daemon replies unknown), Esc dismisses';
   box.appendChild(n);return}
@@ -876,6 +878,8 @@ async function send(){let v=$("input").value.trim();if(!v&&!attached.length)retu
   $("input").value="";palette();renderQueue();updateSend();
   add("note","queued "+followUpQueue.length+": "+v+" \u2014 starts as a new run when this run ends; does not steer the live run (daemon cannot steer)"+(attached.length?"; attachments are not queued \u2014 kept attached for a manual Send":""));
   return}
+ // Predict → choose a path before any model tokens (assets/loop/stream.js).
+ if(window.winkitPath&&window.winkitPath.intercept(v,send))return;
  $("input").value="";palette();updateSend();
  if(v==="/clear"){if(current&&current._timer)clearInterval(current._timer);lines.textContent="";current=null;errorIndex=-1;errorCurrentEl=null;unseen=0;railActive=-1;verbFilter="all";showJump();updateCopy();renderRail();renderVerbFilter();renderReceiptScrub([]);add("note","stream view cleared"+(followUpQueue.length?" \u2014 "+followUpQueue.length+" queued task(s) kept, clear them in the queue strip":""));return}
  jumpLatest();add("working",v);
@@ -886,13 +890,14 @@ async function send(){let v=$("input").value.trim();if(!v&&!attached.length)retu
  const mode=$("mode").value;const body={prompt:v,provider:{useActiveProfile:true}};body.config=MODES[mode]||MODES["Auto-edit"];
  if(concreteModel(picked))body.provider.model=picked;
  if(files.length)body.attachments=await Promise.all(files.map(async f=>({name:f.name,data:await fileData(f)})));
+ if(window.winkitPath)window.winkitPath.decorate(body);
  add("connecting","starting run · mode "+mode+" · workspace provider profile"+(body.provider.model?" · model "+picked:" · model pick \u201c"+picked+"\u201d label only — workspace active profile runs")+(files.length?" · "+files.length+" attachment(s): "+files.map(f=>f.name).join(", "):""));
  try{const r=await fetch("/winkit/runs",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
   if(r.ok&&j.runId){attached=attached.filter(a=>!files.includes(a));const kept=attached.slice();renderChips();add("connecting","run started — receipt "+j.runId+(j.config?" · daemon config autonomy="+j.config.autonomy+" tools="+j.config.tools+" shipping="+j.config.shipping:" · daemon config not echoed"));
    if(kept.length)add("note",kept.map(f=>f.name).join(", ")+" attached while starting \u2014 not sent with that run, kept for your next Send");
    history.replaceState(null,"","?runId="+encodeURIComponent(j.runId));
-   connectTelemetry(j.runId)}
+   connectTelemetry(j.runId);if(window.winkitPath)window.winkitPath.started(j.runId)}
   else{$("input").value=v;
    add("error","run did not start: "+(j.error||("daemon replied "+r.status))+" — next: sign in at workspace, check provider settings, then Retry"+(files.length?" (attachments kept)":""),null,true,()=>send())}}
  catch(e){$("input").value=v;
@@ -979,4 +984,4 @@ $("input").addEventListener("keydown",e=>{
   palette();return}
  if(palIndex>=0&&(e.key==="Tab"||(e.key==="Enter"&&!e.shiftKey))){e.preventDefault();pick(palItems[palIndex]);return}
  if(e.key==="Enter"&&!e.shiftKey)send()});
-</script></body></html>
+</script><script type="module" src="/assets/loop/stream.js"></script></body></html>

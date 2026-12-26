@@ -1,0 +1,84 @@
+/* Winkit neo-glass: warm black, amber, frosted panels, hairlines. */
+:root{
+  --wk-base:#0a0a09;--wk-amber:#ffc43d;--wk-ink:#f5f0e6;--wk-dim:#d8d2c4;--wk-mute:#aaa596;
+  --wk-line:rgba(255,255,255,.08);--wk-line-2:rgba(255,255,255,.14);
+  --wk-glass:rgba(30,28,23,.56);--wk-blur:blur(22px) saturate(150%);
+  --wk-glow:inset 0 1px 0 rgba(255,255,255,.055),inset 0 0 48px rgba(255,196,61,.028);
+  --wk-lift:0 18px 44px rgba(0,0,0,.42);
+  --wk-sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--wk-mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+.glass,.wk-tile{background:var(--wk-glass);-webkit-backdrop-filter:var(--wk-blur);backdrop-filter:var(--wk-blur);border:1px solid var(--wk-line);box-shadow:var(--wk-glow),var(--wk-lift)}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.glass,.wk-tile{background:#181611}}
+.wk-picker{margin:18px 0;font-family:var(--wk-sans)}
+.wk-picker-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.wk-picker-head h2{margin:0;font-size:22px;letter-spacing:-.02em;color:var(--wk-ink)}
+.wk-picker-head p{margin:0;color:var(--wk-mute);font-size:13px;flex:1}
+/* Host pages style bare <header>; cards and receipts must not inherit it. */
+.wk-tile header{display:block;padding:0;border:0;background:none}
+.wk-receipt header{padding:0;border:0;background:none}
+.wk-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(196px,1fr));gap:12px}
+.wk-tile{border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:10px;color:var(--wk-dim);min-width:0;transition:transform .18s ease,border-color .18s ease}
+.wk-tile:hover,.wk-tile:focus-within{transform:translateY(-4px);border-color:var(--wk-line-2)}
+.wk-rec{border-color:rgba(255,196,61,.55)}
+.wk-rec:hover,.wk-rec:focus-within{border-color:var(--wk-amber)}
+.wk-tile header h3{margin:0;font-size:17px;color:var(--wk-ink)}
+.wk-tag{font-size:12px;color:var(--wk-mute)}.wk-rec .wk-tag{color:var(--wk-amber);font-weight:700}
+.wk-blurb,.wk-esc{margin:0;font-size:13px;line-height:1.45}.wk-blurb{min-height:38px}.wk-esc{color:var(--wk-mute);flex:1}
+.wk-facts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0}
+.wk-fact dt{font-size:11px;color:var(--wk-mute)}.wk-fact dd{margin:0;font:13px var(--wk-mono);color:var(--wk-ink);overflow-wrap:anywhere}
+.wk-conf{display:flex;gap:8px;align-items:baseline;border-top:1px solid var(--wk-line);padding-top:8px}
+.wk-conf strong{font:600 22px var(--wk-mono);color:var(--wk-amber)}.wk-conf span{font-size:11px;color:var(--wk-mute)}
+.wk-pills{display:flex;gap:6px;flex-wrap:wrap}
+.wk-pill{display:inline-block;border:1px solid var(--wk-line-2);border-radius:999px;padding:2px 9px;font-size:11px;color:var(--wk-dim)}
+.wk-custom summary{cursor:pointer;font-size:13px;color:var(--wk-dim);min-height:32px;display:flex;align-items:center;gap:6px}
+.wk-custom summary::before{content:"+";color:var(--wk-amber)}.wk-custom[open] summary::before{content:"–"}
+.wk-grid2{display:grid;gap:8px}.wk-grid2 label{display:grid;gap:3px;font-size:11px;color:var(--wk-mute)}
+.wk-grid2 input,.wk-grid2 select{width:100%;min-height:40px;background:rgba(10,10,9,.7);color:var(--wk-ink);border:1px solid var(--wk-line-2);border-radius:10px;padding:6px 10px;font:13px var(--wk-mono)}
+button.wk-go,button.wk-ghost{min-height:44px;border-radius:999px;padding:8px 18px;font:600 14px var(--wk-sans);cursor:pointer;border:1px solid var(--wk-line-2);background:rgba(255,255,255,.04);color:var(--wk-ink)}
+button.wk-go{background:var(--wk-amber);border-color:var(--wk-amber);color:var(--wk-base)}
+.wk-tile:not(.wk-rec) button.wk-go{background:rgba(255,255,255,.04);border-color:var(--wk-line-2);color:var(--wk-ink)}
+.wk-tile:not(.wk-rec) button.wk-go:hover{border-color:var(--wk-amber);color:var(--wk-amber)}
+.wk-hud{border-radius:16px;padding:12px 16px;display:flex;gap:10px 28px;flex-wrap:wrap;align-items:center;margin:12px 0;font-family:var(--wk-sans)}
+.wk-hud div{display:grid}.wk-hud span{font-size:11px;color:var(--wk-mute)}.wk-hud strong{font:600 15px var(--wk-mono);color:var(--wk-ink)}
+.wk-hud-note{flex:1 1 100%;font-size:13px!important;color:var(--wk-amber)!important}.wk-hud-note:empty{display:none}
+.wk-receipt{border-radius:20px;padding:20px;margin:16px 0;font-family:var(--wk-sans);color:var(--wk-dim)}
+.wk-receipt header{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.wk-status{font-size:24px;font-weight:700;letter-spacing:-.02em;color:var(--wk-amber)}
+.wk-receipt[data-status="failed"] .wk-status{color:#ff8a7a}.wk-receipt[data-status="input"] .wk-status{color:var(--wk-ink)}
+.wk-reason{margin:6px 0 14px}
+.wk-receipt .wk-close{margin-left:auto}
+.wk-table-wrap{overflow-x:auto}
+.wk-receipt table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:14px}
+.wk-receipt th,.wk-receipt td{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid var(--wk-line);vertical-align:top}
+.wk-receipt thead th,.wk-receipt tbody th{color:var(--wk-mute);font-weight:500}
+.wk-receipt td{font-family:var(--wk-mono);color:var(--wk-ink)}
+.wk-brief{font:12px/1.6 var(--wk-mono);border:1px solid var(--wk-line);border-radius:12px;padding:10px 10px 10px 32px}
+.wk-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.wk-picker button:focus-visible,.wk-picker summary:focus-visible,.wk-picker input:focus-visible,.wk-picker select:focus-visible,.wk-receipt button:focus-visible{outline:2px solid var(--wk-amber);outline-offset:3px}
+@media(max-width:640px){.wk-tiles{grid-template-columns:1fr}.wk-rec{order:-1}.wk-blurb{min-height:0}.wk-hud{gap:8px 18px}}
+@media(prefers-reduced-motion:reduce){.wk-tile{transition:none}.wk-tile:hover,.wk-tile:focus-within{transform:none}}
+
+/* /stream/ surface: glass over the telemetry stream, floating input pill. */
+body.wk-stream{background:radial-gradient(900px 500px at 85% -10%,rgba(255,196,61,.09),transparent 60%),var(--wk-base)}
+body.wk-stream>header{border-color:var(--wk-line);background:rgba(10,10,9,.6);-webkit-backdrop-filter:var(--wk-blur);backdrop-filter:var(--wk-blur)}
+body.wk-stream #contexts,body.wk-stream #rail,body.wk-stream #verbFilter{border-color:var(--wk-line)}
+body.wk-stream button,body.wk-stream select,body.wk-stream textarea,body.wk-stream input:not([type=checkbox]){border-color:var(--wk-line-2);border-radius:12px;background-color:rgba(28,26,21,.7)}
+body.wk-stream button.primary,body.wk-stream button.wk-go{background-color:var(--wk-amber);color:var(--wk-base)}
+body.wk-stream button.primary:disabled{background-color:#3a372c;color:#c9c4b5}
+body.wk-stream .wk-tile:not(.wk-rec) button.wk-go{background-color:rgba(255,255,255,.04);color:var(--wk-ink)}
+body.wk-stream .container{border:1px solid var(--wk-line);border-left:2px solid rgba(255,196,61,.45);border-radius:16px;padding:10px 14px;background:var(--wk-glass);box-shadow:var(--wk-glow)}
+body.wk-stream .container[data-verb="error"]{border-left-color:#ff8a7a}
+body.wk-stream #gate{border-color:var(--wk-line);border-radius:20px;background:var(--wk-glass);box-shadow:var(--wk-glow),var(--wk-lift)}
+body.wk-stream #bar{border:1px solid var(--wk-line-2);border-radius:28px;margin:0 auto 14px;width:min(940px,calc(100% - 24px));background:var(--wk-glass);-webkit-backdrop-filter:var(--wk-blur);backdrop-filter:var(--wk-blur);box-shadow:var(--wk-glow),var(--wk-lift)}
+body.wk-stream #input{border-radius:999px;padding-left:18px}
+body.wk-stream #send,body.wk-stream #stop,body.wk-stream #attach{border-radius:999px}
+body.wk-stream :focus-visible{outline:2px solid var(--wk-amber);outline-offset:2px}
+body.wk-stream #wkDock{max-width:1100px;width:100%;margin:0 auto;padding:0 14px;overflow:auto;max-height:66dvh;flex:none}
+body.wk-stream #wkDock:empty{display:none}
+@media(max-width:640px){
+body.wk-stream #bar{border-radius:22px;margin-bottom:8px}
+body.wk-stream #wkDock{max-height:40dvh}
+/* Picker and receipt take over as a full sheet; the stream returns on dismiss. */
+body.wk-stream:has(#wkDock .wk-picker,#wkDock .wk-receipt) :is(#stage,#verbFilter,#contexts,#receiptScrub,#findBar,#queueStrip,#jump){display:none}
+body.wk-stream:has(#wkDock .wk-picker,#wkDock .wk-receipt) #wkDock{flex:1 1 auto;min-height:0;max-height:none}
+}
