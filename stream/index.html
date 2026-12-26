@@ -901,7 +901,9 @@ async function send(){let v=$("input").value.trim();if(!v&&!attached.length)retu
  starting=true;updateSend();
  const files=attached.slice();
  const picked=$("model").value;
- const mode=$("mode").value;const body={prompt:v,provider:{useActiveProfile:true}};body.config=MODES[mode]||MODES["Auto-edit"];
+ let mode=$("mode").value,chosenPath=null;
+ if(window.PF??=new URLSearchParams(location.search).has("preflight")){const c=await import("/stream/preflight.js").then(m=>m.choosePath(v,mode,lines)).catch(()=>({mode,path:null}));if(c===null){$("input").value=v;starting=false;updateSend();return}mode=c.mode;chosenPath=c.path;if(chosenPath){selectedPath=chosenPath;pathStartedAt=Date.now()}}
+ const body={prompt:v,provider:{useActiveProfile:true}};body.config={...(MODES[mode]||MODES["Auto-edit"]),...(chosenPath?{preflight:{path:chosenPath.id,hardCap:chosenPath.hardCap}}:{})};
  if(concreteModel(picked))body.provider.model=picked;
  if(files.length)body.attachments=await Promise.all(files.map(async f=>({name:f.name,data:await fileData(f)})));
  add("connecting","starting run · mode "+mode+" · workspace provider profile"+(body.provider.model?" · model "+picked:" · model pick \u201c"+picked+"\u201d label only — workspace active profile runs")+(files.length?" · "+files.length+" attachment(s): "+files.map(f=>f.name).join(", "):""));
@@ -1018,5 +1020,5 @@ async function predictPaths(){const task=$("input").value.trim()||"sample task: 
 $("predictBtn").onclick=predictPaths;
 $("receiptBtn").onclick=async()=>{if(!selectedPath){$("receiptOut").textContent="Pick a path first — receipt compares predicted vs actual.";return}
  const mins=pathStartedAt?Math.round((Date.now()-pathStartedAt)/60000*10)/10:null;
- $("receiptOut").innerHTML="<h3>Predicted vs actual</h3><p>Predicted: $"+selectedPath.costUsd[1].toFixed(2)+" cap · "+selectedPath.minutes+" min · "+selectedPath.confidence+"% heuristic<br>Actual: spend unknown until daemon receipt · "+(mins===null?"time unknown":mins+" min elapsed this page")+" · outcome pending daemon verdict (UNCERTAIN stays UNCERTAIN)</p><p><button type=button>Fork from checkpoint</button> <button type=button>Retry with higher path</button> <button type=button>Start next task</button></p>"};
+ $("receiptOut").innerHTML="<h3>Predicted vs actual</h3><p>Predicted: $"+selectedPath.costUsd[1].toFixed(2)+" cap · "+selectedPath.minutes+" min · "+selectedPath.confidence+"% heuristic<br>Actual: spend unknown until daemon receipt · "+(mins===null?"time unknown":mins+" min elapsed this page")+" · outcome pending daemon verdict (UNCERTAIN stays UNCERTAIN)</p><p><button type=button disabled title="unwired">Fork from checkpoint (unwired)</button> <button type=button disabled title="unwired">Retry with higher path (unwired)</button></p>"};
 </script></body></html>
