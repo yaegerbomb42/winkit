@@ -1,5 +1,7 @@
 # CEO board — one queue, both CEOs pull from it
 Rules: claim by moving to In progress with your name+branch; one claim per CEO at a time; done = PR merged + live-verified; blocked items name the blocker. Priority order top-down. P0 gate: 5 strangers unassisted connect + first run. Metric: second real task per user.
+## CEO1 QUEUE — STOP (2026-12-25)
+Cycle slices DISABLED. No new slice starts until (1) loopback probe UI claim or blocker naming why probe cannot ship lands here, and (2) this block is at top of board. Queue: 1) loopback probe UI or blocker. Everything below is below this queue regardless section order. Signed-in live proof still needs James; fixture proof is not done.
 ## P0 — strangers can connect + run
 - [ ] Stranger path audit: landing -> key -> first run, zero help, timed
 - [ ] Daemon pairing hardening (#152 follow-through)
