@@ -47,6 +47,7 @@ export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseL
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore, normalizeTaskContract, amendTaskContract, summarizeRunMeta } from "../daemon/runs/library.mjs";
 import { buildDashboardState } from "../daemon/runs/dashboard-state.mjs";
 import { telemetryLine, sseFrame, executeSlash, validateGroqKey, createTrialLedger, checkpointLine } from "../daemon/core/telemetry-stream.mjs";
+import { buildPaths, customizePath, buildReceipt } from "../daemon/core/preflight.mjs";
 export { buildDashboardState };
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
 import { createOpsRoutes } from "../daemon/ops/routes.mjs";
@@ -22145,6 +22146,19 @@ const server = http.createServer(async (req, res) => {
       const result = body && body.claim ? globalThis.__winkitTrialLedger.claim(target.id, body.input || "")
         : { ok: true, ...globalThis.__winkitTrialLedger.status(target.id) };
       return json(res, result.ok ? 200 : 429, result, { "cache-control": "no-store" });
+    }
+    if (sub === "/stream/preflight" && req.method === "POST") {
+      const body = await bodyFor().catch(() => ({}));
+      const result = buildPaths(String(body && body.task || "").slice(0, 8000), body || {});
+      if (body && body.pathId && body.customize) {
+        const card = result.paths.find((x) => x.id === body.pathId);
+        if (card) result.selected = customizePath(card, body.customize);
+      }
+      return json(res, 200, result, { "cache-control": "no-store" });
+    }
+    if (sub === "/stream/receipt" && req.method === "POST") {
+      const body = await bodyFor().catch(() => ({}));
+      return json(res, 200, buildReceipt(body || {}), { "cache-control": "no-store" });
     }
     if (sub === "/stream/groq-validate" && req.method === "POST") {
       const body = await bodyFor().catch(() => ({}));

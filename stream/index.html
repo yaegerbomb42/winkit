@@ -155,6 +155,19 @@ input,select,textarea{font-size:16px}
 input[type=checkbox]{width:20px;height:20px;vertical-align:-4px}
 label.consent{padding:10px 0}
 }
+
+.glass{background:rgba(255,255,255,.045);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border:1px solid rgba(255,255,255,.09);border-radius:18px;box-shadow:0 18px 50px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08)}
+#gate,.container,#keysPanel{border-radius:18px}
+#bar{border-top:0}.bar-in{padding:10px;border-radius:20px;background:rgba(255,255,255,.045);backdrop-filter:blur(18px) saturate(1.4);border:1px solid rgba(255,255,255,.09)}
+#pathPanel{max-width:1100px;width:calc(100% - 24px);margin:10px auto;padding:14px}
+#pathPanel[hidden]{display:none}#pathPanel h2{margin:0 0 4px;font-size:16px;color:#ffc43d}
+#pathCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:10px}
+.pathCard{text-align:left;height:auto;padding:14px;border-radius:16px;background:rgba(255,255,255,.05);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.1)}
+.pathCard:hover{border-color:#ffc43d;transform:translateY(-2px)}
+.pathCard[aria-pressed="true"]{border-color:#ffc43d;box-shadow:0 0 0 1px #ffc43d}
+.pathCard b{color:#ffc43d}.pill{display:inline-block;border:1px solid #3a372c;border-radius:999px;padding:1px 8px;margin:2px 2px 0 0;font-size:12px;color:#d8d2c4}
+#rails{margin-top:10px;color:#d8d2c4;font-size:13px}
+@media(max-width:640px){#pathCards{grid-template-columns:1fr}}
 </style></head><body>
 <header><span><b>winkit</b> stream</span><span class="muted">flag surface — workspace stays primary until parity</span>
 <nav><a href="/">workspace</a><a href="/admin/">admin</a><a href="/?settings=providers">provider settings</a></nav></header>
@@ -191,6 +204,11 @@ label.consent{padding:10px 0}
 <p class="knote">Only shortcuts this page really handles are listed — nothing here is decorative. Typed <kbd>/help</kbd> lists slash commands.</p>
 <button id="keysClose" type="button" title="close shortcuts (Esc)">close · Esc</button></section>
 <button id="jump" type="button" hidden></button>
+<section id="pathPanel" class="glass" aria-label="Choose your path">
+<h2>Predict → Choose your path → Execute → Receipt</h2>
+<div class="muted">Type a task, predict paths before spending tokens. Confidence is a heuristic estimate until calibrated by real receipts.</div>
+<p><button id="predictBtn" type="button">Predict paths</button> <button id="receiptBtn" type="button">Predicted vs actual receipt</button></p>
+<div id="pathCards"></div><div id="rails" role="status"></div><div id="receiptOut"></div></section>
 <div id="bar" hidden><div id="chips" aria-label="attached files"></div><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
 <div class="bar-in">
 <select id="mode" aria-label="mode"><option>Ask</option><option>Auto-edit</option><option>Plan</option><option>Autonomous</option></select>
@@ -979,4 +997,26 @@ $("input").addEventListener("keydown",e=>{
   palette();return}
  if(palIndex>=0&&(e.key==="Tab"||(e.key==="Enter"&&!e.shiftKey))){e.preventDefault();pick(palItems[palIndex]);return}
  if(e.key==="Enter"&&!e.shiftKey)send()});
+
+let selectedPath=null,pathStartedAt=null;
+async function predictPaths(){const task=$("input").value.trim()||"sample task: fix bug and run tests";
+ let data=null;
+ try{const r=await fetch("/winkit/stream/preflight",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({task})});
+  if(r.ok)data=await r.json()}catch(e){}
+ if(!data){$("rails").textContent="Pre-flight daemon unreachable — sign in / daemon required, no fake paths shown.";return}
+ const box=$("pathCards");box.textContent="";
+ data.paths.forEach(p=>{const b=document.createElement("button");b.type="button";b.className="pathCard";b.setAttribute("aria-pressed","false");
+  b.innerHTML="<b></b><br><span></span><br>";
+  b.querySelector("b").textContent=p.name;
+  b.querySelector("span").textContent="$"+p.costUsd[0].toFixed(2)+"–$"+p.costUsd[1].toFixed(2)+" hard cap · "+p.minutes+" min deadline · "+p.confidence+"% heuristic";
+  [p.autonomy,p.proof,p.escalation,p.model].forEach(t=>{const s=document.createElement("span");s.className="pill";s.textContent=t;b.appendChild(s)});
+  b.onclick=()=>{selectedPath=p;pathStartedAt=Date.now();box.querySelectorAll(".pathCard").forEach(x=>x.setAttribute("aria-pressed",x===b?"true":"false"));
+   $("rails").textContent="Rails armed: "+p.name+" · spend cap $"+p.hardCap.maxSpendUsd.toFixed(2)+" · "+p.hardCap.maxMinutes+" min · "+p.hardCap.onTimeout+" · best green checkpoint saved when daemon reports one";
+   add("note","path chosen: "+p.name+" — hard cap $"+p.hardCap.maxSpendUsd.toFixed(2)+", "+p.hardCap.maxMinutes+" min")};
+  box.appendChild(b)});
+ add("thinking","pre-flight: "+data.classification.type+" · "+data.classification.outcome+" · 5 paths, no tokens spent yet")}
+$("predictBtn").onclick=predictPaths;
+$("receiptBtn").onclick=async()=>{if(!selectedPath){$("receiptOut").textContent="Pick a path first — receipt compares predicted vs actual.";return}
+ const mins=pathStartedAt?Math.round((Date.now()-pathStartedAt)/60000*10)/10:null;
+ $("receiptOut").innerHTML="<h3>Predicted vs actual</h3><p>Predicted: $"+selectedPath.costUsd[1].toFixed(2)+" cap · "+selectedPath.minutes+" min · "+selectedPath.confidence+"% heuristic<br>Actual: spend unknown until daemon receipt · "+(mins===null?"time unknown":mins+" min elapsed this page")+" · outcome pending daemon verdict (UNCERTAIN stays UNCERTAIN)</p><p><button type=button>Fork from checkpoint</button> <button type=button>Retry with higher path</button> <button type=button>Start next task</button></p>"};
 </script></body></html>
