@@ -22,6 +22,8 @@ labeled as such, not live benchmarks.
 
 - Live app: https://winkit.live/
 - Founder: James Yaeger, solo founder (early, personal-first; no paid tier, revenue, or customer claims)
+- Start (predict cost, choose path, receipt): https://winkit.live/start/
+- Stream (live telemetry, first 10 commands trial capped): https://winkit.live/stream/
 - About: https://winkit.live/about/
 - Pricing: https://winkit.live/pricing/ (free core; Pro $12/month test price, waitlist-only, nothing charged today)
 - FAQ: https://winkit.live/faq/ (landing FAQ: https://winkit.live/#faq)
