@@ -44,6 +44,8 @@ jobs:
       # only apps/winkit tests ran in CI).
       - name: Server daemon security regressions
         run: node --test ../../server/winkit/tests/security-bughunt-ceo2.test.mjs
+      - name: Core loop (pre-flight, rails, receipt) and static mirror drift
+        run: node --test ../../server/winkit/tests/core-loop.test.mjs ../../server/winkit/tests/core-loop.e2e.test.mjs && node ../../ops/scripts/sync-loop.mjs --check
       # apps/winkit/daemon mirrors a subset of server/winkit/daemon byte-for-byte;
       # the mirror test lives in server tests, which CI otherwise never runs,
       # so drift (atomic-files missing readJsonStoreSync) shipped green.

@@ -155,20 +155,7 @@ input,select,textarea{font-size:16px}
 input[type=checkbox]{width:20px;height:20px;vertical-align:-4px}
 label.consent{padding:10px 0}
 }
-
-.glass{background:rgba(255,255,255,.045);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border:1px solid rgba(255,255,255,.09);border-radius:18px;box-shadow:0 18px 50px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08)}
-#gate,.container,#keysPanel{border-radius:18px}
-#bar{border-top:0}.bar-in{padding:10px;border-radius:20px;background:rgba(255,255,255,.045);backdrop-filter:blur(18px) saturate(1.4);border:1px solid rgba(255,255,255,.09)}
-#pathPanel{max-width:1100px;width:calc(100% - 24px);margin:10px auto;padding:14px}
-#pathPanel[hidden]{display:none}#pathPanel h2{margin:0 0 4px;font-size:16px;color:#ffc43d}
-#pathCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:10px}
-.pathCard{text-align:left;height:auto;padding:14px;border-radius:16px;background:rgba(255,255,255,.05);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.1)}
-.pathCard:hover{border-color:#ffc43d;transform:translateY(-2px)}
-.pathCard[aria-pressed="true"]{border-color:#ffc43d;box-shadow:0 0 0 1px #ffc43d}
-.pathCard b{color:#ffc43d}.pill{display:inline-block;border:1px solid #3a372c;border-radius:999px;padding:1px 8px;margin:2px 2px 0 0;font-size:12px;color:#d8d2c4}
-#rails{margin-top:10px;color:#d8d2c4;font-size:13px}
-@media(max-width:640px){#pathCards{grid-template-columns:1fr}}
-</style></head><body>
+</style><link rel="stylesheet" href="/assets/loop/glass.css"></head><body>
 <header><span><b>winkit</b> stream</span><span class="muted">flag surface — workspace stays primary until parity</span>
 <nav><a href="/">workspace</a><a href="/admin/">admin</a><a href="/?settings=providers">provider settings</a></nav></header>
 <div id="contexts" aria-label="contexts">
@@ -204,11 +191,6 @@ label.consent{padding:10px 0}
 <p class="knote">Only shortcuts this page really handles are listed — nothing here is decorative. Typed <kbd>/help</kbd> lists slash commands.</p>
 <button id="keysClose" type="button" title="close shortcuts (Esc)">close · Esc</button></section>
 <button id="jump" type="button" hidden></button>
-<section id="pathPanel" class="glass" aria-label="Choose your path">
-<h2>Predict → Choose your path → Execute → Receipt</h2>
-<div class="muted">Type a task, predict paths before spending tokens. Confidence is a heuristic estimate until calibrated by real receipts.</div>
-<p><button id="predictBtn" type="button">Predict paths</button> <button id="receiptBtn" type="button">Predicted vs actual receipt</button></p>
-<div id="pathCards"></div><div id="rails" role="status"></div><div id="receiptOut"></div></section>
 <div id="bar" hidden><div id="chips" aria-label="attached files"></div><div id="palette" role="listbox" aria-label="slash autocomplete"></div>
 <div class="bar-in">
 <select id="mode" aria-label="mode"><option>Ask</option><option>Auto-edit</option><option>Plan</option><option>Autonomous</option></select>
@@ -859,7 +841,9 @@ function palette(){const v=$("input").value;const box=$("palette");box.textConte
  $("input").setAttribute("aria-expanded","false");$("input").removeAttribute("aria-activedescendant");
  if(palDismissed||!v.startsWith("/")||v.includes(" ")){palIndex=-1;return}
  palOpen=true;$("input").setAttribute("aria-expanded","true");
- palItems=COMMANDS.filter(c=>c.startsWith(v));
+ // No handler anywhere yet: not offered. Typed by hand they still answer "nothing ran".
+ const UNWIRED=["/compact","/summarize","/model","/keys","/vm","/receipt"];
+ palItems=COMMANDS.filter(c=>c.startsWith(v)&&!UNWIRED.includes(c));
  if(!palItems.length){palIndex=-1;const n=document.createElement("span");n.className="nomatch";
   n.textContent='No commands match "'+v+'" — Enter sends it as-is (daemon replies unknown), Esc dismisses';
   box.appendChild(n);return}
@@ -894,6 +878,8 @@ async function send(){let v=$("input").value.trim();if(!v&&!attached.length)retu
   $("input").value="";palette();renderQueue();updateSend();
   add("note","queued "+followUpQueue.length+": "+v+" \u2014 starts as a new run when this run ends; does not steer the live run (daemon cannot steer)"+(attached.length?"; attachments are not queued \u2014 kept attached for a manual Send":""));
   return}
+ // Predict → choose a path before any model tokens (assets/loop/stream.js).
+ if(window.winkitPath&&window.winkitPath.intercept(v,send))return;
  $("input").value="";palette();updateSend();
  if(v==="/clear"){if(current&&current._timer)clearInterval(current._timer);lines.textContent="";current=null;errorIndex=-1;errorCurrentEl=null;unseen=0;railActive=-1;verbFilter="all";showJump();updateCopy();renderRail();renderVerbFilter();renderReceiptScrub([]);add("note","stream view cleared"+(followUpQueue.length?" \u2014 "+followUpQueue.length+" queued task(s) kept, clear them in the queue strip":""));return}
  jumpLatest();add("working",v);
@@ -901,18 +887,17 @@ async function send(){let v=$("input").value.trim();if(!v&&!attached.length)retu
  starting=true;updateSend();
  const files=attached.slice();
  const picked=$("model").value;
- let mode=$("mode").value,chosenPath=null;
- if(window.PF??=new URLSearchParams(location.search).has("preflight")){const c=await import("/stream/preflight.js").then(m=>m.choosePath(v,mode,lines)).catch(()=>({mode,path:null}));if(c===null){$("input").value=v;starting=false;updateSend();return}mode=c.mode;chosenPath=c.path;if(chosenPath){selectedPath=chosenPath;pathStartedAt=Date.now()}}
- const body={prompt:v,provider:{useActiveProfile:true}};body.config={...(MODES[mode]||MODES["Auto-edit"]),...(chosenPath?{preflight:{path:chosenPath.id,hardCap:chosenPath.hardCap}}:{})};
+ const mode=$("mode").value;const body={prompt:v,provider:{useActiveProfile:true}};body.config=MODES[mode]||MODES["Auto-edit"];
  if(concreteModel(picked))body.provider.model=picked;
  if(files.length)body.attachments=await Promise.all(files.map(async f=>({name:f.name,data:await fileData(f)})));
+ if(window.winkitPath)window.winkitPath.decorate(body);
  add("connecting","starting run · mode "+mode+" · workspace provider profile"+(body.provider.model?" · model "+picked:" · model pick \u201c"+picked+"\u201d label only — workspace active profile runs")+(files.length?" · "+files.length+" attachment(s): "+files.map(f=>f.name).join(", "):""));
  try{const r=await fetch("/winkit/runs",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
   if(r.ok&&j.runId){attached=attached.filter(a=>!files.includes(a));const kept=attached.slice();renderChips();add("connecting","run started — receipt "+j.runId+(j.config?" · daemon config autonomy="+j.config.autonomy+" tools="+j.config.tools+" shipping="+j.config.shipping:" · daemon config not echoed"));
    if(kept.length)add("note",kept.map(f=>f.name).join(", ")+" attached while starting \u2014 not sent with that run, kept for your next Send");
    history.replaceState(null,"","?runId="+encodeURIComponent(j.runId));
-   connectTelemetry(j.runId)}
+   connectTelemetry(j.runId);if(window.winkitPath)window.winkitPath.started(j.runId)}
   else{$("input").value=v;
    add("error","run did not start: "+(j.error||("daemon replied "+r.status))+" — next: sign in at workspace, check provider settings, then Retry"+(files.length?" (attachments kept)":""),null,true,()=>send())}}
  catch(e){$("input").value=v;
@@ -999,26 +984,4 @@ $("input").addEventListener("keydown",e=>{
   palette();return}
  if(palIndex>=0&&(e.key==="Tab"||(e.key==="Enter"&&!e.shiftKey))){e.preventDefault();pick(palItems[palIndex]);return}
  if(e.key==="Enter"&&!e.shiftKey)send()});
-
-let selectedPath=null,pathStartedAt=null;
-async function predictPaths(){const task=$("input").value.trim()||"sample task: fix bug and run tests";
- let data=null;
- try{const r=await fetch("/winkit/stream/preflight",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({task})});
-  if(r.ok)data=await r.json()}catch(e){}
- if(!data){$("rails").textContent="Pre-flight daemon unreachable — sign in / daemon required, no fake paths shown.";return}
- const box=$("pathCards");box.textContent="";
- data.paths.forEach(p=>{const b=document.createElement("button");b.type="button";b.className="pathCard";b.setAttribute("aria-pressed","false");
-  b.innerHTML="<b></b><br><span></span><br>";
-  b.querySelector("b").textContent=p.name;
-  b.querySelector("span").textContent="$"+p.costUsd[0].toFixed(2)+"–$"+p.costUsd[1].toFixed(2)+" hard cap · "+p.minutes+" min deadline · "+p.confidence+"% heuristic";
-  [p.autonomy,p.proof,p.escalation,p.model].forEach(t=>{const s=document.createElement("span");s.className="pill";s.textContent=t;b.appendChild(s)});
-  b.onclick=()=>{selectedPath=p;pathStartedAt=Date.now();box.querySelectorAll(".pathCard").forEach(x=>x.setAttribute("aria-pressed",x===b?"true":"false"));
-   $("rails").textContent="Rails armed: "+p.name+" · spend cap $"+p.hardCap.maxSpendUsd.toFixed(2)+" · "+p.hardCap.maxMinutes+" min · "+p.hardCap.onTimeout+" · best green checkpoint saved when daemon reports one";
-   add("note","path chosen: "+p.name+" — hard cap $"+p.hardCap.maxSpendUsd.toFixed(2)+", "+p.hardCap.maxMinutes+" min")};
-  box.appendChild(b)});
- add("thinking","pre-flight: "+data.classification.type+" · "+data.classification.outcome+" · 5 paths, no tokens spent yet")}
-$("predictBtn").onclick=predictPaths;
-$("receiptBtn").onclick=async()=>{if(!selectedPath){$("receiptOut").textContent="Pick a path first — receipt compares predicted vs actual.";return}
- const mins=pathStartedAt?Math.round((Date.now()-pathStartedAt)/60000*10)/10:null;
- $("receiptOut").innerHTML="<h3>Predicted vs actual</h3><p>Predicted: $"+selectedPath.costUsd[1].toFixed(2)+" cap · "+selectedPath.minutes+" min · "+selectedPath.confidence+"% heuristic<br>Actual: spend unknown until daemon receipt · "+(mins===null?"time unknown":mins+" min elapsed this page")+" · outcome pending daemon verdict (UNCERTAIN stays UNCERTAIN)</p><p><button type=button disabled title="unwired">Fork from checkpoint (unwired)</button> <button type=button disabled title="unwired">Retry with higher path (unwired)</button></p>"};
-</script></body></html>
+</script><script type="module" src="/assets/loop/stream.js"></script></body></html>

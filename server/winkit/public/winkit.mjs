@@ -46,6 +46,10 @@ import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, resume
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore, normalizeTaskContract, amendTaskContract, summarizeRunMeta } from "../daemon/runs/library.mjs";
 import { buildDashboardState } from "../daemon/runs/dashboard-state.mjs";
+import { preflight as loopPreflight, refineWithLocalModel, buildPathCards } from "../daemon/loop/preflight.mjs";
+import { createRunGovernor, resolvePath, runConfigFor, pathBrief } from "../daemon/loop/governor.mjs";
+import { createShadowGit } from "../daemon/loop/shadow-git.mjs";
+import { createReceiptStore } from "../daemon/loop/calibration.mjs";
 import { telemetryLine, sseFrame, executeSlash, validateGroqKey, createTrialLedger, checkpointLine } from "../daemon/core/telemetry-stream.mjs";
 import { buildPaths, customizePath, buildReceipt } from "../daemon/core/preflight.mjs";
 export { buildDashboardState };
@@ -7185,6 +7189,21 @@ export function runProviderPreflight(provider, opts = {}) {
  * Runs the agent. When opts.detached is true the run is independent of the HTTP socket:
  * the caller gets { runId } immediately and follows /runs/:id/stream.
  */
+// Predict → choose → hard rails → receipt (daemon/loop/). The receipt log is
+// SQLite; a Node build without node:sqlite runs without calibration.
+let loopStoreInstance;
+function loopStore() {
+  if (loopStoreInstance === undefined) {
+    try { loopStoreInstance = createReceiptStore(path.join(HOME, "loop", "receipts.sqlite")); }
+    catch (e) { loopStoreInstance = null; console.error("receipt log unavailable: " + String(e && e.message ? e.message : e)); }
+  }
+  return loopStoreInstance;
+}
+/** runId -> shadow checkpoint handle, for /revert2checkpoint (bounded). */
+const loopShadows = new Map();
+/** runId -> live governor, for the countdown/spend HUD. */
+const loopGovernors = new Map();
+
 async function startRun(w, req, res, body, opts = {}) {
   body = normalizeRunBody(body);
   if (!String(body.prompt || "").trim()) return json(res, 400, { error: "prompt required" });
@@ -7221,6 +7240,10 @@ async function startRun(w, req, res, body, opts = {}) {
       }
     }
   }
+  // Chosen path card: rebuilt server-side so a client can only narrow rails.
+  const loopPath = resolvePath(body.prompt, body.path, { calibration: loopStore()?.calibration() || {} });
+  if (body.path && !loopPath) return json(res, 400, { error: "unknown path lane" });
+  if (loopPath) body = { ...body, config: { ...(body.config || {}), ...runConfigFor(loopPath.card) } };
   // Doomed-run preflight before reserve/journal/202: a config that cannot
   // reach any model fails here with what+next-step, not in-stream later.
   const plan = sanitizeRuntimePlan(body.runtimePlan);
@@ -7251,6 +7274,7 @@ async function startRun(w, req, res, body, opts = {}) {
   const releaseOnce = makeReleaseOnce({ registry, w, runId, state, workspaces });
   let scoped = null;
   let journal = null;
+  let governor = null;
   const attached = !opts.detached;
   // Leave-and-return: an attached caller may opt into daemon-owned continuity
   // (tab close does not stop the run; reconnect via /runs/:id/stream).
@@ -7259,7 +7283,7 @@ async function startRun(w, req, res, body, opts = {}) {
   let responseStarted = false;
   const rawSend = (o) => { if (attached && !clientGone && !res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
   // Attached NDJSON carries the journal-assigned seq/t, identical to replay.
-  const send = (o) => { attributeRunEvent(o, runId); const safe = redactRunEventForJournal(o); if (journal) journal.append(safe); else rawSend(safe); recordRunTelemetry(w.id, safe); };
+  const send = (o) => { attributeRunEvent(o, runId); const safe = redactRunEventForJournal(o); if (journal) journal.append(safe); else rawSend(safe); recordRunTelemetry(w.id, safe); governor?.observe(safe); };
   if (attached && res && typeof res.on === "function") {
     // A stop/disconnect during setup must prevent spawn (H2), not just kill
     // a process that may not exist yet.
@@ -7269,6 +7293,8 @@ async function startRun(w, req, res, body, opts = {}) {
   const failSetup = (e) => {
     const message = String(e && e.message ? e.message : e);
     const stopped = e && e.code === "stopped";
+    governor?.dispose();
+    loopGovernors.delete(runId);
     try {
       if (journal) {
         journal.append({ type: "winkit", event: "error", text: message, runId });
@@ -7373,6 +7399,21 @@ async function startRun(w, req, res, body, opts = {}) {
 
   let exitCode = 0;
   try {
+    if (loopPath) {
+      let shadow = null;
+      // Workspace-scope runs only: worktree lanes keep their own diffs.
+      if (isolation.kind === "workspace" && w.work && fs.existsSync(w.work)) {
+        shadow = createShadowGit({ workTree: w.work, gitDir: path.join(HOME, "loop", "shadow", String(w.id).replace(/[^\w-]/g, "_")), runId });
+        loopShadows.set(runId, shadow);
+        if (loopShadows.size > 50) loopShadows.delete(loopShadows.keys().next().value);
+      }
+      governor = createRunGovernor({ runId, ...loopPath, shadow, store: loopStore(), namespace: w.id,
+        emit: (frame) => send(frame), stopRun: () => stopRun(w, runId) });
+      loopGovernors.set(runId, { governor, card: loopPath.card, workspaceId: w.id });
+      await governor.ready;
+      assertNotStopped();
+      body = { ...body, prompt: String(body.prompt) + "\n\n" + pathBrief(loopPath.card, loopPath.classification) };
+    }
     const names = [];
     // Isolated runs namespace uploads by runId so concurrent lanes cannot
     // overwrite each other's attachments in the shared uploads dir.
@@ -7915,7 +7956,11 @@ async function startRun(w, req, res, body, opts = {}) {
       const routingHealth = w.secrets && w.secrets.translator && w.secrets.translator.routing && w.secrets.translator.routing.health;
       if (routingHealth && Object.keys(routingHealth).length) send({ type: "winkit", event: "routing_health", health: routingHealth });
     } catch {}
-    journal.finish(stopped ? "stopped" : exitCode === 0 ? "completed" : "error", { exitCode, sessionId: journal.meta.sessionId });
+    const exitStatus = stopped ? "stopped" : exitCode === 0 ? "completed" : "error";
+    try { await governor?.finalize(exitStatus, { userStopped: stopped }); }
+    catch (e) { send({ type: "winkit", event: "stderr", text: "receipt failed: " + String(e && e.message ? e.message : e) }); }
+    loopGovernors.delete(runId);
+    journal.finish(exitStatus, { exitCode, sessionId: journal.meta.sessionId });
     try {
       const contract = w.brainState?.contract;
       if (contract) persistCalibrationRecord(HOME, {
@@ -22172,6 +22217,17 @@ const server = http.createServer(async (req, res) => {
       if (runId && !namespaceAllows(namespace, runWorkspaceId(runId))) return json(res, 404, { error: "run not found" });
       const result = await executeSlash(body && body.input, { confirm: body && body.confirm === true, handlers: {
         stop: () => { for (const x of workspaces.values()) if (runId && activeRuns(x).some((r) => r.runId === runId)) { stopRun(x, runId); return { line: "done: stopped" }; } return { ok: false, line: "error: no active run to stop" }; },
+        // Confirm-gated by executeSlash. Only checkpoints of this run, only once it has ended.
+        revert2checkpoint: async (arg) => {
+          const shadow = runId && loopShadows.get(runId);
+          if (!shadow) return { ok: false, line: "error: no path checkpoints for this run — use the workspace restore" };
+          if ([...workspaces.values()].some((x) => activeRuns(x).some((r) => r.runId === runId))) return { ok: false, line: "error: stop the run before reverting" };
+          const list = await shadow.list();
+          const ref = arg ? list.find((c) => c.ref === arg || c.ref.endsWith("/" + arg))?.ref : list.at(-1)?.ref;
+          if (!ref) return { ok: false, line: "error: checkpoint not found" };
+          const done = await shadow.rollback(ref);
+          return { line: "checkpointing: reverted to " + done.restored + " · undo with /revert2checkpoint " + done.undo.split("/").pop() };
+        },
         contexts: () => { const target = w || workspaceFrom(req, url, body, auth); const v = multiContextView(target); return { line: "note: contexts " + JSON.stringify(v).slice(0, 200) }; },
         // Shadow checkpoint of the caller's workspace (same resolution as
         // contexts). Reply names short sha / no-changes / gitignored-not-
@@ -22186,8 +22242,39 @@ const server = http.createServer(async (req, res) => {
               gitignoredTruncated: !!snap.gitignoredTruncated } }; },
       }});
       const journal = runId ? journalFor(runId) : null;
-      if (journal) journal.append({ type: "winkit", event: "slash:command", runId, name: result.name || null, ok: result.ok, line: result.line || null });
+      // A finished journal is sealed; the command's own result still stands.
+      try { journal?.append({ type: "winkit", event: "slash:command", runId, name: result.name || null, ok: result.ok, line: result.line || null }); } catch {}
       return json(res, result.ok ? 200 : 400, result, { "cache-control": "no-store" });
+    }
+    if (sub === "/loop/preflight" && req.method === "POST") {
+      const body = await bodyFor().catch(() => ({}));
+      const prompt = String((body && body.prompt) || "").trim();
+      if (!prompt) return json(res, 400, { error: "prompt required" });
+      const started = performance.now();
+      const calibration = loopStore()?.calibration() || {};
+      const result = loopPreflight(prompt, { calibration });
+      // Optional local model, time-boxed inside the 300ms pre-flight budget.
+      const refined = await refineWithLocalModel(prompt, result.classification, { baseUrl: process.env.OLLAMA_HOST, model: process.env.WINKIT_PREFLIGHT_MODEL });
+      if (refined !== result.classification) { result.classification = refined; result.cards = buildPathCards(refined, { calibration }); }
+      return json(res, 200, { ...result, ms: Math.round(performance.now() - started) }, { "cache-control": "no-store" });
+    }
+    if (sub === "/loop/status" && req.method === "GET") {
+      const live = loopGovernors.get(String(url.searchParams.get("runId") || ""));
+      // 200 {live:false} rather than 404: polling a finished run is not an error.
+      if (!live || !namespaceAllows(effectiveNamespace(auth, req.headers), live.workspaceId)) return json(res, 200, { live: false }, { "cache-control": "no-store" });
+      const { rails } = live.governor;
+      const best = rails.best();
+      return json(res, 200, { live: true, lane: live.card.lane, capUsd: live.card.capUsd, spentUsd: rails.spent(), spendBasis: "estimate",
+        remainingMs: rails.remainingMs(), bestAtMs: best ? best.atMs : null, stop: live.governor.stoppedBy() }, { "cache-control": "no-store" });
+    }
+    if (sub === "/loop/metrics" && req.method === "GET") {
+      const namespace = effectiveNamespace(auth, req.headers);
+      return json(res, 200, { metrics: loopStore()?.metrics({ allow: (id) => namespaceAllows(namespace, id) }) || null }, { "cache-control": "no-store" });
+    }
+    if (sub === "/loop/receipt" && req.method === "GET") {
+      const row = loopStore()?.get(String(url.searchParams.get("runId") || ""));
+      const mine = row && namespaceAllows(effectiveNamespace(auth, req.headers), row.namespace);
+      return json(res, 200, { receipt: mine ? row.receipt : null }, { "cache-control": "no-store" });
     }
     if (sub === "/stream/telemetry" && req.method === "GET") {
       const runId = url.searchParams.get("runId");

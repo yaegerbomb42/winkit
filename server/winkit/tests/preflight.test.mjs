@@ -35,5 +35,8 @@ test("masking + loop breaker + receipt + calibration", () => {
 });
 test("stream UI carries neo-glass path cards + receipt", () => {
   const html = fs.readFileSync(new URL("../../../stream/index.html", import.meta.url), "utf8");
-  for (const s of ["pathCards", "backdrop-filter", "Choose your path", "Predicted vs actual", "/stream/preflight"]) assert.ok(html.includes(s), s);
+  const ui = fs.readFileSync(new URL("../../../assets/loop/ui.js", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../../../assets/loop/glass.css", import.meta.url), "utf8");
+  for (const s of ["/assets/loop/glass.css", "/assets/loop/stream.js"]) assert.ok(html.includes(s), s);
+  assert.ok(ui.includes("Choose your path")); assert.ok(css.includes("backdrop-filter"));
 });

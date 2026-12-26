@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Winkit — know the cost before the agent runs</title>
+<meta name="description" content="Predict, choose your path, execute on hard rails, get a receipt.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/loop/glass.css">
+<style>
+*{box-sizing:border-box}
+html{color-scheme:dark}
+body{margin:0;background:var(--wk-base);color:var(--wk-ink);font:16px/1.55 var(--wk-sans);min-height:100dvh;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:0;background:radial-gradient(800px 460px at 82% -8%,rgba(255,196,61,.17),transparent 62%),radial-gradient(620px 420px at -8% 46%,rgba(255,140,40,.07),transparent 60%);pointer-events:none;z-index:-2}
+.lp-behind{position:fixed;inset:0;z-index:-1;pointer-events:none;display:flex;justify-content:space-around;font:12px/2.4 var(--wk-mono);color:rgba(255,196,61,.13);white-space:pre;overflow:hidden}
+.lp-behind div{animation:drift 48s linear infinite}.lp-behind div:nth-child(2){animation-duration:66s}.lp-behind div:nth-child(3){animation-duration:57s}
+@keyframes drift{from{transform:translateY(0)}to{transform:translateY(-50%)}}
+main,.lp-nav{width:min(1100px,100% - 32px);margin:0 auto}
+.lp-nav{display:flex;gap:4px 18px;align-items:center;flex-wrap:wrap;padding:12px 18px;margin-top:14px;border-radius:999px}
+.lp-nav b{color:var(--wk-amber);margin-right:auto}
+a{color:var(--wk-amber)}
+.lp-nav a{color:var(--wk-dim);text-decoration:none;font-size:14px;min-height:32px;display:inline-flex;align-items:center}
+h1{font-size:clamp(34px,6vw,62px);line-height:1.04;letter-spacing:-.035em;margin:52px 0 14px;max-width:16ch}
+h1 em{font-style:normal;color:var(--wk-amber)}
+.lp-sub{color:var(--wk-dim);max-width:60ch;margin:0 0 26px}
+.lp-bar{display:flex;gap:8px;padding:8px;border-radius:999px;border-color:var(--wk-line-2)}
+.lp-bar input{flex:1;min-width:0;background:transparent;border:0;color:var(--wk-ink);font:16px var(--wk-sans);padding:0 16px;min-height:44px;border-radius:999px}
+.lp-chips{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;align-items:center}
+.lp-chips button{background:rgba(255,255,255,.035);border:1px solid var(--wk-line);color:var(--wk-dim);border-radius:999px;min-height:36px;padding:4px 14px;font:13px var(--wk-sans);cursor:pointer}
+.lp-chips label{font-size:13px;color:var(--wk-mute);display:flex;gap:8px;align-items:center;min-height:36px;margin-left:auto}
+.lp-chips input{width:18px;height:18px;accent-color:var(--wk-amber)}
+:focus-visible{outline:2px solid var(--wk-amber);outline-offset:2px}
+.lp-stream{list-style:none;margin:0;padding:12px 16px;border-radius:16px;font:13px/1.9 var(--wk-mono);color:var(--wk-dim)}
+.lp-stream li{display:grid;grid-template-columns:118px 1fr;gap:8px}.lp-stream b{color:var(--wk-amber);font-weight:600}
+.lp-stream li[data-verb="error"] b{color:#ff8a7a}.lp-stream span{overflow-wrap:anywhere}
+section.lp{margin:76px 0}
+section.lp h2{font-size:28px;letter-spacing:-.02em;margin:0 0 16px}
+.lp-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.lp-card{border-radius:18px;padding:20px}
+.lp-card h3{margin:0 0 8px;font-size:17px}.lp-card p,.lp-card li{color:var(--wk-dim);font-size:14px}
+.lp-card ul{padding-left:18px;margin:8px 0}
+code{font:13px var(--wk-mono);background:rgba(0,0,0,.4);border:1px solid var(--wk-line);border-radius:8px;padding:2px 7px;overflow-wrap:anywhere}
+.lp-vs{border-radius:18px;padding:6px 18px}
+.lp-vs table{width:100%;border-collapse:collapse;font-size:14px}
+.lp-vs th,.lp-vs td{text-align:left;padding:12px 10px 12px 0;border-bottom:1px solid var(--wk-line);vertical-align:top}
+.lp-vs tr:last-child>*{border-bottom:0}.lp-vs thead th{color:var(--wk-mute);font-weight:500}.lp-vs td{color:var(--wk-mute)}.lp-vs td+td{color:var(--wk-ink)}
+footer{color:var(--wk-mute);font-size:13px;padding:0 0 40px}
+@media(max-width:640px){
+  .lp-behind div:nth-child(n+2){display:none}
+  .lp-nav{border-radius:18px}
+  h1{margin-top:32px}
+  .lp-bar{flex-direction:column;border-radius:20px}.lp-bar button{width:100%}
+  .lp-chips label{margin-left:0;flex-basis:100%}
+  .lp-stream li{grid-template-columns:1fr}
+  .lp-vs th,.lp-vs td{display:block;border:0;padding:4px 0}.lp-vs thead{display:none}.lp-vs tr{display:block;border-bottom:1px solid var(--wk-line);padding:10px 0}
+  .lp-vs td::before{content:attr(data-h) ": ";color:var(--wk-mute);font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){.lp-behind div{animation:none}}
+</style>
+</head>
+<body>
+<div class="lp-behind" aria-hidden="true"><div id="bg1"></div><div id="bg2"></div><div id="bg3"></div></div>
+<nav class="lp-nav glass" aria-label="site"><b>winkit</b><a href="#sample">Try it</a><a href="#compare">Compare</a><a href="#connect">Connect</a><a href="#limits">Limits</a><a href="/stream/">Open stream</a></nav>
+<main>
+<h1>Know the cost <em>before</em> the agent runs.</h1>
+<p class="lp-sub">Winkit predicts five paths for your task. You pick one. It runs under a spend cap and a deadline, then hands you a receipt: what was verified, what it cost, and how far off the estimate was.</p>
+<div id="sample">
+  <form id="sampleForm" class="lp-bar glass">
+    <input id="sampleTask" aria-label="describe a task" autocomplete="off" value="Fix the failing login test">
+    <button class="wk-go" type="submit">Predict paths</button>
+  </form>
+  <div class="lp-chips">
+    <button type="button" data-example="Research which vector database fits a small team">Research</button>
+    <button type="button" data-example="Plan a launch week and suggest taglines">Planning</button>
+    <button type="button" data-example="Open the website and fill in the signup form">Browser</button>
+    <button type="button" data-example="Convert every csv file in the folder to json">Files</button>
+    <label><input type="checkbox" id="sampleLoop"> Sample: inject a repeating failure</label>
+  </div>
+  <div id="sampleStage" aria-live="polite"></div>
+</div>
+
+<section class="lp" id="compare">
+<h2>Raw loop vs Winkit</h2>
+<div class="lp-vs glass"><table>
+<thead><tr><th scope="col"></th><th scope="col">Raw agent loop</th><th scope="col">Winkit path run</th></tr></thead>
+<tbody>
+<tr><th scope="row">Before it starts</th><td data-h="Raw loop">No estimate</td><td data-h="Winkit">Five paths with cost range, cap and deadline</td></tr>
+<tr><th scope="row">Runaway spend</th><td data-h="Raw loop">You notice on the bill</td><td data-h="Winkit">Cap and deadline stop the run</td></tr>
+<tr><th scope="row">Same failure twice</th><td data-h="Raw loop">Keeps retrying</td><td data-h="Winkit">Stops, rolls back to green, writes a 5-line brief</td></tr>
+<tr><th scope="row">“Done”</th><td data-h="Raw loop">The model says so</td><td data-h="Winkit">Verified only if a check you can run passed</td></tr>
+<tr><th scope="row">Undo</th><td data-h="Raw loop">Hope you committed</td><td data-h="Winkit">Shadow checkpoints; never <code>git clean</code></td></tr>
+</tbody></table></div>
+</section>
+
+<section class="lp" id="connect">
+<h2>Connect your compute</h2>
+<div class="lp-cols">
+  <article class="lp-card glass"><h3>Local VM</h3><p>Daemon and Linux VM on your machine:</p><p><code>make winkit-local-vm</code></p></article>
+  <article class="lp-card glass"><h3>Ollama</h3><p>Run local models, then start the daemon:</p><p><code>ollama serve</code><br><code>make winkit-local</code></p></article>
+  <article class="lp-card glass"><h3>Your own keys</h3><p>Keys go to the daemon's vault and stay out of model context.</p><p><a href="/?settings=providers">Open provider settings</a></p></article>
+</div>
+</section>
+
+<section class="lp" id="limits">
+<h2>Honest limits</h2>
+<div class="lp-card glass"><ul>
+<li>Confidence is a <strong>heuristic estimate</strong> until there are 20 logged runs for that task type and lane.</li>
+<li>Mid-run spend is estimated from token counts. The provider's total replaces it when reported, and a single call can overshoot the cap before it is seen.</li>
+<li>The action gate stops a run when it sees a risky command. It does not intercept it before the engine issues it.</li>
+<li>Higher lanes raise effort and verification. They do not yet run parallel attempts, switch models for you, or use a separate auditor.</li>
+<li>The sample above is scripted. It calls no model and costs nothing.</li>
+</ul></div>
+</section>
+<footer>Predict → Choose your path → Execute on hard rails → Show receipt.</footer>
+</main>
+<script>
+// Decorative telemetry behind the glass; aria-hidden and not live data.
+const verbs=["thinking","browsing","tooling","connecting","checkpointing","verifying"];
+["bg1","bg2","bg3"].forEach((id,c)=>{const rows=Array.from({length:28},(_,i)=>verbs[(i*(c+2)+c)%verbs.length]+" ···").join("\n");document.getElementById(id).textContent=rows+"\n"+rows});
+</script>
+<script type="module" src="/assets/loop/sample.js"></script>
+</body>
+</html>

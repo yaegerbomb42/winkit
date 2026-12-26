@@ -171,7 +171,7 @@ const SITE_PATHS = [
   "index.html", "404.html", "status.html", "changelog.html", ".nojekyll", ".well-known",
   "apps", "assets", "legal", "mission-workspace", "seo", "sitemaps", "tools",
   "privacy", "terms", "security", "docs", "why", "admin",
-  "faq", "about", "pricing", "contact", "byok", "local-agent", "stream",
+  "faq", "about", "pricing", "contact", "byok", "local-agent", "stream", "start",
   "apple-touch-icon.png", "favicon.ico", "favicon.svg", "humans.txt",
   "icon-192.png", "icon-512.png", "icon.svg", "manifest.webmanifest",
   "llms.txt", "og.png", "robots.txt", "sitemap.xml", "sw.js",
@@ -186,7 +186,7 @@ const SITE_PUBLIC_PATHS = [
   "faq/index.html", "about/index.html", "pricing/index.html", "contact/index.html", "byok/index.html", "local-agent/index.html",
   "trajectory-run-view.js", "trajectory-run-view.css",
   "assets/og-card.png", "og.png", "manifest.webmanifest", ".well-known/security.txt", "admin/index.html", "assets/admin.js",
-  "welcome/index.html", "apps/winkit/index.html",
+  "welcome/index.html", "apps/winkit/index.html", "start/index.html",
 ];
 const SITE_STAGE = "~/winkit-site";
 const SITE_WEB_ROOT = "~/puck-battle-arena/npm-data/site";

@@ -102,13 +102,19 @@ test("executeSlash awaits async handlers, rejection is an error line, sync uncha
   assert.equal(executeSlash("/stop",{confirm:true,handlers:{stop:()=>({line:"done: stopped"})}}).line, "done: stopped");
   assert.equal(executeSlash("/revert2checkpoint abc",{confirm:true}).queued, true, "revert stays unwired/queued, never faked");
 });
-test("daemon wires /checkpoint to shadow snapshot, revert unwired", () => {
+test("daemon wires /checkpoint to shadow snapshot; revert is confirm-gated and limited to path checkpoints", () => {
   const daemon = fs.readFileSync(new URL("../public/winkit.mjs", import.meta.url), "utf8");
   assert.match(daemon, /await executeSlash\(/, "command route awaits async handlers");
   assert.match(daemon, /checkpoint:\s*async/, "checkpoint handler wired");
   assert.match(daemon, /checkpoints\.snapshot\(/, "handler snapshots caller workspace shadow engine");
   assert.match(daemon, /checkpointLine\(/, "reply uses shared formatter");
-  assert.ok(!/revert2checkpoint\s*:/.test(daemon), "no revert handler wired in daemon (destructive, workspace owns restore)");
+  // Restore is destructive: the handler only touches this run's own shadow refs,
+  // refuses while a run is live, and executeSlash still demands confirm first.
+  const revert = daemon.slice(daemon.indexOf("revert2checkpoint: async"), daemon.indexOf("contexts: () =>", daemon.indexOf("revert2checkpoint: async")));
+  assert.match(revert, /loopShadows\.get\(runId\)/);
+  assert.match(revert, /stop the run before reverting/);
+  assert.equal(executeSlash("/revert2checkpoint", {}).needsConfirm, true);
+  assert.ok(!/git[^\n]*\bclean\b/.test(revert));
 });
 
 test("loop-breaker telemetry: tripped/blocked name tool, count, short fingerprint, next step", () => {
