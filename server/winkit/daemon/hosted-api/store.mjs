@@ -20,10 +20,20 @@ function ownerFile(owner, deps) {
 }
 const empty = () => ({ sessions: {}, memories: {}, skills: {}, ollamaProfiles: [] });
 export function loadStore(owner, deps = {}) {
-  try {
-    const data = JSON.parse(fs.readFileSync(ownerFile(owner, deps), "utf8"));
-    return { ...empty(), ...data };
-  } catch { return empty(); }
+  const file = ownerFile(owner, deps);
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); }
+  catch (e) { if (e.code === "ENOENT") return plain(empty()); throw e; }
+  // An unreadable store is an error, not an empty one: the next save would erase it.
+  return plain({ ...empty(), ...JSON.parse(text) });
+}
+// Ids and workspace names come from requests. Null-prototype maps keep names
+// like "constructor" from resolving to (and writing onto) the global Object.
+const bare = (o) => Object.assign(Object.create(null), o);
+function plain(d) {
+  const skills = bare(d.skills);
+  for (const ws of Object.keys(skills)) skills[ws] = bare(skills[ws]);
+  return { ...d, sessions: bare(d.sessions), memories: bare(d.memories), skills };
 }
 export function saveStore(owner, data, deps = {}) {
   const file = ownerFile(owner, deps);
@@ -40,4 +50,7 @@ export function oversized(body, cap) {
   catch { return true; }
 }
 export const str = (v, max = 200) => (typeof v === "string" ? v.slice(0, max) : undefined);
-export const seg = (pathname, i) => decodeURIComponent(pathname.split("/").filter(Boolean)[i] || "");
+export const seg = (pathname, i) => {
+  const raw = pathname.split("/").filter(Boolean)[i] || "";
+  try { return decodeURIComponent(raw); } catch { return raw; } // malformed escape: matches no id
+};

@@ -23,7 +23,7 @@ export function handle({ method, pathname, query, body, owner }, deps = {}) {
     if (!sk.description || typeof sk.description !== "string") errors.push("description is required");
     if (!sk.body || typeof sk.body !== "string") errors.push("body is required");
     if (errors.length) return { status: 422, body: { error: errors.join("; "), errors } };
-    store.skills[workspaceId] ||= {};
+    store.skills[workspaceId] ||= Object.create(null);
     if (!store.skills[workspaceId][sk.slug] && Object.keys(store.skills[workspaceId]).length >= 200)
       return { status: 422, body: { error: "custom skill limit reached", errors: ["custom skill limit reached"] } };
     if (typeof body.previousSlug === "string" && body.previousSlug !== sk.slug) delete store.skills[workspaceId][body.previousSlug];
@@ -40,7 +40,8 @@ export function handle({ method, pathname, query, body, owner }, deps = {}) {
     if (oversized(body, BODY_CAPS.small)) return err(413, "payload too large");
     if (!body || typeof body.slug !== "string") return err(400, "slug is required");
     const workspaceId = safeWs(body.workspaceId);
-    const removed = !!(store.skills[workspaceId] && delete store.skills[workspaceId][body.slug]);
+    const removed = !!store.skills[workspaceId]?.[body.slug];
+    if (removed) delete store.skills[workspaceId][body.slug];
     save();
     return { status: 200, body: { ok: true, workspaceId, removed, custom: list(workspaceId) } };
   }
