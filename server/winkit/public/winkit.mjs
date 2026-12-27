@@ -35,7 +35,7 @@ import { Readable as NodeReadable } from "node:stream";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
 import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../shared/redact.mjs";
 import { webFetch, webSearch, normalizeWebSecrets, validateWebUrl, classifyWebHost, isIpLiteralHost, resolvedAddressBlockReason } from "../shared/web-tools.mjs";
-import { pinnedFetch, createPinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
+import { pinnedFetch, createPinnedFetch, resolveValidatedAddresses } from "../daemon/tools/pinned-fetch.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
 import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, RESERVED_ANON_IDS, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
@@ -94,6 +94,7 @@ import { loadStandingMemory } from "../daemon/runs/memory-prompts.mjs";
 import { runFamousJob } from "../daemon/runs/famous-job.mjs";
 import { createComputerService } from "../daemon/computer/session-manager.mjs";
 import { ComputerExecutor } from "../daemon/computer/executor.mjs";
+import { createProviderSetup, freeChain, OPENROUTER, probeOpenAiCompatible, readJson as readProviderJson } from "../daemon/provider-setup.mjs";
 import { createComputerRoutes } from "../daemon/computer/routes.mjs";
 import { connectTarget, deskSocket, requestTarget, socketAlive } from "../daemon/computer/desk.mjs";
 import { VmLifecycle } from "../daemon/computer/lifecycle.mjs";
@@ -17709,6 +17710,85 @@ export async function importProviderText({ owner = "local", text = "", validate 
   return importProviderKeys({ owner, ...parsed, validate, source, replaceActive }, deps);
 }
 
+/* ───────────── provider setup agent (daemon/provider-setup.mjs) ───────────── */
+
+const FREE_REFRESH_MS = 24 * 60 * 60_000;
+
+/** The owner's OpenRouter key plus its live free chain, or null before the one-time connect. */
+export async function openRouterBootstrap(owner = "local", deps = {}) {
+  const home = deps.home || HOME;
+  const id = providerProfileIdFor(owner, "openrouter");
+  const data = readProfilesFile(home);
+  const profile = data.profiles[id];
+  const apiKey = profile ? vaultGet(owner, "profile:" + id, home) : "";
+  if (!apiKey) return null;
+  if (Date.now() - (profile.freeCheckedAt || 0) > FREE_REFRESH_MS) {
+    // Free models come and go; "set once" only holds if we keep the list current.
+    try {
+      const r = await (deps.fetchImpl || pinnedFetch)(OPENROUTER + "/models", { signal: AbortSignal.timeout(15_000) });
+      const rows = r.ok ? (await readProviderJson(r))?.data : null;
+      if (Array.isArray(rows) && rows.length) {
+        const fresh = readProfilesFile(home);
+        const p = fresh.profiles[id];
+        if (p) {
+          p.models = freeChain(rows);
+          if (!p.models.includes(p.model)) p.model = p.models[0];
+          p.freeCheckedAt = Date.now();
+          writeProfilesFile(fresh, home);
+          return { apiKey, models: p.models };
+        }
+      }
+    } catch (e) { logCatch("providers:freeRefresh", e); }
+  }
+  const free = (profile.models || []).filter((m) => m === "openrouter/free" || m.endsWith(":free"));
+  return { apiKey, models: free.length ? free : ["openrouter/free"] };
+}
+
+export function saveCustomProvider({ owner = "local", name, providerId = null, baseUrl, apiKey, model, models = [] }, deps = {}) {
+  const home = deps.home || HOME;
+  const slug = providerId || "custom-" + crypto.createHash("sha256").update(new URL(baseUrl).host).digest("hex").slice(0, 10);
+  const id = providerProfileIdFor(owner, slug);
+  const data = readProfilesFile(home);
+  data.profiles[id] = { id, owner, label: name, providerId: providerId || "custom", protocol: "openai-chat", authScheme: "bearer",
+    baseUrl, model, models: [...new Set([model, ...models])].slice(0, 300), tierModels: {}, enabled: true };
+  if (!data.active[owner] || !data.profiles[data.active[owner]]) data.active[owner] = id;
+  writeProfilesFile(data, home);
+  vaultSet(owner, "profile:" + id, apiKey, home);
+  return data.profiles[id];
+}
+
+export function removeProviderProfile(owner, id, home = HOME) {
+  const data = readProfilesFile(home);
+  if (!data.profiles[id] || data.profiles[id].owner !== owner) return false;
+  delete data.profiles[id];
+  if (data.active[owner] === id) {
+    const next = Object.values(data.profiles).find((p) => p.owner === owner);
+    if (next) data.active[owner] = next.id; else delete data.active[owner];
+  }
+  writeProfilesFile(data, home);
+  vaultDelete(owner, "profile:" + id, home);
+  return true;
+}
+
+export const providerSetup = createProviderSetup({
+  imports: (id) => !!onboardingProvider(id),
+  importKeys: ({ owner, entries }) => importProviderKeys({ owner, entries, source: "setup-agent" }),
+  bootstrap: (owner) => openRouterBootstrap(owner),
+  checkHost: async (url) => { const u = new URL(url); await resolveValidatedAddresses(u.hostname.replace(/^\[|\]$/g, "")); },
+  probe: (p) => probeOpenAiCompatible({ ...p, fetchImpl: pinnedFetch }),
+  saveCustom: async (p) => saveCustomProvider(p),
+  fetchImpl: pinnedFetch,
+});
+
+/** What the setup panel shows. Never a key, only that one exists. */
+export async function providerSetupState(owner) {
+  const free = await openRouterBootstrap(owner);
+  const main = readProfilesFile().active?.[owner] || null;
+  return { ok: true, free: free ? { models: free.models } : null, mainProfileId: main,
+    providers: listDaemonProfiles().filter((p) => p.owner === owner && p.credentialMeta?.hasSecret)
+      .map((p) => ({ id: p.id, name: p.label, host: (() => { try { return new URL(p.baseUrl).host; } catch { return ""; } })(), model: p.model, models: p.models.slice(0, 60), main: p.id === main })) };
+}
+
 /** Repair backup-only providers: promote first backup when no active key. */
 export async function repairBackupOnlyProviders(owner = "local", deps = {}) {
   const home = deps.home || HOME;
@@ -21763,6 +21843,44 @@ const server = http.createServer(async (req, res) => {
       writeProfilesFile(data);
       const profiles = listDaemonProfiles().filter((x) => x.owner === owner && x.credentialMeta?.hasSecret);
       return json(res, 200, { ok: true, profile: profiles.find((x) => x.id === profile.id) || null, profiles, activeProfileId: data.active[owner] || profile.id });
+    }
+    // Provider setup agent: connect free models once, then paste anything.
+    if (p === "/providers/setup" || p.startsWith("/providers/setup/")) {
+      const owner = accountOwnerForAuth(auth, req.headers);
+      const noStore = { "cache-control": "no-store" };
+      if (p === "/providers/setup" && req.method === "GET") return json(res, 200, await providerSetupState(owner), noStore);
+      if (req.method !== "POST") return json(res, 405, { ok: false, error: "method not allowed" });
+      const verb = p.slice("/providers/setup/".length);
+      const body = safeJson(await readBody(req, 128 * 1024)) || {};
+      if (["free", "add", "confirm", "manual"].includes(verb)) {
+        const rl = providerImportLimiter.hit(owner);
+        if (!rl.ok) return json(res, 429, { ok: false, error: "Too many attempts. Try again in " + Math.ceil(rl.retryAfterMs / 60_000) + " min." });
+      }
+      let out;
+      if (verb === "free") {
+        const apiKey = String(body.apiKey || "").trim().replace(/^OPENROUTER_API_KEY\s*=\s*/, "").replace(/^["']|["']$/g, "");
+        if (!/^sk-or-[A-Za-z0-9_-]{16,}$/.test(apiKey)) return json(res, 400, { ok: false, error: "That is not an OpenRouter key. It starts with sk-or-." });
+        const report = await importProviderKeys({ owner, source: "setup-free", replaceActive: true,
+          entries: [{ providerId: "openrouter", label: "OpenRouter", kind: "chat", apiKey, accountId: "", sourceName: "setup", masked: "••••••••" }] });
+        const first = report.results[0];
+        if (!first?.ok) return json(res, 422, { ok: false, error: first?.error || "OpenRouter did not accept that key." });
+        out = { ok: true };
+      } else if (verb === "add") out = await providerSetup.add({ owner, text: body.text });
+      else if (verb === "confirm") out = await providerSetup.confirm({ owner, id: body.id });
+      else if (verb === "manual") out = await providerSetup.manual({ owner, name: body.name, baseUrl: body.baseUrl, apiKey: body.apiKey, model: body.model });
+      else if (verb === "main") {
+        const data = readProfilesFile();
+        const prof = data.profiles[String(body.id || "")];
+        if (!prof || prof.owner !== owner) return json(res, 404, { ok: false, error: "provider not found" });
+        if (typeof body.model === "string" && body.model) prof.model = body.model.slice(0, 160);
+        data.active[owner] = prof.id;
+        writeProfilesFile(data);
+        out = { ok: true };
+      } else if (verb === "remove") {
+        if (!removeProviderProfile(owner, String(body.id || ""))) return json(res, 404, { ok: false, error: "provider not found" });
+        out = { ok: true };
+      } else return json(res, 404, { ok: false, error: "not found" });
+      return json(res, 200, { ...out, state: await providerSetupState(owner) }, noStore);
     }
     if (p === "/providers/settings/configure" && req.method === "POST") {
       const owner = accountOwnerForAuth(auth, req.headers);
