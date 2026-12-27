@@ -254,7 +254,13 @@ export class WinkitPersistenceClient {
     const r = await this.request(path, init);
     const id = r?.status === 404 && init?.method && init.method !== "DELETE" ? path.match(/^\/api\/sessions\/([^/?]+)/)?.[1] : undefined;
     if (!id || this.adopted.has(id)) return r;
-    const mine = await this.local.getSession(decodeURIComponent(id)).catch(() => null);
+    let mine: StoredSession | null;
+    try {
+      mine = await this.local.getSession(decodeURIComponent(id));
+    } catch (e) {
+      console.warn("history: this browser's copy of the task could not be read, so it was not saved to the account", e);
+      return r;
+    }
     if (!mine) return r;
     this.adopted.add(id);
     const made = await this.request("/api/sessions", { method: "POST", body: JSON.stringify({ id: mine.id, title: mine.title, workspaceId: mine.workspaceId, providerProfileId: mine.providerProfileId }) });
