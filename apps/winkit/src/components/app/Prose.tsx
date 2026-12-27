@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 
 /** Small, safe markdown: no HTML passthrough, links limited to http(s). */
 function inline(text: string): ReactNode[] {
-  return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>)"']+)/g).map((t, i) => {
+  return text.split(/(`[^`\n]{1,400}`|\*\*[^*\n]{1,400}\*\*|\[[^[\]\n]{1,300}\]\(https?:\/\/[^\s()]{1,2000}\)|https?:\/\/[^\s<>()"']{1,2000})/g).map((t, i) => {
     if (/^`.+`$/.test(t)) return <code key={i}>{t.slice(1, -1)}</code>;
     if (/^\*\*.+\*\*$/.test(t)) return <strong key={i}>{t.slice(2, -2)}</strong>;
     const link = t.match(/^\[([^\]]+)\]\((.+)\)$/);

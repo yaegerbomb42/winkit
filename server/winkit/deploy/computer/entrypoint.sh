@@ -5,7 +5,7 @@
 # authenticated proxy and loopback-only publish, not a boundary of its own.
 set -u
 
-if [ -z "${VNC_PASSWORD:-}" ]; then
+if [[ -z "${VNC_PASSWORD:-}" ]]; then
   echo "winkit-computer: VNC_PASSWORD is required (via --env-file)" >&2
   exit 1
 fi
@@ -26,8 +26,8 @@ unset VNC_PASSWORD
 # window manager, which took the whole desktop down with it.
 Xvfb :99 -screen 0 "${WINKIT_RESOLUTION:-1280x800x24}" -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &
 XVFB_PID=$!
-for _ in $(seq 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done
-[ -S /tmp/.X11-unix/X99 ] || { echo "winkit-computer: Xvfb did not start" >&2; tail -5 /tmp/xvfb.log >&2; exit 1; }
+for _ in $(seq 50); do [[ -S /tmp/.X11-unix/X99 ]] && break; sleep 0.2; done
+[[ -S /tmp/.X11-unix/X99 ]] || { echo "winkit-computer: Xvfb did not start" >&2; tail -5 /tmp/xvfb.log >&2; exit 1; }
 # Root color so "on" shows a desktop, not a black frame, while XFCE starts.
 xsetroot -solid "#0b0b0c" || true
 

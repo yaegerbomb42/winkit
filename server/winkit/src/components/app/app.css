@@ -22,7 +22,7 @@
 .wk-text-btn { display: inline-flex; align-items: center; gap: 7px; color: var(--text-2) !important; }
 .wk-text-btn:hover { color: var(--text) !important; }
 .wk-hint .wk-text-btn, .wk-notice .wk-text-btn { color: var(--text) !important; text-decoration: underline; text-underline-offset: 3px; }
-.wk-btn { flex: none; white-space: nowrap; padding: 6px 14px !important; border: 1px solid var(--line-2) !important; border-radius: 8px !important; font-size: 14px !important; white-space: nowrap; }
+.wk-btn { flex: none; padding: 6px 14px !important; border: 1px solid var(--line-2) !important; border-radius: 8px !important; font-size: 14px !important; white-space: nowrap; }
 .wk-btn:hover:not(:disabled) { background: var(--raised) !important; }
 .wk-btn.primary { background: var(--gold) !important; border-color: var(--gold) !important; color: #17120a !important; font-weight: 560 !important; }
 .wk-btn.primary:hover:not(:disabled) { background: #edb94f !important; }

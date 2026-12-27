@@ -58,6 +58,7 @@ process.stdin.on("data", (d) => {
     try { msg = JSON.parse(line); } catch { continue; }
     if (msg.id === undefined) continue;
     handle(msg).then((result) => ({ result }), (e) => ({ error: { code: e.code || -32000, message: e.message } }))
-      .then((r) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, ...r }) + "\n"));
+      .then((r) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, ...r }) + "\n"))
+      .catch((e) => { process.stderr.write("desk: " + e.message + "\n"); });
   }
 });

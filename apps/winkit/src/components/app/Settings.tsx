@@ -13,9 +13,17 @@ const TABS: { id: SheetTab; label: string }[] = [{ id: "models", label: "Models"
 
 export function Sheet({ tab, setTab, onClose, signedIn, computer, onModels }: { tab: SheetTab; setTab: (t: SheetTab) => void; onClose: () => void; signedIn: boolean; computer: ComputerView; onModels: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const d = ref.current; if (d && !d.open) { d.showModal(); d.querySelector<HTMLElement>('[aria-selected="true"]')?.focus(); } }, []);
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return;
+    if (!d.open) { d.showModal(); d.querySelector<HTMLElement>('[aria-selected="true"]')?.focus(); }
+    // A press on the backdrop lands on the dialog itself. Escape is built in.
+    const outside = (e: MouseEvent) => { if (e.target === d) d.close(); };
+    d.addEventListener("click", outside);
+    return () => d.removeEventListener("click", outside);
+  }, []);
   return (
-    <dialog ref={ref} className="wk-sheet" aria-label="Settings" onClose={onClose} onClick={(e) => { if (e.target === ref.current) ref.current?.close(); }}>
+    <dialog ref={ref} className="wk-sheet" aria-label="Settings" onClose={onClose}>
       <div className="wk-sheet-in">
         <nav role="tablist" aria-label="Settings">
           {TABS.map((t) => <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>{t.label}</button>)}
@@ -81,7 +89,7 @@ function Models({ onChange }: { onChange: () => void }) {
             <p>Connect OpenRouter once. Winkit runs on its free models and uses them to set up every other key for you.</p>
             <form className="wk-inline" onSubmit={(e) => { e.preventDefault(); void run("free", () => connectFree(key), (r) => { if (r.ok) setKey(""); }); }}>
               <input type="password" autoComplete="off" spellCheck={false} aria-label="OpenRouter key" placeholder="sk-or-…" value={key} onChange={(e) => setKey(e.target.value)} />
-              <button className="wk-btn primary" disabled={!key.trim() || !!busy}>{busy === "free" ? "Checking…" : "Connect"}</button>
+              <button type="submit" className="wk-btn primary" disabled={!key.trim() || !!busy}>{busy === "free" ? "Checking…" : "Connect"}</button>
             </form>
             <p className="wk-hint"><a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">Get a free key</a>. No card needed.</p>
           </>
@@ -103,7 +111,7 @@ function Models({ onChange }: { onChange: () => void }) {
             {([["name", "Name", "Acme"], ["baseUrl", "API address", "https://api.acme.dev/v1"], ["apiKey", "Key", ""], ["model", "Model (optional)", ""]] as const).map(([k, label, ph]) => (
               <label key={k}>{label}<input type={k === "apiKey" ? "password" : "text"} autoComplete="off" spellCheck={false} placeholder={ph} value={manual[k]} onChange={(e) => setManual({ ...manual, [k]: e.target.value })} /></label>
             ))}
-            <button className="wk-btn" disabled={!manual.baseUrl || !manual.apiKey || !!busy}>Connect</button>
+            <button type="submit" className="wk-btn" disabled={!manual.baseUrl || !manual.apiKey || !!busy}>Connect</button>
           </form>
         </details>
       </section>
@@ -113,7 +121,7 @@ function Models({ onChange }: { onChange: () => void }) {
           <ul className="wk-list">
             {state.providers.map((p) => (
               <li key={p.id}>
-                <label className="wk-radio"><input type="radio" name="wk-main" checked={p.main} disabled={!!busy} onChange={() => void run("row", () => setMain(p.id))} /><span><b>{p.name}</b><span>{p.main ? "Main model" : p.host}</span></span></label>
+                <label className="wk-radio" aria-label={p.name}><input type="radio" name="wk-main" checked={p.main} disabled={!!busy} onChange={() => void run("row", () => setMain(p.id))} /><span><b>{p.name}</b><span>{p.main ? "Main model" : p.host}</span></span></label>
                 <select aria-label={`${p.name} model`} value={p.model} disabled={!!busy} onChange={(e) => void run("row", () => setMain(p.id, e.target.value))}>
                   {[...new Set([p.model, ...p.models])].map((m) => <option key={m}>{m}</option>)}
                 </select>
@@ -152,7 +160,7 @@ function ComputerSettings({ view }: { view: ComputerView }) {
           <p>Winkit uses the cheapest way that works. Turn off any you don’t want.</p>
           <ul className="wk-list">
             {view.desk.methods.map((m) => (
-              <li key={m.id}><label className="wk-check"><span><b>{METHODS[m.id][0]}</b><span>{m.ready ? METHODS[m.id][1] : "Not ready yet"}</span></span>
+              <li key={m.id}><label className="wk-check" aria-label={METHODS[m.id][0]}><span><b>{METHODS[m.id][0]}</b><span>{m.ready ? METHODS[m.id][1] : "Not ready yet"}</span></span>
                 <input type="checkbox" role="switch" checked={m.enabled} disabled={busy} onChange={(e) => void act(() => configureDesk(getSettings(), { [m.id]: e.target.checked }))} /></label></li>
             ))}
           </ul>
@@ -175,7 +183,7 @@ function Tools() {
       {items?.length === 0 && <p className="wk-hint">Nothing loaded yet. This fills in after your first task.</p>}
       <ul className="wk-list">
         {items?.map((c) => (
-          <li key={c.id}><label className="wk-check"><span><b>{c.name}</b><span>{c.kind}</span></span>
+          <li key={c.id}><label className="wk-check" aria-label={c.name}><span><b>{c.name}</b><span>{c.kind}</span></span>
             <input type="checkbox" role="switch" checked={c.state !== "pruned"} onChange={(e) => void setContextState(getSettings(), c.id, e.target.checked ? "auto" : "pruned").then((r) => setItems(r.contexts ?? []), (x: Error) => setError(x.message))} /></label></li>
         ))}
       </ul>
@@ -207,7 +215,7 @@ function Account({ signedIn, reason }: { signedIn: boolean; reason: SheetTab }) 
         <label>Email<input type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
         <label>Password<input type="password" autoComplete={mode === "in" ? "current-password" : "new-password"} minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} /></label>
         {error && <p className="wk-err" role="alert">{error}</p>}
-        <button className="wk-btn primary" disabled={busy}>{busy ? "One moment…" : mode === "in" ? "Sign in" : "Create account"}</button>
+        <button type="submit" className="wk-btn primary" disabled={busy}>{busy ? "One moment…" : mode === "in" ? "Sign in" : "Create account"}</button>
       </form>
       {a.signupAllowed && <button type="button" className="wk-text-btn" onClick={() => setMode(mode === "in" ? "up" : "in")}>{mode === "in" ? "Create an account" : "I already have an account"}</button>}
     </section>

@@ -689,8 +689,9 @@ def handler(worker, token):
                 return self.reply(404 if not name else 413, {"ok": False})
             try:
                 p = json.loads(self.rfile.read(n) or b"{}")
-                assert isinstance(p, dict)
-            except Exception:
+                if not isinstance(p, dict):
+                    raise ValueError("not an object")
+            except (ValueError, OSError):
                 return self.reply(400, {"ok": False, "error": {"code": "BAD_REQUEST", "message": "JSON object expected"}})
             self.reply(*worker.call(name, p))
 
@@ -732,9 +733,18 @@ def serve():
     UnixServer(SOCK, handler(w, None)).serve_forever()
 
 
-def request(path, body=None):
-    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=130)
-    c.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), {"authorization": "Bearer " + open(TOKEN_FILE).read()})
+class DeskConnection(http.client.HTTPConnection):
+    """The controller's own private socket: nothing here ever goes over a network."""
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(SOCK)
+
+
+def request(verb, body=None):
+    path = {"status": "/status", "tools": "/tools", "look": "/look", "act": "/act"}[verb]
+    c = DeskConnection("desk", timeout=130)
+    c.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), {"content-type": "application/json"})
     return json.loads(c.getresponse().read())
 
 
@@ -768,7 +778,7 @@ def agent(task, base, key, model, max_turns=40, vision=False, post=None):
         for c in calls:
             try:
                 args = json.loads(c["function"].get("arguments") or "{}")
-                out = request({"computer_look": "/look", "computer_act": "/act"}[c["function"]["name"]], args)
+                out = request({"computer_look": "look", "computer_act": "act"}[c["function"]["name"]], args)
             except Exception as e:
                 out = {"ok": False, "error": {"code": "BAD_CALL", "message": clean(e, 160)}}
             img = out.pop("image", None)
@@ -802,11 +812,11 @@ def main():
     if o.cmd == "agent":
         out = agent(o.task, o.base_url, os.environ.get("WINKIT_LLM_KEY") or os.environ.get("OPENROUTER_API_KEY", ""), o.model, o.max_turns, o.vision)
     elif o.cmd == "look":
-        out = request("/look", {"method": o.method, "find": o.find, "text": o.text})
+        out = request("look", {"method": o.method, "find": o.find, "text": o.text})
     elif o.cmd == "act":
-        out = request("/act", {"steps": json.loads(o.steps)})
+        out = request("act", {"steps": json.loads(o.steps)})
     else:
-        out = request("/" + o.cmd)
+        out = request(o.cmd)
     print(out["screen"] + ("\n\n" + out["text"] if out.get("text") else "") if out.get("screen") else json.dumps(out, indent=1, ensure_ascii=False))
     return 0 if out.get("ok", True) else 1
 

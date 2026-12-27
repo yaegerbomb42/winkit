@@ -36,7 +36,7 @@ export function handle({ method, pathname, query, body, owner }, deps = {}) {
   }
   if (!id) return null;
   const s = store.sessions[id];
-  if (!s) return notFound(sub === "events" ? "session" : "session");
+  if (!s) return notFound("session");
 
   if (!sub && method === "GET") {
     const activeRun = [...(s.runs || [])].reverse().find((r) => r.status === "running" || r.status === "paused") || null;

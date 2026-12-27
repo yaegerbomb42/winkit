@@ -92,6 +92,13 @@ function parseJson(text) {
   try { return JSON.parse(text.slice(from, to + 1)); } catch { return null; }
 }
 
+/** Pasted addresses often end in slashes; a loop, because /\/+$/ is slow on hostile input. */
+function trimSlashes(s) {
+  let end = s.length;
+  while (end && s[end - 1] === "/") end--;
+  return s.slice(0, end);
+}
+
 /** Turn untrusted model output into checked proposals; anything malformed is dropped. */
 export function readProposals(reply, secrets) {
   const restore = (v) => String(v ?? "").replace(/\{\{SECRET_\d+\}\}/g, (r) => secrets.get(r) ?? "");
@@ -109,7 +116,7 @@ export function readProposals(reply, secrets) {
       ref: p.secretRef, apiKey: secrets.get(p.secretRef), host: url.host.toLowerCase(),
       name: catalog?.label || String(p.name || url.host).replace(/[^\p{L}\p{N} ._()-]/gu, "").trim().slice(0, 48) || url.host,
       catalogId: catalog?.id || null,
-      baseUrl: url.href.replace(/\/+$/, "").replace(/\/(chat\/completions|models)$/, ""),
+      baseUrl: trimSlashes(url.href).replace(/\/(chat\/completions|models)$/, ""),
       model: p.model ? restore(p.model).slice(0, 160) : "",
     });
   }
@@ -144,7 +151,9 @@ export async function askFreeModels({ chain, apiKey, text, fetchImpl, timeoutMs 
 export function catalogAssignments(text) {
   const byEnv = new Map(Object.entries(PROVIDER_ENV_KEYS).flatMap(([id, names]) => names.map((n) => [n, id])));
   const out = [];
-  for (const m of String(text).matchAll(/^\s*(?:export\s+)?["']?([A-Z][A-Z0-9_]*)["']?\s*[:=]\s*["']?([^\s"',]{12,})/gm)) {
+  for (const line of String(text).split("\n")) {
+    const m = line.trim().match(/^(?:export )?["']?([A-Z][A-Z0-9_]{0,99})["']? ?[:=] ?["']?([^\s"',]{12,})/);
+    if (!m) continue;
     const p = PROVIDER_DEFAULTS.find((x) => x.id === byEnv.get(m[1]));
     if (p && CATALOG_HOSTS.has(hostOf(p.baseUrl))) out.push({ name: p.label, catalogId: p.id, baseUrl: p.baseUrl, model: p.model, apiKey: m[2] });
   }

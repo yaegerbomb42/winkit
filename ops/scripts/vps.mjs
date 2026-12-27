@@ -512,7 +512,7 @@ function deployOne(id, opts) {
       if (persistentAdmin) {
         // CI publishes the image in parallel with this deploy, so "latest" can
         // still be the previous one: build here unless it matches our source.
-        const srcTree = spawnSync("git", ["rev-parse", "HEAD:server/winkit/deploy/computer"], { cwd: REPO_ROOT, encoding: "utf8" }).stdout.trim();
+        const srcTree = run("git", ["-C", REPO_ROOT, "rev-parse", "HEAD:server/winkit/deploy/computer"]).stdout.trim();
         if (!/^[0-9a-f]{40}$/.test(srcTree)) return check(id, "fail", "cannot identify the computer image source tree");
         const matches = `[ "$(docker image inspect -f '{{index .Config.Labels "winkit.src"}}' winkit/computer:latest 2>/dev/null)" = "${srcTree}" ]`;
         step("computer image (GHCR pull, native build unless it matches source)", () => ssh(
