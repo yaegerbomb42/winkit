@@ -3,7 +3,7 @@
 One agent. Many models — yours.
 Visible trajectory. Checkpoints.
 Self-managed contexts, tools, MCP, connectors, skills.
-Watching is optional.
+No VM. Watching is optional.
 
 ![Winkit — give it a deadline, not a dial. One task, one trajectory, one output, 10m to 24h on free providers or your own compute.](assets/og-card.png)
 
@@ -34,7 +34,7 @@ Deploy staging publishes the old root document at `/welcome/`.
 
 Production health at `https://api.winkit.live/health` reports
 `computer.enabled=true`, mode `persistent-admin`, `adminOnly=true`,
-`isolation="container"`, and `vmAttach=false`. That hosted computer is an
+`isolation="container"`, and `vmAttach:false`. That hosted computer is an
 admin-only container desktop, not a VM. Unauthenticated
 `/computer/state` returns 401.
 
@@ -77,7 +77,7 @@ Not another chat clone. A 24/7 agent harness with three jobs:
 | Famous job | Paste a real GitHub repo → it runs → verified → you ask for a change. 5/5 real repos, 10/10 fixture kinds | ✅ proven |
 | Replay / checkpoint | Every run journaled; crash resume without re-executing; replay reconstructs the run | ✅ proven |
 | Cheap proof run | Real-key end-to-end proof (#630, Groq free tier, local daemon): completed in 3.3s, **92 input / 54 output tokens**, replay ok; earlier Mac proof 3,158 input tokens (was 19k-class before) | ✅ measured; tiny proof task, not a benchmark |
-| Hosted computer | `api.winkit.live/health` reports `computer.enabled=true`, mode `persistent-admin`, `adminOnly=true`, `isolation="container"`, `vmAttach=false`. Admin-only container desktop, not a VM | ✅ live health; not a public VM screen |
+| Hosted computer | `api.winkit.live/health` reports `computer.enabled=true`, mode `persistent-admin`, `adminOnly=true`, `isolation="container"`, `vmAttach:false`. Admin-only container desktop, not a VM | ✅ live health; not a public VM screen |
 | Strangers | 5-stranger unassisted test not run yet. You could be the first — issues welcome | ❌ not yet |
 
 Synthetic benchmarks are labeled synthetic in-repo (e.g. 5.7× fewer tokens
