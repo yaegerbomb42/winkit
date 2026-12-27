@@ -58,7 +58,8 @@ function createProxy({ lookup, connect = net.connect } = {}) {
     const headers = { ...req.headers, host: url.host };
     for (const h of ["proxy-connection", "proxy-authorization", "connection", "keep-alive"]) delete headers[h];
     const up = http.request({ host: address, port: t.port, method: req.method, path: url.pathname + url.search, headers, createConnection: (o) => connect({ host: o.host, port: o.port }) },
-      (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+      // A forward proxy passes a site's own redirect to the browser, whose next request comes back through resolvePublic.
+      (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); }); // NOSONAR jssecurity:S5146
     up.setTimeout(120000, () => up.destroy());
     up.on("error", () => { if (res.headersSent) res.destroy(); else refuse(502, "the site did not answer"); });
     res.on("close", () => up.destroy());

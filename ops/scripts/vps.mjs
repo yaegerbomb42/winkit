@@ -524,8 +524,7 @@ function deployOne(id, opts) {
           "f=~/winkit-runner-src/deploy/runner/.env; touch $f; chmod 600 $f",
           "for kv in WINKIT_COMPUTER_PERSISTENT_ADMIN=on WINKIT_COMPUTER_SLOTS=1 "
             + "WINKIT_COMPUTER_EGRESS=web WINKIT_COMPUTER_DISK_GIB=20 "
-            + "WINKIT_COMPUTER_HOST_ROOT=/home/ubuntu/winkit-computer "
-            + "WINKIT_DOCKER_GID=$(stat -c %g /var/run/docker.sock); do "
+            + "WINKIT_COMPUTER_HOST_ROOT=/home/ubuntu/winkit-computer; do "
             + 'k=${kv%%=*}; grep -v "^$k=" $f > $f.tmp || true; mv $f.tmp $f; echo "$kv" >> $f; done',
           "chmod 600 $f; echo persistent-admin-computer-env-pinned",
         ].join("; ")));

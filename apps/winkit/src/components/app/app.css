@@ -128,6 +128,24 @@
 .wk-approval { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--gold); border-radius: 12px; }
 .wk-approval div { display: flex; gap: 8px; }
 
+/* quotes before a run, the receipt after it */
+.wk-quotes, .wk-receipt { display: grid; gap: 16px; padding: 16px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); }
+.wk-quotes [role="radiogroup"] { display: grid; gap: 2px; } .wk-quotes [role="radiogroup"] > .wk-text-btn { justify-self: start; padding: 6px 10px !important; font-size: 13.5px; }
+.wk-quotes [role="radio"] { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 9px 10px !important; border-radius: 8px !important; text-align: left; }
+.wk-quotes [role="radio"]:hover:not(:disabled), .wk-quotes [aria-checked="true"] { background: var(--raised) !important; }
+.wk-quotes [role="radio"] > i { width: 14px; height: 14px; border: 1px solid var(--text-3); border-radius: 50%; } .wk-quotes [aria-checked="true"] > i { border: 4px solid var(--gold); }
+.wk-quotes b, .wk-receipt th { font-weight: 500; } .wk-quotes small { display: block; font-size: 13px; line-height: 1.45; color: var(--text-3); }
+.wk-model { color: var(--text-3); font: 12.5px var(--mono); overflow-wrap: anywhere; }
+.wk-price { text-align: right; font-variant-numeric: tabular-nums; }
+.wk-terms { display: grid; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+.wk-terms dl { display: grid; gap: 5px; margin: 0; font-size: 14px; } .wk-terms dl div { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 12px; }
+.wk-terms dt { color: var(--text-3); } .wk-terms dd { margin: 0; color: var(--text-2); } .wk-terms dd span { color: var(--text-3); font-size: 13px; }
+.wk-custom { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .wk-custom label { display: grid; gap: 5px; font-size: 13.5px; color: var(--text-2); }
+.wk-custom input, .wk-custom select { height: 36px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); color: var(--text) !important; color-scheme: dark; }
+.wk-receipt-line { align-self: flex-start; font-size: 14px; color: var(--text-3); } .wk-receipt-line b { margin-right: 6px; font-weight: 500; color: var(--text-2); } .wk-receipt-line[data-s="verified"] b { color: var(--ok); } .wk-receipt-line[data-s="failed"] b { color: var(--bad); }
+.wk-receipt { gap: 12px; } .wk-receipt h3 { font-size: 16px; } .wk-receipt[data-s="verified"] h3 { color: var(--ok); } .wk-receipt[data-s="failed"] h3 { color: var(--bad); } .wk-receipt > p { font-size: 14px; color: var(--text-2); }
+.wk-receipt table { width: 100%; max-width: 420px; border-collapse: collapse; font-size: 14px; } .wk-receipt th, .wk-receipt td { padding: 4px 0; text-align: right; font-variant-numeric: tabular-nums; } .wk-receipt tbody th { text-align: left; } .wk-receipt th { color: var(--text-3); font-weight: 400; }
+
 /* trace: the run drawn as one conductor that forks per context */
 .wk-trace svg { display: block; width: 100%; overflow: visible; }
 .wk-trace path, .wk-trace circle { vector-effect: non-scaling-stroke; }

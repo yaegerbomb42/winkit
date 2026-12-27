@@ -57,7 +57,7 @@ export type StreamBlock = { type: "entry"; entry: Entry } | { type: "work"; id: 
 export function groupStream(entries: readonly Entry[]): StreamBlock[] {
   const out: StreamBlock[] = [];
   for (const e of entries) {
-    if (e.kind === "user" || e.kind === "assistant" || (e.kind === "error" && e.tag !== "mcp")) { out.push({ type: "entry", entry: e }); continue; }
+    if (e.kind === "user" || e.kind === "assistant" || e.settlement || (e.kind === "error" && e.tag !== "mcp")) { out.push({ type: "entry", entry: e }); continue; }
     const last = out[out.length - 1];
     if (last?.type === "work") last.entries.push(e);
     else out.push({ type: "work", id: e.id, entries: [e] });

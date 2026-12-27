@@ -2,19 +2,21 @@
 
 import { PanelLeft, PanelRight, Settings2, SquarePen, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAgent, type Attachment } from "@/lib/agent";
+import { useAgent, type Attachment, type Entry } from "@/lib/agent";
 import { useAccount } from "@/lib/authClient";
 import { isHosted } from "@/lib/apiBase";
 import { useAutoCompute } from "@/lib/autoCompute";
 import { fetchHitl, pairDaemon, resolveApproval, startVm, useDaemon, type ApprovalRecord } from "@/lib/daemon";
 import { classifyError } from "@/lib/errorInfo";
 import { buildRailRecents, type RailRecent } from "@/lib/leftRail";
-import { applyEffort, getLimits, isFreeRoute, useLimits } from "@/lib/runLimits";
+import { customFrom, fetchQuotes, strongerLane, type Choice, type Custom, type Offer, type Quotes } from "@/lib/market";
+import { applyEffort, effortOf, getLimits, isFreeRoute, setLimits, useLimits } from "@/lib/runLimits";
 import { getSettings, updateSettings, useSettings } from "@/lib/settings";
 import { getSettingsV2, refreshProfiles, useSettingsV2 } from "@/lib/settingsV2";
 import { WinkitPersistenceClient } from "@/lib/storage";
 import { Composer } from "./Composer";
 import { ComputerPanel, useComputer } from "./Computer";
+import { QuoteCards } from "./Quotes";
 import { ResultsPanel, useResults } from "./Results";
 import { RunTrace } from "./RunTrace";
 import { Sheet, type SheetTab } from "./Settings";
@@ -23,6 +25,10 @@ import "./app.css";
 import { report } from "@/lib/report";
 
 type Side = "computer" | "results";
+type Kept = { offerId?: string; model?: string; custom: Custom };
+/** A reopened conversation goes on with the model its last receipt names. */
+const lastChoice = (entries: Entry[]): Kept | null => { const s = [...entries].reverse().find((e) => e.settlement)?.settlement; return s ? { model: s.model, custom: {} } : null; };
+type Pending = { text: string; atts: Attachment[]; quotes: Quotes };
 type Notice = { text: string; action?: { label: string; run: () => void } };
 
 export function Shell() {
@@ -38,6 +44,9 @@ export function Shell() {
   const [openFile, setOpenFile] = useState("");
   const [returned, setReturned] = useState<{ text: string } | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  // What this conversation runs on. A follow-up keeps it instead of asking again.
+  const chosen = useRef<Kept | null>(null);
   const [recents, setRecents] = useState<RailRecent[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -102,7 +111,18 @@ export function Shell() {
   useEffect(() => { const t = setTimeout(() => setHosted(isHosted()), 0); return () => clearTimeout(t); }, []);
   const signedIn = online || !!account.user || !hosted;
 
-  const send = useCallback(async (text: string, atts: Attachment[]): Promise<boolean> => {
+  const launch = useCallback(async (text: string, atts: Attachment[], choice?: Choice): Promise<string | null> => {
+    if (!state?.runner?.runnerEnabled && state?.vm !== "running") {
+      auto.markUserStarted();
+      const err = await startVm(getSettings(), () => {}).catch(() => "Daemon unreachable");
+      if (err) return classifyError(err, "vm-boot").cause;
+      refresh();
+    }
+    void agent.send(text, atts, choice);
+    return null;
+  }, [agent, auto, refresh, state?.runner?.runnerEnabled, state?.vm]);
+
+  const send = useCallback(async (text: string, atts: Attachment[], ask?: { lane: string }): Promise<boolean> => {
     setNotice(null);
     if (link !== "online") {
       if (isHosted() && !account.user) setSheet("account");
@@ -114,21 +134,39 @@ export function Shell() {
     const v = getSettingsV2();
     const using = profile ?? (v.activeProfileId ? v.profiles[v.activeProfileId] : null);
     if (!using) { setSheet("models"); return false; }
-    if (!isFreeRoute(using.baseUrl, using.model) && getLimits().usd === 0) {
+    const limits = getLimits(), custom = customFrom(limits), kept = ask ? null : chosen.current ?? lastChoice(agent.entries);
+    const quotes = await fetchQuotes(getSettings(), text, ask?.lane ?? effortOf(limits.effort).lane, kept ? { ...custom, ...kept.custom } : custom).catch((e: Error & { status?: number }) => { report("quote")(e); return null; });
+    if (quotes) {
+      const same = kept && quotes.offers.find((o) => (o.id === kept.offerId || o.model === kept.model) && o.available && o.priceUsd === 0);
+      if (same) {
+        const err = await launch(text, atts, { id: quotes.id, offerId: same.id, customize: { ...custom, ...kept.custom } });
+        if (err) setNotice({ text: err });
+        return !err;
+      }
+      setPending({ text, atts, quotes });
+      return true;
+    }
+    // No quotes from this server: run on the chosen model within the dials, as before.
+    if (!isFreeRoute(using.baseUrl, using.model) && limits.usd === 0) {
       setNotice({ text: `${using.label} is a paid model and your spending limit is Free only. Raise the limit, or pick a free model.`, action: { label: "Pick a model", run: () => setSheet("models") } });
       return false;
     }
-    if (!state?.runner?.runnerEnabled && state?.vm !== "running") {
-      auto.markUserStarted();
-      const err = await startVm(getSettings(), () => {}).catch(() => "Daemon unreachable");
-      if (err) { setNotice({ text: classifyError(err, "vm-boot").cause }); return false; }
-      refresh();
-    }
-    void agent.send(text, atts);
-    return true;
-  }, [account.user, agent, auto, link, profile, refresh, state?.runner?.runnerEnabled, state?.vm]);
+    const err = await launch(text, atts);
+    if (err) setNotice({ text: err });
+    return !err;
+  }, [account.user, agent.entries, launch, link, profile]);
 
-  const fresh = useCallback(() => { agent.reset(); setNotice(null); setRail(false); input.current?.focus(); }, [agent]);
+  const accept = async (o: Offer, picked: Custom): Promise<string | null> => {
+    if (!pending) return null;
+    const custom = { ...customFrom(getLimits()), ...picked };
+    if (picked.autonomy) setLimits({ autonomy: picked.autonomy });
+    const err = await launch(pending.text, pending.atts, { id: pending.quotes.id, offerId: o.id, customize: custom });
+    if (!err) { chosen.current = { offerId: o.id, custom: picked }; setPending(null); }
+    return err;
+  };
+  const back = () => { if (pending) setReturned({ text: pending.text }); setPending(null); };
+
+  const fresh = useCallback(() => { agent.reset(); setPending(null); chosen.current = null; setNotice(null); setRail(false); input.current?.focus(); }, [agent]);
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); fresh(); }
@@ -163,7 +201,10 @@ export function Shell() {
   };
 
   const retry = () => { const u = [...agent.entries].reverse().find((e) => e.kind === "user" && !e.aside); if (u) void send(u.text, []); };
-  const empty = agent.entries.length === 0;
+  const asked = () => [...agent.entries].reverse().find((e) => e.kind === "user" && !e.aside)?.text ?? "";
+  const stronger = (lane: string) => void send(asked(), [], { lane: strongerLane(lane) });
+  const fork = () => { const text = asked(); fresh(); setReturned({ text }); };
+  const empty = agent.entries.length === 0 && !pending;
   const composer = <Composer running={agent.running} onSend={send} onSay={say} onStop={stop} inputRef={input} returned={returned} autoFocus />;
   const note = notice && <p className="wk-notice" role="alert">{notice.text}{notice.action && <button type="button" className="wk-text-btn" onClick={notice.action.run}>{notice.action.label}</button>}</p>;
 
@@ -174,7 +215,7 @@ export function Shell() {
         <button type="button" className="wk-new" onClick={fresh}><SquarePen size={15} />New task</button>
         <ul>
           {recents.filter((r) => !(r.current && empty)).map((r) => (
-            <li key={r.id}><button type="button" aria-current={r.current || undefined} onClick={() => { void agent.switchSession(r.id); setRail(false); }}><span>{r.title}</span>{r.running && <i title="Working" />}</button></li>
+            <li key={r.id}><button type="button" aria-current={r.current || undefined} onClick={() => { setPending(null); chosen.current = null; void agent.switchSession(r.id); setRail(false); }}><span>{r.title}</span>{r.running && <i title="Working" />}</button></li>
           ))}
         </ul>
         <button type="button" className="wk-new" onClick={() => setSheet(signedIn ? "models" : "account")}><Settings2 size={15} />{signedIn ? "Settings" : "Sign in"}</button>
@@ -184,7 +225,7 @@ export function Shell() {
       <main className="wk-main" data-empty={empty || undefined}>
         <header className="wk-top">
           <button type="button" className="wk-icon wk-menu" aria-label="Tasks" aria-expanded={rail} onClick={() => setRail((o) => !o)}><PanelLeft size={17} /></button>
-          <h1>{empty ? "" : agent.sessionTitle}</h1>
+          <h1>{empty || (pending && !agent.entries.length) ? "" : agent.sessionTitle}</h1>
           <button type="button" className="wk-icon" aria-label="Computer and results" title="Computer and results" aria-pressed={!!side} onClick={() => setSide((o) => (o ? null : results.files.length && !agent.running ? "results" : "computer"))}><PanelRight size={17} /></button>
         </header>
         {empty ? (
@@ -196,12 +237,13 @@ export function Shell() {
           </div>
         ) : (
           <>
-            <div className="wk-scroll"><Stream entries={agent.entries} running={agent.running} approvals={approvals} results={results.files} onOpen={(f) => { setOpenFile(f.path); setSide("results"); }} onRetry={retry}
+            <div className="wk-scroll"><Stream entries={agent.entries} running={agent.running} onStronger={stronger} onFork={fork}
+              pending={pending && { text: pending.text, cards: <QuoteCards key={pending.quotes.id} quotes={pending.quotes} onStart={accept} onCancel={back} /> }} approvals={approvals} results={results.files} onOpen={(f) => { setOpenFile(f.path); setSide("results"); }} onRetry={retry}
               onApprove={(id, d) => { setApprovals((a) => a.filter((x) => x.id !== id)); void resolveApproval(getSettings(), id, d).catch(() => setNotice({ text: "Your answer did not reach Winkit. It will ask again." })); }} /></div>
             <div className="wk-dock">
               {note}
-              <RunTrace entries={agent.entries} running={agent.running} stats={agent.stats} limits={limits} free={free} />
-              {composer}
+              {!pending && <RunTrace entries={agent.entries} running={agent.running} stats={agent.stats} limits={limits} free={free} />}
+              {!pending && composer}
             </div>
           </>
         )}

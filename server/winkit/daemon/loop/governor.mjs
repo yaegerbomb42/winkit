@@ -32,7 +32,8 @@ export function runConfigFor(card) {
     max: { effort: "max", verification: "adversarial" },
   }[card.lane];
   const autonomy = card.autonomy === "read-only" ? { autonomy: "supervised", tools: "approve-each" }
-    : card.autonomy === "external-ask" ? { autonomy: "supervised" } : {};
+    : card.autonomy === "external-ask" ? { autonomy: "supervised" }
+    : card.autonomy === "full" ? { autonomy: "autonomous" } : {};
   return { ...lane, ...autonomy };
 }
 
@@ -50,7 +51,7 @@ export function pathBrief(card, classification) {
 
 export function createRunGovernor({
   runId, classification, card, shadow = null, stopRun = () => {}, emit = () => {},
-  store = null, namespace = "local", isFree = () => false, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
+  store = null, namespace = "local", isFree = () => false, price = null, trustReported = true, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
   const rails = createRails({ capUsd: card.capUsd, deadlineMs: card.deadlineSec * 1000, onTimeout: card.onTimeout, now });
   const breaker = createLoopBreaker({ limit: 2 });
@@ -133,7 +134,8 @@ export function createRunGovernor({
     for (const k of Object.keys(delta)) usage[k] += delta[k];
     // Free and local models cost nothing: charging them list price would trip a real cap on imaginary money.
     if (isFree()) { rails.check(); return; }
-    rails.charge(((delta.input + delta.cacheWrite) * ESTIMATE_PRICE.input + delta.output * ESTIMATE_PRICE.output + delta.cacheRead * ESTIMATE_PRICE.cacheRead) / 1e6);
+    const p = price ? { ...price, cacheRead: price.cacheRead ?? price.input } : ESTIMATE_PRICE;
+    rails.charge(((delta.input + delta.cacheWrite) * p.input + delta.output * p.output + delta.cacheRead * p.cacheRead) / 1e6);
   }
 
   function observe(ev) {
@@ -156,7 +158,7 @@ export function createRunGovernor({
     } else if (ev.type === "result") {
       // Through the gateway Claude Code prices its own alias, not the model that answered.
       if (isFree()) { reportedCost = 0; rails.settle(0); }
-      else if (Number.isFinite(ev.total_cost_usd)) { reportedCost = ev.total_cost_usd; rails.settle(reportedCost); }
+      else if (trustReported && Number.isFinite(ev.total_cost_usd)) { reportedCost = ev.total_cost_usd; rails.settle(reportedCost); }
     } else if (Number.isFinite(ev.savedBytes)) {
       // Only compression that was actually applied before the model saw it.
       savedChars = (savedChars || 0) + ev.savedBytes;
@@ -183,7 +185,8 @@ export function createRunGovernor({
       runId, card, classification, exit, stop: cause, onTimeout: card.onTimeout, checks,
       pendingApprovals,
       costUsd: reportedCost ?? (sawUsage ? rails.spent() : null),
-      costBasis: reportedCost != null ? "provider reported" : sawUsage ? "estimated from tokens" : "not measured",
+      costBasis: reportedCost != null ? "provider reported" : sawUsage ? (price ? "tokens at list price" : "estimated from tokens") : "not measured",
+      tokens: sawUsage ? inputTotal + usage.output : null,
       durationMs: rails.elapsed(),
       best: rails.best(),
       rollbacks,

@@ -174,3 +174,25 @@ person gets the `desk` tools; if the desktop is off, the first use starts it.
   smoke-tests, Blender-proofs, and publishes GHCR images on main;
   enablement in `computer-deploy.md`. tinyproxy sidecar image remains
   operator-provided (`tinyproxy/tinyproxy:latest` default).
+
+## What the agent's processes can reach
+
+`docker-compose.computer.yml` gives the daemon the host's Docker socket, which is
+as good as root on the host. The daemon keeps it; nothing it starts does.
+`deploy/runner/isolate.mjs` loads first, drops the daemon to uid 10001 and sends
+every child through `deploy/runner/as-agent.pl`:
+
+- `docker` runs as container root, only for the daemon's own computer calls.
+- Everything else, agents included, runs as uid 10001 with no extra groups and no
+  way back to root. Landlock limits it to system folders (read only), `/tmp`,
+  its home and the folders of its own run. The vault, tokens and other
+  workspaces are out of reach.
+
+At start the daemon launches a real child and has it try the socket and a private
+file. If the socket answers, the daemon refuses to start. `/health` reports the
+result as `agentIsolation`; `files: "shared"` means the kernel has no Landlock and
+only the Docker half holds.
+
+**Autopilot** turns approval prompts off for one run at a time, and only for the
+owner. A short list of commands is still refused on the server's shell (wiping a
+disk or home folder, force-pushing). The desktop has no such list.

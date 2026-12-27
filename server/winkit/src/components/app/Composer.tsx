@@ -8,6 +8,8 @@ import { readLocal, writeLocal } from "@/lib/report";
 
 const DRAFT = "winkit.draft.v2";
 let n = 0;
+/** Text already put back in the box. The box is redrawn between screens, and must not put it back again. */
+const taken = new WeakSet<object>();
 
 export function Composer({ running, onSend, onSay, onStop, inputRef, autoFocus, returned }: {
   running: boolean;
@@ -35,8 +37,8 @@ export function Composer({ running, onSend, onSay, onStop, inputRef, autoFocus, 
     return () => clearTimeout(t);
   }, [autoFocus, inputRef]);
   useEffect(() => {
-    if (!returned) return;
-    const t = setTimeout(() => setText((cur) => (cur ? cur + "\n\n" : "") + returned.text), 0);
+    if (!returned || taken.has(returned)) return;
+    const t = setTimeout(() => { taken.add(returned); setText((cur) => (cur ? cur + "\n\n" : "") + returned.text); }, 0);
     return () => clearTimeout(t);
   }, [returned]);
   useEffect(() => {

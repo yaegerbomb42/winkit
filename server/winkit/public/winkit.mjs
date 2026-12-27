@@ -51,6 +51,9 @@ import { preflight as loopPreflight, refineWithLocalModel, buildPathCards } from
 import { createRunGovernor, resolvePath, runConfigFor, pathBrief } from "../daemon/loop/governor.mjs";
 import { createShadowGit } from "../daemon/loop/shadow-git.mjs";
 import { createReceiptStore } from "../daemon/loop/calibration.mjs";
+import { createLedger, MarketError } from "../daemon/market/ledger.mjs";
+import { createPriceBook } from "../daemon/market/prices.mjs";
+import { buildOffers, normalizeCustom } from "../daemon/market/quotes.mjs";
 import { telemetryLine, sseFrame, executeSlash, validateGroqKey, createTrialLedger, checkpointLine } from "../daemon/core/telemetry-stream.mjs";
 import { buildPaths, customizePath, buildReceipt } from "../daemon/core/preflight.mjs";
 export { buildDashboardState };
@@ -7107,6 +7110,7 @@ export function makeReleaseOnce({ registry, w, runId, state, workspaces }) {
     if (released) return false;
     released = true;
     registry.release(runId);
+    if (w.autopilot?.runId === runId) endAutopilot(w);
     try { desktopBrokerFor(w).release(runId); } catch {}
     w.run = registry.primary();
     if (registry.size === 0) { w.secrets = null; w.pendingNudges = []; }
@@ -7267,6 +7271,30 @@ function loopStore() {
   }
   return loopStoreInstance;
 }
+// Quotes, credit and prices (daemon/market/). Money moves only in the ledger.
+const market = createLedger({ home: HOME });
+const priceBook = createPriceBook({ home: HOME });
+/** Saved models of one owner, as the quote engine wants them. No secret leaves here, only whether one exists. */
+function marketRoutes(owner) {
+  const { profiles } = readProfilesFile();
+  const hasKey = (p) => { try { return p.authScheme === "none" || !!vaultGet(p.owner, "profile:" + p.id); } catch { return false; } };
+  return Object.values(profiles).filter((p) => p.owner === owner && p.enabled !== false).flatMap((p) => {
+    const models = [...new Set([p.model, ...(p.models || []).filter((m) => p.modelStates?.[m] === true)].filter(Boolean))].slice(0, 6);
+    const key = hasKey(p);
+    return models.map((model) => ({ profileId: p.id, providerId: p.providerId || null, provider: p.label || p.providerId || "Model", model, baseUrl: String(p.baseUrl || ""), hasKey: key }));
+  });
+}
+/** Models Winkit sells on its own keys: WINKIT_HOSTED_MODELS="profileId|model,...". Empty means none are sold. */
+function hostedRoutes() {
+  const wanted = String(process.env.WINKIT_HOSTED_MODELS || "").split(",").map((x) => x.trim().split("|")).filter((x) => x.length === 2);
+  if (!wanted.length) return [];
+  const mine = marketRoutes("local");
+  return wanted.flatMap(([profileId, model]) => { const p = mine.find((x) => x.profileId === profileId && x.hasKey); return p ? [{ ...p, model }] : []; });
+}
+/** Whose credit and saved models. A request forwarded for someone else is theirs, even when it carries the operator's token. */
+const marketOwner = (auth, headers) => (mayUseComputer(auth, headers) ? "local" : platformUserId(auth, headers));
+const marketFail = (e) => { if (e instanceof MarketError) return { status: e.status, body: { error: e.message, code: e.code } }; throw e; };
+const receiptOutcome = (r) => ({ outcome: r.status, costUsd: r.actual.costUsd, seconds: Math.round(r.actual.durationMs / 1000), tokens: r.actual.tokens ?? null, reason: r.reason });
 /** runId -> shadow checkpoint handle, for /revert2checkpoint (bounded). */
 const loopShadows = new Map();
 /**
@@ -7293,6 +7321,23 @@ export function routeIsFree(t) {
   return free(t) && (!t.routing || (Array.isArray(others) && others.every(free)));
 }
 
+/**
+ * Newer Claude Code records a conversation's first system prompt and re-sends it
+ * on every resume. Winkit's prompt carries this turn's task and context, so a
+ * follow-up would go out with the first message's instructions and be refused by
+ * the context check. Older versions neither do this nor know the switch.
+ */
+const promptRecorders = new Map();
+export function recordsFirstPrompt(bin) {
+  if (!promptRecorders.has(bin)) {
+    let help = "";
+    try { help = execFileSync(bin, ["--help"], { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"], env: childEnvAllowlist(process.env) }); }
+    catch (e) { console.error("could not read the agent's options: " + e.message); return false; }
+    promptRecorders.set(bin, help.includes("--system-prompt-snapshot"));
+  }
+  return promptRecorders.get(bin);
+}
+
 /** Winkit has its own scheduler, reviews and run list. */
 const UNUSED_CLAUDE_TOOLS = ["Workflow", "ScheduleWakeup", "ReportFindings", "ListAgents", "CronCreate", "CronDelete", "CronList", "NotebookEdit", "EnterWorktree", "ExitWorktree"];
 
@@ -7302,6 +7347,7 @@ const loopGovernors = new Map();
 async function startRun(w, req, res, body, opts = {}) {
   body = normalizeRunBody(body);
   if (!String(body.prompt || "").trim()) return json(res, 400, { error: "prompt required" });
+  const quotedPrompt = body.prompt; // before pasted keys are taken out
   // Provider onboarding, two paths. Default (secure): keys pasted into
   // chat are intercepted here — before journal, model context, or
   // trajectory — imported daemon-side, and replaced with masked
@@ -7335,18 +7381,32 @@ async function startRun(w, req, res, body, opts = {}) {
       }
     }
   }
+  // A quoted run: the offer decides model, limits and price. The hold is taken below, once the run exists.
+  const quote = body.quote && typeof body.quote === "object" ? { id: String(body.quote.id || ""), offerId: String(body.quote.offerId || ""), owner: opts.owner || null } : null;
+  const runId = crypto.randomUUID();
+  if (quote) {
+    if (!quote.owner) return json(res, 401, { error: "sign in to use a quote" });
+    try { quote.offer = market.hold(quote.owner, { ...quote, runId, prompt: quotedPrompt, custom: body.quote.customize, allowFull: opts.computer === true }); }
+    catch (e) { const f = marketFail(e); return json(res, f.status, f.body); }
+    const o = quote.offer;
+    body = { ...body, provider: { profileId: o.route.profileId, model: o.route.model, apiKey: "" }, path: { lane: o.lane, capUsd: o.capUsd, deadlineSec: o.minutes * 60, autonomy: o.autonomy, askVia: "approvals", onTimeout: o.onTimeout } };
+  } else if (body.path?.autonomy === "full" && opts.computer !== true) body = { ...body, path: { ...body.path, autonomy: "external-ask" } };
+  /** Ends the quote exactly once, whatever ended the run. */
+  const settleQuote = (result) => { if (!quote) return null; const s = market.settle(quote.owner, quote.id, { runId, ...result }); return s; };
+  const refuse = (status, payload) => { settleQuote({ outcome: "failed", reason: "The run could not start." }); return json(res, status, payload); };
+  const credentialOwner = quote?.offer.mode === "hosted" ? "local" : callerOwnerForWorkspace(w.id);
   // Chosen path card: rebuilt server-side so a client can only narrow rails.
   const loopPath = resolvePath(body.prompt, body.path, { calibration: loopStore()?.calibration() || {} });
-  if (body.path && !loopPath) return json(res, 400, { error: "unknown path lane" });
+  if (body.path && !loopPath) return refuse(400, { error: "unknown path lane" });
   if (loopPath) body = { ...body, config: { ...(body.config || {}), ...runConfigFor(loopPath.card) } };
   // Doomed-run preflight before reserve/journal/202: a config that cannot
   // reach any model fails here with what+next-step, not in-stream later.
   const plan = sanitizeRuntimePlan(body.runtimePlan);
-  const preflight = runProviderPreflight(body.provider, { tier: plan && plan.tier ? plan.tier.model : undefined, callerOwner: callerOwnerForWorkspace(w.id) });
-  if (preflight) return json(res, preflight.status, { error: preflight.error, code: preflight.code });
+  const preflight = runProviderPreflight(body.provider, { tier: plan && plan.tier ? plan.tier.model : undefined, callerOwner: credentialOwner });
+  if (preflight) return refuse(preflight.status, { error: preflight.error, code: preflight.code });
   if (computeModeFor(body) === "runner") {
     const engine = enginePreflight();
-    if (engine) return json(res, engine.status, { error: engine.error, code: engine.code });
+    if (engine) return refuse(engine.status, { error: engine.error, code: engine.code });
   }
   // Reserve synchronously in the run registry so concurrent requests cannot
   // both pass the checks below (load-bearing invariant, generalized: a
@@ -7354,12 +7414,12 @@ async function startRun(w, req, res, body, opts = {}) {
   const registry = runRegistryFor(w);
   const isolation = normalizeRunIsolation(body);
   const turnId = body.turnId && /^[\w-]{1,64}$/.test(String(body.turnId)) ? String(body.turnId) : "turn-" + Date.now().toString(36) + "-" + (++turnSeq);
-  const runId = crypto.randomUUID();
   const mode = computeModeFor(body);
   const run = { proc: null, computer: !!computerService?.config.persistent && (opts.computer === true || isAdminWorkspace(w.id)), runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false, isolation, mode, sessionId: body.sessionId || null, scoped: null, providerFingerprint: null, providerKey: providerRequestKey(body, plan), agentKeyImportConsent };
   const reserved = registry.reserve(run);
-  if (!reserved.ok) return json(res, 409, { error: reserved.error, code: reserved.code, runCount: registry.size, maxConcurrentRuns: registry.cap });
+  if (!reserved.ok) return refuse(409, { error: reserved.error, code: reserved.code, runCount: registry.size, maxConcurrentRuns: registry.cap });
   w.run = registry.primary();
+  run.autopilot = loopPath?.card.autonomy === "full";
 
 
   // One outer finalizer for everything after the synchronous reservation
@@ -7390,6 +7450,7 @@ async function startRun(w, req, res, body, opts = {}) {
     const stopped = e && e.code === "stopped";
     governor?.dispose();
     loopGovernors.delete(runId);
+    try { settleQuote({ outcome: "failed", reason: "The run could not start." }); } catch (x) { console.error("quote refund failed: " + x.message); }
     try {
       if (journal) {
         journal.append({ type: "winkit", event: "error", text: message, runId });
@@ -7502,7 +7563,9 @@ async function startRun(w, req, res, body, opts = {}) {
         loopShadows.set(runId, shadow);
         if (loopShadows.size > 50) loopShadows.delete(loopShadows.keys().next().value);
       }
-      governor = createRunGovernor({ runId, ...loopPath, shadow, store: loopStore(), namespace: w.id, isFree: () => routeIsFree(w.secrets?.translator),
+      governor = createRunGovernor({ runId, ...loopPath, shadow, store: loopStore(), namespace: w.id, isFree: () => quote?.offer.free || routeIsFree(w.secrets?.translator),
+        price: quote ? priceBook.priceFor({ baseUrl: resolveProfileUpstream(quote.offer.route.profileId, { callerOwner: credentialOwner })?.baseUrl, model: quote.offer.route.model }) : null,
+        trustReported: !w.secrets?.translator,
         emit: (frame) => send(frame), stopRun: () => stopRun(w, runId) });
       loopGovernors.set(runId, { governor, card: loopPath.card, workspaceId: w.id });
       await governor.ready;
@@ -7521,7 +7584,7 @@ async function startRun(w, req, res, body, opts = {}) {
     // Profile-based providers: credentials are resolved from the host vault and never sent by the browser.
     let profileUpstream = null;
     if (p.profileId || p.useActiveProfile) {
-      profileUpstream = resolveProfileUpstream(p.profileId || null, { callerOwner: callerOwnerForWorkspace(w.id) });
+      profileUpstream = resolveProfileUpstream(p.profileId || null, { callerOwner: credentialOwner });
       if (!profileUpstream) send({ type: "winkit", event: "stderr", text: "provider profile not found in host vault" });
     }
     const connectors = {};
@@ -7647,6 +7710,7 @@ async function startRun(w, req, res, body, opts = {}) {
     env.ENABLE_TOOL_SEARCH = toolSearchSetting();
 
     installClaudeHooks(w, { runner: mode === "runner" });
+    if (run.autopilot) startAutopilot(w, runId); else endAutopilot(w);
     const mcpServers = {
       computer: { command: "node", args: ["/opt/winkit/computer-mcp.cjs"], env: { DISPLAY: ":1" } },
       // Primary free browser automation: Playwright MCP attached to the visible VM Chromium over CDP.
@@ -7887,6 +7951,7 @@ async function startRun(w, req, res, body, opts = {}) {
     // Everything here is paid for again on every request. Winkit brings its own
     // memory and skills, so the harness's built-in ones are duplicates.
     claudeArgs.push("--disallowedTools", UNUSED_CLAUDE_TOOLS.join(","), "--settings", JSON.stringify({ autoMemoryEnabled: false, disableBundledSkills: true }));
+    if (mode === "runner" && recordsFirstPrompt(runnerConfig().claudeBin)) claudeArgs.push("--system-prompt-snapshot", "off");
     if (plan) claudeArgs.push("--max-turns", String(plan.limits.maxTurns));
     // Never pass a masked/invalid resume id (journal redaction once turned
     // session_id into bullets, which the dashboard sent back): fresh session instead.
@@ -7904,6 +7969,8 @@ async function startRun(w, req, res, body, opts = {}) {
       fs.mkdirSync(hostCwd, { recursive: true });
       proc = spawn(runnerConfig().claudeBin, claudeArgs.slice(1), {
         cwd: hostCwd,
+        // Read by deploy/runner/isolate.mjs where it is loaded: this run's folders and no one else's.
+        winkitPaths: [w.work, w.homeDir, w.runDir, w.uploads, hostCwd],
         stdio: ["pipe", "pipe", "pipe"],
         env: childEnvAllowlist(process.env, { ...env, ...secretValues }),
       });
@@ -8070,8 +8137,11 @@ async function startRun(w, req, res, body, opts = {}) {
       if (routingHealth && Object.keys(routingHealth).length) send({ type: "winkit", event: "routing_health", health: routingHealth });
     } catch {}
     const exitStatus = stopped ? "stopped" : exitCode === 0 ? "completed" : "error";
-    try { await governor?.finalize(exitStatus, { userStopped: stopped }); }
-    catch (e) { send({ type: "winkit", event: "stderr", text: "receipt failed: " + String(e && e.message ? e.message : e) }); }
+    try {
+      const receipt = await governor?.finalize(exitStatus, { userStopped: stopped });
+      const settlement = settleQuote(receipt ? receiptOutcome(receipt) : { outcome: "failed", reason: "The run ended before it started work." });
+      if (settlement) send({ type: "winkit", event: "market:settled", runId, settlement });
+    } catch (e) { send({ type: "winkit", event: "stderr", text: "receipt failed: " + String(e && e.message ? e.message : e) }); }
     loopGovernors.delete(runId);
     journal.finish(exitStatus, { exitCode, sessionId: journal.meta.sessionId });
     try {
@@ -16144,6 +16214,9 @@ function approvalGateState(w) {
 export function daemonHitlMode(w) {
   const st = approvalGateState(w);
   if (st.mode === null) {
+    // An autopilot run was cut off by a restart: put back what it had switched off.
+    const kept = path.join(w.runDir, "hitl.before");
+    try { atomicWrite(path.join(w.runDir, "hitl.mode"), fs.readFileSync(kept, "utf8")); fs.unlinkSync(kept); } catch (e) { if (e.code !== "ENOENT") throw e; }
     let m = "high_stakes";
     try { m = fs.readFileSync(path.join(w.runDir, "hitl.mode"), "utf8").trim() || "high_stakes"; } catch { m = "high_stakes"; }
     st.mode = ["never", "high_stakes", "all_writes"].includes(m) ? m : "high_stakes";
@@ -16154,6 +16227,28 @@ export function daemonHitlMode(w) {
 export function setDaemonHitlMode(w, mode) {
   approvalGateState(w).mode = mode;
   return mode;
+}
+
+/**
+ * Autopilot: the owner chose a run that never stops to ask. It turns approvals
+ * off for this workspace only while that run is alive. A run that wants to be
+ * asked turns them straight back on, even beside it.
+ */
+function startAutopilot(w, runId) {
+  if (activeRuns(w).some((r) => r.runId !== runId && !r.autopilot)) return;
+  w.autopilot = { runId, before: w.autopilot?.before ?? daemonHitlMode(w) };
+  atomicWrite(path.join(w.runDir, "hitl.before"), w.autopilot.before);
+  atomicWrite(path.join(w.runDir, "hitl.mode"), "never");
+  setDaemonHitlMode(w, "never");
+}
+function endAutopilot(w) {
+  daemonHitlMode(w);
+  if (!w.autopilot) return;
+  const { before } = w.autopilot;
+  w.autopilot = null;
+  atomicWrite(path.join(w.runDir, "hitl.mode"), before);
+  setDaemonHitlMode(w, before);
+  fs.rmSync(path.join(w.runDir, "hitl.before"), { force: true });
 }
 
 /** Mints a one-time grant from an approval this daemon resolved as approved. */
@@ -21620,6 +21715,8 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, version: VERSION, commit: buildSha(), mode: cfg.enabled ? "runner" : "vm", runner: cfg.enabled, vmAttach: cfg.vmAttach,
         // Honest computer posture: vmAttach stays false (no VM); the
         // persistent admin computer is a hardened GUI container.
+        // Set by deploy/runner/isolate.mjs after it tested a real child process.
+        agentIsolation: globalThis.__winkitAgentIsolation ?? null,
         computer: computerService
           ? { enabled: true, mode: computerService.config.mode, adminOnly: computerService.config.adminOnly,
               persistent: computerService.config.persistent, isolation: computerService.feasibility.verdict }
@@ -22383,12 +22480,12 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/run" && req.method === "POST") {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
-      return await startRun(target, req, res, body, { computer: mayUseComputer(auth, req.headers) });
+      return await startRun(target, req, res, body, { computer: mayUseComputer(auth, req.headers), owner: marketOwner(auth, req.headers) });
     }
     if (sub === "/runs" && req.method === "POST") {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
-      return await startRun(target, req, res, body, { detached: true, computer: mayUseComputer(auth, req.headers) });
+      return await startRun(target, req, res, body, { detached: true, computer: mayUseComputer(auth, req.headers), owner: marketOwner(auth, req.headers) });
     }
     if (sub === "/runs" && req.method === "GET") return json(res, 200, { runs: listRuns(50, effectiveNamespace(auth, req.headers)) });
     // Saved-work library (lane 6): past runs with title/status/duration/model/context.
@@ -22518,6 +22615,35 @@ const server = http.createServer(async (req, res) => {
       const refined = await refineWithLocalModel(prompt, result.classification, { baseUrl: process.env.OLLAMA_HOST, model: process.env.WINKIT_PREFLIGHT_MODEL });
       if (refined !== result.classification) { result.classification = refined; result.cards = buildPathCards(refined, { calibration }); }
       return json(res, 200, { ...result, ms: Math.round(performance.now() - started) }, { "cache-control": "no-store" });
+    }
+    if (sub.startsWith("/market/")) {
+      const owner = marketOwner(auth, req.headers), noStore = { "cache-control": "no-store" };
+      if (!owner) return json(res, 401, { error: "unauthorized" });
+      const cap = 32 * 1024, small = async () => safeJson(await readBody(req, cap)) || {};
+      if (Number(req.headers["content-length"]) > cap) { res.setHeader("connection", "close"); return json(res, 413, { error: "That task is too long to quote. Keep it under 32 KB and attach the rest as a file." }); }
+      try {
+        if (sub === "/market/quotes" && req.method === "POST") {
+          const body = await small();
+          const prompt = String(body.prompt || "").trim();
+          if (!prompt) return json(res, 400, { error: "prompt required" });
+          await priceBook.refresh();
+          const allowFull = mayUseComputer(auth, req.headers), custom = normalizeCustom(body.customize || {}, { allowFull });
+          const showcase = [{ name: "Claude", price: priceBook.newest(/^anthropic\/claude-sonnet/) }, { name: "Gemini", price: priceBook.newest(/^google\/gemini-(?!.*(banana|image|audio|tts|live|embed|lite))/) }];
+          const built = buildOffers({ prompt, lane: String(body.lane || "balanced"), routes: marketRoutes(owner), hosted: hostedRoutes(), showcase, custom, allowFull, balanceMicro: market.availableMicro(owner), priceFor: priceBook.priceFor, history: market.history(owner) });
+          const opened = market.open(owner, { prompt, offers: built.offers, taskType: built.classification.taskType });
+          return json(res, 201, { ...opened, ...built, autopilot: allowFull, account: market.account(owner), checkout: { open: false, label: "Checkout is not open yet" } }, noStore);
+        }
+        const one = sub.match(/^\/market\/quotes\/([\w-]{1,64})$/);
+        if (one && req.method === "GET") return json(res, 200, market.get(owner, one[1]), noStore);
+        if (sub === "/market/account" && req.method === "GET") return json(res, 200, { ...market.account(owner), checkout: { open: false, label: "Checkout is not open yet" } }, noStore);
+        if (sub === "/market/checkout" && req.method === "POST") return json(res, 501, { error: "Checkout is not open yet", code: "checkout_closed" });
+        if (sub === "/market/credits" && req.method === "POST") {
+          if (!mayUseComputer(auth, req.headers)) return json(res, 403, { error: "only the owner of this Winkit can add credit" });
+          const body = await small();
+          return json(res, 201, market.grant(String(body.owner || owner).slice(0, 200), { amountUsd: Number(body.usd), key: body.key, note: body.note }), noStore);
+        }
+      } catch (e) { const f = marketFail(e); return json(res, f.status, f.body); }
+      return json(res, 404, { error: "unknown market route" });
     }
     if (sub === "/loop/status" && req.method === "GET") {
       const live = loopGovernors.get(String(url.searchParams.get("runId") || ""));
@@ -24002,6 +24128,13 @@ export function startDaemon() {
 
   server.listen(PORT, HOST, () => {
     console.log("\n  winkit " + VERSION + "  ·  " + HOST + ":" + PORT);
+    // Quotes whose run died with the last process: pay from its receipt, or give the money back.
+    try {
+      const live = new Set([...workspaces.values()].flatMap((x) => activeRuns(x).map((r) => r.runId)));
+      const ended = market.recover({ isActive: (id) => live.has(id), receiptFor: (id) => { const row = loopStore()?.get(id); return row ? receiptOutcome(row.receipt) : null; } });
+      if (ended.length) console.log("quotes settled after restart: " + ended.map((s) => s.outcome).join(", "));
+    } catch (e) { console.error("quote recovery failed: " + e.message); }
+    void priceBook.refresh();
     // Publish the auto-pair secret and start background work only after we own
     // the port: a second instance failing with EADDRINUSE must neither delete
     // the live daemon's local-pair file (its exit cleanup) nor run queued jobs.

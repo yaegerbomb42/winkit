@@ -7,10 +7,12 @@
  */
 import { useSyncExternalStore } from "react";
 import type { AttributeName, CompiledRuntimePlan } from "./agentConfigCompiler";
+import type { Autonomy } from "./market";
 import { readLocal, writeLocal } from "@/lib/report";
 
 export type Effort = "quick" | "standard" | "deep" | "max";
-export type RunLimits = { effort: Effort; minutes: number; usd: number };
+/** `autonomy` is set only once the person picked one; until then the daemon's default for them applies. */
+export type RunLimits = { effort: Effort; minutes: number; usd: number; autonomy?: Autonomy };
 
 export const EFFORTS: { id: Effort; label: string; hint: string; lane: string; attrs: Partial<Record<AttributeName, number>> }[] = [
   { id: "quick", label: "Quick", hint: "One pass, little checking", lane: "fast", attrs: { Speed: 92, Effort: 20, Verification: 30, Quality: 50, "Tool Depth": 38 } },
@@ -38,6 +40,7 @@ export function parseLimits(raw: string | null): RunLimits {
       effort: EFFORTS.some((e) => e.id === j.effort) ? (j.effort as Effort) : DEFAULT_LIMITS.effort,
       minutes: (MINUTES as readonly number[]).includes(j.minutes as number) ? (j.minutes as number) : DEFAULT_LIMITS.minutes,
       usd: (USD as readonly number[]).includes(j.usd as number) ? (j.usd as number) : DEFAULT_LIMITS.usd,
+      ...(["read-only", "external-ask", "full"].includes(j.autonomy as string) ? { autonomy: j.autonomy } : {}),
     };
   } catch {
     return DEFAULT_LIMITS;
@@ -74,7 +77,7 @@ export function applyEffort() {
  * because the task classifier may read "make me a page" as a question and arm the
  * run read-only, which ends it at the first edit; approvals still guard risky steps.
  */
-export const pathForRun = (l: RunLimits) => ({ lane: effortOf(l.effort).lane, capUsd: l.usd, deadlineSec: l.minutes * 60, autonomy: "external-ask", askVia: "approvals", onTimeout: "best" });
+export const pathForRun = (l: RunLimits) => ({ lane: effortOf(l.effort).lane, capUsd: l.usd, deadlineSec: l.minutes * 60, autonomy: l.autonomy ?? "external-ask", askVia: "approvals", onTimeout: "best" });
 
 /** The clock ends a run, not a turn count sized for a short chat. */
 export function planForTime(plan: CompiledRuntimePlan, l: RunLimits): CompiledRuntimePlan {

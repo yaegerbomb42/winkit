@@ -84,8 +84,9 @@ export const AUTONOMY = Object.freeze({
   "read-only": "Read-only",
   "local-edits": "Local edits",
   "external-ask": "External ask",
+  full: "Autopilot",
 });
-const AUTONOMY_RANK = ["read-only", "local-edits", "external-ask"];
+const AUTONOMY_RANK = ["read-only", "local-edits", "external-ask", "full"];
 
 /** Base lane table: USD range, hard cap, deadline seconds, confidence. */
 export const LANES = Object.freeze([
@@ -150,7 +151,7 @@ export function buildPathCards(c, { calibration = {} } = {}) {
   });
 }
 
-/** Apply user overrides. Values are clamped; autonomy can only be chosen from the known three. */
+/** Apply user overrides. Values are clamped; autonomy can only be chosen from the known four. */
 export function customizeCard(card, overrides = {}) {
   const out = { ...card };
   const cap = Number(overrides.capUsd);

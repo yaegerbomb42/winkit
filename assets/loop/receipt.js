@@ -31,7 +31,7 @@ export function decideStatus({ exit, stop, checks, pendingApprovals, best }) {
 export function buildReceipt({
   runId, card, classification, exit = "completed", stop = null, onTimeout = "best",
   checks = { passed: 0, failed: 0, lastPassed: false }, pendingApprovals = 0,
-  costUsd = null, costBasis = "not measured", durationMs = 0, best = null,
+  costUsd = null, costBasis = "not measured", tokens = null, durationMs = 0, best = null,
   rollbacks = 0, savedTokens = null, cachePct = null, brief = null, ttsMs = null, sample = false,
 }) {
   const [key, reason] = decideStatus({
@@ -52,6 +52,7 @@ export function buildReceipt({
     actual: {
       costUsd: costUsd == null ? null : Math.round(costUsd * 10000) / 10000,
       costBasis,
+      tokens,
       durationMs: Math.round(durationMs),
       // Observed evidence, not a second guess at confidence.
       checksPassed: checks.passed,

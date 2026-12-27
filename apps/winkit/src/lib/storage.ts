@@ -243,28 +243,34 @@ export class WinkitPersistenceClient {
     this.local = local;
   }
 
-  private adopted = new Set<string>();
+  private adopting = new Map<string, Promise<boolean>>();
 
   /**
    * A session begun before signing in exists only in this browser, so the server
    * answers 404 to every later save. Create it there under the same id, once, and
-   * send the save again; otherwise that task would be missing from history.
+   * send the save again; otherwise that task would be missing from history. Saves
+   * that fail together wait for the same creation, so none of them is lost.
    */
   private async api(path: string, init?: RequestInit): Promise<{ status: number; body: Record<string, unknown> } | null> {
     const r = await this.request(path, init);
     const id = r?.status === 404 && init?.method && init.method !== "DELETE" ? path.match(/^\/api\/sessions\/([^/?]+)/)?.[1] : undefined;
-    if (!id || this.adopted.has(id)) return r;
+    if (!id) return r;
+    let adoption = this.adopting.get(id);
+    if (!adoption) this.adopting.set(id, (adoption = this.adopt(decodeURIComponent(id))));
+    return (await adoption) ? this.request(path, init) : r;
+  }
+
+  private async adopt(id: string): Promise<boolean> {
     let mine: StoredSession | null;
     try {
-      mine = await this.local.getSession(decodeURIComponent(id));
+      mine = await this.local.getSession(id);
     } catch (e) {
       console.warn("history: this browser's copy of the task could not be read, so it was not saved to the account", e);
-      return r;
+      return false;
     }
-    if (!mine) return r;
-    this.adopted.add(id);
+    if (!mine) return false;
     const made = await this.request("/api/sessions", { method: "POST", body: JSON.stringify({ id: mine.id, title: mine.title, workspaceId: mine.workspaceId, providerProfileId: mine.providerProfileId }) });
-    return made?.status === 201 ? this.request(path, init) : r;
+    return made?.status === 201;
   }
 
   private async request(path: string, init?: RequestInit): Promise<{ status: number; body: Record<string, unknown> } | null> {
