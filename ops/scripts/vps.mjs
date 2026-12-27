@@ -510,9 +510,14 @@ function deployOne(id, opts) {
       // root is host-identical and owned by uid 10001 (daemon+session user).
       const persistentAdmin = String(process.env.WINKIT_COMPUTER_PERSISTENT_ADMIN || "").trim().toLowerCase() === "on";
       if (persistentAdmin) {
-        step("computer image (GHCR pull, native build fallback)", () => ssh(
-          "(docker pull ghcr.io/yaegerbomb42/winkit-computer:latest && docker tag ghcr.io/yaegerbomb42/winkit-computer:latest winkit/computer:latest) "
-          + "|| (cd ~/winkit-runner-src/deploy/computer && ./build.sh standard)"));
+        // CI publishes the image in parallel with this deploy, so "latest" can
+        // still be the previous one: build here unless it matches our source.
+        const srcTree = spawnSync("git", ["rev-parse", "HEAD:server/winkit/deploy/computer"], { cwd: REPO_ROOT, encoding: "utf8" }).stdout.trim();
+        if (!/^[0-9a-f]{40}$/.test(srcTree)) return check(id, "fail", "cannot identify the computer image source tree");
+        const matches = `[ "$(docker image inspect -f '{{index .Config.Labels "winkit.src"}}' winkit/computer:latest 2>/dev/null)" = "${srcTree}" ]`;
+        step("computer image (GHCR pull, native build unless it matches source)", () => ssh(
+          `${matches} || { docker pull ghcr.io/yaegerbomb42/winkit-computer:latest && docker tag ghcr.io/yaegerbomb42/winkit-computer:latest winkit/computer:latest; ${matches}; } `
+          + `|| (cd ~/winkit-runner-src/deploy/computer && SRC_TREE=${srcTree} ./build.sh standard)`));
         step("pin persistent-admin computer env + workspace root", () => ssh([
           "mkdir -p ~/winkit-computer",
           "sudo chown 10001:10001 ~/winkit-computer",

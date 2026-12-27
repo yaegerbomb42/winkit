@@ -180,8 +180,10 @@ test("cdp: spec publishes Chromium CDP loopback-only; image autostarts signed-in
   assert.ok(spec.argv.includes("127.0.0.1::9222"), "CDP published loopback-only");
   assert.ok(spec.ports.some((p) => p.containerPort === 9222 && p.service === "cdp" && p.hostIp === "127.0.0.1"));
   const dockerfile = fs.readFileSync(new URL("../deploy/computer/Dockerfile", import.meta.url), "utf8");
-  assert.match(dockerfile, /--remote-debugging-port=9222/);
+  assert.match(dockerfile, /--remote-debugging-port=9223/);
   const entry = fs.readFileSync(new URL("../deploy/computer/entrypoint.sh", import.meta.url), "utf8");
+  assert.match(entry, /"0\.0\.0\.0", 9222\).*9223/, "published port relays to Chromium, which only listens on container loopback");
+  assert.match(entry, /rm -f "\$PROFILE_DIR\/SingletonLock"/, "a killed container must not lock the profile forever");
   assert.match(entry, /chromium .*about:blank/, "browser autostarts so CDP + profile are live for the agent");
 });
 

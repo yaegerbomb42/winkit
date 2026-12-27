@@ -8,14 +8,15 @@ const none = { platform: "linux", which: () => null };
 
 test("all named drivers present with license/os", () => {
   assert.deepEqual(CUA_DRIVERS.map((d) => d.id),
-    ["mini-skydive", "flashcua", "freefall", "opensky", "agent-s", "deskdive", "autocua", "claude-cu"]);
+    ["winkit-desk", "mini-skydive", "flashcua", "freefall", "opensky", "agent-s", "deskdive", "autocua", "claude-cu"]);
   for (const d of CUA_DRIVERS) { assert.ok(d.license); assert.ok(d.os.length); assert.ok(d.note); }
 });
 
 test("honest states on linux server, nothing installed, no key", () => {
   const by = Object.fromEntries(cuaAvailability(none).map((d) => [d.id, d]));
   assert.equal(by["mini-skydive"].state, "ready");
-  assert.equal(by.flashcua.state, "ready");
+  assert.equal(by["winkit-desk"].state, "ready");
+  assert.equal(by.flashcua.selectable, false, "a parser with no desktop behind it is not a driver");
   assert.equal(by.freefall.state, "platform-only");
   assert.equal(by.opensky.state, "platform-only");
   assert.equal(by["agent-s"].state, "needs-install");
@@ -36,15 +37,16 @@ test("install/key/byoc detection flips only the right driver", () => {
 });
 
 test("toggle refuses unselectable/unknown, accepts ready, store per workspace", () => {
-  assert.equal(selectCua("flashcua", none).ok, true);
+  assert.equal(selectCua("mini-skydive", none).ok, true);
+  assert.equal(selectCua("flashcua", none).ok, false);
   const bad = selectCua("freefall", none);
   assert.equal(bad.ok, false); assert.match(bad.error, /BYOC/);
   assert.equal(selectCua("nope", none).ok, false);
   const store = createCuaStore();
+  assert.equal(store.get("a"), "winkit-desk");
+  store.set("a", "mini-skydive");
   assert.equal(store.get("a"), "mini-skydive");
-  store.set("a", "flashcua");
-  assert.equal(store.get("a"), "flashcua");
-  assert.equal(store.get("b"), "mini-skydive");
+  assert.equal(store.get("b"), "winkit-desk");
 });
 
 test("flashcua RIL parses, scales, driver failure is uncertain no retry", async () => {

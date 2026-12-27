@@ -64,8 +64,15 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:16080/vnc.html | grep -qi novnc
-          docker exec computer-smoke sh -c 'for c in chromium xterm fluxbox Xvfb websockify vncpasswd; do command -v "$c" || exit 1; done'
+          docker exec computer-smoke sh -c 'for c in chromium xfwm4 xfce4-terminal Xvfb websockify vncpasswd xdotool tesseract claude; do command -v "$c" || exit 1; done'
           docker exec computer-smoke sh -c 'test "$(id -u)" = 10001'
+          # All three control methods must be live, not just installed.
+          for i in $(seq 1 30); do
+            if docker exec computer-smoke desk status | tee /tmp/desk.json | jq -e '[.methods[].ready] | all' >/dev/null; then break; fi
+            sleep 2
+          done
+          jq -e '[.methods[].ready] | length == 3 and all' /tmp/desk.json
+          docker exec computer-smoke desk act '[{"do":"open","text":"editor"},{"do":"wait","amount":2000},{"do":"type","text":"smoke"}]' | jq -e '.ok'
       - name: Blender proof task (headless render, blender variant only)
         if: matrix.variant == 'blender'
         run: |
@@ -92,6 +99,7 @@ jobs:
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --build-arg INSTALL_BLENDER=${{ matrix.blender }} \
+            --build-arg SRC_TREE="$(git rev-parse HEAD:server/winkit/deploy/computer)" \
             --tag ghcr.io/yaegerbomb42/winkit-computer:${{ matrix.tag }} \
             --tag ghcr.io/yaegerbomb42/winkit-computer:${{ matrix.tag }}-${{ github.sha }} \
             --push \

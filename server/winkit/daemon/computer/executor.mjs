@@ -11,6 +11,7 @@ import { execFile } from "node:child_process";
 import { egressConfig, proxyEnv, tinyproxyConf, tinyproxyFilter } from "./egress.mjs";
 import { quotaBytes, quotaStatus } from "./quota.mjs";
 import { resolveUserWorkspace, userDir } from "./persistence.mjs";
+import { waitForScreenSocket } from "./desk.mjs";
 
 export function defaultRun(cmd, args, { timeoutMs = 30_000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -25,12 +26,15 @@ export function defaultRun(cmd, args, { timeoutMs = 30_000 } = {}) {
 }
 
 export class ComputerExecutor {
-  constructor({ service, env = process.env, run = defaultRun, rootDir, fsImpl = fs } = {}) {
+  constructor({ service, env = process.env, run = defaultRun, rootDir, fsImpl = fs,
+    // Injected docker (tests) has no container to listen on a socket.
+    findScreen = run === defaultRun ? waitForScreenSocket : async () => null } = {}) {
     if (!service) throw new Error("ComputerExecutor needs a computer service");
     this.service = service;
     this.env = env;
     this.run = run;
     this.fs = fsImpl;
+    this.findScreen = findScreen;
     this.rootDir = rootDir || env.WINKIT_COMPUTER_ROOT || path.join(process.env.HOME || "/tmp", ".winkit", "computer");
     this.egress = egressConfig(env);
     this.quotaLimit = quotaBytes(env);
@@ -131,7 +135,8 @@ export class ComputerExecutor {
     // leg on the internal egress network; it forwards ONLY to this session's
     // noVNC. The session itself stays internal-only (no egress widening).
     let screenProxy = null;
-    if (!hostPort && this.egress.policy === "allowlist") {
+    const screenSock = await this.findScreen(workspaceDir);
+    if (!screenSock && !hostPort && this.egress.policy === "allowlist") {
       screenProxy = `winkit-screen-${session.id}`;
       const proxyCode = "import socket,threading,sys\n"
         + "tgt=(sys.argv[1],6080)\n"
@@ -185,11 +190,11 @@ export class ComputerExecutor {
         throw Object.assign(new Error("screen port unpublished on internal network and screen-proxy fallback failed; session not started (blank-screen prevention)"), { code: "SCREEN_PORT_UNPUBLISHED" });
       }
     }
-    const live = { containerName: spec.containerName, workspaceDir, envFile, hostPort, cdpHostPort, screenProxy, containerId: String(stdout).trim(), vncPassword: password };
+    const live = { containerName: spec.containerName, workspaceDir, envFile, hostPort, cdpHostPort, screenSock, screenProxy, containerId: String(stdout).trim(), vncPassword: password };
     this.live.set(session.id, live);
     // vncPassword stays in the live map (server-side viewer injection only);
     // it must never ride a session/state response to the client.
-    const { vncPassword: _secret, ...publicLive } = live;
+    const { vncPassword: _secret, screenSock: _sock, ...publicLive } = live;
     return { ...publicLive, warnings: spec.warnings, egress: this.egress.policy, quota: q };
   }
 
