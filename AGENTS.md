@@ -34,3 +34,10 @@ Persistence map: `ops/STORAGE-MAP.md`.
 First time on a new machine: add the SSH alias from `ops/ssh-config.snippet` to `~/.ssh/config`, then `ssh yaeger-vps` must work password-free.
 
 Key docs: `ops/README.md` (humans + architecture), `ops/AGENTS.md` (agent runbook), `ops/inventory.md` (dated snapshot — `make doctor` is the live truth), `ops/services.json` (machine-readable registry), `README.md` (site notes).
+
+## Keep token use low
+
+- One job per session. After a PR or deploy, write a short handoff (branch, state, what failed and why, next steps) and start a new session.
+- Search `server/winkit/public/winkit.mjs` with long lines dropped: `grep -n ... | awk 'length<300'`. One embedded line is over 300 KB.
+- Print only failures and totals from test runs; group steps into one command.
+- Never skip the tests or the security checks to save tokens.
