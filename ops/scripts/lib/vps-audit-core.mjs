@@ -21,21 +21,26 @@ const lines = (v) => (Array.isArray(v) ? v : String(v ?? "").split("\n")).map((s
 // invariant broken / orphan), never a silent pass.
 const COMPUTER_SESSION_RE = /^winkit-computer-cs-[a-zA-Z0-9_.-]+$/;
 const COMPUTER_SIDECARS = ["winkit-egress-proxy"];
+// Further LiteLLM pools beside the main one (litellm-pool-2, ...) are the owner's
+// own gateway: allowed, and named in the report so it is never invisible.
+const LITELLM_POOL_RE = /^litellm-pool-\d+$/;
 const COMPUTER_SCREEN_RE = /^winkit-screen-cs-[a-zA-Z0-9_.-]+$/;
 
 export function evaluateContainers(names) {
   const got = lines(names);
   if (!got.length) return check("containers", VERDICT.UNCERTAIN, "no container evidence collected");
   const sessions = got.filter((n) => COMPUTER_SESSION_RE.test(n));
-  const extra = got.filter((n) => !ALLOWED_CONTAINERS.includes(n)
+  const pools = got.filter((n) => LITELLM_POOL_RE.test(n));
+  const extra = got.filter((n) => !ALLOWED_CONTAINERS.includes(n) && !LITELLM_POOL_RE.test(n)
     && !COMPUTER_SESSION_RE.test(n) && !COMPUTER_SIDECARS.includes(n) && !COMPUTER_SCREEN_RE.test(n));
   const missing = ALLOWED_CONTAINERS.filter((n) => !got.includes(n));
   if (extra.length) return check("containers", VERDICT.FAIL, `non-Winkit containers present: ${extra.join(", ")} (report only, remove deliberately)`);
   if (sessions.length > 1) return check("containers", VERDICT.FAIL, `multiple computer session containers (single persistent computer invariant): ${sessions.join(", ")}`);
   if (missing.length) return check("containers", VERDICT.FAIL, `expected containers missing: ${missing.join(", ")}`);
+  const allowed = [...ALLOWED_CONTAINERS, ...pools].join(" + ");
   return check("containers", VERDICT.PASS, sessions.length
-    ? `only ${ALLOWED_CONTAINERS.join(" + ")} + persistent admin computer (${sessions[0]}) + egress proxy`
-    : `only ${ALLOWED_CONTAINERS.join(" + ")}`);
+    ? `only ${allowed} + persistent admin computer (${sessions[0]}) + egress proxy`
+    : `only ${allowed}`);
 }
 
 export function evaluateListeners(addrs) {

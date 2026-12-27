@@ -258,6 +258,26 @@ test("egress: keeps a running proxy until its policy changes", async () => {
   assert.ok(started.includes("/opt/winkit/egress-proxy.cjs") && started.includes("winkit-egress") && !started.includes("--privileged"));
 });
 
+test("egress: a new image under the same tag replaces the sidecar", async () => {
+  let id = "sha256:one", version = null, calls = [];
+  const run = async (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "image") return { stdout: id + "\n" };
+    if (args[0] === "inspect" && !version) throw new Error("no such container");
+    if (args[0] === "inspect" && args[1] === "-f") return { stdout: "true " + version + "\n" };
+    if (args[0] === "run") version = args.find((a) => a.startsWith("winkit.computer.egress-version=")).split("=")[1];
+    return { stdout: "" };
+  };
+  const ensure = () => harness({ WINKIT_COMPUTER_EGRESS: "web" }, run).executor.ensureEgress();
+  await ensure();
+  calls = [];
+  await ensure();
+  assert.ok(!calls.some((a) => a[0] === "rm"), "same image: left alone");
+  id = "sha256:two";
+  await ensure();
+  assert.ok(calls.some((a) => a[0] === "rm" && a[2] === "winkit-egress-proxy"), "new image: replaced");
+});
+
 test("egress: recreates a stopped/exited proxy container", async () => {
   const calls = [];
   const run = async (cmd, args) => {

@@ -55,7 +55,9 @@ export class ComputerExecutor {
     if (!usesProxy(this.egress)) return { policy: this.egress.policy };
     const web = this.egress.policy === "web";
     const image = web ? COMPUTER_IMAGE : this.env.WINKIT_COMPUTER_PROXY_IMAGE || "tinyproxy/tinyproxy:latest";
-    const version = crypto.createHash("sha256").update(JSON.stringify([this.egress.policy, this.egress.allowlist, this.egress.proxyPort, image])).digest("hex").slice(0, 16);
+    // The tag stays "latest" across releases, so only the image id tells an old sidecar from a new one.
+    const build = web ? String((await this.#docker(["image", "inspect", "-f", "{{.Id}}", image]).catch(() => null))?.stdout ?? "").trim() : "";
+    const version = crypto.createHash("sha256").update(JSON.stringify([this.egress.policy, this.egress.allowlist, this.egress.proxyPort, image, build])).digest("hex").slice(0, 16);
     const net = this.egress.network;
     try { await this.#docker(["network", "inspect", net]); }
     catch { await this.#docker(["network", "create", "--internal", net]); }

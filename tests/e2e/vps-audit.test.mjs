@@ -31,6 +31,15 @@ test("extra container or public NPM admin fails, never silently passes", () => {
   assert.equal(auditVps({ ...CLEAN, proxyConfs: "60.conf\n61.conf" }).verdict, VERDICT.FAIL);
 });
 
+test("a numbered LiteLLM pool passes and is named; look-alikes still fail", () => {
+  const base = "winkit-runner\ntraffic-controller\nlitellm-pool";
+  const r = evaluateContainers(base + "\nlitellm-pool-2");
+  assert.equal(r.verdict, VERDICT.PASS);
+  assert.match(r.detail, /litellm-pool-2/);
+  assert.equal(evaluateContainers(base + "\nlitellm-pool-evil").verdict, VERDICT.FAIL);
+  assert.equal(evaluateContainers("winkit-runner\ntraffic-controller\nlitellm-pool-2").verdict, VERDICT.FAIL);
+});
+
 test("persistent admin computer containers sanctioned; two sessions fail", () => {
   const base = "winkit-runner\ntraffic-controller\nlitellm-pool";
   assert.equal(evaluateContainers(base + "\nwinkit-computer-cs-1-abc\nwinkit-egress-proxy").verdict, VERDICT.PASS);
