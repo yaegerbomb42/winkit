@@ -63,7 +63,7 @@ Registry of truth: `services.json`. Summary:
 | site (static) | repo root (explicit static paths) | `~/puck-battle-arena/npm-data/site` | `traffic-controller` (no extra port) | `https://winkit.live/` / mirror `https://yaegerbomb42.github.io/` |
 | winkit daemon | `server/winkit` (= branch `winkit-source`) | `~/winkit-runner-src` | `winkit-runner` (:7777) | `https://winkit.live/winkit/`, `https://api.winkit.live/` / fallback `/winkit/` on sslip |
 
-| litellm pool | — (config and provider keys on VPS only) | not recorded; find it with `docker inspect litellm-pool` | `litellm-pool` (no public port) | `https://litellm.winkit.live/v1` via `62.conf` |
+| litellm pool | — (config and provider keys on VPS only) | `~/litellm-pool` (`config.yaml`, `.env`, `docker-compose.yml`) | `litellm-pool` (no public port; `127.0.0.1:4000`, `172.17.0.1:4000`) | `https://litellm.winkit.live/v1` via `62.conf` |
 
 Canonical public base is `https://winkit.live`; the sslip.io origin and GitHub Pages remain direct fallbacks.
 
