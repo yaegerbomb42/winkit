@@ -21,7 +21,10 @@ printf '%s' "$VNC_PASSWORD" | vncpasswd -f > "$HOME/.vnc/passwd"
 chmod 600 "$HOME/.vnc/passwd"
 unset VNC_PASSWORD
 
-Xvfb :99 -screen 0 "${WINKIT_RESOLUTION:-1280x800x24}" -nolisten tcp >/tmp/xvfb.log 2>&1 &
+# -noreset: by default Xvfb restarts itself whenever its last client leaves, and
+# whatever connects during that moment is refused. On a busy machine that was the
+# window manager, which took the whole desktop down with it.
+Xvfb :99 -screen 0 "${WINKIT_RESOLUTION:-1280x800x24}" -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &
 XVFB_PID=$!
 for _ in $(seq 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done
 [ -S /tmp/.X11-unix/X99 ] || { echo "winkit-computer: Xvfb did not start" >&2; tail -5 /tmp/xvfb.log >&2; exit 1; }
