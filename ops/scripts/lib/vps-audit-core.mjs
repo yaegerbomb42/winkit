@@ -12,6 +12,16 @@ export const ALLOWED_PROXY_CONFS = ["55.conf", "60.conf", "61.conf", "62.conf"];
 export const ALLOWED_PUBLIC_PORTS = [22, 80, 443];
 const CRON_ALLOW = [/backup\.sh/, /certbot/, /letsencrypt/, /winkit/i, /sslip/i];
 
+// SERTH game server (2026-12-27, approved by James): deployed separately from
+// this repo, in ~/Serth on the VPS. Known optional infra: its absence is not a
+// failure, and anything else extra is still flagged.
+// container serth-serth-1 (compose project "serth"), image serth-serth,
+// proxy host 63.conf (serth.147-224-158-118.sslip.io -> 172.17.0.1:2567),
+// cron line tagged "# serth-renew" (already matched by /certbot/ and /sslip/i).
+export const KNOWN_OPTIONAL_CONTAINERS = ["serth-serth-1"];
+export const KNOWN_OPTIONAL_PROXY_CONFS = ["63.conf"];
+const KNOWN_OPTIONAL_IMAGE_VOLUME_RE = /^serth-serth$/;
+
 const check = (id, verdict, detail) => ({ id, verdict, detail });
 const lines = (v) => (Array.isArray(v) ? v : String(v ?? "").split("\n")).map((s) => String(s).trim()).filter(Boolean);
 
@@ -27,7 +37,7 @@ export function evaluateContainers(names) {
   const got = lines(names);
   if (!got.length) return check("containers", VERDICT.UNCERTAIN, "no container evidence collected");
   const sessions = got.filter((n) => COMPUTER_SESSION_RE.test(n));
-  const extra = got.filter((n) => !ALLOWED_CONTAINERS.includes(n)
+  const extra = got.filter((n) => !ALLOWED_CONTAINERS.includes(n) && !KNOWN_OPTIONAL_CONTAINERS.includes(n)
     && !COMPUTER_SESSION_RE.test(n) && !COMPUTER_SIDECARS.includes(n) && !COMPUTER_SCREEN_RE.test(n));
   const missing = ALLOWED_CONTAINERS.filter((n) => !got.includes(n));
   if (extra.length) return check("containers", VERDICT.FAIL, `non-Winkit containers present: ${extra.join(", ")} (report only, remove deliberately)`);
@@ -66,11 +76,12 @@ export function evaluateCron(entries) {
 export function evaluateProxyConfs(names) {
   const got = lines(names).map((n) => n.split("/").pop());
   if (!got.length) return check("proxy", VERDICT.UNCERTAIN, "no proxy_host evidence collected");
-  const extra = got.filter((n) => !ALLOWED_PROXY_CONFS.includes(n));
+  const extra = got.filter((n) => !ALLOWED_PROXY_CONFS.includes(n) && !KNOWN_OPTIONAL_PROXY_CONFS.includes(n));
   const missing = ALLOWED_PROXY_CONFS.filter((n) => !got.includes(n));
   if (missing.length) return check("proxy", VERDICT.FAIL, `expected proxy confs missing: ${missing.join(", ")} (never recreate 55.conf in NPM UI)`);
   if (extra.length) return check("proxy", VERDICT.WARN ?? VERDICT.UNCERTAIN, `extra proxy confs to review: ${extra.join(", ")}`);
-  return check("proxy", VERDICT.PASS, "55.conf (sslip, hand-written) + 60/61.conf (winkit.live) + 62.conf (litellm.winkit.live pool) only");
+  const serth = got.includes("63.conf") ? " + 63.conf (serth.147-224-158-118.sslip.io, SERTH)" : "";
+  return check("proxy", VERDICT.PASS, "55.conf (sslip, hand-written) + 60/61.conf (winkit.live) + 62.conf (litellm.winkit.live pool)" + serth + " only");
 }
 
 export function evaluateDisk(pct) {
@@ -85,7 +96,7 @@ export function evaluateImagesVolumes({ images = [], volumes = [] } = {}) {
   const imgs = lines(images); const vols = lines(volumes);
   if (!imgs.length && !vols.length) return check("images-volumes", VERDICT.UNCERTAIN, "no image/volume evidence");
   const known = /(winkit|traffic|nginx|npm|node|certbot|letsencrypt|litellm|berriai)/i;
-  const stray = [...imgs, ...vols].filter((n) => !known.test(n));
+  const stray = [...imgs, ...vols].filter((n) => !known.test(n) && !KNOWN_OPTIONAL_IMAGE_VOLUME_RE.test(n));
   if (stray.length) return check("images-volumes", VERDICT.WARN ?? VERDICT.UNCERTAIN, `${stray.length} unrecognized image/volume names (report only): ${stray.slice(0, 5).join(", ")}`);
   return check("images-volumes", VERDICT.PASS, `${imgs.length} images, ${vols.length} volumes, all Winkit/proxy-shaped`);
 }

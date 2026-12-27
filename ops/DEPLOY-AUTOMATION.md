@@ -72,7 +72,7 @@ deploy or admin key.
 containers (only `winkit-runner` + `traffic-controller` + sanctioned
 `litellm-pool`), public listeners
 (22/80/443; NPM admin `:81` and daemon `:7777` must not be public), cron
-(backup/cert/winkit only), proxy confs (`55/60/61/62.conf` only, 62 = litellm.winkit.live pool —
+(backup/cert/winkit only), proxy confs (`55/60/61/62.conf`, plus `63.conf` = serth.147-224-158-118.sslip.io SERTH; 62 = litellm.winkit.live pool —
 never recreate
 `55.conf` in the NPM UI), disk, stray images/volumes. Exit 0 PASS / 1 FAIL /
 2 UNCERTAIN. It runs after every automated deploy.

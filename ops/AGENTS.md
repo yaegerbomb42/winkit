@@ -11,7 +11,7 @@ Canonical agent manual. Humans: start at `README.md` in this directory. Live tru
 
 The server is an Oracle Cloud ARM machine at `147.224.158.118`. Connect in three steps: add the snippet below, run `ssh yaeger-vps hostname`, then run `node ops/scripts/vps.mjs status` before changing anything. If SSH is refused, ask James for access; never look for, copy or print a private key.
 
-**What should be running:** `traffic-controller` (proxy), `winkit-runner`, `litellm-pool`, and the Winkit desktop containers (`winkit-computer-cs-*`, `winkit-egress-proxy`, `winkit-screen-cs-*`). Nothing else, until the game below exists. `vps.mjs audit` fails on anything extra.
+**What should be running:** `traffic-controller` (proxy), `winkit-runner`, `litellm-pool`, and the Winkit desktop containers (`winkit-computer-cs-*`, `winkit-egress-proxy`, `winkit-screen-cs-*`). Plus the SERTH game server (see below): container `serth-serth-1`, image `serth-serth`, proxy host `63.conf`. `vps.mjs audit` fails on anything extra.
 
 Setup: append `ops/ssh-config.snippet` to `~/.ssh/config`. Verify with `ssh yaeger-vps hostname` → `instance-20260206-2120`.
 
@@ -77,12 +77,20 @@ Canonical public base is `https://winkit.live`; the sslip.io origin and GitHub P
 - Rollback: `vps.mjs rollback` (recorded snapshot + previous commit). Full one-operator checklist + exact Mac prompt: `ops/REDEPLOY.md`. Do not re-run `release` after a failed verify without rolling back first — the snapshot would record the broken site as previous.
 - Backups already scheduled: weekly Sun 04:17 `~/services/backup.sh` → `~/backups/weekly`; cert renewal nightly 03:17 (sslip) + 03:27 (winkit.live). Don't add competing cron jobs without reading `inventory.md` §Cron.
 
-## Adding the multiplayer game (reserved, nothing deployed yet)
+## SERTH multiplayer game (deployed 2026-12-27)
+
+- SERTH (github.com/yaegerbomb42/Serth) runs from `~/Serth` on the VPS as compose project `serth`, container `serth-serth-1`, image `serth-serth`.
+- It listens on `127.0.0.1:2567` and `172.17.0.1:2567` only (the bridge binding comes from the untracked `~/Serth/docker-compose.override.yml`). No public port was opened.
+- Players reach it through the proxy at `https://serth.147-224-158-118.sslip.io`, via file-managed `npm-data/nginx/proxy_host/63.conf` (not in the NPM DB) with its own Let's Encrypt cert. The web page is `https://yaegerbomb42.github.io/Serth/`.
+- Cert renewal: cron `37 3 * * *` tagged `# serth-renew`.
+- `vps.mjs audit` treats `serth-serth-1`, `serth-serth` and `63.conf` as known optional infra. Anything else extra is still flagged.
+
+## Adding another multiplayer game (reserved)
 
 - Files in `~/game`, one compose project named `game`, container `game-server`, state on a named volume.
-- Bind to `172.17.0.1:3200` only. Players connect through the proxy at `wss://game.winkit.live`, configured in a new `63.conf` copied from `61.conf` (it already handles WebSockets). Needs a DNS A record and a certificate first.
+- Bind to `172.17.0.1:3200` only. Players connect through the proxy at `wss://game.winkit.live`, configured in a new proxy host conf copied from `61.conf` (it already handles WebSockets). `63.conf` is now used by SERTH, so pick the next free number. Needs a DNS A record and a certificate first.
 - Set `cpus: 2` and `mem_limit: 6g` so the game and Winkit cannot starve each other.
-- In the same PR, add `game-server` and `63.conf` to the allowlists in `ops/scripts/lib/vps-audit-core.mjs` and an entry in `services.json`. Otherwise the audit step of every Winkit deploy fails.
+- In the same PR, add `game-server` and its proxy conf to the allowlists in `ops/scripts/lib/vps-audit-core.mjs` and an entry in `services.json`. Otherwise the audit step of every Winkit deploy fails.
 - WebSockets need no new open port. UDP or WebRTC would need one in both the Oracle security list and the host firewall; ask James first.
 
 ## When something is down
