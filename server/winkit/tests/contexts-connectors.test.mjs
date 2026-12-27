@@ -235,7 +235,7 @@ test("prompt summary is compact: no context bodies, one line per connector, defe
   assert.match(idx, /custom1: Custom issue tracker/);
   assert.ok(!idx.includes("inputSchema") && !idx.includes("\"command\""), "no tool schemas or configs in the prompt");
 
-  assert.equal(d.toolSearchSetting({}), "auto:5");
+  assert.equal(d.toolSearchSetting({}), "true");
   assert.equal(d.toolSearchSetting({ ENABLE_TOOL_SEARCH: "false" }), "false", "explicit override respected");
 
   const src = fs.readFileSync("public/winkit.mjs", "utf8");

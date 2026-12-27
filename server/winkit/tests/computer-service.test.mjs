@@ -171,7 +171,7 @@ test("spec: hardening flags, loopback noVNC only, password never in argv", () =>
   const spec = buildContainerSpec(specOpts());
   const argv = spec.argv.join(" ");
   for (const needle of ["--cap-drop ALL", "no-new-privileges:true", "--read-only",
-    "--pids-limit 256", "--memory 4g", "--memory-swap 4g", "--cpus 1",
+    "--pids-limit 512", "--memory 4g", "--memory-swap 4g", "--cpus 1",
     "--user 10001:10001", "127.0.0.1::6080", "--env-file /data/computer/u1/session.env",
     "winkit.computer.egress=allowlist", "--restart no"]) {
     assert.ok(argv.includes(needle), `argv missing: ${needle}`);

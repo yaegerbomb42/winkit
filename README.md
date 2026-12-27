@@ -3,7 +3,7 @@
 One agent. Many models — yours.
 Visible trajectory. Checkpoints.
 Self-managed contexts, tools, MCP, connectors, skills.
-No VM. No watching required.
+No VM. Watching is optional.
 
 ![Winkit — give it a deadline, not a dial. One task, one trajectory, one output, 10m to 24h on free providers or your own compute.](assets/og-card.png)
 
@@ -26,11 +26,19 @@ consequential actions (destructive / external / send / spend), recovers
 from stalls, and delivers verified output — or says **UNCERTAIN** instead
 of inventing a result. Watching is optional, never required.
 
-## Install on your own machine — get the computer screen
+`https://winkit.live/` serves the Next app export in `apps/winkit`
+(source in `server/winkit/src`). Root `index.html` is not that surface.
+Deploy staging publishes the old root document at `/welcome/`.
 
-The hosted site cannot show you a computer screen yet (see Proof below).
-Install locally and the agent works on your hardware, screen visible
-beside the task bar:
+## Hosted computer, and install on your own machine
+
+Production health at `https://api.winkit.live/health` reports
+`computer.enabled=true`, mode `persistent-admin`, `adminOnly=true`,
+`isolation="container"`, and `vmAttach:false`. That hosted computer is an
+admin-only container desktop, not a VM. Unauthenticated
+`/computer/state` returns 401.
+
+Install locally and the agent works on your hardware:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash
@@ -69,7 +77,7 @@ Not another chat clone. A 24/7 agent harness with three jobs:
 | Famous job | Paste a real GitHub repo → it runs → verified → you ask for a change. 5/5 real repos, 10/10 fixture kinds | ✅ proven |
 | Replay / checkpoint | Every run journaled; crash resume without re-executing; replay reconstructs the run | ✅ proven |
 | Cheap proof run | Real-key end-to-end proof (#630, Groq free tier, local daemon): completed in 3.3s, **92 input / 54 output tokens**, replay ok; earlier Mac proof 3,158 input tokens (was 19k-class before) | ✅ measured; tiny proof task, not a benchmark |
-| Hosted computer screen | `api.winkit.live/health` reports `vmAttach:false` — hosted VM is off today | ❌ not yet |
+| Hosted computer | `api.winkit.live/health` reports `computer.enabled=true`, mode `persistent-admin`, `adminOnly=true`, `isolation="container"`, `vmAttach:false`. Admin-only container desktop, not a VM | ✅ live health; not a public VM screen |
 | Strangers | 5-stranger unassisted test not run yet. You could be the first — issues welcome | ❌ not yet |
 
 Synthetic benchmarks are labeled synthetic in-repo (e.g. 5.7× fewer tokens
@@ -90,9 +98,9 @@ third-party tracker. See the privacy policy.
 ## Structure
 
 ```
-index.html          Winkit v2: single input bar + dashboard (PWA)
-apps/winkit/        Pages static export of the legacy app (served at /apps/winkit/; root index.html is the primary no-VM surface)
-server/winkit/      daemon source (pillars, wiring, learning loop, tests)
+index.html          Old static landing. Production serves this document at /welcome/, not at /
+apps/winkit/        Next app static export, served at winkit.live/ (alias /apps/winkit/)
+server/winkit/      daemon source and Next app source (`src/`)
 ops/                VPS ops runbook + deploy CLI (read ops/AGENTS.md first)
 docs/               launch assets, testing, proof, linkcheck
 tests/              site/UI guard tests
@@ -100,7 +108,10 @@ tests/              site/UI guard tests
 
 ## Develop
 
-- Site: edit `index.html`, run UI tests in `tests/`, PR only — never push main.
+- Site: `winkit.live/` is the `apps/winkit` export. Static marketing pages
+  live in folders such as `start/`, `about/`, and `pricing/`. Root
+  `index.html` is the old landing served at `/welcome/`. Run UI tests in
+  `tests/`. PR only — never push main.
 - Daemon: `server/winkit/daemon/runs/{pillar1,pillar2,pillar3,wiring,learning}.mjs`
   with node:test suites beside them.
 - Deploy: merge to main auto-deploys via GitHub Actions (site + daemon,

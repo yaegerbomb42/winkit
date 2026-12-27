@@ -780,6 +780,16 @@ export type ContextStateResponse = {
 };
 
 /** Current pin/prune state of every workspace context. */
+/** Desktop control methods and who holds the computer (daemon/computer/desk.mjs). */
+export type DeskStatus = { ok: boolean; human: boolean; window: string; methods: { id: "ax" | "browser" | "vision"; enabled: boolean; ready: boolean }[] };
+export const fetchDesk = (s: Settings) => daemonJson<DeskStatus>(s, "/computer/control/status");
+export const configureDesk = (s: Settings, methods: Record<string, boolean>) => daemonJson<DeskStatus>(s, "/computer/control/configure", { method: "POST", body: { methods } });
+export const holdDesk = (s: Settings, on: boolean) => daemonJson<{ ok: boolean; human: boolean }>(s, "/computer/control/human", { method: "POST", body: { on } });
+
+/** Live rails for a run: what is left and what was spent. */
+export type RunRails = { live: boolean; capUsd?: number; spentUsd?: number; remainingMs?: number };
+export const fetchRails = (s: Settings, runId: string) => daemonJson<RunRails>(s, "/loop/status?runId=" + encodeURIComponent(runId));
+
 export const fetchContextState = (s: Settings) => daemonJson<ContextStateResponse>(s, "/contexts/state");
 /** Pin, prune or reset one context; resolves to the updated state payload. */
 export const setContextState = (s: Settings, id: string, state: ContextState) =>

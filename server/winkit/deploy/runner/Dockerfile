@@ -24,6 +24,8 @@ COPY public/winkit.mjs ./public/winkit.mjs
 COPY daemon ./daemon
 COPY shared ./shared
 COPY vm ./vm
+# Stdio bridge from an agent run here to the desktop container's controller.
+COPY deploy/computer/desk-mcp.cjs ./deploy/computer/desk-mcp.cjs
 # Ops: workspace bundle export from inside the runner (see selfhost README).
 COPY scripts/workspace-bundle.mjs ./scripts/workspace-bundle.mjs
 

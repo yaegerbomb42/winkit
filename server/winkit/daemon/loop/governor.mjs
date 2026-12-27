@@ -50,7 +50,7 @@ export function pathBrief(card, classification) {
 
 export function createRunGovernor({
   runId, classification, card, shadow = null, stopRun = () => {}, emit = () => {},
-  store = null, namespace = "local", now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
+  store = null, namespace = "local", isFree = () => false, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
   const rails = createRails({ capUsd: card.capUsd, deadlineMs: card.deadlineSec * 1000, onTimeout: card.onTimeout, now });
   const breaker = createLoopBreaker({ limit: 2 });
@@ -60,6 +60,7 @@ export function createRunGovernor({
   const seenUsage = new Set();
   let reportedCost = null;
   let sawUsage = false;
+  let metered = false;
   let stopCause = null;
   let brief = null;
   let rollbacks = 0;
@@ -112,12 +113,26 @@ export function createRunGovernor({
     }
   }
 
+  /** Per-request usage straight from the gateway; replaces the harness's own (zero) figures. */
+  function meter({ inputTokens = 0, outputTokens = 0, cacheReadTokens = 0 }) {
+    if (done) return;
+    metered = true;
+    count({ input_tokens: Math.max(0, inputTokens - cacheReadTokens), output_tokens: outputTokens, cache_read_input_tokens: cacheReadTokens });
+    rails.check();
+  }
+
   function addUsage(u, id) {
-    if (!u) return;
+    if (!u || metered) return;
     if (id) { if (seenUsage.has(id)) return; seenUsage.add(id); }
+    count(u);
+  }
+
+  function count(u) {
     sawUsage = true;
     const delta = { input: n(u.input_tokens), output: n(u.output_tokens), cacheRead: n(u.cache_read_input_tokens), cacheWrite: n(u.cache_creation_input_tokens) };
     for (const k of Object.keys(delta)) usage[k] += delta[k];
+    // Free and local models cost nothing: charging them list price would trip a real cap on imaginary money.
+    if (isFree()) { rails.check(); return; }
     rails.charge(((delta.input + delta.cacheWrite) * ESTIMATE_PRICE.input + delta.output * ESTIMATE_PRICE.output + delta.cacheRead * ESTIMATE_PRICE.cacheRead) / 1e6);
   }
 
@@ -130,7 +145,7 @@ export function createRunGovernor({
         if (b?.type !== "tool_use") continue;
         calls.set(b.id, { name: b.name, input: b.input });
         const verdict = gate({ tool: b.name, input: b.input }, { autonomy: card.autonomy });
-        if (verdict.verdict !== "allow") {
+        if (verdict.verdict === "deny" || (verdict.verdict === "ask" && card.askVia !== "approvals")) {
           pendingApprovals++;
           say("path:gate", { verdict: verdict.verdict, tool: String(b.name).slice(0, 60), reason: verdict.reason });
           halt("gate");
@@ -139,7 +154,9 @@ export function createRunGovernor({
     } else if (ev.type === "user") {
       for (const b of content) if (b?.type === "tool_result") onToolResult(b);
     } else if (ev.type === "result") {
-      if (Number.isFinite(ev.total_cost_usd)) { reportedCost = ev.total_cost_usd; rails.settle(reportedCost); }
+      // Through the gateway Claude Code prices its own alias, not the model that answered.
+      if (isFree()) { reportedCost = 0; rails.settle(0); }
+      else if (Number.isFinite(ev.total_cost_usd)) { reportedCost = ev.total_cost_usd; rails.settle(reportedCost); }
     } else if (Number.isFinite(ev.savedBytes)) {
       // Only compression that was actually applied before the model saw it.
       savedChars = (savedChars || 0) + ev.savedBytes;
@@ -181,5 +198,5 @@ export function createRunGovernor({
   }
 
   say("path:armed", { lane: card.lane, capUsd: card.capUsd, deadlineSec: card.deadlineSec, autonomy: card.autonomy, onTimeout: card.onTimeout });
-  return { observe, finalize, rails, ready: work, stoppedBy: () => stopCause, dispose() { done = true; clearTimer(timer); } };
+  return { observe, meter, finalize, rails, ready: work, stoppedBy: () => stopCause, dispose() { done = true; clearTimer(timer); } };
 }

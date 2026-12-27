@@ -20,6 +20,8 @@ export const DEFAULT_ALLOWLIST = Object.freeze([
   "deb.debian.org", "security.debian.org",
   "openrouter.ai", "generativelanguage.googleapis.com",
   "api.groq.com", "api.cerebras.ai", "api.z.ai",
+  // Claude Code runs inside the desktop: API plus its browser sign-in.
+  "api.anthropic.com", "claude.ai", "platform.claude.com", "console.anthropic.com",
 ]);
 
 const HOST_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;

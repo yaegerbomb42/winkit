@@ -22,7 +22,7 @@ export function clampLimits(limits = {}) {
   return {
     cpus: num(limits.cpus, 1, LIMIT_CEILINGS.cpus),
     memGiB: num(limits.memGiB, 4, LIMIT_CEILINGS.memGiB),
-    pids: Math.min(LIMIT_CEILINGS.pids, Math.max(32, Math.floor(Number(limits.pids) || 256))),
+    pids: Math.min(LIMIT_CEILINGS.pids, Math.max(32, Math.floor(Number(limits.pids) || 512))),
   };
 }
 
@@ -86,7 +86,7 @@ export function buildContainerSpec(opts = {}) {
     "--tmpfs", "/home/winkit/.cache:rw,noexec,nosuid,uid=10001,gid=10001,size=1g",
     "--tmpfs", "/home/winkit/.vnc:rw,noexec,nosuid,uid=10001,gid=10001,size=16m",
     "--tmpfs", "/home/winkit/.config:rw,noexec,nosuid,uid=10001,gid=10001,size=64m",
-    "--tmpfs", "/home/winkit/.fluxbox:rw,noexec,nosuid,uid=10001,gid=10001,size=16m",
+    "--tmpfs", "/home/winkit/.local:rw,noexec,nosuid,uid=10001,gid=10001,size=64m",
     "--user", "10001:10001",
     "--cpus", String(limits.cpus),
     "--memory", `${limits.memGiB}g`,

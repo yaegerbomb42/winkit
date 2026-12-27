@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import { detectAdapters, publicAdapters } from "./adapters.mjs";
 import { computerSetupCard } from "./byoc-setup.mjs";
+import { deskCall, hasScreen, isDeskVerb, screenTarget } from "./desk.mjs";
 
 export function createComputerRoutes({ service, executor, lifecycle = null } = {}) {
   if (!service || !executor) return null;
@@ -43,7 +44,7 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
     const s = manager.get(sessionId);
     if (!s || s.userId !== t.userId || s.state !== "running") return null;
     const live = executor.live.get(sessionId);
-    return { hostPort: live?.hostPort ?? null, vncPassword: live?.vncPassword ?? null };
+    return { hostPort: live?.hostPort ?? null, target: screenTarget(live), vncPassword: live?.vncPassword ?? null };
   };
   // Authenticated ticket refresh for the viewer's reconnect path; the
   // session must belong to the caller and still be running.
@@ -61,6 +62,8 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
     if (!s || s.state !== "running") return null;
     return executor.live.get(sessionId)?.hostPort ?? null;
   };
+  const screenTargetFor = (sessionId) =>
+    manager.get(sessionId)?.state === "running" ? screenTarget(executor.live.get(sessionId)) : null;
   let adapterCache = { at: 0, value: null };
   const adapters = () => {
     if (Date.now() - adapterCache.at > 30_000) {
@@ -97,7 +100,7 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
     // Degraded evidence (container not actually running) gets no ticket.
     screen: s.state === "running" && evidence?.degraded
       ? { error: "screen_unavailable", detail: evidence.detail }
-      : s.state === "running" && executor.live.get(s.id)?.hostPort
+      : s.state === "running" && hasScreen(executor.live.get(s.id))
       ? { novncPath: `/computer/sessions/${s.id}/screen/view?ticket=${issueTicket(s)}` }
       : s.state === "running" ? { error: "screen_unavailable", detail: "screen port unpublished; restart session" } : null,
     quota: (() => { try { const q = executor.quota(s); return { bytes: q.bytes, limitBytes: q.limitBytes, over: q.over, complete: q.complete, reason: q.reason }; } catch { return null; } })(),
@@ -243,6 +246,17 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
       return { status: r.queued ? 202 : 200, body: { ok: true, queued: !!r.queued, session: view(r.session) } };
     }
 
+    // Drive the caller's own running desktop: look, act, status, tools,
+    // configure (which control methods are allowed), human (hand over/back).
+    const control = pathname.match(/^\/computer\/control\/([a-z]+)$/);
+    if (control) {
+      const [, verb] = control;
+      if (!isDeskVerb(verb)) return { status: 404, body: { error: "not found" } };
+      const s = [...manager.sessions.values()].find((x) => x.userId === userId && x.state === "running");
+      if (s) manager.touch(s.id);
+      return deskCall(s && executor.live.get(s.id), verb, body);
+    }
+
     // Kill switch: stop+remove the caller's live session now. Workspace
     // and browser profile persist; ensure restarts on the same volume.
     // Idempotent: no live session is a successful no-op, never an error.
@@ -356,5 +370,5 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
     return { status: 404, body: { error: "not found" } };
   }
 
-  return { handle, sweep, view, resolveScreenTicket, refreshScreenTicket, screenHostPort };
+  return { handle, sweep, view, resolveScreenTicket, refreshScreenTicket, screenHostPort, screenTargetFor };
 }

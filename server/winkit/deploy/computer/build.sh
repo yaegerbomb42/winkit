@@ -10,14 +10,14 @@ set -eu
 cd "$(dirname "$0")"
 case "${1:-all}" in
   standard)
-    docker build --build-arg INSTALL_BLENDER=0 -t winkit/computer:latest .
+    docker build --build-arg SRC_TREE="${SRC_TREE:-dev}" --build-arg INSTALL_BLENDER=0 -t winkit/computer:latest .
     ;;
   blender)
-    docker build --build-arg INSTALL_BLENDER=1 -t winkit/computer:blender .
+    docker build --build-arg SRC_TREE="${SRC_TREE:-dev}" --build-arg INSTALL_BLENDER=1 -t winkit/computer:blender .
     ;;
   all)
-    docker build --build-arg INSTALL_BLENDER=0 -t winkit/computer:latest .
-    docker build --build-arg INSTALL_BLENDER=1 -t winkit/computer:blender .
+    docker build --build-arg SRC_TREE="${SRC_TREE:-dev}" --build-arg INSTALL_BLENDER=0 -t winkit/computer:latest .
+    docker build --build-arg SRC_TREE="${SRC_TREE:-dev}" --build-arg INSTALL_BLENDER=1 -t winkit/computer:blender .
     ;;
   *)
     echo "usage: build.sh [standard|blender|all]" >&2

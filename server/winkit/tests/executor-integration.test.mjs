@@ -33,10 +33,8 @@ test("brain executor is default: compiler+market+society+context", async () => {
   const r = await prepareRun({ task: "write update, verify 44/11",
     runId: "t-brain", models: [{ id: "m1" }], env: {} });
   assert.equal(r.mode, "brain");
-  assert.match(r.promptSuffix, /winkit-brain/);
-  assert.match(r.promptSuffix, /market allocation/);
-  assert.match(r.promptSuffix, /society/);
-  assert.match(r.promptSuffix, /context-os/);
+  // A one-step plan only repeats the prompt, so it costs no tokens; figures stay in state.
+  assert.equal(r.promptSuffix, "");
   assert.ok(r.state.compiler.steps >= 1);
   assert.ok(r.state.society.metrics.members >= 5);
   assert.ok(r.state.context.pages >= 2);

@@ -37,6 +37,7 @@ import { showWebNotification, startTabPresence, watchNotifications } from "./con
 import { cachedGoalContext } from "./goals";
 import { loopBreakerCard, loopBreakerFromDeniedText, parseLoopBreakerEvent, type LoopBreakerMeta } from "./loopBreaker";
 import type { PlanItem } from "./planCard";
+import { getLimits, pathForRun, planForTime } from "./runLimits";
 import type { FileEdit } from "./changedFiles";
 
 export type EntryKind = "user" | "assistant" | "thought" | "thinking" | "bash" | "file" | "computer" | "browser" | "tool" | "status" | "error" | "checkpoint" | "rollback";
@@ -76,6 +77,8 @@ export type Entry = {
   fileEdit?: FileEdit;
   /** Tool wall latency (tool_use -> tool_result) when both stamps were recorded; absent = unmeasured. */
   toolLatencyMs?: number;
+  /** A context the agent opened (sub-agent); endedAt appears when the harness reports it finished. */
+  context?: { taskId: string; endedAt?: number };
   /** Served-model badge for the turn that produced this entry; absent when unknown (older entries). */
   turn?: TurnBadge;
   /** Daemon identity (runId, seq, blockIndex); id above is presentation-only. */
@@ -892,6 +895,20 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         add({ kind: "status", tag: "loop-breaker", text: loopBreakerCard(loopBreaker).headline, loopBreaker });
         return;
       }
+      // Free models are often busy: say so instead of looking frozen.
+      if (ev.type === "system" && ev.subtype === "api_retry" && Number(ev.attempt) >= 2) {
+        add({ kind: "status", tag: "retry", text: `${ev.error_status === 429 ? "The model is busy" : "The model did not answer"}. Trying again (${Number(ev.attempt)} of ${Number(ev.max_retries) || 10})` });
+        return;
+      }
+      if (ev.type === "system" && ev.subtype === "task_started" && ev.task_id && ev.task_type !== "local_bash") {
+        add({ kind: "tool", tag: "context", text: oneLine(String(ev.description || "Sub-task"), 120), context: { taskId: String(ev.task_id) } });
+        return;
+      }
+      if (ev.type === "system" && ev.subtype === "task_notification" && ev.task_id) {
+        const endedAt = Date.now();
+        setEntries((all) => all.map((e) => (e.context?.taskId === String(ev.task_id) && !e.context.endedAt ? { ...e, context: { ...e.context, endedAt } } : e)));
+        return;
+      }
       if (ev.type === "system" && ev.subtype === "init") {
         if (typeof ev.session_id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$/.test(ev.session_id)) session.current = ev.session_id;
         const m = (ev.mcp_servers ?? []) as { name: string; status: string }[];
@@ -979,6 +996,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         return;
       }
       if (ev.type === "winkit") {
+        if (ev.event === "usage") setStats((x) => ({ ...x, tokens: x.tokens + (Number(ev.inputTokens) || 0) + (Number(ev.outputTokens) || 0) }));
         if (ev.event === "stderr" && ev.text) add({ kind: "error", tag: "error", text: /--resume|session/i.test(String(ev.text)) ? "Couldn't resume the previous session — send again to start fresh." : oneLine(String(ev.text), 300), err: true });
         if (ev.event === "checkpoint") {
           const cp = checkpointEntry(ev);
@@ -1287,7 +1305,8 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           prompt,
           sessionId: session.current,
           provider: providerBody,
-          runtimePlan: plan,
+          runtimePlan: planForTime(plan, getLimits()),
+          path: pathForRun(getLimits()),
           brainContext: prepared.brainContext,
           focusGraveyard: deadEnds.map((entry) => entry.approach).filter((value) => /^[^:\s]{1,80}:[a-f0-9]{16}$/.test(value)).slice(-100),
           brain: { role: brainRoute.role, taskKind: brainRoute.taskKind, source: brainRoute.source },

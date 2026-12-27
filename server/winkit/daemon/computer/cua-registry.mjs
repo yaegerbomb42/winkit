@@ -9,12 +9,15 @@
 import { whichOnPath } from "./adapters.mjs";
 
 export const CUA_DRIVERS = Object.freeze([
+  { id: "winkit-desk", name: "Winkit desk", license: "Winkit (own code)",
+    os: ["linux"], where: "computer",
+    note: "Accessibility, browser and vision control behind two tools. Works with any model. Default." },
   { id: "mini-skydive", name: "Mini-Skydive AX", license: "Winkit (own code)",
     os: ["linux", "darwin", "win32"], where: "server",
-    note: "AX snapshot/diff grounding, ~30tok/step. Default." },
+    note: "Browser only: AX snapshot/diff grounding over CDP." },
   { id: "flashcua", name: "FlashCUA RIL", license: "Apache-2.0",
-    os: ["linux", "darwin"], where: "server", source: "https://github.com/Pranjal2041/FlashCUA",
-    note: "Screenshot + RIL actions via your vision model. Provider latency ~0.8-3s/action here; ~100ms needs their B300 stack." },
+    os: ["linux", "darwin"], where: "unwired", source: "https://github.com/Pranjal2041/FlashCUA",
+    note: "Screenshot + RIL actions. Winkit has the parser only; no desktop is connected to it yet." },
   { id: "freefall", name: "Freefall", license: "MIT",
     os: ["darwin"], where: "byoc", binary: "freefall",
     note: "macOS 14+ voice-first, Accessibility background control. Runs on your Mac, not the VPS." },
@@ -45,7 +48,12 @@ export function cuaAvailability(env = {}) {
   const which = env.which || whichOnPath;
   return CUA_DRIVERS.map((d) => {
     let state, reason;
-    if (d.id === "mini-skydive" || d.id === "flashcua") {
+    if (d.where === "computer") {
+      state = d.os.includes(platform) ? "ready" : "platform-only";
+      reason = state === "ready" ? "built into the Winkit computer" : `not on ${platform}`;
+    } else if (d.where === "unwired") {
+      state = "needs-install"; reason = "not connected to a desktop yet";
+    } else if (d.id === "mini-skydive") {
       state = d.os.includes(platform) ? "ready" : "platform-only";
       reason = state === "ready" ? "wired in Winkit" : `not on ${platform}`;
     } else if (d.where === "byoc") {
@@ -69,7 +77,7 @@ export function cuaAvailability(env = {}) {
   });
 }
 
-export const DEFAULT_CUA = "mini-skydive";
+export const DEFAULT_CUA = "winkit-desk";
 
 /** Validate a toggle. Refuses unselectable drivers with the honest reason. */
 export function selectCua(id, env = {}) {

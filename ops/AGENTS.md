@@ -9,6 +9,10 @@ Canonical agent manual. Humans: start at `README.md` in this directory. Live tru
 | `yaeger-vps` | `ubuntu` | `~/.ssh/infra_vps_key` | Admin, passwordless sudo. **Break-glass / owner path.** |
 | `yaeger-agent` | `agent` | one named key per agent in `/home/agent/.ssh/authorized_keys` | Least-privilege agent path; member of `docker` group (can run containers — treat as trusted). |
 
+The server is an Oracle Cloud ARM machine at `147.224.158.118`. Connect in three steps: add the snippet below, run `ssh yaeger-vps hostname`, then run `node ops/scripts/vps.mjs status` before changing anything. If SSH is refused, ask James for access; never look for, copy or print a private key.
+
+**What should be running:** `traffic-controller` (proxy), `winkit-runner`, `litellm-pool`, and the Winkit desktop containers (`winkit-computer-cs-*`, `winkit-egress-proxy`, `winkit-screen-cs-*`). Nothing else, until the game below exists. `vps.mjs audit` fails on anything extra.
+
 Setup: append `ops/ssh-config.snippet` to `~/.ssh/config`. Verify with `ssh yaeger-vps hostname` → `instance-20260206-2120`.
 
 Add a future agent's key (owner or ubuntu only):
@@ -59,6 +63,8 @@ Registry of truth: `services.json`. Summary:
 | site (static) | repo root (explicit static paths) | `~/puck-battle-arena/npm-data/site` | `traffic-controller` (no extra port) | `https://winkit.live/` / mirror `https://yaegerbomb42.github.io/` |
 | winkit daemon | `server/winkit` (= branch `winkit-source`) | `~/winkit-runner-src` | `winkit-runner` (:7777) | `https://winkit.live/winkit/`, `https://api.winkit.live/` / fallback `/winkit/` on sslip |
 
+| litellm pool | — (config and provider keys on VPS only) | not recorded; find it with `docker inspect litellm-pool` | `litellm-pool` (no public port) | `https://litellm.winkit.live/v1` via `62.conf` |
+
 Canonical public base is `https://winkit.live`; the sslip.io origin and GitHub Pages remain direct fallbacks.
 
 ## Guardrails
@@ -66,10 +72,18 @@ Canonical public base is `https://winkit.live`; the sslip.io origin and GitHub P
 - **Read-only first.** `status`/`inventory`/`doctor` before changing anything. State what you will change before running a deploy.
 - **Never edit NPM's sslip host in the UI** and never overwrite `npm-data/.../55.conf` from this repo without reading `inventory.md` §Proxy first. The winkit.live hosts are file-managed too: restore them from `ops/proxy/` (`60.conf`, `61.conf`). To reload proxy after a manual edit: `docker exec traffic-controller nginx -t && docker exec traffic-controller nginx -s reload`.
 - **Never commit** `.env`, `*.pem`, keys, `server.mjs.bak.*`, `node_modules`, `dist`. The deploy rsync excludes `.env` on purpose — any VPS `.env` stays only on the VPS. `node ops/scripts/audit-env.mjs` runs a secret tripwire over the tree if you want a pre-push check.
-- **Removed backend:** `server/yaeger-api/` (and its litellm sidecar) was removed from the VPS and then from this repo on 2026-12-19 — dead and unused. Git history preserves it; restore only by deliberate decision (`git checkout <pre-removal-sha> -- server/yaeger-api`). `/api/health` answering 502 through the proxy is expected.
+- **Removed backend:** `server/yaeger-api/` (and its old litellm sidecar, not the current `litellm-pool`) was removed from the VPS and then from this repo on 2026-12-19 — dead and unused. Git history preserves it; restore only by deliberate decision (`git checkout <pre-removal-sha> -- server/yaeger-api`). `/api/health` answering 502 through the proxy is expected.
 - **winkit:** `deploy winkit` (default) does the proven branch flow on the VPS: `git fetch origin winkit-source && git checkout -B winkit-source origin/winkit-source && docker compose up -d --build` in `deploy/runner`. `--mode repo` rsyncs `server/winkit/` instead (the from-`main` path). `apps/winkit` on `main` is only the Pages export — never deploy the daemon from an export build.
 - Rollback: `vps.mjs rollback` (recorded snapshot + previous commit). Full one-operator checklist + exact Mac prompt: `ops/REDEPLOY.md`. Do not re-run `release` after a failed verify without rolling back first — the snapshot would record the broken site as previous.
 - Backups already scheduled: weekly Sun 04:17 `~/services/backup.sh` → `~/backups/weekly`; cert renewal nightly 03:17 (sslip) + 03:27 (winkit.live). Don't add competing cron jobs without reading `inventory.md` §Cron.
+
+## Adding the multiplayer game (reserved, nothing deployed yet)
+
+- Files in `~/game`, one compose project named `game`, container `game-server`, state on a named volume.
+- Bind to `172.17.0.1:3200` only. Players connect through the proxy at `wss://game.winkit.live`, configured in a new `63.conf` copied from `61.conf` (it already handles WebSockets). Needs a DNS A record and a certificate first.
+- Set `cpus: 2` and `mem_limit: 6g` so the game and Winkit cannot starve each other.
+- In the same PR, add `game-server` and `63.conf` to the allowlists in `ops/scripts/lib/vps-audit-core.mjs` and an entry in `services.json`. Otherwise the audit step of every Winkit deploy fails.
+- WebSockets need no new open port. UDP or WebRTC would need one in both the Oracle security list and the host firewall; ask James first.
 
 ## When something is down
 
