@@ -81,22 +81,39 @@ function checkEvent(event) {
   return { id, text, ts: event.ts ?? 0 };
 }
 
+function limitValue(raw) {
+  if (typeof raw !== "number" && typeof raw !== "string") {
+    throw new TypeError("search limit must be a number");
+  }
+  const n = Number(raw);
+  if (Number.isNaN(n)) return DEFAULT_LIMIT;
+  if (n === Infinity) return Number.MAX_SAFE_INTEGER;
+  if (n === -Infinity) return 0;
+  return Math.max(0, Math.floor(n));
+}
+
 function checkLimit(options) {
-  if (typeof options === "number") return Math.max(0, Math.floor(options));
+  if (typeof options === "number" || typeof options === "string") return limitValue(options);
   if (options && typeof options === "object") {
     const raw = options.limit ?? options.topK ?? options.k;
-    if (raw !== undefined) {
-      if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
-        throw new TypeError("search limit must be a non-negative finite number");
-      }
-      return Math.floor(raw);
-    }
+    if (raw !== undefined) return limitValue(raw);
   }
   return DEFAULT_LIMIT;
 }
 
 function tsValue(ts) {
-  return typeof ts === "number" && Number.isFinite(ts) ? ts : 0;
+  if (typeof ts === "number" && Number.isFinite(ts)) return ts;
+  if (ts instanceof Date) {
+    const t = ts.getTime();
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof ts === "string" && ts.trim() !== "") {
+    const trimmed = ts.trim();
+    if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(trimmed)) return Number(trimmed);
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
 }
 
 /** Does `phrase` occur as a contiguous subsequence of `tokens`? */
@@ -143,7 +160,21 @@ export class JournalRecall {
   #b;
   #phraseBoost;
 
-  constructor({ k1 = DEFAULT_K1, b = DEFAULT_B, phraseBoost = DEFAULT_PHRASE_BOOST } = {}) {
+  /**
+   * Accepts either an options object ({ k1, b, phraseBoost }) or, for
+   * convenience, an initial events array as the first argument:
+   * new JournalRecall(events) / new JournalRecall(events, options).
+   */
+  constructor(eventsOrOptions = {}, maybeOptions = {}) {
+    let events = [];
+    let opts = eventsOrOptions ?? {};
+    if (Array.isArray(eventsOrOptions)) {
+      events = eventsOrOptions;
+      opts = maybeOptions ?? {};
+    } else if (maybeOptions && Object.keys(maybeOptions).length > 0) {
+      opts = { ...opts, ...maybeOptions };
+    }
+    const { k1 = DEFAULT_K1, b = DEFAULT_B, phraseBoost = DEFAULT_PHRASE_BOOST } = opts;
     if (typeof k1 !== "number" || !Number.isFinite(k1) || k1 < 0) {
       throw new TypeError("k1 must be a non-negative finite number");
     }
@@ -156,6 +187,7 @@ export class JournalRecall {
     this.#k1 = k1;
     this.#b = b;
     this.#phraseBoost = phraseBoost;
+    if (events.length > 0) this.addAll(events);
   }
 
   get size() {
