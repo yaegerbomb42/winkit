@@ -4957,7 +4957,7 @@ export function sanitizeRuntimePlan(raw) {
       effort: ["low", "medium", "high"].includes(reasoning.effort) ? reasoning.effort : "medium",
       budgetTokens: Math.round(num(reasoning.budgetTokens, 0, 65536, 0)),
     },
-    limits: { maxTurns: Math.round(num(limits.maxTurns, 1, 200, 50)), maxParallelToolCalls: Math.round(num(limits.maxParallelToolCalls, 1, 16, 4)) },
+    limits: { maxTurns: Math.round(num(limits.maxTurns, 1, 2000, 50)), maxParallelToolCalls: Math.round(num(limits.maxParallelToolCalls, 1, 16, 4)) },
     runtimePolicy: typeof raw.runtimePolicy === "string" ? raw.runtimePolicy.slice(0, 8000) : "",
     trajectory: raw.trajectory && typeof raw.trajectory === "object" ? {
       style: ["deliberate", "steady", "direct"].includes(raw.trajectory.style) ? raw.trajectory.style : "steady",
@@ -5494,7 +5494,8 @@ export function connectorsPromptIndex(mcpServers = {}, purposes = {}, services =
 /** Claude Code deferred MCP tool loading; respects an explicit ENABLE_TOOL_SEARCH override. */
 export function toolSearchSetting(env = process.env) {
   const v = env && typeof env.ENABLE_TOOL_SEARCH === "string" ? env.ENABLE_TOOL_SEARCH.trim() : "";
-  return v || "auto:5";
+  // Always on demand: a size threshold turns this off for exactly the small tool sets it should keep small.
+  return v || "true";
 }
 
 
@@ -7214,6 +7215,33 @@ function loopStore() {
 }
 /** runId -> shadow checkpoint handle, for /revert2checkpoint (bounded). */
 const loopShadows = new Map();
+/**
+ * Translated models report usage at the end of a stream, after Claude Code has
+ * already emitted the turn with zeros. Without this the spend rail only saw the
+ * cost once the run was over.
+ */
+function reportRunUsage(runId, usage) {
+  if (!runId || !usage || !(usage.inputTokens || usage.outputTokens)) return;
+  loopGovernors.get(runId)?.governor.meter(usage);
+  journals.get(runId)?.append({ type: "winkit", event: "usage", runId, inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0 });
+}
+
+/** True only when every model this run can reach costs nothing. */
+export function routeIsFree(t) {
+  if (!t) return false;
+  const free = (r) => {
+    let host = "";
+    try { host = new URL(r.baseUrl).hostname; } catch { return false; }
+    if (["localhost", "127.0.0.1", "[::1]", "host.docker.internal"].includes(host)) return true;
+    return host === "openrouter.ai" && /(^openrouter\/free$|:free$)/.test(String(r.model || ""));
+  };
+  const others = t.routing?.candidates;
+  return free(t) && (!t.routing || (Array.isArray(others) && others.every(free)));
+}
+
+/** Winkit has its own scheduler, reviews and run list. */
+const UNUSED_CLAUDE_TOOLS = ["Workflow", "ScheduleWakeup", "ReportFindings", "ListAgents", "CronCreate", "CronDelete", "CronList", "NotebookEdit", "EnterWorktree", "ExitWorktree"];
+
 /** runId -> live governor, for the countdown/spend HUD. */
 const loopGovernors = new Map();
 
@@ -7420,7 +7448,7 @@ async function startRun(w, req, res, body, opts = {}) {
         loopShadows.set(runId, shadow);
         if (loopShadows.size > 50) loopShadows.delete(loopShadows.keys().next().value);
       }
-      governor = createRunGovernor({ runId, ...loopPath, shadow, store: loopStore(), namespace: w.id,
+      governor = createRunGovernor({ runId, ...loopPath, shadow, store: loopStore(), namespace: w.id, isFree: () => routeIsFree(w.secrets?.translator),
         emit: (frame) => send(frame), stopRun: () => stopRun(w, runId) });
       loopGovernors.set(runId, { governor, card: loopPath.card, workspaceId: w.id });
       await governor.ready;
@@ -7647,7 +7675,7 @@ async function startRun(w, req, res, body, opts = {}) {
 
 
     let prompt = String(body.prompt || "") + providerImportNote;
-    prompt += "\n\n[providers] Provider setup tools: request_provider_import_card + import_provider_file(uploadId) are the secure default "
+    if (agentKeyImportConsent || /\b(api[ -]?keys?|providers?|openrouter|groq|gemini)\b/i.test(String(body.prompt))) prompt += "\n\n[providers] Provider setup tools: request_provider_import_card + import_provider_file(uploadId) are the secure default "
       + "(user uploads keys direct to daemon; you never see values). One bootstrap key first (Gemini/OpenRouter), then bulk upload. "
       + "One active key per provider, extras inactive backups, never rotate keys to dodge rate limits."
       + (agentKeyImportConsent
@@ -7795,6 +7823,9 @@ async function startRun(w, req, res, body, opts = {}) {
       "--mcp-config", JSON.stringify({ mcpServers: effectiveMcpServers }),
       "--append-system-prompt", systemPrompt,
     ];
+    // Everything here is paid for again on every request. Winkit brings its own
+    // memory and skills, so the harness's built-in ones are duplicates.
+    claudeArgs.push("--disallowedTools", UNUSED_CLAUDE_TOOLS.join(","), "--settings", JSON.stringify({ autoMemoryEnabled: false, disableBundledSkills: true }));
     if (plan) claudeArgs.push("--max-turns", String(plan.limits.maxTurns));
     // Never pass a masked/invalid resume id (journal redaction once turned
     // session_id into bullets, which the dashboard sent back): fresh session instead.
@@ -20398,9 +20429,11 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   const adapterStamp = adapterOutcomeStamp(w);
   let accepted = null;
   let acceptedLedger = null;
-  const terminal = (terminalStream) => {
+  const terminal = (terminalStream, usage = null) => {
     if (!accepted) return;
+    reportRunUsage(accepted.runId, usage);
     emitRouteOutcome(w, { ...accepted, terminalStream, latencyMs: Date.now() - accepted.at,
+      ...(usage ? { inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0 } : {}),
       outcome: terminalStream === "aborted" ? "cancelled" : "unknown" });
     accepted = null;
   };
@@ -20692,7 +20725,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   if (!aborted && !enc.errored) await write(enc.end());
   const streamAmbiguous = ac.signal.aborted || aborted || enc.errored;
   try { await ledgerHold?.finish?.({ usage: streamUsage, ambiguous: streamAmbiguous }); } catch {}
-  terminal(ac.signal.aborted ? "aborted" : aborted || enc.errored ? "error" : "completed");
+  terminal(ac.signal.aborted ? "aborted" : aborted || enc.errored ? "error" : "completed", streamUsage);
   res.end();
 }
 

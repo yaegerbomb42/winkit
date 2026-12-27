@@ -98,15 +98,13 @@ export async function prepareRun({ task, runId = "run", budgetMs = null,
       contextState = session.os.dashboard();
     }
 
-    const suffix = [
-      "\n\n[winkit-brain] Compiled trajectory (follow it; replan honestly if a step fails):",
-      ...steps.map((s, i) => `${i + 1}. ${s.prompt ?? s.label ?? s.id}` +
-        (allocations?.[s.id] ? ` [market allocation ~${allocations[s.id]} tokens]` : "")),
-      societyState
-        ? `[society] deliberation=${societyState.state} dissent=${societyState.dissent.length} — record dissent, never fabricate verification.`
-        : "[society] off (WINKIT_SOCIETY=off)",
-      assembled ? `[context-os] working set ${assembled.included} pages / ${assembled.tokens} tokens, ${assembled.stubbed} fault stubs demand-loadable.` : "",
-    ].filter(Boolean).join("\n");
+    // Only what changes the agent's behaviour is worth tokens on every request:
+    // a one-step plan repeats the prompt, and allocator/deliberation/working-set
+    // figures stay in the journal and dashboard.
+    const suffix = steps.length > 1
+      ? ["\n\n[winkit-brain] Compiled trajectory (follow it; replan honestly if a step fails):",
+        ...steps.map((s, i) => `${i + 1}. ${s.prompt ?? s.label ?? s.id}`)].join("\n")
+      : "";
     return { mode: "brain", promptSuffix: suffix,
       state: { mode: "brain", runId, at: Date.now(),
         compiler: { steps: steps.length,

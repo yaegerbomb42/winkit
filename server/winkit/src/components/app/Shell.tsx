@@ -1,0 +1,177 @@
+"use client";
+
+import { Monitor, PanelLeft, Settings2, SquarePen } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAgent, type Attachment } from "@/lib/agent";
+import { useAccount } from "@/lib/authClient";
+import { isHosted } from "@/lib/apiBase";
+import { useAutoCompute } from "@/lib/autoCompute";
+import { fetchHitl, pairDaemon, resolveApproval, startVm, useDaemon, type ApprovalRecord } from "@/lib/daemon";
+import { classifyError } from "@/lib/errorInfo";
+import { buildRailRecents, type RailRecent } from "@/lib/leftRail";
+import { applyEffort, getLimits, isFreeRoute, useLimits } from "@/lib/runLimits";
+import { getSettings, updateSettings, useSettings } from "@/lib/settings";
+import { refreshProfiles, useSettingsV2 } from "@/lib/settingsV2";
+import { WinkitPersistenceClient } from "@/lib/storage";
+import { Composer } from "./Composer";
+import { ComputerPanel, useComputer } from "./Computer";
+import { RunTrace } from "./RunTrace";
+import { Sheet, type SheetTab } from "./Settings";
+import { Stream } from "./Stream";
+import "./app.css";
+
+type Notice = { text: string; action?: { label: string; run: () => void } };
+
+export function Shell() {
+  const s = useSettings();
+  const { state, link, refresh } = useDaemon(s);
+  const agent = useAgent(undefined, { onVmReset: refresh });
+  const account = useAccount();
+  const v2 = useSettingsV2();
+  const limits = useLimits();
+  const [sheet, setSheet] = useState<SheetTab | null>(null);
+  const [rail, setRail] = useState(false);
+  const [screen, setScreen] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [recents, setRecents] = useState<RailRecent[]>([]);
+  const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const online = link === "online";
+  const computer = useComputer(online && (screen || sheet === "computer"));
+
+  const auto = useAutoCompute({ link, state, refresh, onStatus: ({ error }) => { if (error) setNotice({ text: classifyError(error, "vm-boot").cause }); } });
+
+  useEffect(() => { applyEffort(); }, []);
+  useEffect(() => { if (online) void refreshProfiles().catch(() => null); }, [online]);
+  useEffect(() => { refresh(); }, [account.user?.id, refresh]);
+
+  // One-time pairing link from a local daemon, and settings deep links.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const code = window.location.hash.match(/pair=([A-Za-z0-9_-]+)/)?.[1];
+      if (code) {
+        history.replaceState(null, "", window.location.pathname + window.location.search);
+        pairDaemon(getSettings().daemonUrl, code).then((token) => updateSettings({ daemonToken: token }), () => setNotice({ text: "That pairing link has expired. Restart Winkit on your machine to get a new one." }));
+      }
+      const want = new URLSearchParams(window.location.search).get("settings");
+      if (want) setSheet(({ model: "models", compute: "computer", tools: "tools", account: "account" } as Record<string, SheetTab>)[want] ?? "models");
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  const runs = state?.runs;
+  const activeIds = useMemo(() => (runs ?? []).map((r) => r.sessionId), [runs]);
+  useEffect(() => {
+    let live = true;
+    void new WinkitPersistenceClient().listSessions().then((rows) => { if (live) setRecents(buildRailRecents(rows, { currentSessionId: agent.sessionId, activeSessionIds: activeIds, limit: 30 })); }, () => {});
+    return () => { live = false; };
+    // Daemon polls rebuild activeIds constantly; these are the moments the list really changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.sessionId, agent.running, agent.sessionTitle]);
+
+  useEffect(() => {
+    if (!agent.running) return;
+    let live = true;
+    const poll = () => void fetchHitl(getSettings()).then((h) => { if (live) setApprovals(h.approvals.filter((a) => a.status === "pending")); }, () => {});
+    poll();
+    const t = setInterval(poll, 2500);
+    return () => { live = false; clearInterval(t); setApprovals([]); };
+  }, [agent.running]);
+
+  // Show the computer the moment a run starts using it; closing it sticks for that run.
+  const shownFor = useRef("");
+  const last = agent.entries[agent.entries.length - 1];
+  useEffect(() => {
+    if (!agent.running || last?.kind !== "computer") return;
+    const run = last.runId ?? "run";
+    if (shownFor.current === run) return;
+    shownFor.current = run;
+    const t = setTimeout(() => setScreen(true), 0);
+    return () => clearTimeout(t);
+  }, [agent.running, last]);
+
+  const profile = v2.activeProfileId ? v2.profiles[v2.activeProfileId] : null;
+  const free = !!profile && isFreeRoute(profile.baseUrl, profile.model);
+  const signedIn = online || !!account.user;
+
+  const send = useCallback(async (text: string, atts: Attachment[]): Promise<boolean> => {
+    setNotice(null);
+    if (link !== "online") {
+      if (isHosted() && !account.user) setSheet("account");
+      else setNotice({ text: isHosted() ? "Winkit’s server is not answering. Your task is still here; try again in a moment." : "Winkit is not running on this machine. Start it with make winkit-local, then try again." });
+      return false;
+    }
+    if (!profile) { setSheet("models"); return false; }
+    if (!free && getLimits().usd === 0) {
+      setNotice({ text: `${profile.label} is a paid model and your spending limit is Free only. Raise the limit, or pick a free model.`, action: { label: "Pick a model", run: () => setSheet("models") } });
+      return false;
+    }
+    if (!state?.runner?.runnerEnabled && state?.vm !== "running") {
+      auto.markUserStarted();
+      const err = await startVm(getSettings(), () => {}).catch(() => "Daemon unreachable");
+      if (err) { setNotice({ text: classifyError(err, "vm-boot").cause }); return false; }
+      refresh();
+    }
+    void agent.send(text, atts);
+    return true;
+  }, [account.user, agent, auto, free, link, profile, refresh, state?.runner?.runnerEnabled, state?.vm]);
+
+  const fresh = useCallback(() => { agent.reset(); setNotice(null); setRail(false); input.current?.focus(); }, [agent]);
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); fresh(); }
+      else if (e.key === "Escape" && agent.running && !sheet && !document.querySelector(".wk-pop")) { e.preventDefault(); agent.stop(); }
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [agent, fresh, sheet]);
+
+  const retry = () => { const u = [...agent.entries].reverse().find((e) => e.kind === "user"); if (u) void send(u.text, []); };
+  const empty = agent.entries.length === 0;
+  const composer = <Composer running={agent.running} onSend={send} onStop={agent.stop} inputRef={input} autoFocus />;
+  const note = notice && <p className="wk-notice" role="alert">{notice.text}{notice.action && <button type="button" className="wk-text-btn" onClick={notice.action.run}>{notice.action.label}</button>}</p>;
+
+  return (
+    <div className="wk" data-rail={rail || undefined} data-screen={screen || undefined}>
+      <aside className="wk-rail" aria-label="Tasks">
+        <div className="wk-brand"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 4l3.5 10L9 6l3.5 8L16 4" /><circle cx="2" cy="4" r="1.6" /><circle cx="16" cy="4" r="1.6" /></svg>Winkit</div>
+        <button type="button" className="wk-new" onClick={fresh}><SquarePen size={15} />New task</button>
+        <ul>
+          {recents.filter((r) => !(r.current && empty)).map((r) => (
+            <li key={r.id}><button type="button" aria-current={r.current || undefined} onClick={() => { void agent.switchSession(r.id); setRail(false); }}><span>{r.title}</span>{r.running && <i title="Working" />}</button></li>
+          ))}
+        </ul>
+        <button type="button" className="wk-new" onClick={() => setSheet(signedIn ? "models" : "account")}><Settings2 size={15} />{signedIn ? "Settings" : "Sign in"}</button>
+      </aside>
+      <button type="button" className="wk-scrim" aria-label="Close menu" tabIndex={rail ? 0 : -1} onClick={() => setRail(false)} />
+
+      <main className="wk-main" data-empty={empty || undefined}>
+        <header className="wk-top">
+          <button type="button" className="wk-icon wk-menu" aria-label="Tasks" aria-expanded={rail} onClick={() => setRail((o) => !o)}><PanelLeft size={17} /></button>
+          <h1>{empty ? "" : agent.sessionTitle}</h1>
+          <button type="button" className="wk-icon" aria-label="Computer" title="Computer" aria-pressed={screen} onClick={() => setScreen((o) => !o)}><Monitor size={17} /></button>
+        </header>
+        {empty ? (
+          <div className="wk-home">
+            <h2>What should get done?</h2>
+            {composer}
+            {note}
+            {!note && signedIn && !profile && <p className="wk-hint">One step first: <button type="button" className="wk-text-btn" onClick={() => setSheet("models")}>connect a free model</button></p>}
+          </div>
+        ) : (
+          <>
+            <div className="wk-scroll"><Stream entries={agent.entries} running={agent.running} approvals={approvals} onRetry={retry}
+              onApprove={(id, d) => { setApprovals((a) => a.filter((x) => x.id !== id)); void resolveApproval(getSettings(), id, d).catch(() => setNotice({ text: "Your answer did not reach Winkit. It will ask again." })); }} /></div>
+            <div className="wk-dock">
+              {note}
+              <RunTrace entries={agent.entries} running={agent.running} stats={agent.stats} limits={limits} free={free} />
+              {composer}
+            </div>
+          </>
+        )}
+      </main>
+      {screen && <ComputerPanel view={computer} state={state} onClose={() => setScreen(false)} />}
+      {sheet && <Sheet tab={sheet} setTab={setSheet} onClose={() => setSheet(null)} signedIn={signedIn} computer={computer} onModels={() => void refreshProfiles().catch(() => null)} />}
+    </div>
+  );
+}

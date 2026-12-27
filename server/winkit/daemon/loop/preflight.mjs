@@ -158,6 +158,8 @@ export function customizeCard(card, overrides = {}) {
   const sec = Number(overrides.deadlineSec);
   if (Number.isFinite(sec) && sec > 0) out.deadlineSec = Math.round(Math.max(10, Math.min(12 * 3600, sec)));
   if (AUTONOMY_RANK.includes(overrides.autonomy)) { out.autonomy = overrides.autonomy; out.autonomyLabel = AUTONOMY[overrides.autonomy]; }
+  // The app shows approvals inline, so a risky step waits for a person instead of ending the run.
+  if (overrides.askVia === "approvals") out.askVia = "approvals";
   if (overrides.onTimeout === "best" || overrides.onTimeout === "pause") out.onTimeout = overrides.onTimeout;
   return out;
 }
