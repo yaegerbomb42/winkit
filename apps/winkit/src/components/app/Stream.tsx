@@ -6,9 +6,14 @@ import { isSilentEntry, type Entry } from "@/lib/agent";
 import type { ApprovalRecord } from "@/lib/daemon";
 import { latestPlan } from "@/lib/planCard";
 import { clock, describeWork, groupStream } from "@/lib/runTrace";
+import type { WorkspaceFile } from "@/lib/daemon";
 import { Prose } from "./Prose";
+import { ResultChips } from "./Results";
 
 const LABEL: Partial<Record<Entry["kind"], string>> = { bash: "Ran", file: "File", computer: "Computer", browser: "Browser", tool: "Tool", thinking: "Thought", thought: "Thought", checkpoint: "Saved", rollback: "Restored", status: "Note", error: "Problem" };
+
+/** Steps already written as a sentence. */
+const SPEAKS = new Set(["computer", "web"]);
 
 function Work({ entries, live }: { entries: Entry[]; live: boolean }) {
   const [open, setOpen] = useState(false);
@@ -18,13 +23,13 @@ function Work({ entries, live }: { entries: Entry[]; live: boolean }) {
     <div className="wk-work">
       <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <ChevronRight size={13} aria-hidden="true" />
-        <span className={live ? "wk-live" : undefined}>{live ? (LABEL[last.kind] ?? "Working") + ": " + last.text : describeWork(entries)}</span>
+        <span className={live ? "wk-live" : undefined}>{live ? (SPEAKS.has(last.tag) ? last.text : (LABEL[last.kind] ?? "Working") + ": " + last.text) : describeWork(entries)}</span>
         {!live && ms >= 1000 && <time>{clock(ms)}</time>}
       </button>
       {open && (
         <ol>{entries.map((e) => (
           <li key={e.id} data-err={e.err || undefined}>
-            <span>{e.context ? "Context" : LABEL[e.kind] ?? e.tag}</span>
+            <span>{e.context ? "Context" : e.tag === "web" ? "Web" : LABEL[e.kind] ?? e.tag}</span>
             {e.detail || e.text.length > 140
               ? <details><summary>{e.text.slice(0, 140)}</summary><pre>{e.detail || e.text}</pre></details>
               : <code>{e.kind === "checkpoint" && e.checkpoint ? `${e.checkpoint.filesChanged} files, +${e.checkpoint.insertions} −${e.checkpoint.deletions}` : e.text}</code>}
@@ -35,8 +40,9 @@ function Work({ entries, live }: { entries: Entry[]; live: boolean }) {
   );
 }
 
-export function Stream({ entries, running, approvals, onApprove, onRetry }: {
+export function Stream({ entries, running, approvals, results, onOpen, onApprove, onRetry }: {
   entries: Entry[]; running: boolean; approvals: ApprovalRecord[];
+  results: WorkspaceFile[]; onOpen: (f: WorkspaceFile) => void;
   onApprove: (id: string, decision: "approve" | "deny") => void; onRetry: () => void;
 }) {
   const end = useRef<HTMLDivElement>(null);
@@ -51,17 +57,18 @@ export function Stream({ entries, running, approvals, onApprove, onRetry }: {
     box.addEventListener("scroll", on, { passive: true });
     return () => box.removeEventListener("scroll", on);
   }, []);
-  useEffect(() => { if (pinned.current) end.current?.scrollIntoView({ block: "end" }); }, [entries.length, approvals.length]);
+  useEffect(() => { if (pinned.current) end.current?.scrollIntoView({ block: "end" }); }, [entries.length, approvals.length, results.length]);
 
   return (
     <div className="wk-stream" aria-live="polite" aria-busy={running}>
       {blocks.map((b, i) => {
         if (b.type === "work") return <Work key={"w" + b.id} entries={b.entries} live={running && i === blocks.length - 1} />;
         const e = b.entry;
-        if (e.kind === "user") return <div key={e.id} className="wk-ask">{e.text}</div>;
+        if (e.kind === "user") return <div key={e.id} className="wk-ask" data-waiting={e.waiting ? true : undefined}>{e.text}{e.waiting && <small>Winkit sees this at its next step</small>}</div>;
         if (e.kind === "error") return <div key={e.id} className="wk-problem"><p>{e.text}</p>{i === blocks.length - 1 && !running && <button type="button" className="wk-text-btn" onClick={onRetry}>Try again</button>}</div>;
         return <Prose key={e.id} text={e.text} />;
       })}
+      {!running && <ResultChips files={results} onOpen={onOpen} />}
       {plan && plan.length > 0 && <ol className="wk-plan">{plan.map((p, i) => <li key={i} data-s={p.status}>{(p.status === "in_progress" && p.activeForm) || p.content}</li>)}</ol>}
       {approvals.map((a) => (
         <div key={a.id} className="wk-approval" role="group" aria-label="Needs your approval">

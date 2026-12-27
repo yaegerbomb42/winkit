@@ -34,7 +34,7 @@ RUN node /usr/local/lib/node_modules/npm/bin/npm-cli.js install -g --prefix /usr
   && claude --version
 
 COPY entrypoint.sh /usr/local/bin/winkit-computer-entrypoint
-COPY winkit_desk.py desk-mcp.cjs seed-claude.cjs /opt/winkit/
+COPY winkit_desk.py desk-mcp.cjs desk-tools.json seed-claude.cjs egress-proxy.cjs /opt/winkit/
 # Chromium's own sandbox needs privileges the session spec drops; the container
 # is the boundary. Current Chromium ignores --remote-debugging-address and only
 # listens on container loopback, so the entrypoint relays 9222 to it.

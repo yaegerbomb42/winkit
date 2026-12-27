@@ -8,7 +8,8 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
-import { egressConfig, proxyEnv, tinyproxyConf, tinyproxyFilter } from "./egress.mjs";
+import { egressConfig, proxyEnv, tinyproxyConf, tinyproxyFilter, usesProxy } from "./egress.mjs";
+import { COMPUTER_IMAGE } from "./container-spec.mjs";
 import { quotaBytes, quotaStatus } from "./quota.mjs";
 import { resolveUserWorkspace, userDir } from "./persistence.mjs";
 import { waitForScreenSocket } from "./desk.mjs";
@@ -49,9 +50,12 @@ export class ComputerExecutor {
 
   async #docker(args, opts) { return this.run(this.env.WINKIT_DOCKER_BIN || "docker", args, opts); }
 
-  /** Internal network + tinyproxy sidecar; idempotent. Allowlist only. */
+  /** Internal network + proxy sidecar; idempotent. The sidecar is replaced when its policy or image changed. */
   async ensureEgress() {
-    if (this.egress.policy !== "allowlist") return { policy: this.egress.policy };
+    if (!usesProxy(this.egress)) return { policy: this.egress.policy };
+    const web = this.egress.policy === "web";
+    const image = web ? COMPUTER_IMAGE : this.env.WINKIT_COMPUTER_PROXY_IMAGE || "tinyproxy/tinyproxy:latest";
+    const version = crypto.createHash("sha256").update(JSON.stringify([this.egress.policy, this.egress.allowlist, this.egress.proxyPort, image])).digest("hex").slice(0, 16);
     const net = this.egress.network;
     try { await this.#docker(["network", "inspect", net]); }
     catch { await this.#docker(["network", "create", "--internal", net]); }
@@ -65,13 +69,12 @@ export class ComputerExecutor {
     if (proxyExists) {
       let running = false;
       try {
-        const { stdout } = await this.#docker(["inspect", "-f", "{{.State.Running}}", proxyName]);
-        running = String(stdout).trim() === "true";
+        const { stdout } = await this.#docker(["inspect", "-f", "{{.State.Running}} {{index .Config.Labels \"winkit.computer.egress-version\"}}", proxyName]);
+        running = String(stdout).trim() === "true " + version;
       } catch (e) {
         if (e.code === "DOCKER_UNCERTAIN") throw e;
       }
-      // A proxy left exited/stopped by an earlier crash cannot serve egress;
-      // remove it so it is recreated cleanly below.
+      // Stopped by an earlier crash, or serving an older policy: replace it.
       if (!running) {
         await this.#docker(["rm", "-f", proxyName]);
         proxyExists = false;
@@ -82,14 +85,15 @@ export class ComputerExecutor {
         "run", "--detach", "--name", proxyName, "--restart", "unless-stopped",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
         "--network", net,
-        "--mount", `type=bind,src=${dir},dst=/etc/tinyproxy,readonly`,
-        "--label", "winkit.computer.egress-proxy=1",
-        this.env.WINKIT_COMPUTER_PROXY_IMAGE || "tinyproxy/tinyproxy:latest",
+        "--no-healthcheck", "--label", "winkit.computer.egress-proxy=1", "--label", "winkit.computer.egress-version=" + version,
+        ...(web
+          ? ["--read-only", "--memory", "256m", "--pids-limit", "64", "--env", "PORT=" + this.egress.proxyPort, "--entrypoint", "node", image, "/opt/winkit/egress-proxy.cjs"]
+          : ["--mount", `type=bind,src=${dir},dst=/etc/tinyproxy,readonly`, image]),
       ]);
       // Second leg: bridge for actual outbound. Sessions never join it.
       await this.#docker(["network", "connect", "bridge", proxyName]);
     }
-    return { policy: "allowlist", network: net, proxy: this.egress.proxyName, allowlist: this.egress.allowlist };
+    return { policy: this.egress.policy, network: net, proxy: this.egress.proxyName, allowlist: this.egress.allowlist };
   }
 
   quota(session) { return quotaStatus(this.workspaceDir(session), this.quotaLimit, { fsImpl: this.fs }); }
@@ -136,7 +140,7 @@ export class ComputerExecutor {
     // noVNC. The session itself stays internal-only (no egress widening).
     let screenProxy = null;
     const screenSock = await this.findScreen(workspaceDir);
-    if (!screenSock && !hostPort && this.egress.policy === "allowlist") {
+    if (!screenSock && !hostPort && usesProxy(this.egress)) {
       screenProxy = `winkit-screen-${session.id}`;
       const proxyCode = "import socket,threading,sys\n"
         + "tgt=(sys.argv[1],6080)\n"
@@ -173,7 +177,7 @@ export class ComputerExecutor {
           "--read-only", "--user", "10001:10001", "--pids-limit", "64",
           "--memory", "128m", "--cpus", "0.25",
           "--network", "bridge", "--publish", "127.0.0.1::6080", "--publish", "127.0.0.1::9222",
-          "--label", "winkit.computer.screen-proxy=1",
+          "--no-healthcheck", "--label", "winkit.computer.screen-proxy=1",
           "--entrypoint", "python3", spec.image, "-c", proxyCode, spec.containerName,
         ], { timeoutMs: 60_000 });
         await this.#docker(["network", "connect", this.egress.network, screenProxy]);

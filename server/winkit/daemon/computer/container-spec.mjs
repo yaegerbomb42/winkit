@@ -7,7 +7,7 @@ import path from "node:path";
 
 export const COMPUTER_IMAGE = "winkit/computer:latest";
 export const LIMIT_CEILINGS = Object.freeze({ cpus: 2, memGiB: 8, pids: 512 });
-export const EGRESS_POLICIES = Object.freeze(["none", "allowlist", "open"]);
+export const EGRESS_POLICIES = Object.freeze(["none", "allowlist", "web", "open"]);
 // Browser profile lives inside the one durable workspace mount, so cookies/
 // logins/history survive container recreation and daemon restarts. The
 // image's chromium wrapper reads WINKIT_BROWSER_PROFILE (--user-data-dir);
@@ -34,7 +34,7 @@ export function clampLimits(limits = {}) {
  * @param {string} opts.envFile       absolute path; carries VNC_PASSWORD
  * @param {string} [opts.image]
  * @param {{cpus,memGiB,pids}} [opts.limits]  clamped to LIMIT_CEILINGS
- * @param {"none"|"allowlist"|"open"} [opts.egress]  default "allowlist"
+ * @param {"none"|"allowlist"|"web"|"open"} [opts.egress]  default "allowlist"
  * @param {string} [opts.egressNetwork]  pre-created filtered network (allowlist)
  * @param {string} [opts.runtime]  "gvisor" adds --runtime=runsc
  * @param {string} [opts.resolution]
@@ -58,9 +58,9 @@ export function buildContainerSpec(opts = {}) {
   // to an operator-created filtered network — the label records intent, the
   // filtering itself is the network's job and is NOT claimed here.
   let network = "none";
-  if (egress === "allowlist") {
+  if (egress === "allowlist" || egress === "web") {
     network = opts.egressNetwork || "winkit-egress";
-    warnings.push(`egress=allowlist assumes network "${network}" is pre-created with filtering; the spec alone does not enforce an allowlist`);
+    warnings.push(`egress=${egress} assumes network "${network}" is pre-created with filtering; the spec alone does not enforce an allowlist`);
   } else if (egress === "open") {
     network = "bridge";
     warnings.push("egress=open gives the session unrestricted outbound network (abuse risk)");

@@ -4,9 +4,10 @@ import { useState, type ReactNode } from "react";
 
 /** Small, safe markdown: no HTML passthrough, links limited to http(s). */
 function inline(text: string): ReactNode[] {
-  return text.split(/(`[^`\n]{1,400}`|\*\*[^*\n]{1,400}\*\*|\[[^[\]\n]{1,300}\]\(https?:\/\/[^\s()]{1,2000}\)|https?:\/\/[^\s<>()"']{1,2000})/g).map((t, i) => {
+  return text.split(/(`[^`\n]{1,400}`|\*\*[^*\n]{1,400}\*\*|\*[^*\s][^*\n]{0,300}\*|\[[^[\]\n]{1,300}\]\(https?:\/\/[^\s()]{1,2000}\)|https?:\/\/[^\s<>()"']{1,2000})/g).map((t, i) => {
     if (/^`.+`$/.test(t)) return <code key={i}>{t.slice(1, -1)}</code>;
     if (/^\*\*.+\*\*$/.test(t)) return <strong key={i}>{t.slice(2, -2)}</strong>;
+    if (/^\*[^*\s].*\*$/.test(t)) return <em key={i}>{t.slice(1, -1)}</em>;
     const link = t.match(/^\[([^\]]+)\]\((.+)\)$/);
     if (link || /^https?:\/\//.test(t)) return <a key={i} href={link ? link[2] : t} target="_blank" rel="noopener noreferrer">{link ? link[1] : t}</a>;
     return t;

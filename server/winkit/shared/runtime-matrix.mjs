@@ -262,7 +262,7 @@ export function parseEgressAllowlist(raw) {
 
 export function runtimeEgress(env = process.env) {
   const policy = String(env.WINKIT_RUNTIME_EGRESS || env.WINKIT_COMPUTER_EGRESS || "allowlist").trim().toLowerCase();
-  if (!["none", "allowlist", "open"].includes(policy)) throw new Error("WINKIT_RUNTIME_EGRESS must be none|allowlist|open");
+  if (!["none", "allowlist", "web", "open"].includes(policy)) throw new Error("WINKIT_RUNTIME_EGRESS must be none|allowlist|web|open");
   const raw = env.WINKIT_RUNTIME_EGRESS_ALLOWLIST ?? env.WINKIT_COMPUTER_EGRESS_ALLOWLIST;
   const allowlist = policy === "allowlist"
     ? parseEgressAllowlist(raw !== undefined && String(raw).trim() !== "" ? raw : DEFAULT_EGRESS_ALLOWLIST.join(","))
@@ -270,7 +270,7 @@ export function runtimeEgress(env = process.env) {
   return {
     policy,
     allowlist,
-    enforcedFor: policy === "allowlist" ? "computer-session containers (tinyproxy filter)" : "none",
+    enforcedFor: policy === "allowlist" ? "computer-session containers (tinyproxy filter)" : policy === "web" ? "computer-session containers (public web only)" : "none",
     workspaceVm: policy === "allowlist"
       ? "recorded in /runtime/status; workspace VM keeps Docker bridge egress"
       : policy === "none" ? "workspace VM network set to none only when started with WINKIT_RUNTIME_EGRESS=none" : "open",

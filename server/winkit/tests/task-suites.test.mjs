@@ -65,14 +65,14 @@ test("task 1 research->doc: connector search + read -> real playbook brief -> dr
   assert.equal(d.CONNECTOR_ACTIONS.has("web.search"), true, "web.search connector action is exported");
   assert.equal(d.CONNECTOR_ACTIONS.has("drive.search"), true);
 
-  // Web search first: fails closed with no key (and never fetches), then
+  // Web search first: says which services failed when none answers, then
   // returns fixture results through the real action with a labelled fixture key.
   await assert.rejects(
     () => d.executeConnectorAction({
       connector: "conn:web", action: "web.search", args: { query: "on-device models" },
-      fetchImpl: async () => { throw new Error("must not fetch without a key"); },
+      fetchImpl: async () => { throw new Error("offline"); },
     }),
-    /not configured/,
+    /web search is unavailable/,
   );
   const web = await d.executeConnectorAction({
     secrets: { web: "fixture-brave-key" },

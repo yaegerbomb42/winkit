@@ -243,7 +243,25 @@ export class WinkitPersistenceClient {
     this.local = local;
   }
 
+  private adopted = new Set<string>();
+
+  /**
+   * A session begun before signing in exists only in this browser, so the server
+   * answers 404 to every later save. Create it there under the same id, once, and
+   * send the save again; otherwise that task would be missing from history.
+   */
   private async api(path: string, init?: RequestInit): Promise<{ status: number; body: Record<string, unknown> } | null> {
+    const r = await this.request(path, init);
+    const id = r?.status === 404 && init?.method && init.method !== "DELETE" ? path.match(/^\/api\/sessions\/([^/?]+)/)?.[1] : undefined;
+    if (!id || this.adopted.has(id)) return r;
+    const mine = await this.local.getSession(decodeURIComponent(id)).catch(() => null);
+    if (!mine) return r;
+    this.adopted.add(id);
+    const made = await this.request("/api/sessions", { method: "POST", body: JSON.stringify({ id: mine.id, title: mine.title, workspaceId: mine.workspaceId, providerProfileId: mine.providerProfileId }) });
+    return made?.status === 201 ? this.request(path, init) : r;
+  }
+
+  private async request(path: string, init?: RequestInit): Promise<{ status: number; body: Record<string, unknown> } | null> {
     try {
       const r = await fetch(apiPath(path), { ...init, credentials: "same-origin", headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
       const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;

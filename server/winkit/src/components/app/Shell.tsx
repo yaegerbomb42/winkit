@@ -1,6 +1,6 @@
 "use client";
 
-import { Monitor, PanelLeft, Settings2, SquarePen } from "lucide-react";
+import { PanelLeft, PanelRight, Settings2, SquarePen, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAgent, type Attachment } from "@/lib/agent";
 import { useAccount } from "@/lib/authClient";
@@ -11,16 +11,18 @@ import { classifyError } from "@/lib/errorInfo";
 import { buildRailRecents, type RailRecent } from "@/lib/leftRail";
 import { applyEffort, getLimits, isFreeRoute, useLimits } from "@/lib/runLimits";
 import { getSettings, updateSettings, useSettings } from "@/lib/settings";
-import { refreshProfiles, useSettingsV2 } from "@/lib/settingsV2";
+import { getSettingsV2, refreshProfiles, useSettingsV2 } from "@/lib/settingsV2";
 import { WinkitPersistenceClient } from "@/lib/storage";
 import { Composer } from "./Composer";
 import { ComputerPanel, useComputer } from "./Computer";
+import { ResultsPanel, useResults } from "./Results";
 import { RunTrace } from "./RunTrace";
 import { Sheet, type SheetTab } from "./Settings";
 import { Stream } from "./Stream";
 import "./app.css";
 import { report } from "@/lib/report";
 
+type Side = "computer" | "results";
 type Notice = { text: string; action?: { label: string; run: () => void } };
 
 export function Shell() {
@@ -32,13 +34,16 @@ export function Shell() {
   const limits = useLimits();
   const [sheet, setSheet] = useState<SheetTab | null>(null);
   const [rail, setRail] = useState(false);
-  const [screen, setScreen] = useState(false);
+  const [side, setSide] = useState<Side | null>(null);
+  const [openFile, setOpenFile] = useState("");
+  const [returned, setReturned] = useState<{ text: string } | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [recents, setRecents] = useState<RailRecent[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const input = useRef<HTMLTextAreaElement>(null);
   const online = link === "online";
-  const computer = useComputer(online && (screen || sheet === "computer"));
+  const computer = useComputer(online && (side === "computer" || sheet === "computer"));
+  const results = useResults(agent.entries, agent.running);
 
   const auto = useAutoCompute({ link, state, refresh, onStatus: ({ error }) => { if (error) setNotice({ text: classifyError(error, "vm-boot").cause }); } });
 
@@ -55,7 +60,7 @@ export function Shell() {
         pairDaemon(getSettings().daemonUrl, code).then((token) => updateSettings({ daemonToken: token }), () => setNotice({ text: "That pairing link has expired. Restart Winkit on your machine to get a new one." }));
       }
       const want = new URLSearchParams(window.location.search).get("settings");
-      if (want) setSheet(({ model: "models", compute: "computer", tools: "tools", account: "account" } as Record<string, SheetTab>)[want] ?? "models");
+      if (want) setSheet(({ model: "models", compute: "computer", tools: "connections", connections: "connections", account: "account" } as Record<string, SheetTab>)[want] ?? "models");
     }, 0);
     return () => clearTimeout(t);
   }, []);
@@ -87,7 +92,7 @@ export function Shell() {
     const run = last.runId ?? "run";
     if (shownFor.current === run) return;
     shownFor.current = run;
-    const t = setTimeout(() => setScreen(true), 0);
+    const t = setTimeout(() => setSide("computer"), 0);
     return () => clearTimeout(t);
   }, [agent.running, last]);
 
@@ -104,9 +109,13 @@ export function Shell() {
       else setNotice({ text: isHosted() ? "Winkit’s server is not answering. Your task is still here; try again in a moment." : "Winkit is not running on this machine. Start it with make winkit-local, then try again." });
       return false;
     }
-    if (!profile) { setSheet("models"); return false; }
-    if (!free && getLimits().usd === 0) {
-      setNotice({ text: `${profile.label} is a paid model and your spending limit is Free only. Raise the limit, or pick a free model.`, action: { label: "Pick a model", run: () => setSheet("models") } });
+    // The page may not have read the connected models yet; look before asking for one.
+    if (!profile) await refreshProfiles().catch(report("refresh models"));
+    const v = getSettingsV2();
+    const using = profile ?? (v.activeProfileId ? v.profiles[v.activeProfileId] : null);
+    if (!using) { setSheet("models"); return false; }
+    if (!isFreeRoute(using.baseUrl, using.model) && getLimits().usd === 0) {
+      setNotice({ text: `${using.label} is a paid model and your spending limit is Free only. Raise the limit, or pick a free model.`, action: { label: "Pick a model", run: () => setSheet("models") } });
       return false;
     }
     if (!state?.runner?.runnerEnabled && state?.vm !== "running") {
@@ -117,7 +126,7 @@ export function Shell() {
     }
     void agent.send(text, atts);
     return true;
-  }, [account.user, agent, auto, free, link, profile, refresh, state?.runner?.runnerEnabled, state?.vm]);
+  }, [account.user, agent, auto, link, profile, refresh, state?.runner?.runnerEnabled, state?.vm]);
 
   const fresh = useCallback(() => { agent.reset(); setNotice(null); setRail(false); input.current?.focus(); }, [agent]);
   useEffect(() => {
@@ -129,13 +138,37 @@ export function Shell() {
     return () => window.removeEventListener("keydown", on);
   }, [agent, fresh, sheet]);
 
-  const retry = () => { const u = [...agent.entries].reverse().find((e) => e.kind === "user"); if (u) void send(u.text, []); };
+  // A task that ended before reading a message starts the next one with it; a task
+  // the person stopped gives the text back to the box instead.
+  const stopped = useRef(false);
+  const waiting = !agent.running && agent.entries.some((e) => e.waiting);
+  const { takeWaiting } = agent;
+  useEffect(() => {
+    if (agent.running) stopped.current = false;
+    if (!waiting) return;
+    const t = setTimeout(() => {
+      const text = takeWaiting();
+      if (!text) return;
+      if (stopped.current) setReturned({ text });
+      else void send(text, []).then((ok) => { if (!ok) setReturned({ text }); });
+    }, 0);
+    return () => clearTimeout(t);
+  }, [agent.running, waiting, takeWaiting, send]);
+  const stop = () => { stopped.current = true; agent.stop(); };
+  const say = async (text: string) => {
+    setNotice(null);
+    const ok = await agent.say(text);
+    if (!ok) setNotice({ text: "That did not reach the running task. Your message is still in the box." });
+    return ok;
+  };
+
+  const retry = () => { const u = [...agent.entries].reverse().find((e) => e.kind === "user" && !e.aside); if (u) void send(u.text, []); };
   const empty = agent.entries.length === 0;
-  const composer = <Composer running={agent.running} onSend={send} onStop={agent.stop} inputRef={input} autoFocus />;
+  const composer = <Composer running={agent.running} onSend={send} onSay={say} onStop={stop} inputRef={input} returned={returned} autoFocus />;
   const note = notice && <p className="wk-notice" role="alert">{notice.text}{notice.action && <button type="button" className="wk-text-btn" onClick={notice.action.run}>{notice.action.label}</button>}</p>;
 
   return (
-    <div className="wk" data-rail={rail || undefined} data-screen={screen || undefined}>
+    <div className="wk" data-rail={rail || undefined} data-screen={side ? true : undefined}>
       <aside className="wk-rail" aria-label="Tasks">
         <div className="wk-brand"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 4l3.5 10L9 6l3.5 8L16 4" /><circle cx="2" cy="4" r="1.6" /><circle cx="16" cy="4" r="1.6" /></svg>Winkit</div>
         <button type="button" className="wk-new" onClick={fresh}><SquarePen size={15} />New task</button>
@@ -152,7 +185,7 @@ export function Shell() {
         <header className="wk-top">
           <button type="button" className="wk-icon wk-menu" aria-label="Tasks" aria-expanded={rail} onClick={() => setRail((o) => !o)}><PanelLeft size={17} /></button>
           <h1>{empty ? "" : agent.sessionTitle}</h1>
-          <button type="button" className="wk-icon" aria-label="Computer" title="Computer" aria-pressed={screen} onClick={() => setScreen((o) => !o)}><Monitor size={17} /></button>
+          <button type="button" className="wk-icon" aria-label="Computer and results" title="Computer and results" aria-pressed={!!side} onClick={() => setSide((o) => (o ? null : results.files.length && !agent.running ? "results" : "computer"))}><PanelRight size={17} /></button>
         </header>
         {empty ? (
           <div className="wk-home">
@@ -163,7 +196,7 @@ export function Shell() {
           </div>
         ) : (
           <>
-            <div className="wk-scroll"><Stream entries={agent.entries} running={agent.running} approvals={approvals} onRetry={retry}
+            <div className="wk-scroll"><Stream entries={agent.entries} running={agent.running} approvals={approvals} results={results.files} onOpen={(f) => { setOpenFile(f.path); setSide("results"); }} onRetry={retry}
               onApprove={(id, d) => { setApprovals((a) => a.filter((x) => x.id !== id)); void resolveApproval(getSettings(), id, d).catch(() => setNotice({ text: "Your answer did not reach Winkit. It will ask again." })); }} /></div>
             <div className="wk-dock">
               {note}
@@ -173,7 +206,16 @@ export function Shell() {
           </>
         )}
       </main>
-      {screen && <ComputerPanel view={computer} state={state} onClose={() => setScreen(false)} />}
+      {side && (
+        <aside className="wk-side" aria-label="Computer and results">
+          <header role="tablist" aria-label="Side panel">
+            <button type="button" role="tab" aria-selected={side === "computer"} onClick={() => setSide("computer")}>Computer</button>
+            <button type="button" role="tab" aria-selected={side === "results"} onClick={() => { results.refresh(); setSide("results"); }}>Results{results.files.length > 0 && <span>{results.files.length}</span>}</button>
+            <button type="button" className="wk-icon" aria-label="Close panel" onClick={() => setSide(null)}><X size={16} /></button>
+          </header>
+          {side === "computer" ? <ComputerPanel view={computer} state={state} /> : <ResultsPanel files={results.files} open={openFile} onOpen={(f) => setOpenFile(f.path)} />}
+        </aside>
+      )}
       {sheet && <Sheet tab={sheet} setTab={setSheet} onClose={() => setSheet(null)} signedIn={signedIn} computer={computer} onModels={() => void refreshProfiles().catch(report("refresh models"))} />}
     </div>
   );

@@ -408,13 +408,13 @@ test("daemon exposes web.fetch/web.search as read-only connector actions", async
   );
 });
 
-test("daemon web.search reads the optional Brave key from the vault and fails closed without it", async () => {
+test("daemon web.search reads the optional Brave key from the vault and names every failure without it", async () => {
   await assert.rejects(
     () => daemon.executeConnectorAction({
       connector: "conn:web", action: "web.search", args: { query: "winkit" },
-      fetchImpl: async () => { throw new Error("must not fetch without a key"); },
+      fetchImpl: async () => { throw new Error("offline"); },
     }),
-    /not configured/,
+    /unavailable \(exa: offline; parallel: offline\)/,
   );
 
   daemon.saveConnectorItem("ws-web-tools", { id: "conn:web", secrets: { BRAVE_SEARCH_API_KEY: "vault-brave-key" } });

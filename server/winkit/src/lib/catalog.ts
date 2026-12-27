@@ -119,6 +119,29 @@ export type Classified = {
 
 const clip = (s: string, n = 220) => (s.length > n ? s.slice(0, n) + "…" : s);
 
+/** Desktop steps in words: "Opened example.com, clicked b5, typed “hello”". Typed text can be private, so it is cut short. */
+export function describeDesk(tool: string, input: Record<string, unknown>): string {
+  if (tool === "computer_look") return "Looked at the screen" + (input.find ? ` for “${clip(String(input.find), 60)}”` : "");
+  const steps = Array.isArray(input.steps) ? (input.steps as { do?: string; at?: string; to?: string; text?: string }[]) : [];
+  const words = steps.filter((s) => s?.do !== "wait").map((s) => {
+    const text = clip(String(s.text ?? ""), 40);
+    switch (s.do) {
+      case "open": return `opened ${text.replace(/^https?:\/\/(www\.)?/, "")}`;
+      case "click": return `clicked ${s.at ?? ""}`;
+      case "double": return `double-clicked ${s.at ?? ""}`;
+      case "right": return `right-clicked ${s.at ?? ""}`;
+      case "hover": return `pointed at ${s.at ?? ""}`;
+      case "type": return `typed “${text}”`;
+      case "key": return `pressed ${text}`;
+      case "scroll": return "scrolled";
+      case "drag": return `dragged ${s.at ?? ""} to ${s.to ?? ""}`;
+      default: return String(s.do ?? "");
+    }
+  }).filter(Boolean);
+  const line = words.join(", ") || "Waited";
+  return line[0].toUpperCase() + line.slice(1);
+}
+
 export function classify(name: string, input: Record<string, unknown>): Classified {
   const ids = new Set<string>();
   const files: string[] = [];
@@ -140,6 +163,17 @@ export function classify(name: string, input: Record<string, unknown>): Classifi
       tag = "computer";
       const i = input as { action?: string; x?: number; y?: number; text?: string; direction?: string; to_x?: number; to_y?: number };
       text = [i.action, i.x !== undefined ? `${i.x}, ${i.y}` : "", i.to_x !== undefined ? `→ ${i.to_x}, ${i.to_y}` : "", i.direction ?? "", i.text ? `"${i.text}"` : ""].filter(Boolean).join(" ");
+    } else if (server === "desk") {
+      ids.add("tool:computer");
+      kind = "computer";
+      tag = "computer";
+      text = describeDesk(tool, input);
+    } else if (server === "winkit-web") {
+      ids.add("tool:web");
+      kind = "browser";
+      tag = "web";
+      const i = input as { query?: string; url?: string; find?: string };
+      text = i.query ? `Searched “${clip(i.query, 120)}”` : `Read ${clip(String(i.url ?? "").replace(/^https?:\/\/(www\.)?/, ""), 120)}${i.find ? ` for “${clip(i.find, 60)}”` : ""}`;
     } else if (server === "browser-use" || server === "browser-local") {
       ids.add("tool:browser");
       if (server === "browser-use") ids.add("conn:browser-use");

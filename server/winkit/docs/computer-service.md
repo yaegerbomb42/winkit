@@ -145,6 +145,27 @@ for rented egress.
   default-deny filter (`WINKIT_COMPUTER_EGRESS_ALLOWLIST`, defaults cover
   GitHub/npm/PyPI/Debian/free providers). Proxy-ignoring apps have no route.
 
+
+### Open web, closed network (`WINKIT_COMPUTER_EGRESS=web`)
+
+What the VPS deploy uses. The desktop can open any public website and nothing
+private. It still has no route of its own: the sidecar
+(`deploy/computer/egress-proxy.cjs`, run from the computer image) resolves each
+name, refuses it if *any* answer is loopback, private, link-local, metadata or
+reserved, and connects to the address it checked, so a name cannot be re-pointed
+afterwards. Ports 80, 443, 8080 and 8443 only.
+
+The trade-off against `allowlist`: a page that tricks the agent can also send
+data to any public site. Sign in on this desktop only to accounts you would let
+the agent use. `open` removes the network wall as well; do not use it on a
+server.
+
+### Who can use it
+
+The caller's sign-in decides (`mayUseComputer`): an admin session or the
+operator token, never a workspace name in the request. A run started by that
+person gets the `desk` tools; if the desktop is off, the first use starts it.
+
 ## Not yet wired (honest list)
 
 - noVNC screen proxying through the daemon (hostPort is loopback-only;

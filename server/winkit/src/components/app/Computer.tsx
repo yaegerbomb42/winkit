@@ -1,6 +1,5 @@
 "use client";
 
-import { X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { computerAction, daemonBase, fetchComputerState, fetchDesk, holdDesk, vncViewerUrl, type ComputerStateView, type DaemonState, type DeskStatus } from "@/lib/daemon";
 import { getSettings } from "@/lib/settings";
@@ -32,7 +31,7 @@ export function useComputer(active: boolean): ComputerView {
   return { data, status, desk, refresh: useCallback(() => setNonce((n) => n + 1), []) };
 }
 
-export function ComputerPanel({ view, state, onClose }: { view: ComputerView; state: DaemonState | null; onClose: () => void }) {
+export function ComputerPanel({ view, state }: { view: ComputerView; state: DaemonState | null }) {
   const [src, setSrc] = useState<{ key: string; url: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -59,12 +58,7 @@ export function ComputerPanel({ view, state, onClose }: { view: ComputerView; st
   const denied = view.data?.access === "denied";
 
   return (
-    <aside className="wk-computer" aria-label="Computer">
-      <header>
-        <h2>Computer</h2>
-        {running && view.desk && <button type="button" className={mine ? "wk-btn primary" : "wk-btn"} disabled={busy} onClick={() => void act(() => holdDesk(getSettings(), !mine))}>{mine ? "Hand back" : "Take over"}</button>}
-        <button type="button" className="wk-icon" aria-label="Close computer" onClick={onClose}><X size={16} /></button>
-      </header>
+    <>
       {src && key === src.key ? (
         <div className="wk-screen" data-mine={mine || localVm || undefined}><iframe key={src.key} src={src.url} title="Live computer screen" /></div>
       ) : (
@@ -75,8 +69,10 @@ export function ComputerPanel({ view, state, onClose }: { view: ComputerView; st
             : <><p>The computer is off. Winkit turns it on when a task needs it.</p><button type="button" className="wk-btn" disabled={busy} onClick={() => void act(() => computerAction(getSettings(), "ensure"))}>{busy ? "Starting…" : "Turn on"}</button></>}
         </div>
       )}
-      {(error || mine) && <p className={error ? "wk-err" : "wk-hint"} role="status">{error || "You have control. Winkit waits until you hand it back."}</p>}
-      {running && !mine && !error && <p className="wk-hint">{view.desk?.window || "Desktop"}</p>}
-    </aside>
+      {(running || error) && <div className="wk-under">
+        <p className={error ? "wk-err" : "wk-hint"} role="status">{error || (mine ? "You have control. Winkit waits until you hand it back." : view.desk?.window || "Desktop")}</p>
+        {running && view.desk && <button type="button" className={mine ? "wk-btn primary" : "wk-btn"} disabled={busy} onClick={() => void act(() => holdDesk(getSettings(), !mine))}>{mine ? "Hand back" : "Take over"}</button>}
+      </div>}
+    </>
   );
 }

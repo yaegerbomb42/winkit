@@ -1,0 +1,93 @@
+[
+ {
+  "name": "computer_look",
+  "description": "Read the desktop as short text lines, each with a ref to act on. Cheap; prefer it to images.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "method": {
+     "type": "string",
+     "enum": [
+      "auto",
+      "ax",
+      "browser",
+      "vision"
+     ],
+     "description": "default auto"
+    },
+    "find": {
+     "type": "string",
+     "description": "only lines containing this"
+    },
+    "text": {
+     "type": "boolean",
+     "description": "also return readable page text"
+    },
+    "image": {
+     "type": "boolean",
+     "description": "attach a screenshot (costly)"
+    }
+   }
+  }
+ },
+ {
+  "name": "computer_act",
+  "description": "Do 1-12 steps in order, stopping at the first failure. Returns only what changed, so another look is rarely needed.",
+  "parameters": {
+   "type": "object",
+   "required": [
+    "steps"
+   ],
+   "properties": {
+    "steps": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 12,
+     "items": {
+      "type": "object",
+      "required": [
+       "do"
+      ],
+      "properties": {
+       "do": {
+        "type": "string",
+        "enum": [
+         "click",
+         "double",
+         "right",
+         "hover",
+         "type",
+         "key",
+         "scroll",
+         "drag",
+         "open",
+         "wait"
+        ]
+       },
+       "at": {
+        "type": "string",
+        "description": "Ref from look (a12, b5, v3) or pixels 'x,y'"
+       },
+       "to": {
+        "type": "string",
+        "description": "drag target"
+       },
+       "text": {
+        "type": "string",
+        "description": "type: text. key: combo like ctrl+l. open: URL, or terminal|files|editor|browser"
+       },
+       "clear": {
+        "type": "boolean",
+        "description": "type: replace existing text"
+       },
+       "amount": {
+        "type": "integer",
+        "description": "scroll notches (negative = up) or wait ms"
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+]

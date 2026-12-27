@@ -1,5 +1,12 @@
-// Egress allowlist for computer sessions.
+// Egress policy for computer sessions: none | allowlist | web | open.
 //
+// "web" is any public website and nothing private. Its sidecar is
+// deploy/computer/egress-proxy.cjs, which resolves names itself and refuses
+// private answers, so the DNS limit described below does not apply to it.
+// "open" puts the desktop on the ordinary docker bridge, where it can also
+// reach the host and other containers; avoid it.
+//
+// Allowlist policy:
 // Enforcement model (honest): session containers attach ONLY to an
 // internal docker network (no direct internet). The single way out is a
 // tinyproxy sidecar on that network + a bridge network, configured with
@@ -40,7 +47,7 @@ export function parseAllowlist(raw) {
 
 export function egressConfig(env = process.env) {
   const policy = String(env.WINKIT_COMPUTER_EGRESS || "allowlist").trim().toLowerCase();
-  if (!["none", "allowlist", "open"].includes(policy)) throw new Error("WINKIT_COMPUTER_EGRESS must be none|allowlist|open");
+  if (!["none", "allowlist", "web", "open"].includes(policy)) throw new Error("WINKIT_COMPUTER_EGRESS must be none|allowlist|web|open");
   const allowlist = policy === "allowlist"
     ? parseAllowlist(env.WINKIT_COMPUTER_EGRESS_ALLOWLIST ?? DEFAULT_ALLOWLIST.join(","))
     : [];
@@ -100,9 +107,12 @@ export function tinyproxyConf({ port = 8888, filterPath = "/etc/tinyproxy/filter
   ].join("\n");
 }
 
-/** Proxy env injected into session containers (allowlist policy only). */
+/** True when sessions live on the internal network and leave through the sidecar. */
+export const usesProxy = (cfg) => cfg.policy === "allowlist" || cfg.policy === "web";
+
+/** Proxy env injected into session containers. */
 export function proxyEnv(cfg) {
-  if (cfg.policy !== "allowlist") return {};
+  if (!usesProxy(cfg)) return {};
   const url = `http://${cfg.proxyName}:${cfg.proxyPort}`;
   return { http_proxy: url, https_proxy: url, HTTP_PROXY: url, HTTPS_PROXY: url, no_proxy: "localhost,127.0.0.1" };
 }
