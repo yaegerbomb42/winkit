@@ -98,6 +98,7 @@ import { createComputerRoutes } from "../daemon/computer/routes.mjs";
 import { VmLifecycle } from "../daemon/computer/lifecycle.mjs";
 import { resolveUserWorkspace } from "../daemon/computer/persistence.mjs";
 import { createClaudeRoutes, UserSessionStore } from "../daemon/runs/claude-code.mjs";
+import { createHostedApi, HOSTED_API_PREFIXES } from "../daemon/hosted-api/index.mjs";
 import { createPlatformRoutes, platformUserId, platformUserForWorkspace } from "../daemon/platform/routes.mjs";
 import { executeApprovalAction, connectorConnectBody } from "../daemon/platform/executor.mjs";
 import { claudeRecordToTelemetry, runStreamEventToTelemetry } from "../daemon/platform/telemetry-bridge.mjs";
@@ -21923,6 +21924,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 404, { error: "unknown admin route" });
     }
 
+    if (HOSTED_API_PREFIXES.some((x) => p === x || p.startsWith(x.endsWith("/") ? x : x + "/"))) { const raw = req.method === "GET" || req.method === "HEAD" ? "" : await readBody(req, 2 * 1024 * 1024); const hosted = createHostedApi({ home: HOME, previewPorts: async () => { const t = workspaceFrom(req, url, null, auth); const d = await previewListeningPorts(t); return d.error ? d : { ports: detectDevPorts(d.ports) }; } }); const r = await hosted.handle({ method: req.method, pathname: p, query: url.searchParams, body: safeJson(raw) || {}, raw, headers: req.headers, owner: accountOwnerForAuth(auth, req.headers) }); if (r) return json(res, r.status, r.body); }
     if (computerRoutes && (p === "/computer" || p.startsWith("/computer/"))) {
       // GET carries its inputs in the query (setup selected/probe, #919):
       // merge them into body so the card actually sees the preference.
