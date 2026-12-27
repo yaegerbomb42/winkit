@@ -41,7 +41,7 @@ COPY winkit_desk.py desk-mcp.cjs seed-claude.cjs /opt/winkit/
 RUN chmod 0755 /usr/local/bin/winkit-computer-entrypoint /opt/winkit/winkit_desk.py \
   && ln -s /opt/winkit/winkit_desk.py /usr/local/bin/desk \
   && printf '%s\n' '#!/bin/sh' \
-       'exec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage --no-first-run --no-default-browser-check \' \
+       'exec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage --no-first-run --no-default-browser-check --hide-crash-restore-bubble \' \
        '  --force-renderer-accessibility --remote-debugging-port=9223 ${https_proxy:+--proxy-server="$https_proxy"} \' \
        '  --user-data-dir="${WINKIT_BROWSER_PROFILE:-$HOME/workspace/.winkit-computer/browser-profile}" "$@"' \
        > /usr/local/bin/chromium \

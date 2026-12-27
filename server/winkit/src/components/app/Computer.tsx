@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { computerAction, daemonBase, fetchComputerState, fetchDesk, holdDesk, vncViewerUrl, type ComputerStateView, type DaemonState, type DeskStatus } from "@/lib/daemon";
 import { getSettings } from "@/lib/settings";
+import { report } from "@/lib/report";
 
 export type ComputerView = { data: ComputerStateView | null; status: number; desk: DeskStatus | null; refresh: () => void };
 
@@ -21,7 +22,7 @@ export function useComputer(active: boolean): ComputerView {
       if (!live) return;
       setData(r.data);
       setStatus(r.status);
-      const d = r.data?.session?.state === "running" ? await fetchDesk(getSettings()).catch(() => null) : null;
+      const d = r.data?.session?.state === "running" ? await fetchDesk(getSettings()).catch(report("read desktop")) : null;
       if (live) setDesk(d);
     };
     void poll();
@@ -69,7 +70,7 @@ export function ComputerPanel({ view, state, onClose }: { view: ComputerView; st
       ) : (
         <div className="wk-screen empty">
           {denied ? <p>This computer belongs to the site owner. Run Winkit on your own machine to get one of your own.</p>
-            : !view.data?.enabled ? <p>{view.status === 401 ? "Sign in to use the computer." : "No computer is set up here."}</p>
+            : !view.data?.enabled ? <p>{view.status === 401 ? "Sign in to use the computer." : view.status === 0 ? "Winkit is not answering." : "No computer is set up here."}</p>
             : session && session.state !== "stopped" ? <p>{session.screen?.error ? "The computer is on, but its screen is not answering." : "Starting the computer…"}</p>
             : <><p>The computer is off. Winkit turns it on when a task needs it.</p><button type="button" className="wk-btn" disabled={busy} onClick={() => void act(() => computerAction(getSettings(), "ensure"))}>{busy ? "Starting…" : "Turn on"}</button></>}
         </div>

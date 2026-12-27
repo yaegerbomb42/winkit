@@ -68,8 +68,8 @@ test.after(() => child?.kill("SIGTERM"));
 const post = (p, body) => fetch(BASE + p, { method: "POST", headers: auth, body: JSON.stringify(body) });
 const get = (p) => fetch(BASE + p, { headers: auth });
 
-async function run(prompt, pathChoice) {
-  const res = await post("/runs", { prompt, path: pathChoice, provider: { apiKey: "sk-test-not-a-real-key", baseUrl: "http://127.0.0.1:9/v1", protocol: "openai-chat", model: "scripted" } });
+async function run(prompt, pathChoice, baseUrl = "https://api.openai.com/v1") {
+  const res = await post("/runs", { prompt, path: pathChoice, provider: { apiKey: "sk-test-not-a-real-key", baseUrl, protocol: "openai-chat", model: "scripted" } });
   const body = await res.json();
   assert.ok(body.runId, "run start failed: " + res.status + " " + JSON.stringify(body));
   for (let i = 0; i < 300; i++) {

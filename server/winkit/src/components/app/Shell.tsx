@@ -19,6 +19,7 @@ import { RunTrace } from "./RunTrace";
 import { Sheet, type SheetTab } from "./Settings";
 import { Stream } from "./Stream";
 import "./app.css";
+import { report } from "@/lib/report";
 
 type Notice = { text: string; action?: { label: string; run: () => void } };
 
@@ -42,7 +43,7 @@ export function Shell() {
   const auto = useAutoCompute({ link, state, refresh, onStatus: ({ error }) => { if (error) setNotice({ text: classifyError(error, "vm-boot").cause }); } });
 
   useEffect(() => { applyEffort(); }, []);
-  useEffect(() => { if (online) void refreshProfiles().catch(() => null); }, [online]);
+  useEffect(() => { if (online) void refreshProfiles().catch(report("refresh models")); }, [online]);
   useEffect(() => { refresh(); }, [account.user?.id, refresh]);
 
   // One-time pairing link from a local daemon, and settings deep links.
@@ -92,7 +93,9 @@ export function Shell() {
 
   const profile = v2.activeProfileId ? v2.profiles[v2.activeProfileId] : null;
   const free = !!profile && isFreeRoute(profile.baseUrl, profile.model);
-  const signedIn = online || !!account.user;
+  const [hosted, setHosted] = useState(false); // known only in the browser
+  useEffect(() => { const t = setTimeout(() => setHosted(isHosted()), 0); return () => clearTimeout(t); }, []);
+  const signedIn = online || !!account.user || !hosted;
 
   const send = useCallback(async (text: string, atts: Attachment[]): Promise<boolean> => {
     setNotice(null);
@@ -156,7 +159,7 @@ export function Shell() {
             <h2>What should get done?</h2>
             {composer}
             {note}
-            {!note && signedIn && !profile && <p className="wk-hint">One step first: <button type="button" className="wk-text-btn" onClick={() => setSheet("models")}>connect a free model</button></p>}
+            {!note && online && !profile && <p className="wk-hint">One step first: <button type="button" className="wk-text-btn" onClick={() => setSheet("models")}>connect a free model</button></p>}
           </div>
         ) : (
           <>
@@ -171,7 +174,7 @@ export function Shell() {
         )}
       </main>
       {screen && <ComputerPanel view={computer} state={state} onClose={() => setScreen(false)} />}
-      {sheet && <Sheet tab={sheet} setTab={setSheet} onClose={() => setSheet(null)} signedIn={signedIn} computer={computer} onModels={() => void refreshProfiles().catch(() => null)} />}
+      {sheet && <Sheet tab={sheet} setTab={setSheet} onClose={() => setSheet(null)} signedIn={signedIn} computer={computer} onModels={() => void refreshProfiles().catch(report("refresh models"))} />}
     </div>
   );
 }

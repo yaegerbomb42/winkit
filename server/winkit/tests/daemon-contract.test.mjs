@@ -13,9 +13,10 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (698 names: + revealServerPoolKey)", () => {
+test("export surface characterized (705 names: + provider setup agent, computer desk, routeIsFree)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 698);
+  assert.equal(names.length, 705);
+  for (const k of ["openRouterBootstrap", "persistentComputerDesk", "providerSetup", "providerSetupState", "removeProviderProfile", "routeIsFree", "saveCustomProvider"]) assert.ok(k in daemon, k);
   assert.ok("plugRunContexts" in daemon, "plugRunContexts");
   assert.ok("buildDashboardState" in daemon, "buildDashboardState");
   assert.ok("persistentComputerCdpPort" in daemon, "persistentComputerCdpPort");

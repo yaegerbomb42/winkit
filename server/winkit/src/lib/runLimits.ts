@@ -7,6 +7,7 @@
  */
 import { useSyncExternalStore } from "react";
 import type { AttributeName, CompiledRuntimePlan } from "./agentConfigCompiler";
+import { readLocal, writeLocal } from "@/lib/report";
 
 export type Effort = "quick" | "standard" | "deep" | "max";
 export type RunLimits = { effort: Effort; minutes: number; usd: number };
@@ -46,14 +47,14 @@ export function parseLimits(raw: string | null): RunLimits {
 export function getLimits(): RunLimits {
   if (!loaded && typeof window !== "undefined") {
     loaded = true;
-    try { cache = parseLimits(window.localStorage.getItem(KEY)); } catch { /* storage blocked: defaults */ }
+    cache = parseLimits(readLocal(KEY));
   }
   return cache;
 }
 
 export function setLimits(patch: Partial<RunLimits>) {
   cache = { ...getLimits(), ...patch };
-  try { window.localStorage.setItem(KEY, JSON.stringify(cache)); } catch { /* lasts for this tab */ }
+  writeLocal(KEY, JSON.stringify(cache));
   listeners.forEach((l) => l());
   applyEffort();
 }

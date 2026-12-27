@@ -4,6 +4,7 @@ import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Attachment } from "@/lib/agent";
 import { Dials } from "./Dials";
+import { readLocal, writeLocal } from "@/lib/report";
 
 const DRAFT = "winkit.draft.v2";
 let n = 0;
@@ -24,7 +25,7 @@ export function Composer({ running, onSend, onStop, inputRef, autoFocus }: {
 
   useEffect(() => {
     const t = setTimeout(() => {
-      try { setText((cur) => cur || localStorage.getItem(DRAFT) || ""); } catch { /* no saved draft */ }
+      setText((cur) => cur || readLocal(DRAFT) || "");
       if (autoFocus && window.matchMedia("(pointer: fine)").matches) inputRef.current?.focus();
     }, 0);
     return () => clearTimeout(t);
@@ -34,7 +35,7 @@ export function Composer({ running, onSend, onStop, inputRef, autoFocus }: {
     if (el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 260) + "px"; }
   }, [text, inputRef]);
 
-  const write = (v: string) => { setText(v); try { if (v) localStorage.setItem(DRAFT, v); else localStorage.removeItem(DRAFT); } catch { /* draft lasts for this tab */ } };
+  const write = (v: string) => { setText(v); writeLocal(DRAFT, v); };
   const add = (files: Iterable<File>) => setAtts((a) => [...a, ...[...files].map((f) => ({ id: "f" + ++n, kind: f.type.startsWith("image/") ? ("image" as const) : ("file" as const), name: f.name || "pasted-image.png", file: f }))].slice(0, 12));
   const send = async () => {
     if (!text.trim() || running || busy) return;

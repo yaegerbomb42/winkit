@@ -13,7 +13,7 @@ const TABS: { id: SheetTab; label: string }[] = [{ id: "models", label: "Models"
 
 export function Sheet({ tab, setTab, onClose, signedIn, computer, onModels }: { tab: SheetTab; setTab: (t: SheetTab) => void; onClose: () => void; signedIn: boolean; computer: ComputerView; onModels: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const d = ref.current; if (d && !d.open) d.showModal(); }, []);
+  useEffect(() => { const d = ref.current; if (d && !d.open) { d.showModal(); d.querySelector<HTMLElement>('[aria-selected="true"]')?.focus(); } }, []);
   return (
     <dialog ref={ref} className="wk-sheet" aria-label="Settings" onClose={onClose} onClick={(e) => { if (e.target === ref.current) ref.current?.close(); }}>
       <div className="wk-sheet-in">
@@ -22,7 +22,7 @@ export function Sheet({ tab, setTab, onClose, signedIn, computer, onModels }: { 
           <button type="button" className="wk-icon" aria-label="Close settings" onClick={() => ref.current?.close()}><X size={16} /></button>
         </nav>
         <div className="wk-sheet-body" role="tabpanel">
-          {tab === "account" || !signedIn ? <Account signedIn={signedIn} reason={tab} /> : tab === "models" ? <Models onChange={onModels} /> : tab === "computer" ? <ComputerSettings view={computer} /> : <Tools />}
+          {tab === "account" || !signedIn ? <><Account signedIn={signedIn} reason={tab} />{tab === "account" && <section><h3>Plans</h3><p>Winkit is free with your own keys or local models. Pro, $12/mo test price, is waitlist only: nothing is charged yet. <a href="/pricing/">See what it adds</a></p></section>}<p className="wk-foot">{([["/about/", "About"], ["/pricing/", "Pricing"], ["/faq/", "FAQ"], ["/privacy/", "Privacy"], ["/terms/", "Terms"], ["/security/", "Security"], ["https://github.com/yaegerbomb42/winkit", "GitHub"]]).map(([href, label]) => <a key={href} href={href}>{label}</a>)}</p></> : tab === "models" ? <Models onChange={onModels} /> : tab === "computer" ? <ComputerSettings view={computer} /> : <Tools />}
         </div>
       </div>
     </dialog>

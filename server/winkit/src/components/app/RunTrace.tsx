@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { Entry, Stats } from "@/lib/agent";
 import { fetchRails, type RunRails } from "@/lib/daemon";
 import { getSettings } from "@/lib/settings";
-import { buildTrace, clock, compact } from "@/lib/runTrace";
+import { buildTrace, clock, compact, headAt } from "@/lib/runTrace";
 import type { RunLimits } from "@/lib/runLimits";
 
 const W = 720, PAD = 10, LANE = 14;
@@ -37,8 +37,8 @@ export function RunTrace({ entries, running, stats, limits, free }: { entries: E
   const end = main.to ?? Math.max(now, trace.startedAt);
   const elapsed = end - trace.startedAt;
   const deadline = running ? limits.minutes * 60_000 : 0;
-  const span = Math.max(deadline, elapsed, 1000);
-  const x = (at: number) => PAD + (Math.min(Math.max(0, at - trace.startedAt), span) / span) * (W - PAD * 2);
+  const past = headAt(elapsed, deadline) * (W - PAD * 2);
+  const x = (at: number) => PAD + (Math.min(Math.max(0, at - trace.startedAt), elapsed) / Math.max(1, elapsed)) * past;
   const h = 12 + trace.lanes.length * LANE;
   const spent = running ? rails?.spentUsd : stats.cost;
   const contexts = trace.lanes.length;

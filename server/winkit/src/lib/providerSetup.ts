@@ -4,6 +4,7 @@
 import { daemonBase, daemonHeaders } from "./daemon";
 import { getSettings } from "./settings";
 import { refreshProfiles } from "./settingsV2";
+import { report } from "@/lib/report";
 
 export type SetupProvider = { id: string; name: string; host: string; model: string; models: string[]; main: boolean };
 export type SetupState = { free: { models: string[] } | null; mainProfileId: string | null; providers: SetupProvider[] };
@@ -35,7 +36,7 @@ export async function fetchSetup(): Promise<SetupState | null> {
 
 async function change(path: string, body: unknown): Promise<SetupReply> {
   const r = await call(path, body);
-  if (r.state) await refreshProfiles().catch(() => null); // runs resolve their model from this copy
+  if (r.state) await refreshProfiles().catch(report("refresh models")); // runs resolve their model from this copy
   return r;
 }
 

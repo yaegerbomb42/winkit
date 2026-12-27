@@ -1,5 +1,5 @@
-import Workspace from "@/components/Workspace";
+import { Shell } from "@/components/app/Shell";
 
 export default function Page() {
-  return <Workspace />;
+  return <Shell />;
 }

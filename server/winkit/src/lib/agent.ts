@@ -77,6 +77,8 @@ export type Entry = {
   fileEdit?: FileEdit;
   /** Tool wall latency (tool_use -> tool_result) when both stamps were recorded; absent = unmeasured. */
   toolLatencyMs?: number;
+  /** A context the agent opened (sub-agent); endedAt appears when the harness reports it finished. */
+  context?: { taskId: string; endedAt?: number };
   /** Served-model badge for the turn that produced this entry; absent when unknown (older entries). */
   turn?: TurnBadge;
   /** Daemon identity (runId, seq, blockIndex); id above is presentation-only. */
@@ -896,6 +898,15 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       // Free models are often busy: say so instead of looking frozen.
       if (ev.type === "system" && ev.subtype === "api_retry" && Number(ev.attempt) >= 2) {
         add({ kind: "status", tag: "retry", text: `${ev.error_status === 429 ? "The model is busy" : "The model did not answer"}. Trying again (${Number(ev.attempt)} of ${Number(ev.max_retries) || 10})` });
+        return;
+      }
+      if (ev.type === "system" && ev.subtype === "task_started" && ev.task_id && ev.task_type !== "local_bash") {
+        add({ kind: "tool", tag: "context", text: oneLine(String(ev.description || "Sub-task"), 120), context: { taskId: String(ev.task_id) } });
+        return;
+      }
+      if (ev.type === "system" && ev.subtype === "task_notification" && ev.task_id) {
+        const endedAt = Date.now();
+        setEntries((all) => all.map((e) => (e.context?.taskId === String(ev.task_id) && !e.context.endedAt ? { ...e, context: { ...e.context, endedAt } } : e)));
         return;
       }
       if (ev.type === "system" && ev.subtype === "init") {

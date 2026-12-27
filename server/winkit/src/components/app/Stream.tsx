@@ -24,7 +24,7 @@ function Work({ entries, live }: { entries: Entry[]; live: boolean }) {
       {open && (
         <ol>{entries.map((e) => (
           <li key={e.id} data-err={e.err || undefined}>
-            <span>{LABEL[e.kind] ?? e.tag}</span>
+            <span>{e.context ? "Context" : LABEL[e.kind] ?? e.tag}</span>
             {e.detail || e.text.length > 140
               ? <details><summary>{e.text.slice(0, 140)}</summary><pre>{e.detail || e.text}</pre></details>
               : <code>{e.kind === "checkpoint" && e.checkpoint ? `${e.checkpoint.filesChanged} files, +${e.checkpoint.insertions} −${e.checkpoint.deletions}` : e.text}</code>}
