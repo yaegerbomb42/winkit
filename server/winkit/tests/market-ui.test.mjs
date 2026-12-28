@@ -1,6 +1,9 @@
 import "./helpers.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { projectEvents, withPrompts } from "../src/lib/trajectory.ts";
 import { groupStream } from "../src/lib/runTrace.ts";
 import { about, customFrom, money, strongerLane, whoPays } from "../src/lib/market.ts";
@@ -43,4 +46,14 @@ test("the dials seed the offer, and control stays unset until someone chooses it
   assert.deepEqual(customFrom(parseLimits(null)), { minutes: 30 });
   assert.deepEqual(customFrom(parseLimits('{"usd":5,"autonomy":"full"}')), { minutes: 30, capUsd: 5, autonomy: "full" });
   assert.equal(pathForRun(parseLimits('{"autonomy":"root"}')).autonomy, "external-ask");
+});
+
+test("the receipt table has a column header for every column", () => {
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../src/components/app/Quotes.tsx"), "utf8");
+  const table = src.slice(src.indexOf("<table>"), src.indexOf("</table>"));
+  const head = table.slice(table.indexOf("<thead>"), table.indexOf("</thead>"));
+  assert.match(head, /<th scope="col">[\s\S]*Item[\s\S]*<\/th>/);
+  assert.match(head, /<th scope="col">Predicted<\/th>/);
+  assert.match(head, /<th scope="col">Actual<\/th>/);
+  assert.doesNotMatch(head, /<td[\s/>]/);
 });

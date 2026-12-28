@@ -39,6 +39,7 @@ per commit — see `git log -- server/winkit` for the full record.
   with screenshot evidence, and origin-scoped site memory.
 ### Fixed
 
+- Receipt table: the Predicted / Actual comparison now has a proper `<thead>` with `<th scope="col">` headers (SonarCloud S5256).
 - Helper/install: an explicit `--model` outside the catalog is now honored as a
   custom model (plan, pull, and disk preflight) instead of silently falling
   back to the recommended model; install text no longer prints an undefined

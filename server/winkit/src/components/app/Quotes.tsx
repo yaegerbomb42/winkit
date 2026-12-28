@@ -88,7 +88,13 @@ export function Receipt({ s, latest, onStronger, onFork }: { s: Settlement; late
       <h3>{s.outcomeLabel}</h3>
       {s.reason && <p>{s.reason}</p>}
       <table>
-        <thead><tr><td /><th scope="col">Predicted</th><th scope="col">Actual</th></tr></thead>
+        <thead>
+          <tr>
+            <th scope="col"><span className="wk-sr">Item</span></th>
+            <th scope="col">Predicted</th>
+            <th scope="col">Actual</th>
+          </tr>
+        </thead>
         <tbody>
           <tr><th scope="row">{s.mode === "hosted" ? "Cost" : "Model cost"}</th><td>{cost(s.predicted.costUsd)}</td><td>{s.mode === "hosted" ? money(s.chargedUsd) : cost(s.actual.costUsd)}</td></tr>
           <tr><th scope="row">Time</th><td>{s.predicted.seconds === null ? "Not known" : about(s.predicted.seconds)}</td><td>{s.actual.seconds === null ? "Not known" : clock(s.actual.seconds * 1000)}</td></tr>
