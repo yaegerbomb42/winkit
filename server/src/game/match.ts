@@ -1,7 +1,7 @@
 import {
   ARMOR_MAX, BTN, CAUSE, DT, ENDED_TIMEOUT, EV, FAR_SNAPSHOT_EVERY, HEALTH, ITEMS, ITEM_REACH, LATE_JOIN_WAIT, MODES, NET, POWER, PW, REGEN,
   REGION, RESPAWN_TIME, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TEAM, TEAM_SIZE, TICK_RATE, WEAPONS, WP, Writer, clamp, clampLoadout, copySim, createSim,
-  createStepOut, createZone, defaultSettings, dist3, eyePosition, flightAdvance, flightStep, horizSpeed, isLeg, isWeaponItem, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip,
+  createStepOut, createZone, defaultSettings, dist3, eyePosition, flightAdvance, flightStep, horizSpeed, isLeg, isLoadout, isWeaponItem, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip,
   stepPlayer, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type EntitySample, type Flyer, type KillClip, type MatchSettings, type ModeId, type ModeRules, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type StepOut, type WorldPhysics, type Zone,
@@ -96,8 +96,8 @@ export class Match {
   /** Takes effect at once before the match, otherwise with the next life. */
   chooseWeapon(id: number, weapon: number) {
     const p = this.players.get(id);
-    if (!p || this.rules.survival) return;
-    p.weapon = clampLoadout(weapon);
+    if (!p || this.rules.survival || !Number.isInteger(weapon) || !isLoadout(weapon)) return;
+    p.weapon = weapon;
     if (this.phase !== "live" && p.sim.weapon !== p.weapon) { p.sim.weapon = p.weapon; p.sim.ammo = WEAPONS[p.weapon]!.magazine; p.sim.reload = p.sim.fireCd = p.sim.spin = p.sim.ads = 0; this.clearAxes(id); }
   }
   chooseTeam(id: number, team: number): boolean {
@@ -285,7 +285,7 @@ export class Match {
       if (ev & EV.giant) { p.health += POWER.giantHealth; this.power(p, PW.giant); }
       if (ev & EV.reloaded && p.sim.weapon === WP.tomahawk) this.clearAxes(p.id); // Fresh ones from the belt: the thrown ones are gone
       if (ev & EV.fire) { this.fire(p, c.view); if (this.phase === "ended") return; }
-      p.weapon = p.sim.weapon;
+      if (this.rules.survival) p.weapon = p.sim.weapon; // Swaps. Elsewhere it is the choice for the next life
     }
   }
 

@@ -124,8 +124,19 @@ describe("weapons", () => {
     const g = duel("ffa", [WP.tomahawk]); g.place(g.b, 30, 30); g.input(g.a, { buttons: BTN.fire, yaw: Math.PI / 2, pitch: -0.05 }); g.ticks(60, () => g.input(g.a, {})); expect(g.a.sim.ammo).toBe(4); expect(g.m.axes).toHaveLength(1);
     const x = g.m.axes[0]!; g.place(g.b, x.x + 0.6, x.z); g.ticks(12); expect(g.m.axes).toHaveLength(1); g.place(g.b, 30, 30); g.place(g.a, x.x + 0.6, x.z); g.ticks(12, () => g.input(g.a, {})); expect(g.m.axes).toHaveLength(1); g.ticks(4, () => g.input(g.a, { buttons: BTN.use })); expect(g.m.axes).toHaveLength(0); expect(g.a.sim.ammo).toBe(5); expect(g.of("axe").at(-1)).toMatchObject({ by: 1 });
   });
-  it("a new weapon chosen in a fight arrives with the next life", () => {
-    const g = duel(); g.m.chooseWeapon(1, WP.bow); expect(g.a.sim.weapon).toBe(WP.rifle); g.a.health = 1; g.input(g.b, { buttons: BTN.fire, ...g.aim(g.b, g.a) }); g.ticks(1); expect(g.a.alive).toBe(false); g.ticks(185); expect(g.a.sim.weapon).toBe(WP.bow); expect(g.a.sim.ammo).toBe(10);
+  it.each<ModeId>(["ffa", "tdm"])("a new weapon chosen in a %s fight arrives with the next life", (mode) => {
+    const g = duel(mode), inputs: Partial<Command>[] = [{}, { my: 1 }, { buttons: BTN.fire, pitch: 0.5 }, { buttons: BTN.swap }];
+    const play = (k: number) => { let i = 0; g.ticks(k, () => g.input(g.a, inputs[Math.floor(i++ / 10) % inputs.length]!)); };
+    g.m.chooseWeapon(1, WP.sniper); play(120); expect(g.a.weapon).toBe(WP.sniper); expect(g.a.sim.weapon).toBe(WP.rifle);
+    g.m.chooseWeapon(1, WP.bow); for (const bad of [999, 1.5, NaN, WP.knife]) g.m.chooseWeapon(1, bad); play(120);
+    expect(g.a.weapon).toBe(WP.bow); expect(g.a.sim.weapon).toBe(WP.rifle); expect(g.a.sim.ammo).toBeLessThan(RIFLE.magazine);
+    g.place(g.a, -30, -30.5, -Math.PI / 2); g.a.health = 1; g.input(g.b, { buttons: BTN.fire, ...g.aim(g.b, g.a) }); g.ticks(1); expect(g.a.alive).toBe(false); expect(g.a.sim.weapon).toBe(WP.rifle);
+    g.ticks(185); expect(g.a.alive).toBe(true); expect(g.a.sim.weapon).toBe(WP.bow); expect(g.a.sim.ammo).toBe(WEAPONS[WP.bow]!.magazine);
+    g.ticks(10, () => g.input(g.a, {})); expect(g.a.weapon).toBe(WP.bow); expect(g.a.sim.weapon).toBe(WP.bow);
+  });
+  it("a weapon chosen before the match is in hand at once", () => {
+    const g = setup(2); g.m.chooseWeapon(1, WP.sniper); expect(g.p[0]!.sim.weapon).toBe(WP.sniper); expect(g.p[0]!.sim.ammo).toBe(WEAPONS[WP.sniper]!.magazine);
+    g.live(); expect(g.p[0]!.weapon).toBe(WP.sniper); expect(g.p[0]!.sim.weapon).toBe(WP.sniper);
   });
 });
 
@@ -159,6 +170,8 @@ describe("battle royale", () => {
     const gun = g.m.phys.map.items.findIndex((i) => i.kind === "rifle"); expect(gun).toBeGreaterThanOrEqual(0);
     const it = g.m.phys.map.items[gun]!; g.place(g.p[0]!, it.x, it.z); g.p[0]!.sim.y = it.y; g.ticks(4, () => g.input(g.p[0]!, { buttons: BTN.use }));
     expect(g.p[0]!.sim.weapon, `${it.x},${it.y},${it.z} vs ${g.p[0]!.sim.x},${g.p[0]!.sim.y},${g.p[0]!.sim.z}`).toBe(WP.rifle); expect(g.m.gone()).toContain(gun);
+    const p = g.p[0]!; expect(p.weapon).toBe(WP.rifle);
+    for (const w of [WP.knife, WP.rifle]) { g.input(p, { buttons: BTN.swap }); g.ticks(1); g.input(p, {}); g.ticks(1); expect(p.sim.weapon).toBe(w); expect(p.weapon).toBe(w); }
   });
   it("fallout hurts whoever stands in it and nobody else, and ends every match", () => {
     const g = setup(2, "br"); g.live(); const [a, b] = g.p as [Player, Player], z = g.m.zone!, w = z.blasts.reduce((p, q) => (p.at < q.at ? p : q)); a.protectedUntil = b.protectedUntil = 0; z.start = g.m.tickNo - (w.at + 3) * 60;
