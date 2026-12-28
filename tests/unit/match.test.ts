@@ -295,3 +295,52 @@ describe("match flow", () => {
     const s = readSnapshot(g.m.snapshot(2)).shots; expect(s).toHaveLength(1); expect(s[0]!.surface).toBe(SURFACE_BODY); expect(readSnapshot(g.m.snapshot(1)).shots).toHaveLength(0);
   });
 });
+
+describe("once the match is won, nothing more happens", () => {
+  /** Three or more in the open: 1 is one kill short of winning, about to kill 2, and 3 (a Giant) stands over 4. */
+  function brink(weapon = 0) {
+    const g = setup(4, "ffa", [weapon]); g.live(); const [a, b, c, d] = g.p as [Player, Player, Player, Player];
+    g.place(a, -30, -30.5, -Math.PI / 2); g.place(b, -24.8, -30.5, Math.PI / 2); g.place(c, 20, 30.5); g.place(d, 20.5, 30.5); g.ticks(1);
+    a.kills = g.m.rules.scoreToWin - 1; b.health = 1; g.sent.length = 0;
+    return { ...g, a, b, c, d };
+  }
+  const giant = (q: Player) => { q.sim.size = POWER.giantSize; q.sim.giantT = 5; };
+  /** Everything sent after "end" that would mean play went on. */
+  const after = (g: { sent: Sent[] }) => { const i = g.sent.findIndex((s) => s.type === "end"); expect(i).toBeGreaterThanOrEqual(0); return g.sent.slice(i + 1).map((s) => s.type); };
+  const over = (g: ReturnType<typeof brink>, kills = 1) => {
+    expect(g.m.phase).toBe("ended"); expect(g.of("end")).toHaveLength(1); expect(g.of("kill")).toHaveLength(kills); expect(after(g)).toEqual([]);
+    g.ticks(60, () => g.p.forEach((q) => g.input(q, { buttons: BTN.fire | BTN.use }))); expect(g.of("end")).toHaveLength(1); expect(g.of("kill")).toHaveLength(kills); expect(after(g)).toEqual([]);
+  };
+  it("a winning shot stops a Giant from stomping someone in the same tick", () => {
+    const g = brink(); giant(g.c); g.d.health = 1; g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1);
+    expect(g.b.alive).toBe(false); expect(g.d.alive).toBe(true); expect(g.of("end")[0]).toMatchObject({ winner: 1, reason: "score", clip: { killer: 1, victim: 2 } }); expect(readSnapshot(g.m.snapshot(4)).shots).toHaveLength(1); over(g);
+  });
+  it("a winning shot stops commands still to come from taking anything", () => {
+    const g = brink(), i = g.m.phys.map.items.findIndex((q) => q.kind === "med"), it = g.m.phys.map.items[i]!; g.d.health = 50; g.place(g.d, it.x, it.z); g.d.sim.y = it.y;
+    g.input(g.d, { buttons: BTN.use }); g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1);
+    expect(g.d.health).toBe(50); expect(g.m.gone()).toEqual([]); over(g);
+  });
+  it("a winning arrow stops the stomps, the healing and the other arrows", () => {
+    const g = brink(WP.bow), aim = () => g.aim(g.a, g.b, 0.8);
+    g.ticks(20, () => g.input(g.a, { buttons: BTN.ads, ...aim() })); g.input(g.a, { buttons: BTN.fire | BTN.ads, ...aim() }); g.ticks(1); g.d.hurtTick = -999;
+    for (let i = 0; i < 40 && g.m.phase === "live"; i++) { giant(g.c); g.d.protectedUntil = g.m.tickNo + 1; const f = (g.m as any).flyers[0]; if (f && Math.abs(f.x - g.b.sim.x) < f.vx / 60 + 0.6) { g.d.protectedUntil = 0; g.d.health = 1; } g.input(g.a, aim()); g.ticks(1); }
+    expect(g.b.alive).toBe(false); expect(g.d.alive).toBe(true); expect(g.d.health).toBe(1); expect(g.of("land")).toHaveLength(1); over(g);
+  });
+  it("a winning stomp is the last one, even with others underfoot and other Giants about", () => {
+    const g = brink(); g.a.kills = 0; g.c.kills = g.m.rules.scoreToWin - 1; giant(g.c); giant(g.a); g.b.health = g.d.health = 1; g.place(g.b, 19.5, 30.5); g.place(g.d, 20.5, 30.5); g.ticks(1);
+    expect([g.b, g.d].filter((q) => q.alive)).toHaveLength(1); expect(g.of("end")[0]).toMatchObject({ winner: 3 }); over(g);
+    const h = brink(); h.a.kills = 0; h.c.kills = h.m.rules.scoreToWin - 1; giant(h.c); giant(h.d); h.place(h.d, 0, 30.5); h.place(h.a, 20.5, 30.5); h.place(h.b, 0.5, 30.5); h.a.health = h.b.health = 1; h.ticks(1);
+    expect(h.a.alive).toBe(false); expect(h.b.alive).toBe(true); over(h);
+  });
+  it("the last one standing is not hurt by fallout in the tick that wins", () => {
+    const g = setup(3, "br"); g.live(); const z = g.m.zone!, w = z.blasts.reduce((p, q) => (p.at < q.at ? p : q)); z.start = g.m.tickNo - (w.at + 3) * 60; g.sent.length = 0;
+    for (const q of g.p) { Object.assign(q.sim, { x: w.x, z: w.z }); q.health = 0.001; } g.ticks(6);
+    expect(g.of("end")).toHaveLength(1); expect(g.of("end")[0]).toMatchObject({ reason: "last", winner: 3 }); expect(g.of("kill")).toHaveLength(2); expect(g.m.left).toBe(1); expect(after(g)).toEqual([]);
+  });
+  it("finishing twice counts once, and the next phase still follows", () => {
+    const g = brink(); g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1); const ends = g.m.phaseEnd; g.ticks(5);
+    (g.m as unknown as { finish(r: string): void }).finish("time"); expect(g.of("end")).toHaveLength(1); expect(g.m.phaseEnd).toBe(ends);
+    g.input(g.d, {}); g.input(g.d, {}); g.ticks(1); expect(g.d.queue).toHaveLength(0);
+    g.ticks(ends - g.m.tickNo + 1); expect(g.m.phase).toBe("waiting"); expect(g.p.every((q) => q.alive && q.health === HEALTH)).toBe(true);
+  });
+});
