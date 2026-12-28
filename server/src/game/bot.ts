@@ -1,0 +1,234 @@
+import {
+  BTN, HEALTH, ST, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE,
+  type Command, type ItemKind, type Vec3,
+} from "@winkit/shared";
+import type { Match } from "./match";
+import type { Nav, Spot } from "./nav";
+import type { Player } from "./player";
+
+/*
+ * A computer opponent. It plays through the same commands a person sends and gets no other help: it sees only
+ * what a clear line of sight shows, needs time to react, turns at a limited rate and misses.
+ */
+
+/** Ticks between decisions. Opponents take turns, so the cost is spread out. */
+const THINK_EVERY = 8;
+const SIGHT = 95, NOTICE = 14, FIELD_OF_VIEW = 1.25, LOOKS = 4;
+const ITEM_RANGE = 45, GOAL_REACHED = 4, FALLOUT_MARGIN = 32;
+/** Close enough to pick something up, and to turn toward the next corner. */
+const AT_ITEM = 0.9, AT_CORNER = 0.4;
+/** Everyone looks for a weapon first: nobody starts a fight this early, though they answer one. */
+const OPENING = 9 * TICK_RATE;
+/** A goal nobody reaches is dropped after this many ticks. */
+const GOAL_TIME = 60 * 14;
+/** Moving less than this between checks counts as stuck. */
+const STUCK_EVERY = 40, STUCK_DISTANCE = 1.1;
+const FEELER = 5, TURNS = [0, 0.45, -0.45, 0.95, -0.95, 1.5, -1.5, 2.2, -2.2, Math.PI];
+/** The distance each weapon likes to fight at, and the furthest it bothers to shoot. By weapon index. */
+const LIKES = [22, 60, 28, 12, 12, 1.2, 14], REACH = [80, 95, 65, 24, 38, 2.4, 40];
+/** The first shots at somebody go wide and close in, so a fight announces itself before it hurts. */
+const WARNING = 5, SETTLE = 1.1 * TICK_RATE;
+/** Never more than this many after the same person, unless that person is on top of them. */
+const CROWD = 2;
+/** Health at which somebody breaks off to patch up, and how far they will run for it. */
+const HURT = 42, MED_RANGE = 40;
+/** How long somebody who slipped away is worth following. */
+const HUNT = 7 * TICK_RATE;
+/** Better first. */
+const RANK = [6, 4, 4, 2, 5, 0, 1];
+/** Rewards that ask for no driving. */
+const ON_FOOT = new Set<number>([ST.uav, ST.double, ST.dog, ST.lightning, ST.juggernaut, ST.pack, ST.storm]);
+
+const between = (r: number, lo: number, hi: number) => lo + (hi - lo) * r;
+const flat = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(a.x - b.x, a.z - b.z);
+
+export class Bot {
+  private rnd: () => number;
+  private seq = 0;
+  private target = 0; private seenSince = 0; private reaction = 0; private lastSeen = -999; private seenAt: Spot = { x: 0, z: 0 };
+  private goal: Spot | null = null; private goalSince = 0; private path: Spot[] = [];
+  /** The item being fetched, by its place in the map's list, and those that could not be reached. */
+  private item = -1; private given = new Set<number>(); private liveSince = Infinity;
+  private heading = 0; private side = 1; private strafeUntil = 0; private strafe = 0;
+  private yaw = 0; private pitch = 0; private missYaw = 0; private missPitch = 0;
+  private markX = 0; private markZ = 0; private stuck = 0; private jump = false; private leap = false;
+  /** How this one likes to fight: 0.6 gets in your face, 1.4 keeps away. */
+  private readonly nerve: number;
+  private fleeing = false; private planned = 0; private huntUntil = 0; private slide = 0;
+  private spawned = -1; private health = HEALTH;
+
+  /** `skill` runs from 0 (slow and wild) to 1 (quick and steady). */
+  constructor(readonly id: number, private readonly skill: number, seed: number, private readonly nav: Nav, private readonly crowd: (target: number, by: number) => number = () => 0) { this.rnd = mulberry(seed); this.nerve = between(this.rnd(), 0.6, 1.4); }
+  get targeting() { return this.target; }
+
+  /** The next command, or null while there is nothing to do. Call once a tick. */
+  think(m: Match): Command | null {
+    const p = m.players.get(this.id);
+    if (!p || !p.alive || m.phase === "ended") return null;
+    if (p.spawnTick !== this.spawned) this.reborn(p);
+    if (m.phase === "live") this.liveSince = Math.min(this.liveSince, m.tickNo); else this.liveSince = Infinity;
+    this.seq = Math.max(this.seq, p.lastSeq); this.jump = this.leap = false;
+    if ((m.tickNo + this.id) % STUCK_EVERY === 0) this.checkStuck(p);
+    if ((m.tickNo + this.id) % THINK_EVERY === 0) { this.look(m, p); this.choose(m, p); this.heading = this.route(m, p); this.reward(m, p); }
+    else if (this.path.length) this.heading = this.route(m, p); // Corners need a steady hand
+    const enemy = this.enemy(m);
+    if (this.fleeing && (this.item < 0 || p.health > HURT * 1.5)) this.fleeing = false;
+    return enemy && !this.fleeing ? this.fight(m, p, enemy) : this.travel(m, p);
+  }
+
+  private reborn(p: Player) {
+    this.spawned = p.spawnTick; this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.path = []; this.given.clear(); this.stuck = 0; this.health = p.health;
+    this.yaw = this.heading = p.sim.yaw; this.pitch = 0; this.markX = p.sim.x; this.markZ = p.sim.z; this.lastSeen = -999;
+  }
+  private enemy(m: Match): Player | null { const q = this.target ? m.players.get(this.target) : undefined; return q?.alive ? q : null; }
+
+  // ---- Seeing
+
+  private look(m: Match, p: Player) {
+    const eye = eyePosition(p.sim), hurt = p.health < this.health; this.health = p.health;
+    if (!hurt && !this.target && m.tickNo - this.liveSince < OPENING) return;
+    const near = [...m.players.values()].filter((q) => q !== p && q.alive && flat(q.sim, p.sim) < SIGHT)
+      .sort((a, b) => flat(a.sim, p.sim) - flat(b.sim, p.sim)).slice(0, LOOKS);
+    const seen = near.find((q) => {
+      const away = Math.abs(wrapAngle(Math.atan2(-(q.sim.x - eye.x), -(q.sim.z - eye.z)) - this.yaw));
+      return (q.id === this.target || hurt || away < FIELD_OF_VIEW || flat(q.sim, p.sim) < NOTICE) && (q.id === this.target || flat(q.sim, p.sim) < NOTICE || this.crowd(q.id, this.id) < CROWD) && this.visible(m, eye, q);
+    });
+    if (!seen) {
+      const lost = this.enemy(m);
+      if (lost && m.tickNo - this.lastSeen > TICK_RATE * 1.5) { this.target = 0; if (!this.fleeing) { this.goTo(m, this.seenAt.x, this.seenAt.z); this.path = Math.abs(p.sim.y) < 0.6 ? this.nav.path(p.sim, this.seenAt) : []; this.huntUntil = m.tickNo + HUNT; } } // Goes and looks where they went
+      else if (!lost) this.target = 0;
+      return;
+    }
+    if (seen.id !== this.target) {
+      this.target = seen.id; this.seenSince = m.tickNo; this.reaction = between(this.rnd(), 0.8, 1.2) * lerp(48, 18, this.skill);
+    }
+    this.lastSeen = m.tickNo; this.seenAt = { x: seen.sim.x, z: seen.sim.z };
+    if (p.health < HURT && !this.fleeing) this.breakOff(m, p);
+    const wild = lerp(WARNING, 1, clamp((m.tickNo - this.seenSince - this.reaction) / SETTLE, 0, 1));
+    const spread = lerp(0.055, 0.016, this.skill) * (1 + horizSpeed(seen.sim) * 0.06) * wild;
+    this.missYaw = (this.rnd() + this.rnd() - 1) * spread; this.missPitch = (this.rnd() + this.rnd() - 1) * spread * 0.6;
+  }
+  /** Hurt, with something to patch up with in reach: turns and runs for it. */
+  private breakOff(m: Match, p: Player) {
+    const i = this.nearestItem(m, p, (k) => k === "med", MED_RANGE); if (i < 0) return;
+    const it = m.phys.map.items[i]!; this.goTo(m, it.x, it.z); this.path = this.nav.path(p.sim, it); this.item = i; this.fleeing = true;
+  }
+  private visible(m: Match, eye: Vec3, q: Player) { const s = q.sim; return m.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * 0.8 * s.size, s.z); }
+
+  // ---- Where to go
+
+  private choose(m: Match, p: Player) {
+    const s = p.sim, z = m.zone;
+    if (z && zoneMargin(z, (m.tickNo - z.start) / TICK_RATE + 4, s.x, s.z) < FALLOUT_MARGIN) { this.goTo(m, z.x + (this.rnd() - 0.5) * 8, z.z + (this.rnd() - 0.5) * 8); return; }
+    if (this.item >= 0) {
+      if (m.tickNo - this.goalSince < GOAL_TIME && !m.gone().includes(this.item)) return;
+      this.given.add(this.item); this.item = -1; this.goal = null;
+    }
+    if (this.goal && m.tickNo < this.huntUntil && flat(this.goal, s) > AT_ITEM) return;
+    const item = this.nearestItem(m, p);
+    if (item >= 0) { const it = m.phys.map.items[item]!; this.goTo(m, it.x, it.z); this.path = this.nav.path(s, it); this.item = item; return; }
+    if (this.goal && flat(this.goal, s) > GOAL_REACHED && m.tickNo - this.goalSince < GOAL_TIME) return;
+    const others = [...m.players.values()].filter((q) => q !== p && q.alive);
+    if (others.length && this.rnd() < 0.7) { // Heads for the noise: roughly toward somebody, never exactly
+      const q = others.reduce((a, b) => (flat(a.sim, s) < flat(b.sim, s) ? a : b)); this.goTo(m, q.sim.x + (this.rnd() - 0.5) * 24, q.sim.z + (this.rnd() - 0.5) * 24); return;
+    }
+    const b = m.phys.map.bounds, c = z ?? { x: 0, z: 0 }; this.goTo(m, lerp((this.rnd() * 2 - 1) * b.x * 0.8, c.x, 0.4), lerp((this.rnd() * 2 - 1) * b.z * 0.8, c.z, 0.4));
+  }
+  private goTo(m: Match, x: number, z: number) { this.goal = { x, z }; this.goalSince = m.tickNo; this.item = -1; this.path = []; }
+  private nearestItem(m: Match, p: Player, only: (k: ItemKind) => boolean = () => true, range = ITEM_RANGE): number {
+    const gone = new Set(m.gone()), s = p.sim; let best = -1, far = range;
+    if (Math.abs(s.y) > 1) return best;
+    m.phys.map.items.forEach((it, i) => {
+      if (gone.has(i) || this.given.has(i) || Math.abs(it.y) > 0.5 || !only(it.kind)) return;
+      const wanted = isWeaponItem(it.kind) ? this.better(p, weaponOfItem(it.kind)) : it.kind !== "core" && usefulItem({ id: p.id, health: p.health, sim: s }, it.kind);
+      const d = flat(it, s); if (wanted && d < far) { far = d; best = i; }
+    });
+    return best;
+  }
+  private better(p: Player, weapon: number) { return RANK[weapon]! > Math.max(RANK[p.sim.weapon]!, RANK[p.sim.holster] ?? 0); }
+
+  /** Along the planned way while there is one; by feel otherwise. */
+  private route(m: Match, p: Player): number {
+    const s = p.sim;
+    if (this.goal && this.stuck > 1 && this.stuck !== this.planned && Math.abs(s.y) < 0.6) { this.planned = this.stuck; this.path = this.nav.path(s, this.goal); } // Boxed in, most likely indoors
+    if (!this.stuck) this.planned = 0;
+    while (this.path.length && flat(this.path[0]!, s) < (this.path.length > 1 ? AT_CORNER : 0.3)) this.path = this.path.slice(1);
+    const next = this.path[0]; if (!next || this.stuck > 3) return this.steer(m, p);
+    return Math.atan2(-(next.x - s.x), -(next.z - s.z));
+  }
+  /** Feels ahead at shin and chest height and takes the way nearest the goal that is open. */
+  private steer(m: Match, p: Player): number {
+    const s = p.sim, want = this.goal ? Math.atan2(-(this.goal.x - s.x), -(this.goal.z - s.z)) + (this.stuck > 1 ? this.side * 1.4 : 0) : this.heading;
+    let best = want, open = -1;
+    for (const t of TURNS) {
+      const a = want + t * this.side, dx = -Math.sin(a), dz = -Math.cos(a);
+      const free = Math.min(...[0.6, 1.4].map((h) => { const d = m.phys.rayDistance(s.x, s.y + h, s.z, dx, 0, dz, FEELER, true); return d < 0 ? FEELER : d; }));
+      if (free >= FEELER * 0.7) return a;
+      if (free > open) { open = free; best = a; }
+    }
+    return best;
+  }
+  private checkStuck(p: Player) {
+    const s = p.sim, moved = Math.hypot(s.x - this.markX, s.z - this.markZ); this.markX = s.x; this.markZ = s.z;
+    if (moved > STUCK_DISTANCE || !this.goal) { this.stuck = 0; return; }
+    this.stuck++; this.jump = true;
+    if (this.stuck % 3 === 2) this.side = -this.side;
+    if (this.stuck === 3) this.leap = true; // Pounce clears most things
+    if (this.stuck > 6) { if (this.item >= 0) this.given.add(this.item); this.goal = null; this.item = -1; this.path = []; this.stuck = 0; }
+  }
+
+  // ---- What to press
+
+  private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && this.rnd() < 0.03) m.streaks.callIn(p.id); }
+
+  private travel(m: Match, p: Player): Command {
+    const s = p.sim, g = WEAPONS[s.weapon]!; const fetching = this.item >= 0 && this.goal !== null, away = fetching ? flat(this.goal!, s) : Infinity; let b: number = away > 3 ? BTN.sprint : 0;
+    if (s.weapon === WP.knife && s.holster >= 0 && s.holster !== WP.knife) b |= this.pulse(m, BTN.swap);
+    else if (s.ammo < g.magazine * 0.5 && s.reload <= 0) b |= this.pulse(m, BTN.reload);
+    if (away < GOAL_REACHED) b |= this.pulse(m, BTN.use);
+    if (this.fleeing) { if (s.cdFlash <= 0) b |= BTN.flash; if ((m.tickNo + this.id * 13) % 90 < 20 && this.skill > 0.3) b |= BTN.crouch; } // Runs, and slides now and then
+    this.turn(this.heading, 0, 0.11); return this.command(m, b, 0, away < AT_ITEM ? 0.3 : 1, this.heading);
+  }
+
+  private fight(m: Match, p: Player, q: Player): Command {
+    const s = p.sim, eye = eyePosition(s), g = WEAPONS[s.weapon]!, d = flat(q.sim, s), fresh = m.tickNo - this.lastSeen < THINK_EVERY * 2;
+    const lead = g.flight ? d / g.flight.speed : 0, x = q.sim.x + q.sim.vx * lead, z = q.sim.z + q.sim.vz * lead;
+    const y = q.sim.y + q.sim.eye * 0.76 * q.sim.size + (g.flight ? 0.5 * g.flight.gravity * lead * lead : 0);
+    const yaw = Math.atan2(-(x - eye.x), -(z - eye.z)) + this.missYaw, pitch = Math.atan2(y - eye.y, Math.hypot(x - eye.x, z - eye.z)) + this.missPitch;
+    this.turn(yaw, pitch, lerp(0.05, 0.12, this.skill));
+    let b = 0;
+    const steady = Math.abs(wrapAngle(yaw - this.yaw)) < 0.05 + 0.4 / Math.max(1, d), ready = m.tickNo - this.seenSince > this.reaction;
+    if (d > 9 && s.weapon !== WP.knife) b |= BTN.ads;
+    if (fresh && ready && steady && d < REACH[s.weapon]! && s.ammo > 0) b |= this.trigger(m, s.weapon, d);
+    if (s.ammo <= 0 && s.reload <= 0) b |= this.pulse(m, BTN.reload);
+    if (ready && s.cdMega <= 0 && this.rnd() < 0.0015) b |= BTN.mega;
+    if (ready && p.health < HEALTH * 0.4 && s.cdGiant <= 0 && this.rnd() < 0.003) b |= BTN.giant;
+    if (ready && d < 18 && s.grounded && this.rnd() < 0.012 * this.skill) this.jump = true;
+    if (ready && this.slide < m.tickNo && this.rnd() < 0.006 * this.skill) this.slide = m.tickNo + 30;
+    if (this.slide > m.tickNo && this.strafe) b |= BTN.crouch; // Ducks out of the line of fire
+    return this.command(m, b, ...this.footwork(m, s.weapon, d));
+  }
+  /** Holds the trigger in bursts at a distance; guns that fire once per press are released in between. */
+  private trigger(m: Match, weapon: number, d: number): number {
+    if (weapon === WP.rifle || weapon === WP.minigun) return d < 15 || (m.tickNo + this.id * 7) % 50 < 26 ? BTN.fire : 0;
+    return this.pulse(m, BTN.fire, lerp(28, 16, this.skill));
+  }
+  private footwork(m: Match, weapon: number, d: number): [mx: number, my: number, along: number] {
+    if (m.tickNo > this.strafeUntil) { this.strafeUntil = m.tickNo + between(this.rnd(), 30, 85); this.strafe = this.rnd() < 0.25 ? 0 : this.rnd() < 0.5 ? -1 : 1; }
+    const likes = LIKES[weapon]! * this.nerve; return [this.strafe, d > likes * 1.25 ? 1 : d < likes * 0.5 ? -1 : 0, this.yaw];
+  }
+  /** Down for part of every `every` ticks, so the game sees fresh presses. */
+  private pulse(m: Match, button: number, every = 12): number { return (m.tickNo + this.id) % Math.round(every) < 3 ? button : 0; }
+
+  private turn(yaw: number, pitch: number, rate: number) {
+    this.yaw = wrapAngle(this.yaw + clamp(wrapAngle(yaw - this.yaw) * 0.25, -rate, rate)); this.pitch = clamp(this.pitch + clamp((pitch - this.pitch) * 0.25, -rate, rate), -1.4, 1.4);
+  }
+  /** Walks along `along` whichever way it is facing. */
+  private command(m: Match, buttons: number, mx: number, my: number, along: number): Command {
+    const a = wrapAngle(along - this.yaw), c = Math.cos(a), n = Math.sin(a);
+    return {
+      seq: ++this.seq, buttons: buttons | (this.jump ? BTN.jump : 0) | (this.leap ? BTN.pounce : 0),
+      mx: mx * c - my * n, my: mx * n + my * c, yaw: this.yaw, pitch: this.pitch, view: m.tickNo,
+    };
+  }
+}
