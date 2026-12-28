@@ -1,0 +1,7 @@
+# Gets and renews a free certificate for SERTH_HOST by itself.
+{$SERTH_HOST} {
+	encode zstd gzip
+	@metrics path /metrics
+	respond @metrics 404
+	reverse_proxy serth:2567
+}

@@ -1,0 +1,63 @@
+import { FL, HEALTH, MODE, NET, createSim, type ClipShot, type Command, type EntitySample, type SimState } from "@serth/shared";
+
+export class Player {
+  sim: SimState;
+  health = HEALTH;
+  alive = false;
+  respawnTick = 0; spawnTick = 0; protectedUntil = 0;
+  kills = 0; deaths = 0; headshots = 0;
+  legHits = 0;
+  killTicks: number[] = [];
+  burstShots = 0; lastShotTick = -999;
+  shots: ClipShot[] = [];
+  connected = true;
+  vote = false;
+  /** Tick of the last hit taken: health comes back once this is long enough ago. */
+  hurtTick = -999;
+  /** Was a giant last tick, and the health to return to afterwards. */
+  giant = false; beforeGiant = HEALTH;
+  /** Finishing position in battle royale; 0 while still in it. */
+  place = 0;
+  /** Has voice chat switched on. */
+  voice = false;
+  /** Far enemies with a clear line, refreshed a few times a second. */
+  visible = new Set<number>();
+
+  // ---- Command stream
+  queue: Command[] = [];
+  lastSeq = 0; budget = 3; starved = 0; dropped = 0;
+
+  private ring: EntitySample[] = [];
+  private newest = -1; private oldest = 0;
+
+  constructor(readonly id: number, public name: string, public team: number, public weapon: number) {
+    this.sim = createSim(weapon);
+    for (let i = 0; i < NET.historyTicks; i++) this.ring.push({ id, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, lean: 0, weapon: 0, size: 1 });
+  }
+  flags(tick: number): number {
+    const s = this.sim;
+    return (s.grounded ? FL.grounded : 0) | (s.mode === MODE.slide ? FL.slide : 0) | (s.mode === MODE.mantle ? FL.mantle : 0)
+      | (s.mode === MODE.climb ? FL.climb : 0) | (s.ads > 0.5 ? FL.ads : 0) | (s.reload > 0 ? FL.reload : 0) | (s.sprint ? FL.sprint : 0)
+      | (s.leg > 0.2 ? FL.limp : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0)
+      | (s.giantT > 0 ? FL.giant : 0) | (s.crouched ? FL.crouch : 0) | (tick < this.protectedUntil ? FL.protected : 0);
+  }
+  record(tick: number) {
+    const s = this.sim, e = this.ring[tick % NET.historyTicks]!;
+    e.flags = this.flags(tick); e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.lean = s.lean; e.size = s.size; e.weapon = s.weapon;
+    if (this.newest !== tick - 1 && this.newest !== tick) this.oldest = tick;
+    this.newest = tick; this.oldest = Math.max(this.oldest, tick - NET.historyTicks + 1);
+  }
+  /** Forget poses from before a teleport so nothing can be rewound across it. */
+  clearHistory() { this.newest = -1; }
+  /** Pose at a fractional tick, clamped to what is on record. */
+  poseAt(tick: number, out: EntitySample): EntitySample | null {
+    if (this.newest < 0) return null;
+    const t = Math.min(this.newest, Math.max(this.oldest, tick)), a = Math.floor(t), k = t - a;
+    const p = this.ring[a % NET.historyTicks]!, q = this.ring[Math.min(a + 1, this.newest) % NET.historyTicks]!;
+    let dy = q.yaw - p.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    out.id = this.id; out.flags = p.flags;
+    out.x = p.x + (q.x - p.x) * k; out.y = p.y + (q.y - p.y) * k; out.z = p.z + (q.z - p.z) * k;
+    out.yaw = p.yaw + dy * k; out.pitch = p.pitch + (q.pitch - p.pitch) * k; out.eye = p.eye + (q.eye - p.eye) * k; out.lean = p.lean + (q.lean - p.lean) * k; out.size = p.size + (q.size - p.size) * k; out.weapon = p.weapon;
+    return out;
+  }
+}

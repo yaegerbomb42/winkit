@@ -1,0 +1,154 @@
+import { BTN, clamp } from "@serth/shared";
+import { isTouch, settings } from "./settings";
+
+const KEYS: Record<string, number> = {
+  Space: BTN.jump, KeyC: BTN.crouch, ControlLeft: BTN.crouch, KeyR: BTN.reload, KeyF: BTN.pounce, KeyX: BTN.flash, KeyZ: BTN.mega, KeyG: BTN.giant, Digit1: BTN.pounce, Digit2: BTN.flash, Digit3: BTN.mega, Digit4: BTN.giant, KeyQ: BTN.leanL, KeyT: BTN.swap,
+};
+const PAD: [number, number][] = [[7, BTN.fire], [6, BTN.ads], [0, BTN.jump], [1, BTN.crouch], [2, BTN.reload], [5, BTN.pounce], [4, BTN.flash], [3, BTN.mega], [11, BTN.giant], [10, BTN.sprint], [14, BTN.leanL], [15, BTN.leanR], [13, BTN.use], [12, BTN.swap]];
+const DOUBLE_TAP = 280;
+
+/** Mouse and keyboard, gamepad and touch, merged into one command. Look applies the moment it happens. */
+export class Input {
+  yaw = 0; pitch = 0;
+  /** Extra look multiplier while zoomed. */
+  zoom = 1;
+  locked = false; scoreboard = false; /** Full map, held open or toggled. */ map = false; /** Push to talk is down. */ talk = false; touching = false;
+  /** True when E / D-pad down should pick up rather than lean. */ nearUse = false; usingPad = false;
+  onMenu: (act: "up" | "down" | "left" | "right" | "ok" | "back") => void = () => {};
+  onLock: (on: boolean) => void = () => {}; onLook: (dx: number, dy: number) => void = () => {}; onGesture: () => void = () => {}; onEscape: () => void = () => {};
+  private held = 0; private tapped = 0; private keys = new Set<string>(); private tac = false; private lastShift = 0; private adsOn = false; private crouchOn = false;
+  private stick = { x: 0, y: 0 }; private touchBtn = 0; private padPrev = 0; private padTac = false;
+  /** Whether game input is wanted at all (a match is on screen). */
+  active = false;
+
+  constructor(private canvas: HTMLCanvasElement) {
+    document.addEventListener("pointerlockchange", () => {
+      this.locked = document.pointerLockElement === canvas;
+      if (!this.locked) this.release();
+      this.onLock(this.locked);
+    });
+    document.addEventListener("mousemove", (e) => {
+      // Some browsers report a huge jump on the first events after locking.
+      if (!this.locked || Math.abs(e.movementX) > 600 || Math.abs(e.movementY) > 600) return;
+      this.look(e.movementX * 0.0021 * settings.sensitivity, e.movementY * 0.0021 * settings.sensitivity);
+    });
+    document.addEventListener("mousedown", (e) => { this.onGesture(); if (!this.locked) return; if (e.button === 0) this.press(BTN.fire, e.timeStamp); if (e.button === 2) this.pressAds(); });
+    document.addEventListener("mouseup", (e) => { if (e.button === 0) this.held &= ~BTN.fire; if (e.button === 2) this.held &= ~BTN.ads; });
+    document.addEventListener("wheel", (e) => { if (!this.captured) return; e.preventDefault(); this.press(BTN.swap); }, { passive: false });
+    document.addEventListener("contextmenu", (e) => { if (this.active) e.preventDefault(); });
+    addEventListener("keydown", (e) => this.key(e, true)); addEventListener("keyup", (e) => this.key(e, false));
+    addEventListener("blur", () => this.release());
+    if (isTouch) this.buildTouch();
+  }
+  lock() {
+    if (isTouch) { this.touching = true; this.onLock(true); return; }
+    // Raw mouse input where the browser has it; plain pointer lock otherwise.
+    const ask = (o?: object) => (this.canvas.requestPointerLock as (o?: object) => Promise<void> | undefined).call(this.canvas, o);
+    const p = ask({ unadjustedMovement: true });
+    p?.catch((e: DOMException) => { if (e.name === "NotSupportedError") ask()?.catch(() => {}); });
+  }
+  unlock() { this.touching = false; if (document.pointerLockElement) document.exitPointerLock(); else if (isTouch) this.onLock(false); }
+  get captured() { return this.locked || this.touching; }
+  private look(dx: number, dy: number) {
+    dx *= this.zoom; dy *= this.zoom * (settings.invertY ? -1 : 1);
+    this.yaw -= dx; this.pitch = clamp(this.pitch - dy, -1.5, 1.5);
+    if (Math.abs(this.yaw) > 1000) this.yaw %= Math.PI * 2;
+    this.onLook(dx, dy);
+  }
+  /** An action was pressed since the last simulation tick, and when. The game answers it in this very frame. */
+  urgent = 0;
+  private press(b: number, at = performance.now()) { this.held |= b; this.tapped |= b; if (!this.urgent) this.urgent = at; }
+  private pressAds() { if (settings.toggleAds) this.adsOn = !this.adsOn; else this.press(BTN.ads); }
+  private release() { this.held = 0; this.keys.clear(); this.tac = false; this.scoreboard = this.talk = false; this.adsOn = false; }
+  /** Drops toggles, e.g. on respawn. */
+  reset() { this.adsOn = this.crouchOn = false; this.tapped = 0; this.map = false; }
+  private key(e: KeyboardEvent, down: boolean) {
+    if (!this.active || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
+    if (e.code === "Tab") { e.preventDefault(); this.scoreboard = down; return; }
+    if (e.code === "KeyV") { this.talk = down; return; }
+    if (e.code === "KeyM") { if (down && !e.repeat) this.map = !this.map; return; }
+    if (e.code === "Escape" && down && !this.locked) { this.onEscape(); return; }
+    if (!this.captured) return;
+    if (e.code !== "F11" && e.code !== "F12" && !e.metaKey) e.preventDefault();
+    if (e.repeat) return;
+    if (down) this.keys.add(e.code); else this.keys.delete(e.code);
+    if (e.code === "KeyE") {
+      if (this.nearUse) { if (down) this.press(BTN.use, e.timeStamp); else this.held &= ~BTN.use; }
+      else { if (down) this.press(BTN.leanR, e.timeStamp); else this.held &= ~BTN.leanR; }
+      return;
+    }
+    if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
+      if (down) { const t = performance.now(); if (t - this.lastShift < DOUBLE_TAP) this.tac = true; this.lastShift = t; } else this.tac = false;
+      return;
+    }
+    const b = KEYS[e.code]; if (!b) return;
+    if (b === BTN.crouch && settings.toggleCrouch) { if (down) { this.crouchOn = !this.crouchOn; this.tapped |= this.crouchOn ? b : 0; } return; }
+    if (down) this.press(b, e.timeStamp); else this.held &= ~b;
+  }
+
+  /** Reads everything once per simulation tick. Taps shorter than a tick still register. */
+  sample(dt: number): { buttons: number; mx: number; my: number } {
+    const k = (c: string) => (this.keys.has(c) ? 1 : 0);
+    let mx = k("KeyD") + k("ArrowRight") - k("KeyA") - k("ArrowLeft"), my = k("KeyW") + k("ArrowUp") - k("KeyS") - k("ArrowDown");
+    let b = this.held | this.tapped | this.touchBtn;
+    if (k("ShiftLeft") || k("ShiftRight")) b |= BTN.sprint | (this.tac ? BTN.tac : 0);
+    if (k("KeyE")) { if (this.nearUse) { b = (b | BTN.use) & ~BTN.leanR; } else b |= BTN.leanR; }
+    if (this.adsOn) b |= BTN.ads;
+    if (this.crouchOn) { b |= BTN.crouch; if (b & (BTN.sprint | BTN.jump)) this.crouchOn = false; }
+    this.tapped = 0; this.urgent = 0;
+    if (this.stick.x || this.stick.y) { mx += this.stick.x; my += this.stick.y; if (this.stick.y > 0.92) b |= BTN.sprint; }
+    const pad = this.readPad(dt); if (pad) { mx += pad.mx; my += pad.my; b |= pad.b; this.usingPad = true; }
+    if (this.nearUse && (b & BTN.leanR) && this.usingPad) { b = (b & ~BTN.leanR) | BTN.use; }
+    if (!this.captured && !pad) return { buttons: 0, mx: 0, my: 0 };
+    return { buttons: b, mx: clamp(mx, -1, 1), my: clamp(my, -1, 1) };
+  }
+  private readPad(dt: number) {
+    const p = navigator.getGamepads?.().find((g) => g?.connected && (g.mapping === "standard" || g.mapping === "")); if (!p) { this.usingPad = false; return null; }
+    const dead = (x: number, y: number) => { const l = Math.hypot(x, y); if (l < 0.16) return [0, 0] as const; const s = Math.min(1, (l - 0.16) / 0.8) / l; return [x * s, y * s] as const; };
+    const [lx, ly] = dead(p.axes[0] ?? 0, p.axes[1] ?? 0), [rx, ry] = dead(p.axes[2] ?? 0, p.axes[3] ?? 0), mag = Math.hypot(rx, ry), curve = (0.32 + 0.68 * mag * mag) * 3.6 * dt * settings.sensitivity;
+    if (this.captured && mag) this.look(rx * curve, ry * curve * 0.72);
+    let b = 0; for (const [i, bit] of PAD) if (p.buttons[i]?.pressed) b |= bit;
+    if (this.nearUse && (p.buttons[15]?.pressed || p.buttons[13]?.pressed)) b |= BTN.use;
+    if (b & BTN.sprint && !(this.padPrev & BTN.sprint)) { const t = performance.now(); this.padTac = t - this.lastShift < 400; this.lastShift = t; }
+    this.scoreboard = !!p.buttons[8]?.pressed || this.keys.has("Tab");
+    const edge = (i: number) => !!p.buttons[i]?.pressed && !(this.padMenu & (1 << i));
+    if (!this.captured) {
+      if (edge(12) || (p.axes[1] ?? 0) < -0.7 && !(this.padMenu & 256)) this.onMenu("up");
+      if (edge(13) || (p.axes[1] ?? 0) > 0.7 && !(this.padMenu & 512)) this.onMenu("down");
+      if (edge(14) || (p.axes[0] ?? 0) < -0.7 && !(this.padMenu & 1024)) this.onMenu("left");
+      if (edge(15) || (p.axes[0] ?? 0) > 0.7 && !(this.padMenu & 2048)) this.onMenu("right");
+      if (edge(0)) this.onMenu("ok"); if (edge(1) || edge(9)) this.onMenu("back");
+    }
+    this.padMenu = 0; for (let i = 0; i < 16; i++) if (p.buttons[i]?.pressed) this.padMenu |= 1 << i;
+    if ((p.axes[1] ?? 0) < -0.7) this.padMenu |= 256; if ((p.axes[1] ?? 0) > 0.7) this.padMenu |= 512; if ((p.axes[0] ?? 0) < -0.7) this.padMenu |= 1024; if ((p.axes[0] ?? 0) > 0.7) this.padMenu |= 2048;
+    if ((b & BTN.use) && !(this.padPrev & BTN.use)) this.urgent ||= performance.now();
+    if ((b & BTN.swap) && !(this.padPrev & BTN.swap)) this.urgent ||= performance.now();
+    this.padPrev = b;
+    if (this.padTac && ly < -0.5) b |= BTN.tac;
+    this.usingPad = true;
+    return b || lx || ly || mag ? { mx: lx, my: -ly, b } : null;
+  }
+  private padMenu = 0;
+
+  // ---- Touch: left thumb moves, right side looks, buttons sit under the right thumb
+  private buildTouch() {
+    const root = document.getElementById("touch")!; let move = -1, look = -1, ox = 0, oy = 0, px = 0, py = 0;
+    let knob!: HTMLElement; // The HUD fills #touch after this runs.
+    root.addEventListener("pointerdown", (e) => {
+      this.onGesture(); if (!this.captured) return; knob = root.querySelector<HTMLElement>(".knob")!;
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-b]");
+      if (b) { this.touchBtn |= Number(b.dataset.b); this.tapped |= Number(b.dataset.b); this.urgent ||= performance.now(); b.classList.add("on"); if (Number(b.dataset.b) === BTN.fire && look < 0) { look = e.pointerId; px = e.clientX; py = e.clientY; } b.setPointerCapture(e.pointerId); return; }
+      if (e.clientX < innerWidth * 0.42 && move < 0) { move = e.pointerId; ox = e.clientX; oy = e.clientY; knob.style.cssText = `left:${ox}px;top:${oy}px;opacity:1`; }
+      else if (look < 0) { look = e.pointerId; px = e.clientX; py = e.clientY; }
+    });
+    addEventListener("pointermove", (e) => {
+      if (e.pointerId === move) { const dx = (e.clientX - ox) / 52, dy = (e.clientY - oy) / 52, l = Math.max(1, Math.hypot(dx, dy)); this.stick.x = dx / l; this.stick.y = -dy / l; knob.style.left = `${ox + (dx / l) * 52}px`; knob.style.top = `${oy + (dy / l) * 52}px`; }
+      if (e.pointerId === look) { this.look((e.clientX - px) * 0.0052 * settings.sensitivity, (e.clientY - py) * 0.0046 * settings.sensitivity); px = e.clientX; py = e.clientY; }
+    });
+    const up = (e: PointerEvent) => {
+      const b = (e.target as HTMLElement).closest?.<HTMLElement>("[data-b]"); if (b) { this.touchBtn &= ~Number(b.dataset.b); b.classList.remove("on"); }
+      if (e.pointerId === move) { move = -1; this.stick.x = this.stick.y = 0; knob.style.opacity = "0"; } if (e.pointerId === look) look = -1;
+    };
+    addEventListener("pointerup", up); addEventListener("pointercancel", up);
+  }
+}

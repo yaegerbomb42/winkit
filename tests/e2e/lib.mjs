@@ -1,0 +1,54 @@
+import { createRequire } from "node:module";
+import { matchMaker } from "@colyseus/core";
+import { WEAPONS, viewDir } from "@serth/shared";
+import { startServer } from "../../server/src/app.ts";
+const { chromium } = createRequire(import.meta.url)("playwright");
+
+export const PORT = Number(process.env.E2E_PORT ?? 2571), URL_ = `http://127.0.0.1:${PORT}/?debug`;
+/** The real server, in this process so that tests can put people in known places. Browsers still talk to it over real sockets. */
+export const server = () => startServer({ port: PORT, staticDir: new URL("../../client/dist", import.meta.url).pathname, metrics: true });
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export async function until(fn, what, ms = 30000) { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) throw new Error(`Timed out: ${what}`); await sleep(50); } }
+export const matchOf = (code) => matchMaker.getLocalRoomById(code).match;
+
+/** Puts someone at a spot on the server. Their browser finds out the way it finds out about anything: from a snapshot. */
+export function place(m, id, x, z, y = 0) { const p = m.players.get(id), s = p.sim; Object.assign(s, { x, y, z, vx: 0, vy: 0, vz: 0, mode: 0, grounded: 1, leg: 0, legFloor: 0, ammo: WEAPONS[s.weapon].magazine, reload: 0, fireCd: 0 }); p.health = 100; p.protectedUntil = 0; p.clearHistory(); p.record(m.tickNo); return p; }
+
+/** One player in their own browser process, driven by a real mouse and keyboard. */
+export async function player(name, { weapon = 0, preset = "low", w = 480, h = 270, hash = "", adaptive = false, touch = false, extra = {}, args = [], permissions = [] } = {}) {
+  const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", ...args] });
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, permissions });
+  await ctx.addInitScript(([s]) => { if (!localStorage.getItem("winkit.settings")) localStorage.setItem("winkit.settings", s); }, [JSON.stringify({ name, weapon, preset, adaptive, ...extra })]);
+  const page = await ctx.newPage(), errors = [];
+  page.on("pageerror", (e) => errors.push(String(e))); page.on("console", (m) => { if ((m.type() === "error" || m.type() === "warning") && !/GL Driver|GPU stall/.test(m.text())) errors.push(m.text()); });
+  const p = {
+    name, browser, page, errors, mx: w / 2, my: h / 2, close: () => browser.close(),
+    boot: async (at = hash) => { await page.goto(URL_ + at); await page.waitForSelector(".play", { timeout: 90000 }); },
+    g: (fn, arg) => page.evaluate(`(${fn})(window.winkit, ${JSON.stringify(arg ?? null)})`),
+    click: (sel) => page.click(sel, { timeout: 20000 }),
+    /** Captures the mouse from the lobby, as a click on "Warm up" or "Resume" does. */
+    enter: async () => { if (!(await p.g((g) => g.input.locked))) { await p.click(".resume"); await until(() => p.g((g) => g.input.locked), `${name} mouse capture`); } },
+    /** Turns with actual mouse movement until the crosshair is on the point. */
+    aim: async (x, y, z) => {
+      for (let i = 0; i < 12; i++) {
+        const d = await p.g((g, [x, y, z]) => { const c = g.view.camera.position, dx = x - c.x, dy = y - c.y, dz = z - c.z, w = Math.atan2(-dx, -dz) - g.input.yaw; return [Math.atan2(Math.sin(w), Math.cos(w)) / g.input.zoom, (Math.atan2(dy, Math.hypot(dx, dz)) - g.input.pitch) / g.input.zoom]; }, [x, y, z]);
+        const px = -d[0] / 0.0021, py = -d[1] / 0.0021; if (Math.abs(px) < 1 && Math.abs(py) < 1) return;
+        const k = Math.min(1, 400 / Math.max(Math.abs(px), Math.abs(py))); p.mx += Math.round(px * k); p.my += Math.round(py * k); await page.mouse.move(p.mx, p.my); await sleep(40);
+      }
+    },
+    shoot: async (ms = 40) => { await page.mouse.down(); await sleep(ms); await page.mouse.up(); await sleep(60); },
+    hold: async (keys, ms) => { for (const k of keys) await page.keyboard.down(k); await sleep(ms); for (const k of [...keys].reverse()) await page.keyboard.up(k); },
+    shot: (file) => process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${file}.png` }) : null,
+  };
+  await p.boot(); return p;
+}
+/** Host makes a private match, everyone else joins with the code, host starts it. */
+export async function privateMatch(host, guests, mode = "tdm") {
+  await host.click(`[data-m=${mode}]`); await host.click(".create"); const code = await until(() => host.g((g) => g.state?.code), "invite code");
+  for (const b of guests) { if (await b.page.isVisible(".joinb")) await b.click(".joinb"); await b.page.fill(".code", code); await b.page.press(".code", "Enter"); await until(() => b.g((g) => g.me), `${b.name} joined`); }
+  await until(() => host.g((g, n) => g.state.players.size === n, guests.length + 1), "everyone in the room"); return { code, m: matchOf(code) };
+}
+export async function goLive(host, all, m) { await host.click(".btn.go:not(.resume)"); await until(() => m.phase === "live", "live"); for (const p of all) { await p.enter(); await until(() => p.g((g) => g.phase === "live" && g.alive && g.predict.active), `${p.name} live`); } }
+export const idOf = (p) => p.g((g) => g.me);
+export const look = (yaw, pitch = 0) => viewDir(yaw, pitch);
+export function check(ok, what, detail = "") { if (!ok) throw new Error(`${what}${detail === "" ? "" : ` (${typeof detail === "string" ? detail : JSON.stringify(detail)})`}`); }

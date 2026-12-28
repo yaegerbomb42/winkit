@@ -1,0 +1,61 @@
+# Performance
+
+## Server, measured
+
+`npm run loadtest`, 27 December 2026. One Node process with bots on the **same** 4-core 2.1 GHz Xeon virtual machine, competing for the processor. Bots send 60 commands a second, sprint, jump, use abilities, aim at each other and shoot. 10 s per stage. These figures are from before the weapons and powers; the newer run is below.
+
+| Players | Matches | Ticks/s | Tick p50 / p99 | Late | Skipped | CPU of one core | Memory | Out | In | Messages out / in | Command to ack p50 / p99 |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20 | 1 | 60.0 | 0.5 / 3.0 ms | 0 | 0 | 12% | 140 MB | 238 kB/s | 28 kB/s | 599 / 1,200 | 10 / 23 ms |
+| 50 | 3 | 60.0 | 1.3 / 6.3 ms | 0 | 0 | 21% | 191 MB | 538 kB/s | 70 kB/s | 1,499 / 3,000 | 10 / 24 ms |
+| 100 | 5 | 60.0 | 2.9 / 6.9 ms | 0 | 0 | 33% | 206 MB | 1.1 MB/s | 141 kB/s | 3,003 / 6,001 | 11 / 24 ms |
+| 200 | 10 | 60.0 | 5.8 / 13.4 ms | 1 | 0 | 61% | 267 MB | 2.2 MB/s | 281 kB/s | 5,996 / 12,000 | 13 / 30 ms |
+| 300 | 15 | 60.0 | 8.3 / 23.5 ms | 4 | 0 | 83% | 274 MB | 3.3 MB/s | 422 kB/s | 9,002 / 18,001 | 15 / 45 ms |
+| 400 | 20 | 60.0 | 11.2 / 23.2 ms | 1 | 0 | 100% | 361 MB | 4.4 MB/s | 563 kB/s | 12,003 / 24,001 | 20 / 52 ms |
+| 500 | 25 | **59.1** | 12.5 / 25.9 ms | 87 | **10** | 106% | 392 MB | 5.4 MB/s | 704 kB/s | 14,785 / 30,015 | 70 / 141 ms |
+
+After the weapons, powers and second map, 28 December 2026, 12 s per stage:
+
+| Players | Matches | Ticks/s | Tick p50 / p99 | Late | Skipped | CPU of one core | Memory | Out |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20 | 1 | 60.0 | 0.7 / 6.7 ms | 0 | 0 | 11% | 246 MB | 258 kB/s |
+| 50 | 3 | 60.0 | 2.1 / 8.5 ms | 1 | 0 | 22% | 282 MB | 572 kB/s |
+| 100 | 5 | 60.0 | 4.0 / 11.3 ms | 0 | 0 | 36% | 280 MB | 1.2 MB/s |
+
+In the older run, up to 300 players it holds its rate. At 400 the core is full, and at 500 it falls behind. That is why `MAX_ROOMS` defaults to 15.
+
+Bandwidth is the payload, before WebSocket, TLS and TCP headers: about 11 kB/s down and 1.4 kB/s up per player. Command to ack includes up to 33 ms spent waiting for the next snapshot, and no real network.
+
+**The Oracle VPS has not been measured.** An Arm core there will differ. Measure it on the spot, from the VPS itself:
+
+```sh
+npm ci && npm run build && npm run loadtest
+```
+
+## Client, measured only in part
+
+The development machine had no graphics card, so **there is no frame rate from a real GPU here**. What was measured, with software rendering:
+
+- On Outpost, 79 draw calls and 137 thousand triangles on Low, 88 and 197 on Medium, 143 and 382 on High (shadow pass included when it is redrawn). The large map reached 158 calls and 470 thousand triangles on High
+- Low held about 36 FPS at 480 × 270 entirely on the CPU
+- No shader or script errors on any preset
+
+The targets of 120+ on a gaming PC, 60 on a normal laptop and 30 to 60 on a phone are design targets until someone checks. Turn on Settings, Show performance figures, and look.
+
+## Netcode, measured
+
+The browser's predictor against the real match in `tests/unit/netplay.test.ts`: nine 40-second runs of random movement, jumping, sliding, shooting and powers at 20, 60 and 120 ms each way. The only differences are pickups, which the server alone decides, and they never move the player.
+
+## Growing past one process
+
+1. Run several server processes, one per core. Colyseus supports this with its Redis presence and driver: matchmaking picks a process, and the client connects to that process's public address. A 4-core VPS has room for three.
+2. Add machines in other regions, each with its own address, and let the client pick by ping. Distance matters more to shooting than server load does.
+3. Snapshots are the largest cost. Sending only changed fields would cut bandwidth further, at the price of more complicated recovery.
+
+## Input latency
+
+Mouse look is applied on the event. A press (fire, jump, slide, power) does not wait for the 60 Hz clock: the next simulation tick is run in the same frame and paid back afterwards, so the average rate and the server's view are unchanged. `npm run e2e -- feel` measures it from the browser's own event timestamp: median 24 ms at 28 ms per frame under software rendering, that is, always the very next frame. The display and browser add their own delay on top, which no page can remove.
+
+## Loading
+
+Surfaces are WebP files fetched per quality level: about 0.45 MB on Low (colour only), 1 MB on Medium, 3.3 MB on High. Weapons and items add to that, and recorded sounds and voices are fetched after the first click while generated sounds stand in. They are cached by the browser after the first visit.

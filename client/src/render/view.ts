@@ -1,0 +1,158 @@
+import * as THREE from "three";
+import { BODY, FL, WEAPONS, WP, clamp, lerp, mapAt, type EntitySample, type SimState, type WorldPhysics } from "@serth/shared";
+import { QUALITY, pickPreset, settings, type Quality } from "../settings";
+import { Effects } from "./effects";
+import { Blasts } from "./blasts";
+import { loadGuns } from "./gun";
+import { Loose } from "./loose";
+import { setCloth } from "./kit";
+import { portraits } from "./portraits";
+import { Soldier, warmSoldiers } from "./soldier";
+import { buildSpriteAtlas, loadTexture } from "./textures";
+import { ViewModel } from "./viewmodel";
+import { SUN, World } from "./world";
+
+export interface Actor { soldier: Soldier; team: number; occluded: boolean; nextCheck: number; seen: number }
+
+/** Owns the renderer and everything drawn. Knows nothing about networking or rules. */
+export class View {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(82, 1, 0.05, 600);
+  readonly quality: Quality;
+  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; private world!: World;
+  /** Pictures of the weapons, for menus. */ portraits: string[] = [];
+  readonly actors = new Map<number, Actor>();
+  private corpses: { soldier: Soldier; pose: EntitySample; t: number }[] = [];
+  private scale = 1; private best = 20; private frames: number[] = []; private lastScale = 0; private frameNo = 0;
+  private light = { sun: 1, sky: 1, next: 0 };
+  readonly gpu: string;
+
+  constructor(canvas: HTMLCanvasElement) {
+    const probe = document.createElement("canvas").getContext("webgl2"), ext = probe?.getExtension("WEBGL_debug_renderer_info");
+    this.gpu = probe ? String(probe.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER)) : "";
+    probe?.getExtension("WEBGL_lose_context")?.loseContext();
+    this.quality = QUALITY[pickPreset(this.gpu)];
+    const q = this.quality, r = (this.renderer = new THREE.WebGLRenderer({ canvas, antialias: q.antialias, powerPreference: "high-performance", stencil: false }));
+    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.shadowMap.autoUpdate = false;
+    r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 0.94; r.autoClear = false; r.info.autoReset = false;
+    this.camera.rotation.order = "YXZ";
+    addEventListener("resize", () => this.resize());
+  }
+  async load(progress: (f: number) => void, phys: WorldPhysics) {
+    const q = this.quality, atlas = buildSpriteAtlas();
+    [this.world] = await Promise.all([World.create(this.scene, this.renderer, q, progress), loadGuns(q.pbr, q.anisotropy), loadTexture("cloth", false, 2).then(setCloth)]);
+    warmSoldiers(q.pbr); await this.prepare(0, phys);
+    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene);
+    this.show(0); this.portraits = portraits(this.renderer, this.scene.environment, q.pbr); this.resize();
+    // Compile everything now so the first firefight does not stutter.
+    const s = new Soldier(1, q.pbr); this.scene.add(s.root); this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.compile(this.scene, this.camera); this.renderer.compile(this.vm.scene, this.vm.camera);
+    this.renderer.render(this.scene, this.camera); this.scene.remove(s.root); this.renderer.shadowMap.needsUpdate = true;
+  }
+  /** Builds a map without showing it. */
+  prepare(i: number, phys: WorldPhysics) { return this.world.load(i, mapAt(i), phys); }
+  ready(i: number) { return this.world.has(i); }
+  get showing() { return this.world.now; }
+  show(i: number) { this.world.use(i, this.camera); this.clearPeople(); this.light.next = 0; }
+  resize() {
+    const w = innerWidth, h = innerHeight, ratio = Math.min(devicePixelRatio, this.quality.maxPixelRatio) * this.scale;
+    this.renderer.setPixelRatio(ratio); this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.vm?.resize(w / h);
+  }
+  /** Settings use horizontal FOV at 16:9; Three.js wants vertical. */
+  setFov(horizontal: number) {
+    const v = (2 * Math.atan(Math.tan((horizontal * Math.PI) / 360) * (9 / 16)) * 180) / Math.PI;
+    if (Math.abs(v - this.camera.fov) > 0.01) { this.camera.fov = v; this.camera.updateProjectionMatrix(); }
+  }
+  /** Trades resolution for frame rate, never gameplay detail. */
+  adapt(frameMs: number) {
+    if (!settings.adaptive || document.hidden || frameMs > 400) return;
+    this.frames.push(frameMs);
+    if (this.frames.length < 45) return;
+    const sorted = this.frames.sort((a, b) => a - b), mid = sorted[Math.floor(sorted.length * 0.7)]!; this.frames = [];
+    const now = performance.now(), before = this.scale;
+    // Aim for whatever this screen and machine have shown they can do, so a 144 Hz display is not settled at 60.
+    this.best = Math.max(6, Math.min(this.best, sorted[Math.floor(sorted.length * 0.3)]!)); const limit = Math.min(19, Math.max(8.5, this.best * 1.35));
+    if (mid > 19 || (mid > limit && this.scale > 0.75)) this.scale = Math.max(0.5, this.scale * 0.88);
+    else if (mid < Math.min(13.5, limit * 0.9) && this.scale < 1 && now - this.lastScale > 6000) this.scale = Math.min(1, this.scale * 1.08);
+    if (this.scale !== before) { this.lastScale = now; this.resize(); }
+  }
+  /** 0 under open sky, 1 under a roof. */
+  get indoors() { return this.light.sky < 1 ? 1 : 0; }
+  get renderScale() { return this.scale; }
+
+  // ---- People
+
+  actor(id: number, team: number, weapon = 0): Actor {
+    let a = this.actors.get(id);
+    if (!a) { a = { soldier: new Soldier(team, this.quality.pbr, weapon), team, occluded: false, nextCheck: 0, seen: 0 }; if (!this.quality.playerShadows) a.soldier.root.add(blobShadow()); this.scene.add(a.soldier.root); this.actors.set(id, a); }
+    if (a.team !== team) { a.team = team; a.soldier.setTeam(team); }
+    return a;
+  }
+  removeActor(id: number) { const a = this.actors.get(id); if (a) { this.dispose(a.soldier); this.actors.delete(id); } }
+  private dispose(s: Soldier) { this.scene.remove(s.root); s.mesh.skeleton.dispose(); (s.mesh.material as THREE.Material).dispose(); }
+  /** Turns a live body into a falling one that stays on the ground for a while. */
+  kill(id: number, pose: EntitySample | null, dx: number, dz: number) {
+    const a = this.actors.get(id);
+    if (!a || !pose) return;
+    this.actors.delete(id);
+    a.soldier.root.visible = true; a.soldier.die(dx, dz);
+    this.corpses.push({ soldier: a.soldier, pose: { ...pose, flags: FL.grounded, y: pose.y }, t: 0 });
+    if (this.corpses.length > 8) this.dispose(this.corpses.shift()!.soldier);
+  }
+  clearPeople() { for (const id of [...this.actors.keys()]) this.removeActor(id); for (const c of this.corpses) this.dispose(c.soldier); this.corpses = []; }
+  /** Skips bodies that are certainly behind walls. Checked with a margin, so nobody pops into view. */
+  cull(a: Actor, e: EntitySample, phys: WorldPhysics, now: number) {
+    if (now < a.nextCheck) return !a.occluded;
+    a.nextCheck = now + 70 + Math.random() * 40;
+    if (e.size > 1.3) { a.occluded = false; return true; }
+    const c = this.camera.position, dx = e.x - c.x, dz = e.z - c.z, d = Math.hypot(dx, dz) || 1, rx = (-dz / d) * 1.1, rz = (dx / d) * 1.1;
+    a.occluded = d > 4 && !phys.clear(c.x, c.y, c.z, e.x, e.y + 1.7, e.z) && !phys.clear(c.x, c.y, c.z, e.x + rx, e.y + 1.2, e.z + rz) && !phys.clear(c.x, c.y, c.z, e.x - rx, e.y + 1.2, e.z - rz)
+      && !phys.clear(c.x, c.y, c.z, e.x + rx, e.y + 0.3, e.z + rz) && !phys.clear(c.x, c.y, c.z, e.x - rx, e.y + 0.3, e.z - rz) && !phys.clear(c.x, c.y, c.z, e.x, e.y + 0.8, e.z);
+    if (!a.occluded) a.soldier.setAmbient(phys.rayDistance(e.x, e.y + 1.2, e.z, 0, 1, 0, 9) >= 0 ? 0.4 : 1);
+    return !a.occluded;
+  }
+
+  // ---- Frame
+
+  private sunView = new THREE.Vector3();
+  /** Draws the frame. `sim` is null when there is no first-person weapon to show. */
+  render(dt: number, phys: WorldPhysics, sim: SimState | null, ads: number, blind: number) {
+    const r = this.renderer, cam = this.camera, now = performance.now();
+    for (let i = this.corpses.length - 1; i >= 0; i--) {
+      const c = this.corpses[i]!; c.t += dt;
+      if (c.soldier.dead < 1.2) c.soldier.update(c.pose, dt);
+      if (c.t > 9) { c.soldier.root.position.y -= dt * 0.35; if (c.t > 10.5) { this.dispose(c.soldier); this.corpses.splice(i, 1); } }
+    }
+    this.effects.update(dt); this.world.follow(cam.position);
+    r.info.reset(); r.clear();
+    if (this.quality.playerShadows && this.frameNo++ % (this.world.now ? 3 : 2) === 0) r.shadowMap.needsUpdate = true;
+    r.render(this.scene, cam);
+    if (!sim || (sim.weapon === WP.sniper && ads > 0.86)) return; // Behind the scope there is only the scope
+    if (now > this.light.next) {
+      this.light.next = now + 90; const p = cam.position;
+      this.light.sun = phys.rayDistance(p.x, p.y, p.z, SUN.x, SUN.y, SUN.z, 60) < 0 ? 1 : 0; this.light.sky = phys.rayDistance(p.x, p.y, p.z, 0, 1, 0, 9) < 0 ? 1 : 0.35;
+    }
+    this.sunView.copy(SUN).applyQuaternion(cam.quaternion.clone().invert());
+    this.vm.update(sim, ads, dt, this.light.sun, this.light.sky, this.sunView, blind);
+    this.vm.camera.fov = lerp(52, WEAPONS[sim.weapon]!.zoom < 0.5 ? 26 : 40, ads); this.vm.camera.updateProjectionMatrix();
+    r.clearDepth(); r.render(this.vm.scene, this.vm.camera);
+  }
+  /** Screen position of a world point in CSS pixels, or null when behind the camera. */
+  project(x: number, y: number, z: number): { x: number; y: number } | null {
+    const p = this.tmp.set(x, y, z).applyMatrix4(this.camera.matrixWorldInverse);
+    if (p.z > -0.1) return null;
+    p.applyMatrix4(this.camera.projectionMatrix);
+    return { x: (p.x * 0.5 + 0.5) * innerWidth, y: (-p.y * 0.5 + 0.5) * innerHeight };
+  }
+  private tmp = new THREE.Vector3();
+}
+/** Grounds a body where real-time shadows are off. */
+let blobMat: THREE.MeshBasicMaterial | null = null; const blobGeo = new THREE.PlaneGeometry(1.15, 1.15).rotateX(-Math.PI / 2).translate(0, 0.02, 0);
+function blobShadow() {
+  if (!blobMat) { const n = 32, d = new Uint8Array(n * n * 4); for (let i = 0; i < n * n; i++) { const r = Math.hypot((i % n) / (n - 1) * 2 - 1, Math.floor(i / n) / (n - 1) * 2 - 1); d[i * 4 + 3] = 150 * Math.max(0, 1 - r) ** 1.3; } const t = new THREE.DataTexture(d, n, n); t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true; blobMat = new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }); }
+  const m = new THREE.Mesh(blobGeo, blobMat); m.renderOrder = 1; return m;
+}
+export const leanRoll = (lean: number) => -lean * BODY.leanRoll * 0.45;
+export const clamp01 = (n: number) => clamp(n, 0, 1);

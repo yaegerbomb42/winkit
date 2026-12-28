@@ -1,0 +1,56 @@
+import { Client, type Room } from "@colyseus/sdk";
+import { MSG, type ClientMessages, type JoinOptions, type ModeId, type Phase, type ServerMessages } from "@serth/shared";
+
+export interface PlayerRow { id: number; name: string; team: number; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean }
+export interface MatchState { mode: ModeId; phase: Phase; phaseEnd: number; alpha: number; bravo: number; host: number; code: string; isPrivate: boolean; scoreToWin: number; timeLimit: number; players: Map<string, PlayerRow> }
+
+const TOKEN = "winkit.session";
+/** Where the match server lives. Pages builds set VITE_SERVER_URL; a self-hosted build uses its own origin. */
+export const SERVER_URL: string = import.meta.env.VITE_SERVER_URL || (import.meta.env.DEV ? `${location.protocol}//${location.hostname}:2567` : location.origin);
+
+export type Handlers = { [K in keyof ServerMessages]: (m: ServerMessages[K]) => void } & {
+  snapshot: (b: Uint8Array) => void; state: (s: MatchState) => void; dropped: () => void; restored: () => void; left: (reason: string) => void;
+};
+
+export class Net {
+  private client = new Client(SERVER_URL);
+  private room: Room<unknown, MatchState> | null = null;
+  constructor(private h: Handlers) {}
+  get connected() { return this.room !== null; }
+
+  quick(mode: ModeId, o: JoinOptions) { return this.enter(() => this.client.joinOrCreate("match", { ...o, mode })); }
+  create(mode: ModeId, o: JoinOptions) { return this.enter(() => this.client.create("match", { ...o, mode, private: true })); }
+  join(code: string, o: JoinOptions) { return this.enter(() => this.client.joinById(code, o)); }
+  /** After a page reload: take the seat back if the server still holds it. */
+  async resume(): Promise<boolean> {
+    const t = sessionStorage.getItem(TOKEN); if (!t) return false;
+    try { await this.enter(() => this.client.reconnect(t)); return true; } catch { sessionStorage.removeItem(TOKEN); return false; }
+  }
+  private async enter(open: () => Promise<Room<unknown, unknown>>) {
+    let room: Room<unknown, MatchState>;
+    try { room = (await open()) as Room<unknown, MatchState>; } catch (e) { throw new Error(explain(e)); }
+    this.room = room;
+    // Stale inputs are worthless after an outage; never replay a backlog.
+    room.reconnection.maxEnqueuedMessages = 0; room.reconnection.maxRetries = 12; room.reconnection.minUptime = 0;
+    sessionStorage.setItem(TOKEN, room.reconnectionToken);
+    room.onMessage(MSG.snapshot, (b: Uint8Array) => { if (this.room === room) this.h.snapshot(b); });
+    for (const k of ["welcome", "spawn", "hit", "hurt", "kill", "power", "fly", "land", "axe", "item", "drop", "take", "zone", "rtc", "end", "notice"] as const)
+      room.onMessage(k, (m: never) => { if (this.room === room) (this.h[k] as (m: never) => void)(m); });
+    room.onStateChange((s) => { if (this.room === room) this.h.state(s); });
+    room.onDrop(() => { if (this.room === room) this.h.dropped(); });
+    room.onReconnect(() => { if (this.room !== room) return; sessionStorage.setItem(TOKEN, room.reconnectionToken); this.send("hello", {}); this.h.restored(); });
+    room.onLeave((code: number) => { if (this.room !== room) return; this.room = null; sessionStorage.removeItem(TOKEN); this.h.left(code === 1000 || code === 4000 ? "" : "Connection to the match was lost"); });
+    this.send("hello", {});
+  }
+  send<K extends keyof ClientMessages>(type: K, msg: ClientMessages[K]) { if (this.room?.connection.isOpen) this.room.send(type as string, msg); }
+  command(b: Uint8Array) { if (this.room?.connection.isOpen) this.room.sendBytes(MSG.command, b); }
+  leave() { const r = this.room; this.room = null; sessionStorage.removeItem(TOKEN); void r?.leave(true); }
+}
+function explain(e: unknown): string {
+  const m = e instanceof Error ? e.message : typeof (e as { message?: unknown })?.message === "string" ? (e as { message: string }).message : "";
+  if (/not found|no rooms|invalid/i.test(m)) return "No match with that code";
+  if (/server is busy/i.test(m)) return "Every match slot is taken right now. Try again in a minute.";
+  if (/locked|full/i.test(m)) return "That match is full";
+  if (!import.meta.env.VITE_SERVER_URL && location.hostname.endsWith(".github.io")) return "This site has no match server connected yet.";
+  return "Cannot reach the match server. Try again in a moment.";
+}

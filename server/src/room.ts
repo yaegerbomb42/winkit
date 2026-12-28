@@ -1,0 +1,141 @@
+import { randomInt } from "node:crypto";
+import { Room, ServerError, matchMaker, type Client } from "@colyseus/core";
+import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
+import {
+  MAX_PLAYERS, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isMode, mapAt, mapIndex, readCommand,
+  type JoinOptions, type ModeId, type ServerMessages,
+} from "@serth/shared";
+import { Match } from "./game/match";
+import { ticker, traffic } from "./ticker";
+
+export const PlayerInfo = schema({
+  id: t.uint8(), name: t.string(), team: t.uint8(), weapon: t.uint8(), kills: t.uint16(), deaths: t.uint16(),
+  alive: t.boolean(), connected: t.boolean(), vote: t.boolean(), place: t.uint8(), voice: t.boolean(),
+}, "PlayerInfo");
+export type PlayerInfo = SchemaType<typeof PlayerInfo>;
+export const RoomState = schema({
+  mode: t.string(), phase: t.string(), phaseEnd: t.uint32(), alpha: t.uint16(), bravo: t.uint16(),
+  host: t.uint8(), code: t.string(), isPrivate: t.boolean(), scoreToWin: t.uint16(), timeLimit: t.uint16(), players: t.map(PlayerInfo),
+}, "RoomState");
+export type RoomState = SchemaType<typeof RoomState>;
+
+/** Static collision is immutable, so one copy of each map serves every room. */
+const worlds: WorldPhysics[] = [];
+const worldFor = (mode: ModeId) => { const i = mapIndex(mode); return (worlds[i] ??= new WorldPhysics(mapAt(i))); };
+const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // No 0/O or 1/I.
+export const CODE_LENGTH = 6;
+const newCode = () => Array.from({ length: CODE_LENGTH }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("");
+const SPECTATOR_SLOTS = 4;
+/** Refuse new matches rather than slow down the running ones. See docs/PERFORMANCE.md for how the default was chosen. */
+const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 15;
+
+/** Thin adapter between Colyseus and {@link Match}: seats, messages and the scoreboard state. */
+export class MatchRoom extends Room<{ state: RoomState }> {
+  match!: Match;
+  private ids = new Map<string, number>(); // sessionId -> player id; 0 for spectators
+  private byId = new Map<number, Client>();
+  private stop: (() => void) | null = null;
+
+  async onCreate(o: JoinOptions) {
+    if (matchMaker.stats.local.roomCount >= MAX_ROOMS) throw new ServerError(4110, "The server is busy");
+    const mode: ModeId = isMode(o?.mode) ? o.mode : "tdm", isPrivate = o?.private === true;
+    this.maxClients = isPrivate ? MAX_PLAYERS + SPECTATOR_SLOTS : MAX_PLAYERS;
+    this.maxMessagesPerSecond = 300;
+    this.patchRate = 100;
+    this.roomId = newCode(); // The room id is the invite code.
+    this.match = new Match({ mode, isPrivate }, worldFor(mode), {
+      send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
+    }, worldFor);
+    const s = new RoomState();
+    s.mode = mode; s.code = this.roomId; s.isPrivate = isPrivate; s.scoreToWin = this.match.settings.scoreToWin; s.timeLimit = this.match.settings.timeLimit; s.players = new MapSchema<PlayerInfo>();
+    this.state = s;
+    if (isPrivate) await this.setPrivate(true);
+
+    this.onMessageBytes(MSG.command, (client: Client, bytes: Uint8Array) => {
+      const id = this.ids.get(client.sessionId);
+      traffic.messagesIn++; traffic.bytesIn += bytes?.byteLength ?? 0;
+      const c = id && bytes instanceof Uint8Array ? readCommand(bytes) : null;
+      if (c) this.match.command(id!, c);
+    });
+    const on = <T>(type: string, fn: (id: number, msg: Partial<T>) => void) =>
+      this.onMessage(type, (client: Client, msg: unknown) => {
+        const id = this.ids.get(client.sessionId);
+        if (id) fn(id, (msg && typeof msg === "object" ? msg : {}) as Partial<T>);
+      });
+    this.onMessage("hello", (client: Client) => {
+      const welcome: ServerMessages["welcome"] = { id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops };
+      client.send("welcome", welcome);
+    });
+    on<{ weapon: number }>("weapon", (id, m) => this.match.chooseWeapon(id, m.weapon as number));
+    on<{ team: number }>("team", (id, m) => this.match.chooseTeam(id, m.team as number));
+    on("start", (id) => this.match.requestStart(id));
+    on<{ yes: boolean }>("rematch", (id, m) => this.match.vote(id, m.yes === true));
+    on<{ on: boolean }>("voice", (id, m) => { const p = this.match.players.get(id); if (p) { p.voice = m.on === true; this.sync(); } });
+    // Browsers agree on a direct voice link through here. The server carries the envelope to one person in the same room and never hears the audio.
+    on<{ to: number; data: unknown }>("rtc", (id, m) => { if (typeof m.to === "number" && m.to !== id && this.match.players.get(id)?.voice) this.byId.get(m.to)?.send("rtc", { from: id, data: m.data }); });
+    this.onMessage("settings", (client: Client, msg: unknown) => {
+      const id = this.ids.get(client.sessionId);
+      if (id && this.match.applySettings(id, msg)) this.sync();
+    });
+
+    this.stop = ticker.add(() => this.update());
+    this.sync();
+  }
+
+  onJoin(client: Client, o: JoinOptions) {
+    if (o?.spectate === true && this.match.opts.isPrivate) { this.ids.set(client.sessionId, 0); return; }
+    if (this.match.players.size >= MAX_PLAYERS) throw new ServerError(4100, "This match is full");
+    let id = 1;
+    while (this.match.players.has(id)) id++;
+    this.ids.set(client.sessionId, id); this.byId.set(id, client);
+    this.match.join(id, this.uniqueName(cleanName(o?.name)), o?.weapon as number, o?.team as number);
+    this.sync();
+  }
+  private uniqueName(name: string) {
+    const taken = new Set([...this.match.players.values()].map((p) => p.name));
+    for (let i = 2, base = name; taken.has(name); i++) name = `${base.slice(0, 13)} ${i}`;
+    return name;
+  }
+  /** Connection lost without leaving: hold the seat for a while. */
+  onDrop(client: Client) {
+    this.match.setConnected(this.ids.get(client.sessionId) ?? 0, false);
+    this.allowReconnection(client, NET.reconnectSeconds);
+  }
+  onReconnect(client: Client) {
+    const id = this.ids.get(client.sessionId);
+    if (id) { this.byId.set(id, client); this.match.setConnected(id, true); }
+  }
+  onLeave(client: Client) {
+    const id = this.ids.get(client.sessionId);
+    this.ids.delete(client.sessionId);
+    if (id) { this.byId.delete(id); this.match.leave(id); this.sync(); }
+  }
+  onDispose() { this.stop?.(); }
+
+  private update() {
+    const m = this.match;
+    m.tick();
+    if (m.snapshotDue()) {
+      for (const client of this.clients) {
+        const bytes = m.snapshot(this.ids.get(client.sessionId) ?? 0);
+        client.sendBytes(MSG.snapshot, bytes);
+        traffic.bytesOut += bytes.byteLength + 2; traffic.messagesOut++;
+      }
+      m.flushed();
+    }
+    if (m.tickNo % 6 === 0) this.sync();
+  }
+  /** Mirrors scoreboard facts into Colyseus state, which only transmits what changed. */
+  private sync() {
+    const m = this.match, s = this.state;
+    s.mode = m.settings.mode; s.phase = m.phase; s.phaseEnd = m.phaseEnd; s.alpha = m.score[1]!; s.bravo = m.score[2]!; s.host = m.hostId;
+    s.scoreToWin = m.settings.scoreToWin; s.timeLimit = m.settings.timeLimit;
+    for (const p of m.players.values()) {
+      const key = String(p.id);
+      let i = s.players.get(key);
+      if (!i || i.name !== p.name) { i = new PlayerInfo(); i.id = p.id; i.name = p.name; s.players.set(key, i); }
+      i.team = p.team; i.weapon = p.weapon; i.place = p.place; i.voice = p.voice; i.kills = p.kills; i.deaths = p.deaths; i.alive = p.alive; i.connected = p.connected; i.vote = p.vote;
+    }
+    for (const key of [...s.players.keys()]) if (!m.players.has(Number(key))) s.players.delete(key);
+  }
+}

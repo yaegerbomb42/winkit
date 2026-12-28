@@ -1,0 +1,26 @@
+# docker compose up -d --build                   the game on http://localhost:2567
+# docker compose --profile tls up -d --build     plus HTTPS on 80/443 for SERTH_HOST
+services:
+  serth:
+    build: .
+    restart: unless-stopped
+    init: true
+    ports: ["127.0.0.1:${SERTH_PORT:-2567}:2567"]
+    environment:
+      MAX_ROOMS: ${MAX_ROOMS:-15}
+      METRICS: ${METRICS:-0}
+    logging: { options: { max-size: 10m, max-file: "3" } }
+  caddy:
+    image: caddy:2-alpine
+    profiles: [tls]
+    restart: unless-stopped
+    depends_on: [serth]
+    ports: ["80:80", "443:443"]
+    environment:
+      SERTH_HOST: ${SERTH_HOST:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    logging: { options: { max-size: 10m, max-file: "3" } }
+volumes:
+  caddy_data:

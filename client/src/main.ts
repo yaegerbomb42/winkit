@@ -1,0 +1,18 @@
+import { initPhysics } from "@serth/shared";
+import { Game } from "./game";
+import { UI } from "./ui";
+
+const ui = new UI();
+async function boot() {
+  await initPhysics(); ui.loading(0.1);
+  let game: Game;
+  try { game = new Game(document.getElementById("view") as HTMLCanvasElement, ui); } catch (e) { console.error(e); ui.fatal("Winkit needs WebGL 2. Turn on hardware acceleration or try another browser."); return; }
+  ui.bind(game);
+  await game.view.load((f) => ui.loading(0.1 + f * 0.8), game.phys); ui.loading(1);
+  // Test hook, only present when asked for.
+  if (new URLSearchParams(location.search).has("debug")) (window as unknown as { winkit: Game }).winkit = game;
+  game.start(); ui.ready();
+  if (sessionStorage.getItem("winkit.session")) { game.begin(); if (await game.net.resume()) return; game.leave(); }
+  else ui.showMenu();
+}
+boot().catch((e) => { console.error(e); ui.fatal("Winkit could not start. Reload the page to try again."); });
