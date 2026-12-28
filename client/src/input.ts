@@ -16,7 +16,7 @@ export class Input {
   /** True when E / D-pad down should pick up rather than lean. */ nearUse = false; usingPad = false;
   onMenu: (act: "up" | "down" | "left" | "right" | "ok" | "back") => void = () => {};
   onLock: (on: boolean) => void = () => {}; onLook: (dx: number, dy: number) => void = () => {}; onGesture: () => void = () => {}; onEscape: () => void = () => {};
-  private held = 0; private tapped = 0; private keys = new Set<string>(); private tac = false; private lastShift = 0; private adsOn = false; private crouchOn = false;
+  private held = 0; private tapped = 0; /** What the last tap of E meant. */ private tappedE = 0; private keys = new Set<string>(); private tac = false; private lastShift = 0; private adsOn = false; private crouchOn = false;
   private stick = { x: 0, y: 0 }; private touchBtn = 0; private padPrev = 0; private padTac = false;
   /** Whether game input is wanted at all (a match is on screen). */
   active = false;
@@ -34,7 +34,7 @@ export class Input {
     });
     document.addEventListener("mousedown", (e) => { this.onGesture(); if (!this.locked) return; if (e.button === 0) this.press(BTN.fire, e.timeStamp); if (e.button === 2) this.pressAds(); });
     document.addEventListener("mouseup", (e) => { if (e.button === 0) this.held &= ~BTN.fire; if (e.button === 2) this.held &= ~BTN.ads; });
-    document.addEventListener("wheel", (e) => { if (!this.captured) return; e.preventDefault(); this.press(BTN.swap); }, { passive: false });
+    document.addEventListener("wheel", (e) => { if (!this.captured) return; e.preventDefault(); this.tap(BTN.swap, e.timeStamp); }, { passive: false });
     document.addEventListener("contextmenu", (e) => { if (this.active) e.preventDefault(); });
     addEventListener("keydown", (e) => this.key(e, true)); addEventListener("keyup", (e) => this.key(e, false));
     addEventListener("blur", () => this.release());
@@ -47,7 +47,7 @@ export class Input {
     const p = ask({ unadjustedMovement: true });
     p?.catch((e: DOMException) => { if (e.name === "NotSupportedError") ask()?.catch(() => {}); });
   }
-  unlock() { this.touching = false; if (document.pointerLockElement) document.exitPointerLock(); else if (isTouch) this.onLock(false); }
+  unlock() { if (this.touching) { this.touching = false; this.release(); } if (document.pointerLockElement) document.exitPointerLock(); else if (isTouch) this.onLock(false); }
   get captured() { return this.locked || this.touching; }
   private look(dx: number, dy: number) {
     dx *= this.zoom; dy *= this.zoom * (settings.invertY ? -1 : 1);
@@ -57,11 +57,15 @@ export class Input {
   }
   /** An action was pressed since the last simulation tick, and when. The game answers it in this very frame. */
   urgent = 0;
-  private press(b: number, at = performance.now()) { this.held |= b; this.tapped |= b; if (!this.urgent) this.urgent = at; }
+  private press(b: number, at = performance.now()) { this.held |= b; this.tap(b, at); }
+  /** For things that have no release, like the wheel: down for one tick only. */
+  private tap(b: number, at: number) { this.tapped |= b; if (!this.urgent) this.urgent = at; }
+  /** E picks up when there is something to pick up, and leans otherwise. Never both. */
+  private get actionE() { return this.nearUse ? BTN.use : BTN.leanR; }
   private pressAds() { if (settings.toggleAds) this.adsOn = !this.adsOn; else this.press(BTN.ads); }
-  private release() { this.held = 0; this.keys.clear(); this.tac = false; this.scoreboard = this.talk = false; this.adsOn = false; }
+  private release() { this.held = this.tapped = this.tappedE = this.urgent = 0; this.keys.clear(); this.tac = false; this.scoreboard = this.talk = false; this.adsOn = false; }
   /** Drops toggles, e.g. on respawn. */
-  reset() { this.adsOn = this.crouchOn = false; this.tapped = 0; this.map = false; }
+  reset() { this.adsOn = this.crouchOn = false; this.tapped = this.tappedE = 0; this.map = false; }
   private key(e: KeyboardEvent, down: boolean) {
     if (!this.active || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
     if (e.code === "Tab") { e.preventDefault(); this.scoreboard = down; return; }
@@ -72,11 +76,7 @@ export class Input {
     if (e.code !== "F11" && e.code !== "F12" && !e.metaKey) e.preventDefault();
     if (e.repeat) return;
     if (down) this.keys.add(e.code); else this.keys.delete(e.code);
-    if (e.code === "KeyE") {
-      if (this.nearUse) { if (down) this.press(BTN.use, e.timeStamp); else this.held &= ~BTN.use; }
-      else { if (down) this.press(BTN.leanR, e.timeStamp); else this.held &= ~BTN.leanR; }
-      return;
-    }
+    if (e.code === "KeyE") { if (down) { this.tappedE = this.actionE; this.tap(0, e.timeStamp); } return; } // Held state lives in `keys`, so letting go clears it wherever the player is
     if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
       if (down) { const t = performance.now(); if (t - this.lastShift < DOUBLE_TAP) this.tac = true; this.lastShift = t; } else this.tac = false;
       return;
@@ -92,10 +92,10 @@ export class Input {
     let mx = k("KeyD") + k("ArrowRight") - k("KeyA") - k("ArrowLeft"), my = k("KeyW") + k("ArrowUp") - k("KeyS") - k("ArrowDown");
     let b = this.held | this.tapped | this.touchBtn;
     if (k("ShiftLeft") || k("ShiftRight")) b |= BTN.sprint | (this.tac ? BTN.tac : 0);
-    if (k("KeyE")) { if (this.nearUse) { b = (b | BTN.use) & ~BTN.leanR; } else b |= BTN.leanR; }
+    b |= k("KeyE") ? this.actionE : this.tappedE;
     if (this.adsOn) b |= BTN.ads;
     if (this.crouchOn) { b |= BTN.crouch; if (b & (BTN.sprint | BTN.jump)) this.crouchOn = false; }
-    this.tapped = 0; this.urgent = 0;
+    this.tapped = this.tappedE = this.urgent = 0;
     if (this.stick.x || this.stick.y) { mx += this.stick.x; my += this.stick.y; if (this.stick.y > 0.92) b |= BTN.sprint; }
     const pad = this.readPad(dt); if (pad) { mx += pad.mx; my += pad.my; b |= pad.b; this.usingPad = true; }
     if (this.nearUse && (b & BTN.leanR) && this.usingPad) { b = (b & ~BTN.leanR) | BTN.use; }
