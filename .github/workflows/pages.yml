@@ -20,7 +20,7 @@ jobs:
       - run: npm run build
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
-          VITE_SERVER_URL: ${{ vars.WINKIT_SERVER || https://winkit.live }}
+          VITE_SERVER_URL: ${{ vars.WINKIT_SERVER || 'https://winkit.live' }}
       - uses: actions/upload-pages-artifact@v3
         with: { path: client/dist }
   deploy:
