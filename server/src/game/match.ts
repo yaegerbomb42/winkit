@@ -442,7 +442,12 @@ export class Match {
   private shrink(p: Player) { p.giant = false; p.health = Math.min(p.health, Math.max(HEALTH, p.beforeGiant)); }
   private heal(p: Player) { p.legHits = 0; p.sim.leg = p.sim.legFloor = 0; }
 
-  private taker(p: Player): Taker { return { id: p.id, health: p.health, collects: this.rules.survival, sim: p.sim }; }
+  /** Reused: players pressing E this tick in joining order, which decides who wins a tie, and the one being judged. */
+  private users: Player[] = []; private who: Taker | null = null;
+  private taker(p: Player): Taker {
+    const w = this.who ??= { id: 0, health: 0, collects: false, sim: p.sim };
+    w.id = p.id; w.health = p.health; w.collects = this.rules.survival; w.sim = p.sim; return w;
+  }
   private tryAxes() {
     for (let i = this.axes.length - 1; i >= 0; i--) {
       const a = this.axes[i]!, p = this.players.get(a.owner); if (!p || !p.alive || !p.using || !canTakeAxe(this.taker(p), a)) continue;
@@ -451,12 +456,17 @@ export class Match {
   }
   /** Pressing E near something takes it, if it would do any good. One press takes at most one weapon. */
   private tryPickups() {
+    this.users.length = 0; for (const p of this.players.values()) if (p.alive && p.using) this.users.push(p);
+    if (this.users.length) { this.stepPickups(); this.stepDrops(); }
+    for (const p of this.players.values()) p.endUse();
+  }
+  private stepPickups() {
     const items = this.phys.map.items, t = this.tickNo;
     for (let i = 0; i < items.length; i++) {
       if (this.taken[i]) continue;
       const it = items[i]!;
-      for (const p of this.players.values()) {
-        const s = p.sim; if (!p.alive || !p.using || !canTakeItem(this.taker(p), it)) continue;
+      for (const p of this.users) {
+        const s = p.sim; if (!canTakeItem(this.taker(p), it)) continue;
         if (it.kind === "med") { p.health = Math.max(p.health, Math.min(HEALTH, p.health + 60)); this.heal(p); }
         else if (it.kind === "armor") p.health = Math.min(ARMOR_MAX, p.health + 50);
         else if (it.kind === "core") s.cdPounce = s.cdFlash = s.cdMega = s.cdGiant = 0;
@@ -464,8 +474,6 @@ export class Match {
         this.taken[i] = t + secs(ITEMS[it.kind].respawn); this.sink.send(null, "item", { i, on: false, by: p.id }); break;
       }
     }
-    this.stepDrops();
-    for (const p of this.players.values()) p.endUse();
   }
   /** Items come back on their own clock. */
   private stepItems() {
@@ -493,8 +501,8 @@ export class Match {
   private stepDrops() {
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const d = this.drops[i]!;
-      for (const p of this.players.values()) {
-        if (!p.alive || !p.using || !p.canTake || !canTakeDrop(this.taker(p), d)) continue;
+      for (const p of this.users) {
+        if (!p.canTake || !canTakeDrop(this.taker(p), d)) continue;
         this.drops.splice(i, 1); this.giveWeapon(p, d.weapon, d.ammo); this.sink.send(null, "take", { id: d.id, by: p.id }); break;
       }
     }

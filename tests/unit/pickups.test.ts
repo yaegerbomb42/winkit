@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { ARMOR_MAX, BTN, HEALTH, ITEM_REACH, POWER, WEAPONS, WP, WorldPhysics, canTakeAxe, canTakeDrop, canTakeItem, createSim, initPhysics, mapAt, type Drop, type ItemKind, type Resting, type SimState, type Taker } from "@winkit/shared";
+import { ARMOR_MAX, BTN, HEALTH, ITEMS, ITEM_REACH, POWER, WEAPONS, WP, WorldPhysics, canTakeAxe, canTakeDrop, canTakeItem, createSim, initPhysics, mapAt, type Drop, type ItemKind, type Resting, type SimState, type Taker } from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
 import { cmd } from "./helpers";
 
@@ -67,5 +67,39 @@ describe.each(SIZES)("the server gives a %s player exactly what is offered", (_,
     const g = game(), s = g.p.sim, spot = { x: s.x, y: s.y, z: s.z };
     for (const [d, offered] of [[1.4 * size, true], [1.6 * size, false]] as const) { g.m.axes = [axe(spot.x + d, spot.y, spot.z)]; const got = g.press({ ...spot, weapon: WP.tomahawk, ammo: 0 }); expect(canTakeAxe(g.me(), axe(spot.x + d, spot.y, spot.z))).toBe(offered); expect(got.includes("axe")).toBe(offered); expect(g.p.sim.ammo).toBe(offered ? 1 : 0); }
     expect(WEAPONS[WP.tomahawk]!.magazine).toBeGreaterThan(1);
+  });
+});
+
+describe("looking for things to pick up", () => {
+  let phys: WorldPhysics;
+  beforeAll(async () => { await initPhysics(); phys = new WorldPhysics(mapAt(1)); });
+  /** A match that counts how often it looks at an item, a drop or a player's eligibility. */
+  const game = (n: number) => {
+    const real = phys.map.items, looks = { items: 0, drops: 0 }, sent: { type: string; msg: any }[] = [];
+    const count = <T extends object>(list: T, k: keyof typeof looks) => new Proxy(list, { get(t, p) { if (typeof p === "string" && /^\d+$/.test(p)) looks[k]++; return Reflect.get(t, p); } });
+    const world = Object.create(phys, { map: { value: { ...phys.map, items: count(real, "items") } } }) as WorldPhysics;
+    const m = new Match({ mode: "br", isPrivate: true, seed: 7 }, world, { send: (_to, type, msg) => { sent.push({ type, msg }); } });
+    const p = Array.from({ length: n }, (_, i) => m.join(i + 1, `P${i + 1}`, 0)); m.tick(); let seq = 0;
+    const tick = (...users: number[]) => { seq++; for (const q of p) m.command(q.id, cmd({ seq, buttons: users.includes(q.id) ? BTN.use : 0 })); m.tick(); };
+    const stand = (id: number, i: number) => Object.assign(p[id - 1]!.sim, { x: real[i]!.x + 0.3, y: real[i]!.y, z: real[i]!.z, vx: 0, vy: 0, vz: 0 });
+    m.drops.push({ ...drop(0, -100), id: 77 }); m.drops = count(m.drops, "drops");
+    tick(); looks.items = looks.drops = 0; sent.length = 0;
+    return { m, p, looks, sent, tick, stand, first: (kind: ItemKind) => real.findIndex((i) => i.kind === kind) };
+  };
+  it("nobody pressing E: nothing is looked at", () => { const g = game(20); for (let i = 0; i < 30; i++) g.tick(); expect(g.looks).toEqual({ items: 0, drops: 0 }); });
+  it("one pressing E: everything is looked at once, and only they get anything", () => {
+    const g = game(20), i = g.first("med"); for (const q of [1, 2]) { g.stand(q, i); g.p[q - 1]!.health = 50; } g.tick(2);
+    expect(g.looks).toEqual({ items: phys.map.items.length, drops: 1 }); expect(g.sent.filter((s) => s.type === "item")).toEqual([{ type: "item", msg: { i, on: false, by: 2 } }]); expect(g.p[0]!.health).toBe(50); expect(g.p[1]!.health).toBe(HEALTH);
+  });
+  it("several at once: whoever joined first gets it, and the rest get nothing", () => {
+    for (const kind of ["med", "rifle"] as const) { const g = game(4), i = g.first(kind); for (const q of [4, 3, 2]) { g.stand(q, i); g.p[q - 1]!.health = 50; } g.tick(4, 3, 2); expect(g.sent.filter((s) => s.type === "item").map((s) => s.msg.by)).toEqual([2]); }
+  });
+  it("the dead do not pick things up, and a press is forgotten after its tick", () => {
+    const g = game(3), i = g.first("rifle"); g.stand(1, i); g.p[0]!.alive = false; g.p[0]!.respawnTick = 1e9; g.p[0]!.sim.prev = BTN.use; g.tick(); expect(g.looks.items).toBe(0); expect(g.m.gone()).toEqual([]);
+    g.p[1]!.sim.y = 200; g.tick(2); expect(g.p[1]!.canTake).toBe(true); g.tick(); expect(g.p[1]!.canTake).toBe(false); expect(g.p[1]!.using).toBe(false);
+  });
+  it("items come back while nobody is looking", () => {
+    const g = game(2), i = g.first("med"); g.stand(1, i); g.p[0]!.health = 50; g.tick(1); expect(g.m.gone()).toEqual([i]); g.tick(); const before = g.looks.items; g.m.tickNo += 60 * ITEMS.med.respawn; for (let k = 0; k < 12; k++) g.tick();
+    expect(g.m.gone()).toEqual([]); expect(g.looks.items).toBe(before); expect(g.sent.filter((s) => s.type === "item" && s.msg.on)).toHaveLength(1);
   });
 });

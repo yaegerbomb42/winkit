@@ -232,11 +232,11 @@ export class Game {
     if (this.lobby.active) this.lobby.clear();
     this.ui.lobbyHud(false);
     this.people(dt, now); this.camera(dt, a, b, now); this.doomsday(now, dt);
-    this.input.nearUse = this.alive && !!this.useHint();
+    const hint = this.useHint(); this.input.nearUse = !!hint;
     this.view.loose.update(dt, now, this.view.camera.position, this.phys, (f, len, dx, dy, dz) => { if (f.owner !== this.me) return false; for (const [id, t] of this.remote.tracks) if (t.shown && !this.isFriend(id) && rayBody(t.out, f.x, f.y, f.z, dx, dy, dz, len, WEAPONS[f.weapon]!.flight!.radius + (f.mega ? POWER.megaRadius : 0))) return true; return false; });
     const s = this.predict.cur, show = this.alive && this.predict.active, ads = show ? lerp(this.predict.prev.ads, s.ads, b) : 0;
     this.view.render(dt, this.phys, show && s.size < 2 && s.giantT <= 0 ? s : null, ads * ads * (3 - 2 * ads), 0);
-    this.ui.overlay(this.flashK, this.fallout, show ? s : null); this.ui.scope(show && s.weapon === WP.sniper && ads > 0.8 && s.size < 2); this.ui.prompt(this.useHint()); this.ui.hud(this, ads);
+    this.ui.overlay(this.flashK, this.fallout, show ? s : null); this.ui.scope(show && s.weapon === WP.sniper && ads > 0.8 && s.size < 2); this.ui.prompt(hint); this.ui.hud(this, ads);
     if (this.phase === "countdown") { const c = Math.ceil(this.clock); if (c !== this.countdownBeep && c <= 3 && c > 0) this.audio.play("beep", 0.8); this.countdownBeep = c; }
   }
   private tick(now: number) {
