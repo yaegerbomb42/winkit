@@ -6,7 +6,7 @@ const drawn = new Map<string, { img: HTMLCanvasElement; k: number }>();
 /** The whole map from above, drawn once: walls bright, roofs lighter the higher they are. */
 function plan(m: GameMap) {
   const old = drawn.get(m.id); if (old) return old;
-  const k = m.large ? 3.5 : 8, img = document.createElement("canvas"); img.width = m.bounds.x * 2 * k; img.height = m.bounds.z * 2 * k; const c = img.getContext("2d")!; c.fillStyle = GROUND[m.large ? "grass" : "dirt"]; c.fillRect(0, 0, img.width, img.height); c.setTransform(k, 0, 0, k, img.width / 2, img.height / 2);
+  const k = 3.5, img = document.createElement("canvas"); img.width = m.bounds.x * 2 * k; img.height = m.bounds.z * 2 * k; const c = img.getContext("2d")!; c.fillStyle = GROUND.grass; c.fillRect(0, 0, img.width, img.height); c.setTransform(k, 0, 0, k, img.width / 2, img.height / 2);
   const boxes = m.boxes.filter((b) => b.vis && b.sx * b.sz > 0.05 && b.y - b.sy / 2 < 26).sort((a, b) => a.y + a.sy / 2 - b.y - b.sy / 2);
   for (const b of boxes) {
     const top = b.y + b.sy / 2; c.save(); c.translate(b.x, b.z); c.rotate(-b.yaw);
@@ -25,7 +25,7 @@ export class Minimap {
   draw(g: Game, full: boolean) {
     this.canvas.classList.toggle("full", full); if (this.n++ % 3) return; // 20 times a second is plenty
     const dpr = Math.min(devicePixelRatio, 2), w = Math.round(this.canvas.clientWidth * dpr), h = Math.round(this.canvas.clientHeight * dpr), c = this.c; if (!w || !h) return; if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
-    const m = g.map, p = plan(m), eye = g.view.camera.position, yaw = full ? 0 : g.view.camera.rotation.y, scale = full ? Math.min(w / (m.bounds.x * 2), h / (m.bounds.z * 2)) : (w / 2) / (m.large ? 62 : 34), x0 = full ? 0 : eye.x, z0 = full ? 0 : eye.z, u = dpr / scale;
+    const m = g.map, p = plan(m), eye = g.view.camera.position, yaw = full ? 0 : g.view.camera.rotation.y, scale = full ? Math.min(w / (m.bounds.x * 2), h / (m.bounds.z * 2)) : (w / 2) / 62, x0 = full ? 0 : eye.x, z0 = full ? 0 : eye.z, u = dpr / scale;
     c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, w, h); c.save(); if (!full) { c.beginPath(); c.arc(w / 2, h / 2, w / 2 - dpr, 0, 7); c.clip(); } c.fillStyle = "#23271f"; c.fillRect(0, 0, w, h);
     c.translate(w / 2, h / 2); c.rotate(yaw); c.scale(scale, scale); c.translate(-x0, -z0); c.drawImage(p.img, -m.bounds.x, -m.bounds.z, m.bounds.x * 2, m.bounds.z * 2);
     const z = g.zone; if (z) {
@@ -36,7 +36,7 @@ export class Minimap {
     m.items.forEach((it, i) => { if (g.view.loose.taken(i) || (!full && Math.hypot(it.x - x0, it.z - z0) > 60)) return; c.fillStyle = it.kind === "med" ? "#7fe0a0" : it.kind === "armor" ? "#7fb8ff" : "#ffb347"; c.fillRect(it.x - 1.6 * u, it.z - 1.6 * u, 3.2 * u, 3.2 * u); });
     c.strokeStyle = "#fff"; c.lineWidth = 1.6 * u; for (const r of g.view.loose.mine()) { c.beginPath(); c.moveTo(r.x - 3 * u, r.z - 3 * u); c.lineTo(r.x + 3 * u, r.z + 3 * u); c.moveTo(r.x + 3 * u, r.z - 3 * u); c.lineTo(r.x - 3 * u, r.z + 3 * u); c.stroke(); }
     const arrow = (x: number, q: number, a: number, s: number, fill: string) => { c.save(); c.translate(x, q); c.rotate(-a); c.beginPath(); c.moveTo(0, -s * 1.25); c.lineTo(s * 0.85, s); c.lineTo(0, s * 0.5); c.lineTo(-s * 0.85, s); c.closePath(); c.fillStyle = fill; c.strokeStyle = "rgba(0,0,0,.7)"; c.lineWidth = u; c.fill(); c.stroke(); c.restore(); };
-    for (const q of g.contacts()) { c.globalAlpha = q.fade; if (q.kind === "friend") arrow(q.x, q.z, q.yaw, 4.5 * u, g.row?.team === 2 ? "#e39d58" : "#86b6da"); else { c.fillStyle = "#ff5b3a"; c.strokeStyle = "rgba(0,0,0,.7)"; c.lineWidth = u; c.beginPath(); c.arc(q.x, q.z, 4 * u, 0, 7); c.fill(); c.stroke(); } } c.globalAlpha = 1;
+    for (const q of g.contacts()) { c.globalAlpha = q.fade; c.fillStyle = "#ff5b3a"; c.strokeStyle = "rgba(0,0,0,.7)"; c.lineWidth = u; c.beginPath(); c.arc(q.x, q.z, 4 * u, 0, 7); c.fill(); c.stroke(); } c.globalAlpha = 1;
     arrow(eye.x, eye.z, g.view.camera.rotation.y, 6 * u, "#fff"); c.restore();
   }
 }

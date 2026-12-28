@@ -4,6 +4,7 @@ import { gun, scanMaterial, scans } from "./gun";
 import type { Kit, V } from "./kit";
 import { Kit as MakeKit, kitMaterial } from "./kit";
 import { EJECT, GRIP_POS, GUARD_POS, MAG_POS, MUZZLE, OPTIC_Y, OPTIC_Z, addFar, addOptic, addWorldRifle } from "./rifle";
+import { addKnife, addPistol, addPistolFrame, addPistolMagazine, addPistolSlide } from "./sidearms";
 
 /* How each weapon is built and held. Metres, -Z is forward, the origin is where the right hand is. */
 export interface Hold {
@@ -23,8 +24,8 @@ export const HOLDS: readonly Hold[] = [
   { muzzle: v(0, 0.02, BOW_Z - 0.2), eject: v(0, 0, 0), grip: v(0, 0, -0.1), guard: v(0, -0.02, BOW_Z), mag: v(0.1, -0.2, 0.2), hip: [0.07, -0.11, -0.3], sight: 0.105, sightX: -0.05, adsZ: -0.24, left: [0.2, 0.25, 1.35], shift: [0, 0, -0.06], kick: 0.6, climb: 0.5 },
   { muzzle: v(0, 0.2, -0.12), eject: v(0, 0, 0), grip: v(0, 0, 0.02), guard: v(-0.3, -0.22, -0.02), mag: v(-0.1, -0.1, 0), hip: [0.21, -0.21, -0.5], sight: 0.17, sightX: -0.15, adsZ: -0.46, left: [0, 0, 0], shift: [0.13, 0.06, -0.02], kick: 0, climb: 0 },
   { muzzle: v(0, 0.045, -0.33), eject: v(0.045, 0.02, -0.08), grip: GRIP_POS, guard: v(-0.012, -0.004, -0.13), mag: v(0, -0.07, -0.06), hip: [0.118, -0.135, -0.36], sight: 0.135, adsZ: -0.33, left: [0, 0, 0], shift: [0.02, -0.06, 0.03], kick: 0.35, climb: 0.3 },
-  { muzzle: v(0, 0.02, -0.28), eject: v(0, 0, 0), grip: v(0, 0, 0.02), guard: v(-0.08, -0.04, -0.08), mag: v(0, -0.08, 0), hip: [0.16, -0.18, -0.38], sight: 0.08, adsZ: -0.28, left: [0, 0, 0], shift: [0.08, 0.02, -0.02], kick: 0.4, climb: 0.2 },
-  { muzzle: v(0, 0.03, -0.22), eject: v(0.02, 0.03, -0.04), grip: v(0, -0.02, 0.02), guard: v(0, 0, -0.1), mag: v(0, -0.05, -0.04), hip: [0.11, -0.14, -0.3], sight: 0.055, adsZ: -0.16, left: [0, 0, 0], shift: [0.04, -0.02, 0], kick: 1.1, climb: 1.2 },
+  { muzzle: v(0, 0.17, -0.05), eject: v(0, 0, 0), grip: v(0, 0, 0.02), guard: v(-0.26, -0.12, -0.12), mag: v(-0.1, -0.1, 0), hip: [0.17, -0.17, -0.42], sight: 0.13, sightX: -0.1, adsZ: -0.4, left: [0, 0, 0], shift: [0.1, 0.02, -0.04], kick: 0, climb: 0 },
+  { muzzle: v(0, 0.027, -0.15), eject: v(0.014, 0.038, -0.036), grip: v(0, -0.045, 0.022), guard: v(-0.014, -0.05, 0.012), mag: v(0, -0.09, 0.05), hip: [0.1, -0.12, -0.36], sight: 0.0457, adsZ: -0.3, left: [0, 0, 0.12], shift: [0.04, 0, -0.14], kick: 1.1, climb: 1.2 },
 ];
 
 // ---- Built by hand, for want of a free scan
@@ -58,12 +59,6 @@ function addMinigun(k: Kit, detail: boolean) {
   k.paint(0x26292b, 0.4, 0.75); for (const z of [-0.045, -0.105]) k.box(0.006, 0.034, 0.006, [0, y + 0.044, z]); k.paint(0x2c2925, 0.8).capsule(0.0065, 0.062, [0, y + 0.062, -0.075], [H, 0, 0], 8); // Top handle doubles as the sight
   k.paint(0xff5b2e, 0.4).ball(0.0022, [0, y + 0.0705, -0.108]);
 }
-function addKnife(k: Kit) {
-  k.paint(0x2a2420, 0.7).round(0.028, 0.09, 0.03, 0.008, [0, -0.02, 0.04]).paint(0xc5c8cc, 0.25, 0.85).box(0.012, 0.028, 0.22, [0, 0.01, -0.12]).paint(0x8a9094, 0.3, 0.7).box(0.03, 0.012, 0.02, [0, 0.01, -0.01]);
-}
-function addPistol(k: Kit) {
-  k.paint(0x2c3033, 0.4, 0.7).round(0.032, 0.09, 0.16, 0.01, [0, 0.02, -0.06]).paint(0x1c1e20, 0.5).round(0.028, 0.1, 0.04, 0.01, [0, -0.05, 0.02], [-0.35, 0, 0]).paint(0x3a4044, 0.35, 0.8).cyl(0.012, 0.012, 0.08, [0, 0.03, -0.16], [Math.PI / 2, 0, 0], 10);
-}
 function addBarrels(k: Kit, detail: boolean) {
   const seg = detail ? 12 : 5, y = 0.045; k.paint(0x33373a, 0.3, 0.9);
   for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2, x = Math.cos(a) * 0.0165, q = Math.sin(a) * 0.0165; k.cyl(0.0052, 0.0052, 0.21, [x, y + q, -0.222], [H, 0, 0], seg); if (detail) k.paint(0x050505, 0.9).cyl(0.0032, 0.0032, 0.001, [x, y + q, -0.3275], [H, 0, 0], 8).paint(0x33373a, 0.3, 0.9); }
@@ -73,21 +68,21 @@ function addBarrels(k: Kit, detail: boolean) {
 export function addWorldWeapon(k: Kit, i: number) {
   if (i === WP.sniper) addFar(k, scans.sniper.far!); else if (i === WP.tomahawk) addFar(k, scans.axe.far!, 0.5); else if (i === WP.minigun) { addMinigun(k, false); addBarrels(k, false); }
   else if (i === WP.bow) { addBow(k, false); k.paint(0xe9e4d2, 0.8); for (const s of [1, -1]) k.rod([0, s * TIP[1], TIP[2]], [0, 0, -0.14], 0.0022, 0.0022, 4); k.base.makeTranslation(0, 0, -0.14); addArrow(k, false); k.base.identity(); }
-  else if (i === WP.knife) addKnife(k); else if (i === WP.pistol) addPistol(k);
+  else if (i === WP.knife) addKnife(k, false); else if (i === WP.pistol) addPistol(k, false);
   else addWorldRifle(k);
 }
 export const worldArrow = () => { const k = new MakeKit(); addArrow(k, false); return k.build(); };
 
 /** A weapon in the player's own hands, with the parts that move. */
 export interface Held {
-  root: THREE.Group; mag: THREE.Object3D | null; bolt: THREE.Object3D | null; barrels: THREE.Object3D | null; arrow: THREE.Object3D | null; axe: THREE.Object3D | null;
+  root: THREE.Group; mag: THREE.Object3D | null; bolt: THREE.Object3D | null; barrels: THREE.Object3D | null; arrow: THREE.Object3D | null; axe: THREE.Object3D | null; slide: THREE.Object3D | null; knife: THREE.Object3D | null;
   /** Bow only: puts the string between the tips and this point. */
   string: ((z: number) => void) | null;
 }
 const cache = new Map<number, Held>();
 export function held(i: number, pbr: boolean): Held {
   const old = cache.get(i); if (old) return old;
-  const root = new THREE.Group(), mat = kitMaterial(pbr, 0.8), h: Held = { root, mag: null, bolt: null, barrels: null, arrow: null, axe: null, string: null };
+  const root = new THREE.Group(), mat = kitMaterial(pbr, 0.8), h: Held = { root, mag: null, bolt: null, barrels: null, arrow: null, axe: null, slide: null, knife: null, string: null };
   const kit = (fn: (k: Kit) => void) => { const k = new MakeKit(); fn(k); const m = new THREE.Mesh(k.build(), mat); root.add(m); return m; };
   if (i === WP.rifle) {
     const steel = scanMaterial(gun.sheet, pbr); root.add(new THREE.Mesh(gun.body, steel)); h.mag = new THREE.Mesh(gun.magazine, steel); root.add(h.mag); kit((k) => addOptic(k, true));
@@ -98,8 +93,8 @@ export function held(i: number, pbr: boolean): Held {
     kit((k) => addBow(k, true)); h.arrow = kit((k) => addArrow(k, true)); const cord = new THREE.MeshStandardMaterial({ color: 0xe9e4d2, roughness: 0.8 }), g = new THREE.CylinderGeometry(0.0007, 0.0007, 1, 6), a = new THREE.Mesh(g, cord), b = new THREE.Mesh(g, cord); root.add(a, b);
     const p = v(0, 0, 0), t = v(0, 0, 0); h.string = (z) => { for (const [m, s] of [[a, 1], [b, -1]] as const) { t.set(0, s * TIP[1], TIP[2]); p.set(0, 0, z); m.position.lerpVectors(t, p, 0.5); m.scale.y = t.distanceTo(p); m.quaternion.setFromUnitVectors(UP, t.sub(p).normalize()); } h.arrow!.position.set(0, 0, z); };
   } else if (i === WP.tomahawk) { h.axe = new THREE.Mesh(scans.axe.geo, scanMaterial(scans.axe.sheet, pbr, 1)); root.add(h.axe); }
-  else if (i === WP.knife) kit((k) => addKnife(k));
-  else if (i === WP.pistol) kit((k) => addPistol(k));
+  else if (i === WP.knife) h.knife = kit((k) => addKnife(k, true));
+  else if (i === WP.pistol) { kit((k) => addPistolFrame(k, true)); h.slide = kit((k) => addPistolSlide(k, true)); h.mag = kit((k) => addPistolMagazine(k, true)); }
   else { kit((k) => addMinigun(k, true)); const spin = new THREE.Group(), m = kit((k) => addBarrels(k, true)); m.position.y = -0.045; spin.position.y = 0.045; spin.add(m); root.add(spin); h.barrels = spin; }
   cache.set(i, h); return h;
 }

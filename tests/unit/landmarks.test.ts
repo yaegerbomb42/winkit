@@ -1,0 +1,41 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { BODY, MapBuilder, WorldPhysics, initPhysics, meridian } from "@winkit/shared";
+
+const map = meridian(); let w: WorldPhysics; beforeAll(async () => { await initPhysics(); w = new WorldPhysics(map); });
+interface Area { name: string; x0: number; x1: number; z0: number; z1: number; from: [number, number] }
+const STEP = 0.3, NEAR = 0.9;
+
+/** Every place someone can get to on foot, without jumping, climbing or powers. */
+function walk(a: Area): { x: number; y: number; z: number }[] {
+  const key = (p: { x: number; y: number; z: number }) => `${Math.round(p.x / STEP)},${Math.round(p.y / 0.6)},${Math.round(p.z / STEP)}`, start = { x: a.from[0], y: 0.02, z: a.from[1] };
+  const seen = new Set([key(start)]), found = [start]; expect(w.fits(start.x, start.y, start.z, BODY.standHeight, BODY.radius), `${a.name}: start is clear`).toBe(true);
+  for (let i = 0; i < found.length; i++) for (const [dx, dz] of [[STEP, 0], [-STEP, 0], [0, STEP], [0, -STEP]] as const) {
+    const p = { ...found[i]! }; w.move(p, dx, 0, dz, BODY.standHeight, BODY.radius, true); if (!w.grounded || p.x < a.x0 || p.x > a.x1 || p.z < a.z0 || p.z > a.z1) continue;
+    const k = key(p); if (!seen.has(k)) { seen.add(k); found.push(p); }
+  }
+  return found;
+}
+const AREAS: (Area & { ladder?: number; few?: boolean })[] = [
+  { name: "cinema", x0: -18, x1: 18, z0: -77, z1: -53, from: [0, -53.6] }, { name: "observatory", x0: -185, x1: -167, z0: -76, z1: -56, from: [-176, -57] },
+  { name: "terminal", x0: -152, x1: -108, z0: -79, z1: -55, from: [-130, -55.6] }, { name: "lodge", x0: -66, x1: -40, z0: -107, z1: -91, from: [-51.4, -92] },
+  { name: "lighthouse", x0: 161, x1: 175, z0: 126, z1: 141, from: [168, 140] }, { name: "windmill", x0: -96, x1: -82, z0: 71, z1: 86, from: [-89, 85] },
+  { name: "fire station", x0: 75, x1: 94, z0: 12, z1: 42, from: [76, 20], ladder: 6 },
+  { name: "church", x0: -132, x1: -112, z0: -7, z1: 22, from: [-122, -6], few: true },
+];
+
+describe("landmarks", () => {
+  for (const a of AREAS) it(`every room of the ${a.name} can be walked to from the street`, () => {
+    const places = walk(a), items = map.items.filter((i) => i.x > a.x0 && i.x < a.x1 && i.z > a.z0 && i.z < a.z1 && i.y < (a.ladder ?? Infinity)); expect(items.length).toBeGreaterThan(a.few ? 0 : 3);
+    const lost = items.filter((i) => !places.some((p) => Math.hypot(p.x - i.x, p.z - i.z) < NEAR && Math.abs(p.y - i.y) < 0.6)); expect(lost).toEqual([]);
+  });
+  it("a door under a window stays open", () => {
+    const b = new MapBuilder("Wall", "wall", 10, 10); b.wallX(-3, 3, 0, 0, 6, 0.3, "brick", [{ at: 0, w: 1.4, h: 2.3 }, { at: 0.3, w: 1.6, y: 3.5, h: 1.2 }]); const solid = (x: number, y: number) => b.map.boxes.some((q) => Math.abs(x - q.x) < q.sx / 2 && Math.abs(y - q.y) < q.sy / 2);
+    expect([solid(0, 1), solid(0, 3), solid(0, 4), solid(0, 5.5), solid(2, 1), solid(1, 4), solid(1, 1)]).toEqual([false, true, false, true, true, false, true]);
+  });
+  it("ordinary houses keep every floor and both rooms reachable once furnished", () => {
+    for (const [x, z, floors, gap] of [[-20, -14, 3, 9], [20, 35, 3, 9], [-94, 106, 2, 9], [184, 120, 3, 9], [-160, -32, 1, 8], [4, 90, 2, 9]] as const) {
+      const places = walk({ name: `house ${x},${z}`, x0: x - 11, x1: x + 11, z0: z - gap, z1: z + gap, from: [x - 5, z + (z > 0 && x > 100 ? 8 : gap - 1)] });
+      for (let k = 0; k < floors; k++) for (const side of [-2.4, 2.4]) expect(places.some((p) => Math.abs(p.y - k * 3.25) < 0.3 && Math.hypot(p.x - x - side, p.z - z + 0.6) < 0.8), `house ${x},${z} floor ${k} side ${side}`).toBe(true);
+    }
+  });
+});

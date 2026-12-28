@@ -1,16 +1,16 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BTN, NET, OUTPOST, WorldPhysics, initPhysics, mulberry, readCommand, readSnapshot, type EntitySample, type Snapshot } from "@winkit/shared";
+import { BTN, NET, WEAPONS, WorldPhysics, initPhysics, meridian, mulberry, readCommand, readSnapshot, type EntitySample, type Snapshot } from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
 import { Predictor } from "../../client/src/predict";
 import { RemoteWorld } from "../../client/src/remote";
 
 /* The browser's real predictor against the real match, over an ordered link with delay and jitter. */
 let world: WorldPhysics;
-beforeAll(async () => { await initPhysics(); world = new WorldPhysics(OUTPOST); });
+beforeAll(async () => { await initPhysics(); world = new WorldPhysics(meridian()); });
 
 function play(seconds: number, delay: number, jitter: number, seed: number, stall = 0) {
-  let gifts = 0; const rnd = mulberry(seed), m = new Match({ mode: "ffa", isPrivate: true, seed }, world, { send: (_, t, x) => { const e = x as { by?: number }; if ((t === "axe" || t === "item") && e.by === 1) gifts++; } }), p = new Predictor(world);
-  m.join(1, "A", seed % 5); m.join(2, "B", 0);
+  let gifts = 0; const rnd = mulberry(seed), m = new Match({ isPrivate: true, seed }, world, { send: (_, t, x) => { const e = x as { by?: number }; if ((t === "axe" || t === "item") && e.by === 1) gifts++; } }), p = new Predictor(world);
+  const a = m.join(1, "A"); m.join(2, "B"); a.sim.weapon = a.weapon = seed % 5; a.sim.ammo = WEAPONS[seed % 5]!.magazine;
   const up: [number, Uint8Array][] = [], down: [number, Uint8Array][] = [], lane = { up: 0, down: 0 };
   const post = (q: [number, Uint8Array][], k: "up" | "down", now: number, b: Uint8Array) => { lane[k] = Math.max(lane[k], now + delay + rnd() * jitter); q.push([lane[k], b]); }; // TCP keeps order
   let yaw = 0, worst = 0, settled = 0, buttons = 0, my = 1, mx = 0, held = 0;
@@ -34,8 +34,8 @@ describe("prediction over a real network", () => {
       const r = play(40, d, j, seed); expect(r.corrections).toBeLessThanOrEqual(r.gifts); expect(r.worst).toBeLessThan(0.05); expect(r.dropped).toBe(0);
     }
   });
-  it("heavy jitter causes few and small corrections", () => { const r = play(60, 80, 90, 5); console.log("90 ms jitter:", r); expect(r.corrections).toBeLessThan(60); });
-  it("a 100 ms freeze every five seconds is absorbed", () => { const r = play(60, 40, 10, 6, 6); console.log("100 ms freezes:", r); expect(r.worst).toBeLessThan(0.6); });
+  it("heavy jitter causes few and small corrections", () => { const r = play(60, 80, 90, 5); expect(r.corrections).toBeLessThan(60); });
+  it("a 100 ms freeze every five seconds is absorbed", () => { const r = play(60, 40, 10, 6, 6); expect(r.worst).toBeLessThan(0.6); });
 });
 
 describe("remote interpolation across sessions", () => {

@@ -1,46 +1,14 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-  ARMOR_MAX, BTN, CAUSE, FL, HEALTH, MODE, MOVE, NET, OUTPOST, POWER, PW, REGION, WEAPONS, WP, SURFACE_BODY, WorldPhysics, bodyJoints, eyePosition, initPhysics, rayBody, readCommand,
-  readSnapshot, mapAt, weaponDamage, writeCommand, Writer, quantizeCommand, type Command, type ModeId, type ServerMessages,
+  ARMOR_MAX, BTN, CAUSE, FL, HEALTH, MODE, MOVE, NET, POWER, PW, REGION, WEAPONS, WP, SURFACE_BODY, WorldPhysics, bodyJoints, rayBody, readCommand,
+  readSnapshot, weaponDamage, writeCommand, Writer, quantizeCommand, type Command, type ServerMessages,
 } from "@winkit/shared";
-import { Match } from "../../server/src/game/match";
 import type { Player } from "../../server/src/game/player";
 import { cmd } from "./helpers";
+import { ARENA, duel, loadWorlds, setup, type Sent } from "./harness";
 
 const RIFLE = WEAPONS[WP.rifle]!;
-let phys: WorldPhysics, big: WorldPhysics;
-beforeAll(async () => { await initPhysics(); phys = new WorldPhysics(OUTPOST); big = new WorldPhysics(mapAt(1)); });
-
-type Sent = { to: number | null; type: keyof ServerMessages; msg: any };
-function setup(n: number, mode: ModeId = "ffa", weapons: number[] = []) {
-  const sent: Sent[] = [];
-  const m = new Match({ mode, isPrivate: true, seed: 7 }, mode === "br" ? big : phys, { send: (to, type, msg) => { sent.push({ to, type, msg }); } });
-  const p: Player[] = [];
-  for (let i = 1; i <= n; i++) p.push(m.join(i, `P${i}`, weapons[i - 1] ?? 0));
-  const seq = new Map<number, number>();
-  const input = (q: Player, c: Partial<Command>) => { const s = (seq.get(q.id) ?? 0) + 1; seq.set(q.id, s); m.command(q.id, cmd({ yaw: q.sim.yaw, pitch: q.sim.pitch, view: m.tickNo, ...c, seq: s })); };
-  const ticks = (k: number, each?: () => void) => { for (let i = 0; i < k; i++) { each?.(); m.tick(); } };
-  const live = () => { m.requestStart(1); ticks(60 * (mode === "br" ? 10 : 5) + 2, () => p.forEach((q) => input(q, {}))); expect(m.phase).toBe("live"); };
-  /** Puts a player on open ground, settled and unprotected. */
-  const place = (q: Player, x: number, z: number, yaw = 0) => {
-    Object.assign(q.sim, { x, y: 0, z, vx: 0, vy: 0, vz: 0, yaw, pitch: 0, grounded: 1 }); q.protectedUntil = 0; q.clearHistory(); q.record(m.tickNo);
-  };
-  const aim = (a: Player, b: Player, h = 0.75) => {
-    const e = eyePosition(a.sim), t = { x: b.sim.x, y: b.sim.y + b.sim.eye * h, z: b.sim.z };
-    return { yaw: Math.atan2(-(t.x - e.x), -(t.z - e.z)), pitch: Math.atan2(t.y - e.y, Math.hypot(t.x - e.x, t.z - e.z)) };
-  };
-  return { m, p, sent, input, ticks, live, place, aim, of: (t: keyof ServerMessages) => sent.filter((s) => s.type === t).map((s) => s.msg) };
-}
-/** Two players 10 m apart in the open north yard. */
-function duel(mode: ModeId = "ffa", weapons: number[] = []) {
-  const g = setup(2, mode, weapons); g.live();
-  const [a, b] = g.p as [Player, Player];
-  g.place(a, -30, -30.5, -Math.PI / 2); g.place(b, -24.8, -30.5, Math.PI / 2);
-  // Clear of the barrier at -22; settle one tick.
-  g.ticks(1);
-  g.sent.length = 0;
-  return { ...g, a, b };
-}
+beforeAll(loadWorlds);
 
 describe("hit registration", () => {
   it("maps rays to body regions", () => {
@@ -118,25 +86,11 @@ describe("weapons", () => {
     for (const w of [WP.sniper, WP.tomahawk]) expect(weaponDamage(w, REGION.chest, 20)).toBeGreaterThanOrEqual(HEALTH); expect(weaponDamage(WP.bow, REGION.head, 60)).toBeGreaterThanOrEqual(HEALTH); expect(weaponDamage(WP.minigun, REGION.chest, 60)).toBeLessThan(weaponDamage(WP.minigun, REGION.chest, 5));
   });
   it("arrows and tomahawks fly, then hit, for the weapon's damage", () => {
-    for (const w of [WP.bow, WP.tomahawk]) { const g = duel("ffa", [w]); g.b.health = 175; g.ticks(20, () => g.input(g.a, { buttons: BTN.ads, ...g.aim(g.a, g.b, 0.8) })); g.input(g.a, { buttons: BTN.fire | BTN.ads, ...g.aim(g.a, g.b, 0.8) }); g.ticks(1); expect(g.of("fly")).toHaveLength(1); g.ticks(20, () => g.input(g.a, {})); expect(g.of("hit"), WEAPONS[w]!.name).toHaveLength(1); expect(g.b.health).toBeLessThan(110); expect(g.of("land")).toHaveLength(1); }
+    for (const w of [WP.bow, WP.tomahawk]) { const g = duel(w); g.b.health = 175; g.ticks(20, () => g.input(g.a, { buttons: BTN.ads, ...g.aim(g.a, g.b, 0.8) })); g.input(g.a, { buttons: BTN.fire | BTN.ads, ...g.aim(g.a, g.b, 0.8) }); g.ticks(1); expect(g.of("fly")).toHaveLength(1); g.ticks(20, () => g.input(g.a, {})); expect(g.of("hit"), WEAPONS[w]!.name).toHaveLength(1); expect(g.b.health).toBeLessThan(110); expect(g.of("land")).toHaveLength(1); }
   });
   it("a thrown tomahawk stays where it lands until its owner walks over it", () => {
-    const g = duel("ffa", [WP.tomahawk]); g.place(g.b, 30, 30); g.input(g.a, { buttons: BTN.fire, yaw: Math.PI / 2, pitch: -0.05 }); g.ticks(60, () => g.input(g.a, {})); expect(g.a.sim.ammo).toBe(4); expect(g.m.axes).toHaveLength(1);
+    const g = duel(WP.tomahawk); g.place(g.b, 30, 30); g.input(g.a, { buttons: BTN.fire, yaw: Math.PI / 2, pitch: -0.05 }); g.ticks(60, () => g.input(g.a, {})); expect(g.a.sim.ammo).toBe(4); expect(g.m.axes).toHaveLength(1);
     const x = g.m.axes[0]!; g.place(g.b, x.x + 0.6, x.z); g.ticks(12); expect(g.m.axes).toHaveLength(1); g.place(g.b, 30, 30); g.place(g.a, x.x + 0.6, x.z); g.ticks(12, () => g.input(g.a, {})); expect(g.m.axes).toHaveLength(1); g.ticks(4, () => g.input(g.a, { buttons: BTN.use })); expect(g.m.axes).toHaveLength(0); expect(g.a.sim.ammo).toBe(5); expect(g.of("axe").at(-1)).toMatchObject({ by: 1 });
-  });
-  it.each<ModeId>(["ffa", "tdm"])("a new weapon chosen in a %s fight arrives with the next life", (mode) => {
-    const g = duel(mode), inputs: Partial<Command>[] = [{}, { my: 1 }, { buttons: BTN.fire, pitch: 0.5 }, { buttons: BTN.swap }];
-    const play = (k: number) => { let i = 0; g.ticks(k, () => g.input(g.a, inputs[Math.floor(i++ / 10) % inputs.length]!)); };
-    g.m.chooseWeapon(1, WP.sniper); play(120); expect(g.a.weapon).toBe(WP.sniper); expect(g.a.sim.weapon).toBe(WP.rifle);
-    g.m.chooseWeapon(1, WP.bow); for (const bad of [999, 1.5, NaN, WP.knife]) g.m.chooseWeapon(1, bad); play(120);
-    expect(g.a.weapon).toBe(WP.bow); expect(g.a.sim.weapon).toBe(WP.rifle); expect(g.a.sim.ammo).toBeLessThan(RIFLE.magazine);
-    g.place(g.a, -30, -30.5, -Math.PI / 2); g.a.health = 1; g.input(g.b, { buttons: BTN.fire, ...g.aim(g.b, g.a) }); g.ticks(1); expect(g.a.alive).toBe(false); expect(g.a.sim.weapon).toBe(WP.rifle);
-    g.ticks(185); expect(g.a.alive).toBe(true); expect(g.a.sim.weapon).toBe(WP.bow); expect(g.a.sim.ammo).toBe(WEAPONS[WP.bow]!.magazine);
-    g.ticks(10, () => g.input(g.a, {})); expect(g.a.weapon).toBe(WP.bow); expect(g.a.sim.weapon).toBe(WP.bow);
-  });
-  it("a weapon chosen before the match is in hand at once", () => {
-    const g = setup(2); g.m.chooseWeapon(1, WP.sniper); expect(g.p[0]!.sim.weapon).toBe(WP.sniper); expect(g.p[0]!.sim.ammo).toBe(WEAPONS[WP.sniper]!.magazine);
-    g.live(); expect(g.p[0]!.weapon).toBe(WP.sniper); expect(g.p[0]!.sim.weapon).toBe(WP.sniper);
   });
 });
 
@@ -158,7 +112,7 @@ describe("powers and items", () => {
       const grow = () => { step(BTN.giant); step(); }; g.a.health = health; grow(); expect(g.a.health).toBe(health + POWER.giantHealth); return { ...g, step, grow };
     };
     it("a power core taken mid-transformation resets the cooldown but allows no second one", () => {
-      const g = giant(), it = OUTPOST.items.find((i) => i.kind === "core")!; g.place(g.a, it.x, it.z); g.a.sim.y = it.y; g.step(BTN.use); expect(g.a.sim.cdGiant).toBe(0); g.place(g.a, -30, -30.5); // Back where there is room to grow
+      const g = giant(), it = ARENA.items.find((i) => i.kind === "core")!; g.place(g.a, it.x, it.z); g.a.sim.y = it.y; g.step(BTN.use); expect(g.a.sim.cdGiant).toBe(0); g.place(g.a, -30, -30.5); // Back where there is room to grow
       const left = g.a.sim.giantT; for (let i = 0; i < 5; i++) g.grow();
       expect(g.a.health).toBe(BIG); expect(g.a.sim.giantT).toBeLessThan(left); expect(g.a.sim.cdGiant).toBe(0); expect(g.of("power")).toHaveLength(1);
       while (g.a.sim.giantT > 0) g.step(); g.step(); expect(g.a.health).toBe(HEALTH); g.grow(); expect(g.a.health).toBe(BIG); expect(g.of("power")).toHaveLength(2);
@@ -173,22 +127,21 @@ describe("powers and items", () => {
     });
   });
   it("field kits heal, plates add armour, cores reset cooldowns, and they come back later", () => {
-    const g = duel(), at = (k: string) => OUTPOST.items.findIndex((i) => i.kind === k), stand = (i: number) => { const it = OUTPOST.items[i]!; g.place(g.a, it.x, it.z); g.a.sim.y = it.y; g.ticks(4, () => g.input(g.a, { buttons: BTN.use })); };
-    g.a.health = 20; const med = at("med"); g.place(g.a, OUTPOST.items[med]!.x, OUTPOST.items[med]!.z); g.a.sim.y = OUTPOST.items[med]!.y; g.ticks(2); expect(g.m.gone()).not.toContain(med); stand(med); expect(g.a.health).toBeGreaterThan(20); expect(g.of("item").at(-1)).toMatchObject({ on: false, by: 1 }); g.a.health = HEALTH; stand(at("armor")); expect(g.a.health).toBeGreaterThan(HEALTH); expect(g.a.health).toBeLessThanOrEqual(ARMOR_MAX);
+    const g = duel(), at = (k: string) => ARENA.items.findIndex((i) => i.kind === k), stand = (i: number) => { const it = ARENA.items[i]!; g.place(g.a, it.x, it.z); g.a.sim.y = it.y; g.ticks(4, () => g.input(g.a, { buttons: BTN.use })); };
+    g.a.health = 20; const med = at("med"); g.place(g.a, ARENA.items[med]!.x, ARENA.items[med]!.z); g.a.sim.y = ARENA.items[med]!.y; g.ticks(2); expect(g.m.gone()).not.toContain(med); stand(med); expect(g.a.health).toBeGreaterThan(20); expect(g.of("item").at(-1)).toMatchObject({ on: false, by: 1 }); g.a.health = HEALTH; stand(at("armor")); expect(g.a.health).toBeGreaterThan(HEALTH); expect(g.a.health).toBeLessThanOrEqual(ARMOR_MAX);
     g.a.sim.cdGiant = 25; stand(at("core")); expect(g.a.sim.cdGiant).toBe(0); const n = g.m.gone().length; expect(n).toBe(3); g.place(g.a, -30, -30); g.ticks(60 * 45); expect(g.m.gone()).toHaveLength(3); g.ticks(60 * 140); expect(g.m.gone()).toHaveLength(0);
   });
 });
 
 describe("battle royale", () => {
   it("one life each, places are counted, and the last one standing wins", () => {
-    const g = setup(3, "br"); g.live(); const [a, b, c] = g.p as [Player, Player, Player]; expect(g.of("zone")).toHaveLength(1); expect(g.m.left).toBe(3);
+    const g = setup(3, "meridian"); g.live(); const [a, b, c] = g.p as [Player, Player, Player]; expect(g.of("zone")).toHaveLength(1); expect(g.m.left).toBe(3);
     const kill = (p: Player, q: Player) => { q.health = 1; g.place(p, 0, 0); g.place(q, 0, -6); g.ticks(1); g.input(p, { buttons: BTN.fire, ...g.aim(p, q) }); g.ticks(1); }; g.place(c, 60, -86);
     kill(a, b); expect(b.alive).toBe(false); expect(b.place).toBe(3); expect(g.of("kill")[0].left).toBe(2); g.ticks(300); expect(b.alive).toBe(false); expect(g.m.phase).toBe("live"); kill(a, c); g.ticks(1); expect(c.place).toBe(2); expect(g.m.phase).toBe("ended"); expect(g.of("end")[0]).toMatchObject({ winner: 1, reason: "last" });
   });
-  it("starts everyone with a pistol and a knife, and ignores weapon choice", () => {
-    const g = setup(2, "br", [WP.sniper, WP.minigun]); g.live();
+  it("starts everyone with a pistol and a knife, and hands over guns", () => {
+    const g = setup(2, "meridian"); g.live();
     for (const p of g.p) { expect(p.sim.weapon).toBe(WP.pistol); expect(p.sim.holster).toBe(WP.knife); }
-    g.m.chooseWeapon(1, WP.rifle); expect(g.p[0]!.sim.weapon).toBe(WP.pistol);
     const gun = g.m.phys.map.items.findIndex((i) => i.kind === "rifle"); expect(gun).toBeGreaterThanOrEqual(0);
     const it = g.m.phys.map.items[gun]!; g.place(g.p[0]!, it.x, it.z); g.p[0]!.sim.y = it.y; g.ticks(4, () => g.input(g.p[0]!, { buttons: BTN.use }));
     expect(g.p[0]!.sim.weapon, `${it.x},${it.y},${it.z} vs ${g.p[0]!.sim.x},${g.p[0]!.sim.y},${g.p[0]!.sim.z}`).toBe(WP.rifle); expect(g.m.gone()).toContain(gun);
@@ -199,9 +152,9 @@ describe("battle royale", () => {
     const USE = { buttons: BTN.use }, MAG = RIFLE.magazine, PISTOL_AMMO = 5;
     /** Everyone stands on a lone rifle with a part-used pistol; `extra` items lie on the same spot. */
     const armory = (n = 2, extra: string[] = []) => {
-      const g = setup(n, "br"); g.live();
+      const g = setup(n, "meridian"); g.live();
       const spot = g.m.phys.map.items.find((i) => i.kind === "rifle")!, kinds = ["rifle", ...extra];
-      g.m.phys = Object.create(g.m.phys, { map: { value: { ...g.m.phys.map, items: kinds.map((kind) => ({ ...spot, kind })) } } });
+      (g.m as { phys: WorldPhysics }).phys = Object.create(g.m.phys, { map: { value: { ...g.m.phys.map, items: kinds.map((kind) => ({ ...spot, kind })) } } });
       const stand = (q: Player) => { g.place(q, spot.x, spot.z); q.sim.y = spot.y; };
       const [a, b] = g.p as [Player, Player]; stand(a); a.sim.ammo = PISTOL_AMMO; g.sent.length = 0;
       const hold = (k: number, q = a) => g.ticks(k, () => g.input(q, USE)), release = (q = a) => { g.input(q, {}); g.ticks(1); };
@@ -247,7 +200,7 @@ describe("battle royale", () => {
     });
   });
   it("fallout hurts whoever stands in it and nobody else, and ends every match", () => {
-    const g = setup(2, "br"); g.live(); const [a, b] = g.p as [Player, Player], z = g.m.zone!, w = z.blasts.reduce((p, q) => (p.at < q.at ? p : q)); a.protectedUntil = b.protectedUntil = 0; z.start = g.m.tickNo - (w.at + 3) * 60;
+    const g = setup(2, "meridian"); g.live(); const [a, b] = g.p as [Player, Player], z = g.m.zone!, w = z.blasts.reduce((p, q) => (p.at < q.at ? p : q)); a.protectedUntil = b.protectedUntil = 0; z.start = g.m.tickNo - (w.at + 3) * 60;
     g.place(a, w.x, w.z); a.sim.y = 0; g.place(b, z.x, z.z); g.ticks(62); expect(a.health).toBeLessThan(HEALTH); expect(b.health).toBe(HEALTH); z.start = g.m.tickNo - (z.closeAt + 2) * 60; g.ticks(60 * 40); expect(g.m.phase).toBe("ended"); expect(g.of("kill").some((k) => k.killer === 0 && k.weapon === CAUSE.blast)).toBe(true);
   });
 });
@@ -256,38 +209,33 @@ describe("match flow", () => {
   const fight = (g: ReturnType<typeof setup>, a: Player, b: Player) => { // One clean kill
     b.health = 1; g.place(a, -30, -30.5); g.place(b, -24.8, -30.5); g.ticks(1); a.sim.ammo = 30; a.sim.fireCd = 0; g.input(a, { buttons: BTN.fire, ...g.aim(a, b) }); g.ticks(1);
   };
-  it("respawns after three seconds at full health", () => {
-    const g = duel(); fight(g, g.a, g.b); expect(g.b.alive).toBe(false); g.ticks(178); expect(g.b.alive).toBe(false); g.ticks(3); expect(g.b.alive).toBe(true); expect(g.b.health).toBe(HEALTH);
+  it("warm-up: respawns after three seconds at full health, and kills do not count", () => {
+    const g = setup(2), [a, b] = g.p as [Player, Player]; g.arm(a, WP.rifle); fight(g, a, b); expect(b.alive).toBe(false); expect(a.kills).toBe(0); g.ticks(178); expect(b.alive).toBe(false); g.ticks(3); expect(b.alive).toBe(true); expect(b.health).toBe(HEALTH);
   });
-  it("FFA: first to 25 wins, everyone is an enemy, and the winning kill is replayable", () => {
-    const g = setup(3); g.live(); const [a, b] = g.p as [Player, Player];
-    for (let i = 0; i < 25; i++) { expect(g.m.phase).toBe("live"); fight(g, a, b); if (i < 24) g.ticks(182); }
-    expect(g.m.phase).toBe("ended"); const end = g.of("end")[0] as ServerMessages["end"]; expect(end.winner).toBe(1);
+  it("the kill that leaves one standing wins, and is replayable", () => {
+    const g = duel(); fight(g, g.a, g.c); expect(g.m.phase).toBe("live"); fight(g, g.a, g.b);
+    expect(g.m.phase).toBe("ended"); const end = g.of("end")[0] as ServerMessages["end"]; expect(end).toMatchObject({ winner: 1, reason: "last" });
     const clip = end.clip!; expect(clip).not.toBeNull(); expect(clip.killer).toBe(1); expect(clip.victim).toBe(2);
     // The recorded bullet really does pass through the recorded victim.
     const last = clip.shots.at(-1)!; expect(last.tick).toBe(clip.tick); expect(last.hit).toBe(2);
     const v = clip.frames.at(-1)!.find((e) => e.id === 2)!, d = last.e.map((n, i) => n - last.o[i]!), l = Math.hypot(...d);
     expect(rayBody(v, last.o[0], last.o[1], last.o[2], d[0]! / l, d[1]! / l, d[2]! / l, 50)?.region).toBe(clip.region);
   });
-  it("TDM: teams balance, friendly fire is off, team score counts", () => {
-    const g = setup(4, "tdm"); g.live(); const [a, b, c] = g.p as [Player, Player, Player]; expect(g.m.count(1)).toBe(2); expect(g.m.count(2)).toBe(2);
-    g.place(a, -30, -30.5); g.place(c, -24.8, -30.5); g.ticks(1); g.input(a, { buttons: BTN.fire, ...g.aim(a, c) }); g.ticks(1); expect(c.health).toBe(HEALTH);
-    g.place(c, 30, 30.5); fight(g, a, b); expect(g.m.score[a.team]).toBe(1);
-    g.m.score[a.team] = 49; g.ticks(200); fight(g, a, b); expect(g.m.phase).toBe("ended"); expect(g.of("end")[0].winnerTeam).toBe(a.team);
+  it("everyone starts somewhere of their own", () => {
+    const g = setup(20, "meridian"); g.live(); expect(new Set(g.p.map((p) => `${p.sim.x.toFixed(1)},${p.sim.z.toFixed(1)}`)).size).toBe(20);
   });
-  it("teams start on their own side", () => {
-    const g = setup(20, "tdm"); g.live(); for (const p of g.p) expect(Math.sign(p.sim.x)).toBe(p.team === 1 ? -1 : 1);
-    const spots = new Set(g.p.map((p) => `${p.sim.x.toFixed(1)},${p.sim.z.toFixed(1)}`)); expect(spots.size).toBe(20);
+  it("when time runs out the healthiest survivor wins", () => {
+    const g = duel(); g.a.health = 60; g.c.health = 40; g.ticks(60 * g.m.settings.timeLimit + 5); expect(g.m.phase).toBe("ended"); expect(g.of("end")[0]).toMatchObject({ reason: "time", winner: 2 });
   });
-  it("time limit ends the match on the higher score", () => {
-    const g = duel("tdm"); fight(g, g.a, g.b); g.ticks(60 * 600 + 5); expect(g.m.phase).toBe("ended"); expect(g.of("end")[0]).toMatchObject({ reason: "time", winnerTeam: g.a.team });
+  it("someone who joins a running match watches until the next one", () => {
+    const g = duel(), late = g.m.join(9, "Late"); g.ticks(300); expect(late.alive).toBe(false); expect(g.m.left).toBe(3);
   });
   it("majority vote starts a rematch with a clean slate", () => {
     const g = duel(); fight(g, g.a, g.b); (g.m as any).finish("time"); g.m.vote(1, true); expect(g.m.phase).toBe("ended"); g.m.vote(2, true); expect(g.m.phase).toBe("countdown"); expect(g.a.kills).toBe(0); expect(g.a.alive && g.b.alive).toBe(true);
   });
   it("survives players leaving, being shot at and dropping in mid-fight", () => {
-    const g = setup(6, "tdm"); g.live(); g.m.leave(2); g.m.setConnected(3, false); g.ticks(120, () => g.input(g.p[0]!, { my: 1, buttons: BTN.fire }));
-    g.m.join(2, "New", 3); g.ticks(60); expect(g.m.players.size).toBe(6); for (const p of g.m.players.values()) { expect(Number.isFinite(p.sim.x)).toBe(true); expect(p.sim.mode).toBeLessThanOrEqual(MODE.climb); }
+    const g = setup(6, "meridian"); g.live(); g.m.leave(2); g.m.setConnected(3, false); g.ticks(120, () => g.input(g.p[0]!, { my: 1, buttons: BTN.fire }));
+    g.m.join(2, "New"); g.ticks(60); expect(g.m.players.size).toBe(6); for (const p of g.m.players.values()) { expect(Number.isFinite(p.sim.x)).toBe(true); expect(p.sim.mode).toBeLessThanOrEqual(MODE.climb); }
     for (const id of [1, 2, 3, 4, 5, 6]) g.m.leave(id); g.ticks(700); expect(g.m.phase).not.toBe("live");
   });
   it("other people's shots reach a client with their surface", () => {
@@ -297,12 +245,9 @@ describe("match flow", () => {
 });
 
 describe("once the match is won, nothing more happens", () => {
-  /** Three or more in the open: 1 is one kill short of winning, about to kill 2, and 3 (a Giant) stands over 4. */
-  function brink(weapon = 0) {
-    const g = setup(4, "ffa", [weapon]); g.live(); const [a, b, c, d] = g.p as [Player, Player, Player, Player];
-    g.place(a, -30, -30.5, -Math.PI / 2); g.place(b, -24.8, -30.5, Math.PI / 2); g.place(c, 20, 30.5); g.place(d, 20.5, 30.5); g.ticks(1);
-    a.kills = g.m.rules.scoreToWin - 1; b.health = 1; g.sent.length = 0;
-    return { ...g, a, b, c, d };
+  /** The last two: 1 is about to kill 2, who is next to nothing. */
+  function brink(weapon: number = WP.rifle) {
+    const g = duel(weapon); g.c.alive = false; g.b.health = 1; g.sent.length = 0; return g;
   }
   const giant = (q: Player) => { q.sim.size = POWER.giantSize; q.sim.giantT = 5; };
   /** Everything sent after "end" that would mean play went on. */
@@ -311,36 +256,32 @@ describe("once the match is won, nothing more happens", () => {
     expect(g.m.phase).toBe("ended"); expect(g.of("end")).toHaveLength(1); expect(g.of("kill")).toHaveLength(kills); expect(after(g)).toEqual([]);
     g.ticks(60, () => g.p.forEach((q) => g.input(q, { buttons: BTN.fire | BTN.use }))); expect(g.of("end")).toHaveLength(1); expect(g.of("kill")).toHaveLength(kills); expect(after(g)).toEqual([]);
   };
-  it("a winning shot stops a Giant from stomping someone in the same tick", () => {
-    const g = brink(); giant(g.c); g.d.health = 1; g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1);
-    expect(g.b.alive).toBe(false); expect(g.d.alive).toBe(true); expect(g.of("end")[0]).toMatchObject({ winner: 1, reason: "score", clip: { killer: 1, victim: 2 } }); expect(readSnapshot(g.m.snapshot(4)).shots).toHaveLength(1); over(g);
+  it("a winning shot stops the Giant it kills from stomping the winner in the same tick", () => {
+    const g = brink(); giant(g.b); g.place(g.b, g.a.sim.x + 1.2, g.a.sim.z, Math.PI / 2); g.a.health = 1; g.input(g.a, { buttons: BTN.fire, yaw: -Math.PI / 2, pitch: 1.19 }); g.ticks(1);
+    expect(g.b.alive).toBe(false); expect(g.a.alive).toBe(true); expect(g.of("end")[0]).toMatchObject({ winner: 1, reason: "last", clip: { killer: 1, victim: 2 } }); expect(readSnapshot(g.m.snapshot(3)).shots).toHaveLength(1); over(g);
   });
-  it("a winning shot stops commands still to come from taking anything", () => {
-    const g = brink(), i = g.m.phys.map.items.findIndex((q) => q.kind === "med"), it = g.m.phys.map.items[i]!; g.d.health = 50; g.place(g.d, it.x, it.z); g.d.sim.y = it.y;
-    g.input(g.d, { buttons: BTN.use }); g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1);
-    expect(g.d.health).toBe(50); expect(g.m.gone()).toEqual([]); over(g);
+  it("a winning shot leaves whatever its owner was reaching for", () => {
+    const g = brink(), it = ARENA.items[0]!; g.place(g.a, it.x, it.z); g.place(g.b, it.x, it.z - 5); g.a.health = 50; g.input(g.a, { buttons: BTN.fire | BTN.use, ...g.aim(g.a, g.b) }); g.ticks(1);
+    expect(g.b.alive).toBe(false); expect(g.a.health).toBe(50); expect(g.m.gone()).toEqual([]); over(g);
   });
-  it("a winning arrow stops the stomps, the healing and the other arrows", () => {
-    const g = brink(WP.bow), aim = () => g.aim(g.a, g.b, 0.8);
-    g.ticks(20, () => g.input(g.a, { buttons: BTN.ads, ...aim() })); g.input(g.a, { buttons: BTN.fire | BTN.ads, ...aim() }); g.ticks(1); g.d.hurtTick = -999;
-    for (let i = 0; i < 40 && g.m.phase === "live"; i++) { giant(g.c); g.d.protectedUntil = g.m.tickNo + 1; const f = (g.m as any).flyers[0]; if (f && Math.abs(f.x - g.b.sim.x) < f.vx / 60 + 0.6) { g.d.protectedUntil = 0; g.d.health = 1; } g.input(g.a, aim()); g.ticks(1); }
-    expect(g.b.alive).toBe(false); expect(g.d.alive).toBe(true); expect(g.d.health).toBe(1); expect(g.of("land")).toHaveLength(1); over(g);
+  it("a winning shot stops the arrow that was about to hit the winner", () => {
+    const g = brink(); g.arm(g.b, WP.bow); g.a.health = 1; const aim = g.aim(g.b, g.a, 0.8);
+    g.ticks(20, () => g.input(g.b, { buttons: BTN.ads, ...aim })); g.input(g.b, { buttons: BTN.fire | BTN.ads, ...aim }); g.ticks(1); expect(g.of("fly")).toHaveLength(1);
+    g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1); expect(g.b.alive).toBe(false); expect(g.a.alive).toBe(true); expect(g.of("land")).toHaveLength(0); over(g);
   });
-  it("a winning stomp is the last one, even with others underfoot and other Giants about", () => {
-    const g = brink(); g.a.kills = 0; g.c.kills = g.m.rules.scoreToWin - 1; giant(g.c); giant(g.a); g.b.health = g.d.health = 1; g.place(g.b, 19.5, 30.5); g.place(g.d, 20.5, 30.5); g.ticks(1);
-    expect([g.b, g.d].filter((q) => q.alive)).toHaveLength(1); expect(g.of("end")[0]).toMatchObject({ winner: 3 }); over(g);
-    const h = brink(); h.a.kills = 0; h.c.kills = h.m.rules.scoreToWin - 1; giant(h.c); giant(h.d); h.place(h.d, 0, 30.5); h.place(h.a, 20.5, 30.5); h.place(h.b, 0.5, 30.5); h.a.health = h.b.health = 1; h.ticks(1);
-    expect(h.a.alive).toBe(false); expect(h.b.alive).toBe(true); over(h);
+  it("a Giant landing on the last two wins once", () => {
+    const g = duel(); giant(g.a); g.c.protectedUntil = 0; for (const [q, dx] of [[g.b, 0.6], [g.c, -0.6]] as const) { g.place(q, g.a.sim.x + dx, g.a.sim.z); q.health = 1; } g.ticks(1);
+    expect(g.of("end")[0]).toMatchObject({ winner: 1 }); over(g, 2);
   });
   it("the last one standing is not hurt by fallout in the tick that wins", () => {
-    const g = setup(3, "br"); g.live(); const z = g.m.zone!, w = z.blasts.reduce((p, q) => (p.at < q.at ? p : q)); z.start = g.m.tickNo - (w.at + 3) * 60; g.sent.length = 0;
+    const g = setup(3, "meridian"); g.live(); const z = g.m.zone!, w = z.blasts.reduce((p, q) => (p.at < q.at ? p : q)); z.start = g.m.tickNo - (w.at + 3) * 60; g.sent.length = 0;
     for (const q of g.p) { Object.assign(q.sim, { x: w.x, z: w.z }); q.health = 0.001; } g.ticks(6);
     expect(g.of("end")).toHaveLength(1); expect(g.of("end")[0]).toMatchObject({ reason: "last", winner: 3 }); expect(g.of("kill")).toHaveLength(2); expect(g.m.left).toBe(1); expect(after(g)).toEqual([]);
   });
   it("finishing twice counts once, and the next phase still follows", () => {
     const g = brink(); g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1); const ends = g.m.phaseEnd; g.ticks(5);
     (g.m as unknown as { finish(r: string): void }).finish("time"); expect(g.of("end")).toHaveLength(1); expect(g.m.phaseEnd).toBe(ends);
-    g.input(g.d, {}); g.input(g.d, {}); g.ticks(1); expect(g.d.queue).toHaveLength(0);
+    g.input(g.b, {}); g.input(g.b, {}); g.ticks(1); expect(g.b.queue).toHaveLength(0);
     g.ticks(ends - g.m.tickNo + 1); expect(g.m.phase).toBe("waiting"); expect(g.p.every((q) => q.alive && q.health === HEALTH)).toBe(true);
   });
 });
@@ -348,7 +289,7 @@ describe("once the match is won, nothing more happens", () => {
 describe("how far an arrow or tomahawk flew", () => {
   /** Lets go at a still target, then moves the thrower every tick. Returns what everyone was told. */
   const shoot = (weapon: number, along: number) => {
-    const g = duel("ffa", [weapon]); g.place(g.b, -8, -30.5, Math.PI / 2); g.place(g.a, -20, -30.5, -Math.PI / 2); g.b.health = 175; g.ticks(1);
+    const g = duel(weapon); g.place(g.b, -8, -30.5, Math.PI / 2); g.place(g.a, -20, -30.5, -Math.PI / 2); g.b.health = 175; g.ticks(1);
     const aim = { ...g.aim(g.a, g.b, 0.8) }; g.ticks(20, () => g.input(g.a, { buttons: BTN.ads, ...aim })); g.b.health = 1; g.sent.length = 0;
     g.input(g.a, { buttons: BTN.fire | BTN.ads, ...aim }); g.ticks(1);
     const from = { ...g.of("fly")[0] }; for (let i = 0; i < 60 && g.b.alive; i++) { g.a.sim.x += along; g.input(g.a, aim); g.ticks(1); }

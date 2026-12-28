@@ -7,7 +7,6 @@ export const SNAPSHOT_EVERY = 2;
 /** Entities the receiver cannot see or hear are sent every N ticks (10 Hz). */
 export const FAR_SNAPSHOT_EVERY = 6;
 export const MAX_PLAYERS = 20;
-export const TEAM_SIZE = 10;
 
 export const NET = {
   /** Remote players are rendered this many ticks in the past. */
@@ -24,55 +23,27 @@ export const NET = {
   reconnectSeconds: 20,
 } as const;
 
-export type ModeId = "tdm" | "ffa" | "br";
-export const MODE_IDS: readonly ModeId[] = ["tdm", "ffa", "br"];
-export const isMode = (v: unknown): v is ModeId => MODE_IDS.includes(v as ModeId);
-export interface ModeRules {
-  id: ModeId; name: string; teams: boolean; scoreToWin: number; timeLimit: number; minPlayers: number;
-  /** One life each, last one standing wins, and the blast waves close in. */
-  survival: boolean;
+/** The one game there is: one life each, last one standing wins, and the blast waves close in. */
+export const RULES = {
+  name: "Battle Royale", timeLimit: 480, minPlayers: 2,
   /** Public rooms wait this long after the second player, so a match rarely starts 1v1. */
-  wait: number; countdown: number;
-}
-export const MODES: Record<ModeId, ModeRules> = {
-  tdm: { id: "tdm", name: "Team Deathmatch", teams: true, scoreToWin: 50, timeLimit: 600, minPlayers: 2, survival: false, wait: 8, countdown: 5 },
-  ffa: { id: "ffa", name: "Free For All", teams: false, scoreToWin: 25, timeLimit: 480, minPlayers: 2, survival: false, wait: 8, countdown: 5 },
-  br: { id: "br", name: "Battle Royale", teams: false, scoreToWin: 1, timeLimit: 480, minPlayers: 2, survival: true, wait: 30, countdown: 10 },
-};
+  wait: 30, countdown: 10,
+} as const;
 /** Someone joining a public battle royale late in the wait pushes the start back to at least this. */
 export const LATE_JOIN_WAIT = 12;
-/** Kill targets a private host may pick. Public matches keep the mode defaults. */
-export const SCORE_CHOICES: Record<ModeId, readonly number[]> = { tdm: [10, 25, 50, 75, 100], ffa: [5, 10, 15, 25, 40], br: [1] };
 /** Match lengths in seconds a private host may pick. */
 export const TIME_CHOICES: readonly number[] = [180, 300, 480, 600, 900];
-export interface MatchSettings { mode: ModeId; scoreToWin: number; timeLimit: number }
-export const defaultSettings = (mode: ModeId): MatchSettings => ({ mode, scoreToWin: MODES[mode].scoreToWin, timeLimit: MODES[mode].timeLimit });
+export interface MatchSettings { timeLimit: number }
+export const defaultSettings = (): MatchSettings => ({ timeLimit: RULES.timeLimit });
 /** Accepts a host patch or returns null. Unknown keys are ignored; out-of-range values are refused. */
 export function sanitizeSettings(cur: MatchSettings, patch: unknown): MatchSettings | null {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return null;
-  const p = patch as Record<string, unknown>;
-  let mode = cur.mode;
-  if (p.mode !== undefined) { if (!isMode(p.mode)) return null; mode = p.mode; }
-  const modeChanged = mode !== cur.mode;
-  let scoreToWin = modeChanged ? MODES[mode].scoreToWin : cur.scoreToWin;
-  let timeLimit = cur.timeLimit;
-  if (p.scoreToWin !== undefined) {
-    if (typeof p.scoreToWin !== "number" || !SCORE_CHOICES[mode].includes(p.scoreToWin)) return null;
-    scoreToWin = p.scoreToWin;
-  } else if (!SCORE_CHOICES[mode].includes(scoreToWin)) scoreToWin = MODES[mode].scoreToWin;
-  if (p.timeLimit !== undefined) {
-    if (typeof p.timeLimit !== "number" || !TIME_CHOICES.includes(p.timeLimit)) return null;
-    timeLimit = p.timeLimit;
-  }
-  if (!TIME_CHOICES.includes(timeLimit)) timeLimit = MODES[mode].timeLimit;
-  return { mode, scoreToWin, timeLimit };
+  const { timeLimit = cur.timeLimit } = patch as Record<string, unknown>;
+  return typeof timeLimit === "number" && TIME_CHOICES.includes(timeLimit) ? { timeLimit } : null;
 }
 export const RESPAWN_TIME = 3;
 export const SPAWN_PROTECTION = 1.5;
 export const ENDED_TIMEOUT = 45;
-
-export const TEAM = { none: 0, alpha: 1, bravo: 2 } as const;
-export const TEAM_NAMES = ["", "ALPHA", "BRAVO"];
 
 export const BODY = {
   radius: 0.35,
@@ -98,8 +69,6 @@ export const MOVE = {
 // ---- Weapons
 
 export type WeaponId = "rifle" | "sniper" | "bow" | "tomahawk" | "minigun" | "knife" | "pistol";
-/** Weapons you may pick in Team Deathmatch and Free For All. Battle royale starts with a pistol and a knife. */
-export const LOADOUT: readonly WeaponId[] = ["rifle", "sniper", "bow", "tomahawk", "minigun"];
 export interface WeaponDef {
   id: WeaponId; name: string; summary: string;
   /** What finished someone, for the kill feed. */
@@ -194,10 +163,8 @@ export const WEAPONS: readonly WeaponDef[] = [
   },
 ];
 export const WP = { rifle: 0, sniper: 1, bow: 2, tomahawk: 3, minigun: 4, knife: 5, pistol: 6 } as const satisfies Record<WeaponId, number>;
-export const isLoadout = (w: number) => w >= 0 && w < LOADOUT.length;
-export const clampLoadout = (a: unknown) => (isLoadout(a as number) ? (a as number) : 0);
 /** Kills that no weapon made. Sent where a weapon index would be. */
-export const CAUSE = { stomp: 100, blast: 101 } as const;
+export const CAUSE = { stomp: 100, blast: 101, bolt: 102, dog: 103, roadkill: 104 } as const;
 export const RECOIL_DELAY = 0.11;
 export const clampWeapon = (a: unknown) => (Number.isInteger(a) && (a as number) >= 0 && (a as number) < WEAPONS.length ? (a as number) : 0);
 
@@ -237,8 +204,6 @@ export const isWeaponItem = (k: ItemKind): k is WeaponId => k in WP;
 export const weaponOfItem = (k: ItemKind) => (isWeaponItem(k) ? WP[k] : -1);
 
 export const HEALTH = 100;
-/** Health comes back by itself after a while without being hit. Not in battle royale. */
-export const REGEN = { delay: 5, perSecond: 22 } as const;
 export const LEG = {
   perHit: 0.5, recoverPerSecond: 0.045, seriousHits: 2, seriousFloor: 0.35,
   speedPenalty: 0.38, accelPenalty: 0.5,

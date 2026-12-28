@@ -13,6 +13,8 @@ export interface MapBox {
   mat: Material; tint: number;
   /** Blocks players / blocks bullets / is drawn. */
   move: boolean; shot: boolean; vis: boolean;
+  /** Part of the furniture: only drawn close by, and never seen from below. */
+  fine: boolean;
 }
 export interface MapCylinder {
   x: number; y: number; z: number; r: number; h: number; axis: "x" | "y" | "z"; mat: Material; tint: number;
@@ -27,7 +29,6 @@ export interface Prop { kind: "tree" | "rock" | "bush"; x: number; y: number; z:
 export interface GameMap {
   name: string; id: string;
   /** Covers about 400 x 300 m: coarser surfaces, more chunks, and small details that vanish with distance. */
-  large: boolean;
   items: ItemSpot[]; props: Prop[];
   /** Where the squad stands while a lobby waits, and which way it faces. */
   stage: { x: number; z: number; yaw: number };
@@ -35,14 +36,14 @@ export interface GameMap {
   boxes: MapBox[]; cylinders: MapCylinder[]; ladders: Ladder[]; spawns: SpawnPoint[]; lamps: Vec3[]; signs: Sign[];
 }
 export interface Opening { at: number; w: number; y?: number; h: number }
-type Opts = Partial<Pick<MapBox, "yaw" | "pitch" | "tint" | "move" | "shot" | "vis">>;
+type Opts = Partial<Pick<MapBox, "yaw" | "pitch" | "tint" | "move" | "shot" | "vis" | "fine">>;
 
 /** Builds a map with 180 degree rotational symmetry: anything inside `both` is placed for each side. */
 export class MapBuilder {
   readonly map: GameMap;
   private flip = false;
-  constructor(name: string, id: string, bx: number, bz: number, large = false) {
-    this.map = { name, id, large, items: [], props: [], stage: { x: 0, z: 0, yaw: 0 }, bounds: { x: bx, z: bz }, boxes: [], cylinders: [], ladders: [], spawns: [], lamps: [], signs: [] };
+  constructor(name: string, id: string, bx: number, bz: number) {
+    this.map = { name, id, items: [], props: [], stage: { x: 0, z: 0, yaw: 0 }, bounds: { x: bx, z: bz }, boxes: [], cylinders: [], ladders: [], spawns: [], lamps: [], signs: [] };
   }
   both(fn: () => void) { fn(); this.flip = true; fn(); this.flip = false; }
 
@@ -52,7 +53,7 @@ export class MapBuilder {
     this.map.boxes.push({
       x: x * f, y: y + sy / 2, z: z * f, sx, sy, sz,
       yaw: (o.yaw ?? 0) + (this.flip ? Math.PI : 0), pitch: o.pitch ?? 0,
-      mat, tint: o.tint ?? 0xffffff, move: o.move ?? true, shot: o.shot ?? true, vis: o.vis ?? true,
+      mat, tint: o.tint ?? 0xffffff, move: o.move ?? true, shot: o.shot ?? true, vis: o.vis ?? true, fine: o.fine ?? false,
     });
   }
   /** Box given by its min/max corners. */
@@ -71,15 +72,13 @@ export class MapBuilder {
     this.box(x, y, z, s, h, s, mat, { vis: false, yaw: Math.PI / 4 });
   }
   private wall(a0: number, a1: number, y: number, h: number, ops: Opening[], put: (a0: number, a1: number, y0: number, y1: number) => void) {
-    let a = a0;
-    for (const o of [...ops].sort((p, q) => p.at - q.at)) {
-      const l = o.at - o.w / 2, r = o.at + o.w / 2, b = y + (o.y ?? 0), t = b + o.h;
-      if (l > a + 1e-6) put(a, l, y, y + h);
-      if (b > y + 1e-6) put(l, r, y, b);
-      if (t < y + h - 1e-6) put(l, r, t, y + h);
-      a = r;
+    // Cut into columns at every edge, so openings may sit above one another
+    const cuts = [...new Set([a0, a1, ...ops.flatMap((o) => [o.at - o.w / 2, o.at + o.w / 2])])].filter((q) => q >= a0 && q <= a1).sort((p, q) => p - q);
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const l = cuts[i]!, r = cuts[i + 1]!, mid = (l + r) / 2; if (r - l < 1e-6) continue; let from = y;
+      for (const o of ops.filter((q) => Math.abs(q.at - mid) < q.w / 2).sort((p, q) => (p.y ?? 0) - (q.y ?? 0))) { const b = y + (o.y ?? 0); if (b > from + 1e-6) put(l, r, from, b); from = Math.max(from, b + o.h); }
+      if (from < y + h - 1e-6) put(l, r, from, y + h);
     }
-    if (a < a1 - 1e-6) put(a, a1, y, y + h);
   }
   /** Wall running along X at a given z. */
   wallX(x0: number, x1: number, z: number, y: number, h: number, t: number, mat: Material, ops: Opening[] = [], o: Opts = {}) {

@@ -39,7 +39,7 @@ export async function startServer(o: AppOptions) {
       }));
     },
   });
-  server.define("match", MatchRoom).filterBy(["mode"]);
+  server.define("match", MatchRoom);
   await server.listen(o.port, o.host);
   return server;
 }

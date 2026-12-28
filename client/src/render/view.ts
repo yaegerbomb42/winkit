@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { BODY, FL, WEAPONS, WP, clamp, lerp, mapAt, type EntitySample, type SimState, type WorldPhysics } from "@winkit/shared";
+import { BODY, FL, WEAPONS, WP, clamp, lerp, type EntitySample, type SimState, type WorldPhysics } from "@winkit/shared";
 import { QUALITY, pickPreset, settings, type Quality } from "../settings";
 import { AdaptiveScale } from "./adaptive";
 import { Effects } from "./effects";
@@ -7,13 +7,14 @@ import { Blasts } from "./blasts";
 import { loadGuns } from "./gun";
 import { Loose } from "./loose";
 import { setCloth } from "./kit";
+import { Machines } from "./machines";
 import { portraits } from "./portraits";
 import { Soldier, warmSoldiers } from "./soldier";
 import { buildSpriteAtlas, loadTexture } from "./textures";
 import { ViewModel } from "./viewmodel";
 import { SUN, World } from "./world";
 
-export interface Actor { soldier: Soldier; team: number; occluded: boolean; nextCheck: number; seen: number }
+export interface Actor { soldier: Soldier; occluded: boolean; nextCheck: number; seen: number }
 
 /** Owns the renderer and everything drawn. Knows nothing about networking or rules. */
 export class View {
@@ -21,7 +22,7 @@ export class View {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(82, 1, 0.05, 600);
   readonly quality: Quality;
-  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; private world!: World;
+  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; private world!: World;
   /** Pictures of the weapons, for menus. */ portraits: string[] = [];
   readonly actors = new Map<number, Actor>();
   private corpses: { soldier: Soldier; pose: EntitySample; t: number }[] = [];
@@ -43,19 +44,14 @@ export class View {
   async load(progress: (f: number) => void, phys: WorldPhysics) {
     const q = this.quality, atlas = buildSpriteAtlas();
     [this.world] = await Promise.all([World.create(this.scene, this.renderer, q, progress), loadGuns(q.pbr, q.anisotropy), loadTexture("cloth", false, 2).then(setCloth)]);
-    warmSoldiers(q.pbr); await this.prepare(0, phys);
-    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene);
-    this.show(0); this.portraits = portraits(this.renderer, this.scene.environment, q.pbr); this.resize();
+    warmSoldiers(q.pbr); await this.world.load(phys.map, phys);
+    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.machines = new Machines(this.scene, q.pbr, q.playerShadows);
+    this.world.show(this.camera); this.portraits = portraits(this.renderer, this.scene.environment, q.pbr); this.resize();
     // Compile everything now so the first firefight does not stutter.
-    const s = new Soldier(1, q.pbr); this.scene.add(s.root); this.renderer.shadowMap.needsUpdate = true;
+    const s = new Soldier(q.pbr); this.scene.add(s.root); this.renderer.shadowMap.needsUpdate = true;
     this.renderer.compile(this.scene, this.camera); this.renderer.compile(this.vm.scene, this.vm.camera);
     this.renderer.render(this.scene, this.camera); this.scene.remove(s.root); this.renderer.shadowMap.needsUpdate = true;
   }
-  /** Builds a map without showing it. */
-  prepare(i: number, phys: WorldPhysics) { return this.world.load(i, mapAt(i), phys); }
-  ready(i: number) { return this.world.has(i); }
-  get showing() { return this.world.now; }
-  show(i: number) { this.world.use(i, this.camera); this.clearPeople(); this.light.next = 0; }
   resize() {
     const w = innerWidth, h = innerHeight, ratio = Math.min(devicePixelRatio, this.quality.maxPixelRatio) * this.renderScale;
     this.renderer.setPixelRatio(ratio); this.renderer.setSize(w, h, false);
@@ -78,10 +74,9 @@ export class View {
 
   // ---- People
 
-  actor(id: number, team: number, weapon = 0): Actor {
+  actor(id: number, weapon = 0): Actor {
     let a = this.actors.get(id);
-    if (!a) { a = { soldier: new Soldier(team, this.quality.pbr, weapon), team, occluded: false, nextCheck: 0, seen: 0 }; if (!this.quality.playerShadows) a.soldier.root.add(blobShadow()); this.scene.add(a.soldier.root); this.actors.set(id, a); }
-    if (a.team !== team) { a.team = team; a.soldier.setTeam(team); }
+    if (!a) { a = { soldier: new Soldier(this.quality.pbr, weapon), occluded: false, nextCheck: 0, seen: 0 }; if (!this.quality.playerShadows) a.soldier.root.add(blobShadow()); this.scene.add(a.soldier.root); this.actors.set(id, a); }
     return a;
   }
   removeActor(id: number) { const a = this.actors.get(id); if (a) { this.dispose(a.soldier); this.actors.delete(id); } }
@@ -119,9 +114,9 @@ export class View {
       if (c.soldier.dead < 1.2) c.soldier.update(c.pose, dt);
       if (c.t > 9) { c.soldier.root.position.y -= dt * 0.35; if (c.t > 10.5) { this.dispose(c.soldier); this.corpses.splice(i, 1); } }
     }
-    this.effects.update(dt); this.world.follow(cam.position);
+    this.effects.update(dt); this.machines.update(dt); this.world.follow(cam.position);
     r.info.reset(); r.clear();
-    if (this.quality.playerShadows && this.frameNo++ % (this.world.now ? 3 : 2) === 0) r.shadowMap.needsUpdate = true;
+    if (this.quality.playerShadows && this.frameNo++ % 3 === 0) r.shadowMap.needsUpdate = true;
     r.render(this.scene, cam);
     if (!sim || (sim.weapon === WP.sniper && ads > 0.86)) return; // Behind the scope there is only the scope
     if (now > this.light.next) {

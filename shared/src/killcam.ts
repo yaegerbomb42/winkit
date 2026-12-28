@@ -5,7 +5,7 @@ import type { EntitySample } from "./codec";
 export interface ClipShot { tick: number; o: [number, number, number]; e: [number, number, number]; hit: number }
 /** Everything needed to rebuild a kill. Event data only: no video, no re-simulation. */
 export interface KillClip {
-  killer: number; victim: number; killerName: string; victimName: string; killerTeam: number; victimTeam: number;
+  killer: number; victim: number; killerName: string; victimName: string;
   /** Tick of the fatal shot, and the first recorded tick. */
   tick: number; start: number;
   /** Poses are sampled every `step` ticks. frames[i] holds everyone present at start + i * step. */

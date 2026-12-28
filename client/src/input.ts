@@ -20,6 +20,7 @@ export class Input {
   locked = false; scoreboard = false; /** Full map, held open or toggled. */ map = false; /** Push to talk is down. */ talk = false; touching = false;
   /** True when E / D-pad down should pick up rather than lean. */ nearUse = false; usingPad = false;
   onMenu: (act: "up" | "down" | "left" | "right" | "ok" | "back") => void = () => {};
+  /** Call in the next streak reward. */ onStreak: () => void = () => {};
   /** Previous or next player, asked for while watching. */ onWatch: (dir: -1 | 1) => void = () => {};
   onLock: (on: boolean) => void = () => {}; onLook: (dx: number, dy: number) => void = () => {}; onGesture: () => void = () => {}; onEscape: () => void = () => {};
   private held = 0; private tapped = 0; /** What the last tap of E meant. */ private tappedE = 0; private keys = new Set<string>(); private tac = false; private lastShift = 0; private adsOn = false; private crouchOn = false;
@@ -93,6 +94,7 @@ export class Input {
       if (down) { const t = performance.now(); if (t - this.lastShift < DOUBLE_TAP) this.tac = true; this.lastShift = t; } else this.tac = false;
       return;
     }
+    if (e.code === "KeyB") { if (down) this.onStreak(); return; }
     const b = KEYS[e.code]; if (!b) return;
     if (b === BTN.crouch && settings.toggleCrouch) { if (down) { this.crouchOn = !this.crouchOn; this.tapped |= this.crouchOn ? b : 0; } return; }
     if (down) this.press(b, e.timeStamp); else this.held &= ~b;
@@ -126,6 +128,7 @@ export class Input {
     this.padNavigate(down, p.axes[0] ?? 0, p.axes[1] ?? 0, !playing);
     if (!playing) { this.padPrev = 0; return null; }
     if (this.watching) { this.padPrev = 0; this.usingPad = true; if (fresh & WATCH_PAD.next) this.onWatch(1); if (fresh & WATCH_PAD.prev) this.onWatch(-1); return null; }
+    if (fresh & (1 << 9)) this.onStreak(); // Start
     const live = down & ~this.padSpent;
     let b = 0; for (const [i, bit] of PAD) if (live & (1 << i)) b |= bit;
     if (this.nearUse && live & (1 << 15 | 1 << 13)) b |= BTN.use;
@@ -154,6 +157,7 @@ export class Input {
     root.addEventListener("pointerdown", (e) => {
       this.onGesture(); if (!this.captured) return; knob = root.querySelector<HTMLElement>(".knob")!;
       const w = (e.target as HTMLElement).closest<HTMLElement>("[data-w]"); if (w) { if (this.watching) this.onWatch(w.dataset.w === "1" ? 1 : -1); return; }
+      if ((e.target as HTMLElement).closest("[data-s]")) { this.onStreak(); return; }
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-b]");
       if (b) { this.touchBtn |= Number(b.dataset.b); this.tapped |= Number(b.dataset.b); this.urgent ||= performance.now(); b.classList.add("on"); if (Number(b.dataset.b) === BTN.fire && look < 0) { look = e.pointerId; px = e.clientX; py = e.clientY; } b.setPointerCapture(e.pointerId); return; }
       if (e.clientX < innerWidth * 0.42 && move < 0) { move = e.pointerId; ox = e.clientX; oy = e.clientY; knob.style.cssText = `left:${ox}px;top:${oy}px;opacity:1`; }

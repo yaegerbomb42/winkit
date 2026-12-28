@@ -1,0 +1,235 @@
+import {
+  BODY, CAUSE, DOG, DT, HEALTH, MOVE, RIDE, ST, STREAK, STREAKS, TICK_RATE, VEHICLES, canBoard, clamp, eyePosition, streakAt, viewDir,
+  type Bolt, type DogRow, type Parked, type Phase, type SimState, type WorldPhysics,
+} from "@winkit/shared";
+import type { MatchSink } from "./match";
+import type { Player } from "./player";
+
+/** What this needs from the match it belongs to. */
+export interface StreakHost {
+  readonly players: Map<number, Player>; readonly phys: WorldPhysics; readonly sink: MatchSink; readonly tickNo: number; readonly phase: Phase;
+  harm(from: Player, to: Player, cause: number, amount: number, distance?: number): void;
+}
+interface Dog { id: number; owner: number; x: number; y: number; z: number; yaw: number; vy: number; health: number; until: number; biteAt: number; thinkAt: number; side: number; trail: { x: number; y: number; z: number }[] }
+interface Strike extends Bolt { at: number }
+
+const secs = (s: number) => Math.round(s * TICK_RATE);
+const TRAIL = 16, DOG_SEND_EVERY = 4, THINK_EVERY = 8, SKY = 120, FOLLOW = 4, PROBE = 2.2;
+/** Dogs closer together than this nudge each other this far every tick. */
+const APART = 1.1, SHOVE = 0.02;
+const DETOURS = [0, 0.6, 1.2, 1.9, 2.6] as const;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const flat = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(a.x - b.x, a.z - b.z);
+
+/** Kill streak rewards: who has earned what, and everything a reward puts into the world. */
+export class Streaks {
+  parked: Parked[] = []; dogs: Dog[] = [];
+  private strikes: Strike[] = [];
+  /** Bolts of a thunderstorm still to be aimed: when, and by whom. */
+  private storm: { at: number; by: number }[] = [];
+  private rammed = new Map<number, number>();
+  private nextId = 1; private hadDogs = false;
+  constructor(private m: StreakHost) {}
+
+  // ---- Earning and calling in
+
+  /** One more kill without dying. */
+  earn(p: Player) {
+    if (!p.alive) return; // Struck from beyond the grave
+    p.streak++; const i = streakAt(p.streak);
+    if (i >= 0) p.earned = [...p.earned, i];
+    this.tell(p);
+  }
+  private tell(p: Player) { this.m.sink.send(p.id, "earned", { list: [...p.earned], streak: p.streak }); }
+  /** Death, departure or a fresh start: nothing carries over. The vehicle stays where it was. */
+  forget(p: Player) {
+    if (p.sim.ride) this.leaveVehicle(p);
+    const had = p.streak > 0 || p.earned.length > 0;
+    p.streak = 0; p.earned = []; p.juggernaut = false;
+    this.dogs = this.dogs.filter((d) => d.owner !== p.id); this.storm = this.storm.filter((s) => s.by !== p.id);
+    if (had) this.tell(p);
+  }
+  /** Everything off the map. */
+  clear() {
+    for (const v of this.parked) this.m.sink.send(null, "board", { id: v.id, by: 0 });
+    this.parked = []; this.dogs = []; this.strikes = []; this.storm = []; this.rammed.clear();
+  }
+  /** The oldest reward goes off. One that cannot work here is kept for later. */
+  callIn(id: number): boolean {
+    const p = this.m.players.get(id);
+    if (!p || !p.alive || !p.earned.length || (this.m.phase !== "live" && this.m.phase !== "waiting")) return false;
+    const next = p.earned[0]!, problem = this.start(p, next);
+    if (problem) { this.m.sink.send(p.id, "notice", { text: problem }); return false; }
+    p.earned = p.earned.slice(1); this.tell(p); this.m.sink.send(null, "streak", { by: p.id, streak: next });
+    return true;
+  }
+  /** Returns what is in the way, or an empty string. */
+  private start(p: Player, streak: number): string {
+    const s = p.sim;
+    if (streak === ST.uav) s.uavT = STREAK.uavTime;
+    else if (streak === ST.double) s.doubleT = STREAK.doubleTime;
+    else if (streak === ST.atv) return this.mount(p, RIDE.atv, s.yaw) ? "" : "No room for an ATV here";
+    else if (streak === ST.car) return this.mount(p, RIDE.car, s.yaw) ? "" : "No room for a car here";
+    else if (streak === ST.dog) this.release(p, 1);
+    else if (streak === ST.pack) this.release(p, DOG.pack);
+    else if (streak === ST.juggernaut) this.armour(p);
+    else if (streak === ST.storm) for (let i = 0; i < STREAK.stormBolts; i++) this.storm.push({ at: this.m.tickNo + secs(i * STREAK.stormGap), by: p.id });
+    else if (!this.aimBolt(p)) return "Look at where the lightning should strike";
+    return STREAKS[streak] ? "" : "Nothing happened";
+  }
+
+  // ---- Juggernaut
+
+  private armour(p: Player) {
+    const extra = STREAK.juggernautHealth - HEALTH;
+    if (p.giant) { p.beforeGiant = STREAK.juggernautHealth; p.health += extra; } else p.health = STREAK.juggernautHealth;
+    p.sim.juggT = STREAK.juggernautTime; p.juggernaut = true;
+  }
+  /** Every tick for a living body: the extra health lasts as long as its clock. */
+  sustain(p: Player) {
+    if (!p.juggernaut || p.sim.juggT > 0) return;
+    p.juggernaut = false;
+    if (p.giant) { p.health = Math.max(1, p.health - Math.max(0, p.beforeGiant - HEALTH)); p.beforeGiant = Math.min(HEALTH, p.beforeGiant); } else p.health = Math.min(p.health, HEALTH);
+  }
+
+  // ---- Vehicles
+
+  private mount(p: Player, kind: number, yaw: number): boolean {
+    const s = p.sim, v = VEHICLES[kind]!;
+    if (s.ride || s.size > 1.3 || !this.m.phys.fits(s.x, s.y, s.z, v.height, v.radius)) return false;
+    s.ride = kind; s.rideYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw)); s.vx = s.vz = 0; s.flashT = 0; s.crouched = 0; s.mode = 0; s.lean = 0;
+    return true;
+  }
+  private leaveVehicle(p: Player) {
+    const s = p.sim, v = { id: this.nextId++, kind: s.ride, x: r2(s.x), y: r2(s.y), z: r2(s.z), yaw: r2(s.rideYaw) };
+    s.ride = RIDE.none; this.parked.push(v); this.m.sink.send(null, "park", v);
+  }
+  /** Beside the vehicle, on whichever side has room: left, right, behind, then in front. */
+  private stepDown(s: SimState, yaw: number, gap: number) {
+    for (const turn of [Math.PI / 2, -Math.PI / 2, Math.PI, 0]) {
+      const x = s.x - Math.sin(yaw + turn) * gap, z = s.z - Math.cos(yaw + turn) * gap;
+      if (this.m.phys.fits(x, s.y, z, BODY.standHeight, BODY.radius) && this.m.phys.clear(s.x, s.y + 0.8, s.z, x, s.y + 0.8, z)) { s.x = x; s.z = z; return; }
+    }
+  }
+  /** E gets in and out. Returns whether this press did. */
+  useVehicle(p: Player): boolean {
+    const s = p.sim;
+    if (s.ride) { const v = VEHICLES[s.ride]!, yaw = s.rideYaw; this.leaveVehicle(p); s.vx = s.vz = 0; this.stepDown(s, yaw, v.bumper + BODY.radius); return true; }
+    const v = this.parked.find((q) => canBoard(s, q)); if (!v) return false;
+    const x = s.x, y = s.y, z = s.z; s.x = v.x; s.y = v.y; s.z = v.z;
+    if (!this.mount(p, v.kind, v.yaw)) { s.x = x; s.y = y; s.z = z; return false; }
+    this.parked = this.parked.filter((q) => q !== v); this.m.sink.send(null, "board", { id: v.id, by: p.id });
+    return true;
+  }
+  /** Anyone standing where a moving vehicle is gets hit by it. */
+  private ram(p: Player) {
+    const s = p.sim, v = VEHICLES[s.ride], speed = Math.hypot(s.vx, s.vz), t = this.m.tickNo;
+    if (!v || speed < RIDE.ramSpeed) return;
+    for (const q of this.m.players.values()) {
+      if (q === p || !q.alive || q.sim.size > 2 || t < q.protectedUntil || t < (this.rammed.get(q.id) ?? 0)) continue;
+      const dx = q.sim.x - s.x, dz = q.sim.z - s.z;
+      if (Math.hypot(dx, dz) > v.bumper || Math.abs(q.sim.y - s.y) > 1.4 || dx * s.vx + dz * s.vz < 0) continue;
+      this.rammed.set(q.id, t + secs(RIDE.ramEvery)); this.m.harm(p, q, CAUSE.roadkill, speed * v.ram); if (this.m.phase === "ended") return;
+    }
+  }
+
+  // ---- Lightning
+
+  private aimBolt(p: Player): boolean {
+    const e = eyePosition(p.sim), d = viewDir(p.sim.yaw, p.sim.pitch), h = this.m.phys.castShot(e.x, e.y, e.z, d.x, d.y, d.z, STREAK.boltRange); if (!h) return false;
+    const at = { x: e.x + d.x * h.distance, z: e.z + d.z * h.distance };
+    let near: Player | null = null, best: number = STREAK.boltSnap;
+    for (const q of this.m.players.values()) { if (q === p || !q.alive) continue; const l = flat(q.sim, at); if (l < best) { best = l; near = q; } }
+    this.bolt(p.id, near ? near.sim.x : at.x, near ? near.sim.z : at.z);
+    return true;
+  }
+  /** Marks the spot now and strikes shortly after, so whoever sees it can run. It lands on the first thing under the sky. */
+  private bolt(by: number, x: number, z: number) {
+    const down = this.m.phys.rayDistance(x, SKY, z, 0, -1, 0, SKY * 2), b: Bolt = { x: r2(x), y: r2(down < 0 ? 0 : SKY - down), z: r2(z), by, wait: STREAK.boltDelay };
+    this.strikes.push({ ...b, at: this.m.tickNo + secs(STREAK.boltDelay) }); this.m.sink.send(null, "bolt", b);
+  }
+  private strike(b: Strike) {
+    const from = this.m.players.get(b.by); if (!from) return;
+    for (const q of [...this.m.players.values()]) {
+      if (q === from || !q.alive || this.m.tickNo < q.protectedUntil) continue;
+      const s = q.sim, d = Math.max(0, Math.hypot(s.x - b.x, s.y - b.y, s.z - b.z) - 1);
+      if (d > STREAK.boltRadius || !this.m.phys.clear(b.x, b.y + 1, b.z, s.x, s.y + s.eye * s.size, s.z)) continue;
+      this.m.harm(from, q, CAUSE.bolt, STREAK.boltDamage + (STREAK.boltEdge - STREAK.boltDamage) * (d / STREAK.boltRadius), flat(from.sim, s));
+      if (this.m.phase === "ended") return;
+    }
+  }
+  /** Somebody else out in the open, a different one each time if there are several. */
+  private exposed(by: number, turn: number): Player | null {
+    const open = [...this.m.players.values()].filter((q) => q.id !== by && q.alive && this.m.phys.rayDistance(q.sim.x, q.sim.y + 2, q.sim.z, 0, 1, 0, SKY) < 0);
+    return open.length ? open[turn % open.length]! : null;
+  }
+
+  // ---- Dogs
+
+  private release(p: Player, n: number) {
+    for (let i = 0; i < n; i++) {
+      const s = p.sim, a = s.yaw + (i - (n - 1) / 2) * 0.9, x = s.x - Math.sin(a) * 1.2, z = s.z - Math.cos(a) * 1.2, ok = this.m.phys.fits(x, s.y, z, DOG.height, DOG.radius) && this.m.phys.clear(s.x, s.y + 0.6, s.z, x, s.y + 0.6, z);
+      this.dogs.push({ id: this.nextId++, owner: p.id, x: ok ? x : s.x, y: s.y, z: ok ? z : s.z, yaw: a, vy: 0, health: DOG.health, until: this.m.tickNo + secs(DOG.life), biteAt: 0, thinkAt: 0, side: i % 2 ? 1 : -1, trail: [] });
+    }
+  }
+  private prey(d: Dog): Player | null {
+    let best: Player | null = null, near: number = DOG.sight;
+    for (const q of this.m.players.values()) {
+      if (q.id === d.owner || !q.alive || this.m.tickNo < q.protectedUntil) continue;
+      const l = flat(q.sim, d) + Math.abs(q.sim.y - d.y) * 3; if (l < near) { near = l; best = q; }
+    }
+    return best;
+  }
+  /** Straight at the target if the way is clear, otherwise round whatever is in the way. */
+  private think(d: Dog, goal: { x: number; z: number }) {
+    const straight = Math.atan2(-(goal.x - d.x), -(goal.z - d.z)), reach = Math.min(PROBE, flat(goal, d));
+    const open = (yaw: number) => this.m.phys.rayDistance(d.x, d.y + 0.5, d.z, -Math.sin(yaw), 0, -Math.cos(yaw), reach, true) < 0;
+    for (const off of DETOURS) for (const side of off ? [d.side, -d.side] : [d.side]) {
+      if (!open(straight + off * side)) continue;
+      d.yaw = straight + off * side; d.side = side; d.thinkAt = this.m.tickNo + THINK_EVERY * (off > 1 ? 4 : 1); return;
+    }
+    d.yaw = straight + Math.PI; d.side = -d.side; d.thinkAt = this.m.tickNo + THINK_EVERY * 4;
+  }
+  private stepDog(d: Dog, owner: Player) {
+    // A pack spreads out instead of standing inside itself
+    let sx = 0, sz = 0; for (const o of this.dogs) if (o !== d) { const x = d.x - o.x, z = d.z - o.z, l = Math.hypot(x, z); if (l < APART && Math.abs(o.y - d.y) < 1) { const a = l > 0.01 ? Math.atan2(z, x) : d.id; sx += Math.cos(a) * SHOVE; sz += Math.sin(a) * SHOVE; } }
+    const t = this.m.tickNo, prey = this.prey(d), goal = prey ? prey.sim : owner.sim, gap = flat(goal, d), stop = prey ? DOG.reach * 0.7 : FOLLOW;
+    if (t >= d.thinkAt) this.think(d, goal);
+    const v = gap > stop ? DOG.speed * DT : 0, w = this.m.phys; d.vy = Math.max(-MOVE.maxFall, d.vy - MOVE.gravity * DT);
+    const stick = d.vy > -1; w.move(d, -Math.sin(d.yaw) * v + sx, stick ? 0 : d.vy * DT, -Math.cos(d.yaw) * v + sz, DOG.height, DOG.radius, stick); if (w.grounded) d.vy = 0;
+    d.trail.push({ x: d.x, y: d.y, z: d.z }); if (d.trail.length > TRAIL) d.trail.shift();
+    if (!prey || t < d.biteAt || gap > DOG.reach || Math.abs(prey.sim.y - d.y) > 1.3) return;
+    d.biteAt = t + secs(DOG.biteEvery); this.m.harm(owner, prey, CAUSE.dog, DOG.bite);
+  }
+  /** Distance to the first dog a shot meets, or -1. The dog takes the damage. */
+  shootDog(from: Player, lag: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number, fat: number, amount: number): number {
+    let hit: Dog | null = null, best = max; const r = DOG.hitRadius + fat;
+    for (const d of this.dogs) {
+      if (d.owner === from.id) continue;
+      const at = d.trail[clamp(d.trail.length - 1 - Math.round(lag), 0, Math.max(0, d.trail.length - 1))] ?? d;
+      const x = at.x - ox, y = at.y + 0.45 - oy, z = at.z - oz, along = x * dx + y * dy + z * dz, off = x * x + y * y + z * z - along * along;
+      if (along < 0 || off > r * r) continue;
+      const l = Math.max(0, along - Math.sqrt(r * r - off)); if (l < best) { best = l; hit = d; }
+    }
+    if (!hit) return -1;
+    hit.health -= amount; if (hit.health <= 0) this.dogs = this.dogs.filter((d) => d !== hit);
+    this.m.sink.send(from.id, "hit", { region: 1, damage: Math.round(amount), kill: false, victim: 0 });
+    return best;
+  }
+
+  // ---- Clock
+
+  /** Once a tick. Any of this may end the match, and then the rest must not happen. */
+  step() {
+    const t = this.m.tickNo, over = () => this.m.phase === "ended";
+    for (const p of this.m.players.values()) if (p.alive && p.sim.ride) { this.ram(p); if (over()) return; }
+    for (const c of this.storm.filter((q) => q.at <= t)) { const q = this.exposed(c.by, this.storm.length); if (q) this.bolt(c.by, q.sim.x, q.sim.z); }
+    this.storm = this.storm.filter((q) => q.at > t);
+    const due = this.strikes.filter((b) => b.at <= t); this.strikes = this.strikes.filter((b) => b.at > t);
+    for (const b of due) { this.strike(b); if (over()) return; }
+    this.dogs = this.dogs.filter((d) => t < d.until && d.y > -30);
+    for (const d of [...this.dogs]) { const owner = this.m.players.get(d.owner); if (owner?.alive) this.stepDog(d, owner); if (over()) return; }
+    if (t % DOG_SEND_EVERY === 0 && (this.dogs.length || this.hadDogs)) { this.hadDogs = this.dogs.length > 0; this.m.sink.send(null, "dogs", this.rows()); }
+  }
+  private rows(): DogRow[] { return this.dogs.map((d) => [d.id, d.owner, r2(d.x), r2(d.y), r2(d.z), r2(Math.atan2(Math.sin(d.yaw), Math.cos(d.yaw)))]); }
+}

@@ -1,8 +1,8 @@
 import { Client, type Room } from "@colyseus/sdk";
-import { MSG, type ClientMessages, type JoinOptions, type ModeId, type Phase, type ServerMessages } from "@winkit/shared";
+import { MSG, type ClientMessages, type JoinOptions, type Phase, type ServerMessages } from "@winkit/shared";
 
-export interface PlayerRow { id: number; name: string; team: number; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean }
-export interface MatchState { mode: ModeId; phase: Phase; phaseEnd: number; alpha: number; bravo: number; host: number; code: string; isPrivate: boolean; scoreToWin: number; timeLimit: number; players: Map<string, PlayerRow> }
+export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean }
+export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; timeLimit: number; players: Map<string, PlayerRow> }
 
 const TOKEN = "winkit.session";
 /** Where the match server lives. Pages builds set VITE_SERVER_URL; a self-hosted build uses its own origin. */
@@ -18,8 +18,8 @@ export class Net {
   constructor(private h: Handlers) {}
   get connected() { return this.room !== null; }
 
-  quick(mode: ModeId, o: JoinOptions) { return this.enter(() => this.client.joinOrCreate("match", { ...o, mode })); }
-  create(mode: ModeId, o: JoinOptions) { return this.enter(() => this.client.create("match", { ...o, mode, private: true })); }
+  quick(o: JoinOptions) { return this.enter(() => this.client.joinOrCreate("match", { ...o })); }
+  create(o: JoinOptions) { return this.enter(() => this.client.create("match", { ...o, private: true })); }
   join(code: string, o: JoinOptions) { return this.enter(() => this.client.joinById(code, o)); }
   /** After a page reload: take the seat back if the server still holds it. */
   async resume(): Promise<boolean> {
@@ -34,7 +34,7 @@ export class Net {
     room.reconnection.maxEnqueuedMessages = 0; room.reconnection.maxRetries = 12; room.reconnection.minUptime = 0;
     sessionStorage.setItem(TOKEN, room.reconnectionToken);
     room.onMessage(MSG.snapshot, (b: Uint8Array) => { if (this.room === room) this.h.snapshot(b); });
-    for (const k of ["welcome", "spawn", "hit", "hurt", "kill", "power", "fly", "land", "axe", "item", "drop", "take", "zone", "rtc", "end", "notice"] as const)
+    for (const k of ["welcome", "spawn", "hit", "hurt", "kill", "power", "fly", "land", "axe", "item", "drop", "take", "zone", "rtc", "end", "notice", "earned", "streak", "dogs", "bolt", "park", "board"] as const)
       room.onMessage(k, (m: never) => { if (this.room === room) (this.h[k] as (m: never) => void)(m); });
     room.onStateChange((s) => { if (this.room === room) this.h.state(s); });
     room.onDrop(() => { if (this.room === room) this.h.dropped(); });

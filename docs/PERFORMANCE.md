@@ -14,7 +14,7 @@
 | 400 | 20 | 60.0 | 11.2 / 23.2 ms | 1 | 0 | 100% | 361 MB | 4.4 MB/s | 563 kB/s | 12,003 / 24,001 | 20 / 52 ms |
 | 500 | 25 | **59.1** | 12.5 / 25.9 ms | 87 | **10** | 106% | 392 MB | 5.4 MB/s | 704 kB/s | 14,785 / 30,015 | 70 / 141 ms |
 
-After the weapons, powers and second map, 28 December 2026, 12 s per stage:
+After the weapons and powers, 28 December 2026, 12 s per stage:
 
 | Players | Matches | Ticks/s | Tick p50 / p99 | Late | Skipped | CPU of one core | Memory | Out |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -36,7 +36,7 @@ npm ci && npm run build && npm run loadtest
 
 The development machine had no graphics card, so **there is no frame rate from a real GPU here**. What was measured, with software rendering:
 
-- On Outpost, 79 draw calls and 137 thousand triangles on Low, 88 and 197 on Medium, 143 and 382 on High (shadow pass included when it is redrawn). The large map reached 158 calls and 470 thousand triangles on High
+- At one spot on Meridian, 28 December 2026, after the landmarks and furniture: 324 draw calls and 488 thousand triangles on Low, 435 and 667 on Medium, 546 and 922 on High (shadow pass included when it is redrawn). That is roughly twice what the map cost before, and the first place to look if a phone struggles: `DETAIL_RANGE` in `shared/src/map/geometry.ts`
 - Low held about 36 FPS at 480 × 270 entirely on the CPU
 - No shader or script errors on any preset
 

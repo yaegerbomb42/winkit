@@ -9,7 +9,7 @@ import { settings } from "./settings";
  */
 interface Signal { sdp?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit }
 interface Peer { pc: RTCPeerConnection; gain: GainNode | null; pan: PannerNode | null; meter: AnalyserNode | null; sink: HTMLAudioElement | null; ice: RTCIceCandidateInit[]; level: number; heard: number; born: number }
-export interface VoiceBody extends Vec3 { alive: boolean; team: number }
+export interface VoiceBody extends Vec3 { alive: boolean }
 const ICE: RTCConfiguration = { iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }] };
 
 export class Voice {
@@ -80,7 +80,7 @@ export class Voice {
       p.level += (this.power(p.meter) - p.level) * 0.3; if (p.level > 0.012) p.heard = now;
       const b = body(r.id); let g = 0;
       if (this.muted.has(r.id)) g = 0; else if (lobby || (!self.alive && !r.alive)) g = 1;
-      else if (b) g = voiceGain({ id: r.id, ...b }, { id: this.me, ...self }, "proximity", !clear(self, b));
+      else if (b) g = voiceGain({ id: r.id, ...b }, { id: this.me, ...self }, !clear(self, b));
       p.gain.gain.setTargetAtTime(g * settings.voiceVolume * 1.4, c.currentTime, 0.06);
       const at = lobby || !b ? { x: self.x, y: self.y, z: self.z - 0.01 } : b, q = p.pan!; q.positionX.value = at.x; q.positionY.value = at.y; q.positionZ.value = at.z;
       if (lobby !== (q.panningModel === "equalpower")) q.panningModel = lobby ? "equalpower" : "HRTF";

@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { FL, MODES, type EntitySample } from "@winkit/shared";
+import { FL, type EntitySample } from "@winkit/shared";
 import type { MatchState, PlayerRow } from "../net";
 import type { Quality } from "../settings";
 import { Soldier } from "./soldier";
@@ -9,18 +9,17 @@ const WING: [number, number][] = [[0, 0], [1.8, 0], [-1.8, 0], [3.6, 0], [5.4, 0
 /** Half the gap between the two wings, and where the camera stands and looks, in front of the stage. */
 const GAP = 3.1, CAM = { out: 9.4, y: 2.5 }, LOOK = 0.05, FOV = 33;
 
-/** Who stands where: metres sideways (Alpha positive) and back. In a team mode, people without a team yet fill the shorter side. */
-export function lobbyLineup(rows: PlayerRow[], teams: boolean) {
+/** Who stands where: metres sideways and back, filling both wings evenly. */
+export function lobbyLineup(rows: PlayerRow[]) {
   const n = { 1: 0, 2: 0 }, out: { p: PlayerRow; side: number; back: number }[] = [];
   const put = (p: PlayerRow, t: 1 | 2) => { const [a, b] = WING[Math.min(n[t]++, WING.length - 1)]!; out.push({ p, side: (t === 1 ? 1 : -1) * (GAP + a), back: b }); };
-  if (teams) for (const p of rows) if (p.team === 1 || p.team === 2) put(p, p.team);
-  for (const p of rows) if (!teams || (p.team !== 1 && p.team !== 2)) put(p, n[1] <= n[2] ? 1 : 2);
+  for (const p of rows) put(p, n[1] <= n[2] ? 1 : 2);
   return out;
 }
 
-export interface LobbyMark { id: number; x: number; y: number; z: number; name: string; team: number; host: boolean; weapon: number; me: boolean }
+export interface LobbyMark { id: number; x: number; y: number; z: number; name: string; host: boolean; weapon: number; me: boolean }
 
-interface Slot { soldier: Soldier; team: number; pose: EntitySample }
+interface Slot { soldier: Soldier; pose: EntitySample }
 
 /** Standing figures for the waiting lobby. Reuses the match soldier meshes; no extra lights or passes. */
 export class LobbyStage {
@@ -35,24 +34,22 @@ export class LobbyStage {
   private at(side: number, back: number) { const c = Math.cos(this.stage.yaw), s = Math.sin(this.stage.yaw); return { x: this.stage.x + c * side + s * back, z: this.stage.z - s * side + c * back }; }
 
   sync(state: MatchState, me: number, host: number) {
-    const teams = MODES[state.mode]?.teams ?? false;
     const rows = [...state.players.values()].sort((a, b) => a.id - b.id);
-    const placed = lobbyLineup(rows, teams).map((q) => ({ p: q.p, side: q.side, ...this.at(q.side, q.back) })); this.half = placed.reduce((h, q) => Math.max(h, Math.abs(q.side) + 1.3), GAP + 1.3);
+    const placed = lobbyLineup(rows).map((q) => ({ p: q.p, side: q.side, ...this.at(q.side, q.back) })); this.half = placed.reduce((h, q) => Math.max(h, Math.abs(q.side) + 1.3), GAP + 1.3);
     const seen = new Set<number>();
     this.marks.length = 0;
     for (const { p, x, z } of placed) {
       seen.add(p.id);
       let s = this.people.get(p.id);
       if (!s) {
-        const soldier = new Soldier(p.team, this.quality.pbr, p.weapon);
+        const soldier = new Soldier(this.quality.pbr, p.weapon);
         if (!this.quality.playerShadows) soldier.root.add(blob());
         this.scene.add(soldier.root);
-        s = { soldier, team: p.team, pose: { ...this.pose, id: p.id } };
+        s = { soldier, pose: { ...this.pose, id: p.id } };
         this.people.set(p.id, s);
       }
-      if (s.team !== p.team) { s.team = p.team; s.soldier.setTeam(p.team); }
       s.pose.x = x; s.pose.z = z; s.pose.y = 0; s.pose.yaw = this.stage.yaw; s.pose.weapon = p.weapon;
-      this.marks.push({ id: p.id, x, y: 2.12, z, name: p.name, team: p.team, host: p.id === host, weapon: p.weapon, me: p.id === me });
+      this.marks.push({ id: p.id, x, y: 2.12, z, name: p.name, host: p.id === host, weapon: p.weapon, me: p.id === me });
     }
     for (const id of [...this.people.keys()]) if (!seen.has(id)) this.drop(id);
     this.active = true;

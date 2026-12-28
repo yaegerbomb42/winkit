@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { matchMaker } from "@colyseus/core";
 import { WEAPONS, viewDir } from "@winkit/shared";
@@ -14,15 +15,31 @@ export const matchOf = (code) => matchMaker.getLocalRoomById(code).match;
 /** Puts someone at a spot on the server. Their browser finds out the way it finds out about anything: from a snapshot. */
 export function place(m, id, x, z, y = 0) { const p = m.players.get(id), s = p.sim; Object.assign(s, { x, y, z, vx: 0, vy: 0, vz: 0, mode: 0, grounded: 1, leg: 0, legFloor: 0, ammo: WEAPONS[s.weapon].magazine, reload: 0, fireCd: 0 }); p.health = 100; p.protectedUntil = 0; p.clearHistory(); p.record(m.tickNo); return p; }
 
+/** Hands someone a loaded weapon. Everyone starts with a pistol and finds the rest. */
+export function arm(m, id, weapon) { const p = m.players.get(id); p.weapon = p.sim.weapon = weapon; Object.assign(p.sim, { ammo: WEAPONS[weapon].magazine, reload: 0, fireCd: 0, spin: 0 }); return p; }
+/** Somebody far off whom nothing can hurt, so that a kill between the others does not end the match. Join before the start. */
+export function bystander(m) { const p = m.join(99, "Zed"); return () => { place(m, 99, -160, -78); p.protectedUntil = Infinity; }; }
+/** Back on their feet during a live match, which only a test may do. */
+export function revive(m, id) { const p = m.players.get(id); p.place = 0; m.spawn(p); return p; }
+
+/** Chrome sometimes goes away without telling Playwright, whose close() then never returns. */
+const shut = (b) => Promise.race([b.close().catch(() => {}), sleep(5000)]);
+const opened = new AsyncLocalStorage();
+/** Runs a scenario and closes every browser it opened, also when it fails: leftovers would slow down everything after it. */
+export function tidily(fn) { const mine = []; return opened.run(mine, async () => { try { await fn(); } finally { await Promise.all(mine.filter((b) => b.isConnected()).map(shut)); } }); }
+
 /** One player in their own browser process, driven by a real mouse and keyboard. */
-export async function player(name, { weapon = 0, preset = "low", w = 480, h = 270, hash = "", adaptive = false, touch = false, extra = {}, args = [], permissions = [] } = {}) {
-  const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", ...args] });
+export async function player(name, { preset = "low", w = 480, h = 270, hash = "", adaptive = false, touch = false, extra = {}, args = [], permissions = [] } = {}) {
+  // Our own --disable-features also replaces Playwright's list, with which a recent headless Chrome refuses to capture the mouse.
+  // E2E_CHANNEL=chrome uses the Chrome that is installed instead of Playwright's own Chromium
+  const browser = await chromium.launch({ channel: process.env.E2E_CHANNEL, args: ["--disable-features=WebRtcHideLocalIpsWithMdns", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", ...args] });
+  opened.getStore()?.push(browser);
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, permissions });
-  await ctx.addInitScript(([s]) => { if (!localStorage.getItem("winkit.settings")) localStorage.setItem("winkit.settings", s); }, [JSON.stringify({ name, weapon, preset, adaptive, ...extra })]);
+  await ctx.addInitScript(([s]) => { if (!localStorage.getItem("winkit.settings")) localStorage.setItem("winkit.settings", s); }, [JSON.stringify({ name, preset, adaptive, ...extra })]);
   const page = await ctx.newPage(), errors = [];
   page.on("pageerror", (e) => errors.push(String(e))); page.on("console", (m) => { if ((m.type() === "error" || m.type() === "warning") && !/GL Driver|GPU stall/.test(m.text())) errors.push(m.text()); });
   const p = {
-    name, browser, page, errors, mx: w / 2, my: h / 2, close: () => browser.close(),
+    name, browser, page, errors, mx: w / 2, my: h / 2, close: () => shut(browser),
     boot: async (at = hash) => { await page.goto(URL_ + at); await page.waitForSelector(".play", { timeout: 90000 }); },
     g: (fn, arg) => page.evaluate(`(${fn})(window.winkit, ${JSON.stringify(arg ?? null)})`),
     click: (sel) => page.click(sel, { timeout: 20000 }),
@@ -43,12 +60,13 @@ export async function player(name, { weapon = 0, preset = "low", w = 480, h = 27
   await p.boot(); return p;
 }
 /** Host makes a private match, everyone else joins with the code, host starts it. */
-export async function privateMatch(host, guests, mode = "tdm") {
-  await host.click(`[data-m=${mode}]`); await host.click(".create"); const code = await until(() => host.g((g) => g.state?.code), "invite code");
+export async function privateMatch(host, guests) {
+  await host.click(".create"); const code = await until(() => host.g((g) => g.state?.code), "invite code");
   for (const b of guests) { if (await b.page.isVisible(".joinb")) await b.click(".joinb"); await b.page.fill(".code", code); await b.page.press(".code", "Enter"); await until(() => b.g((g) => g.me), `${b.name} joined`); }
   await until(() => host.g((g, n) => g.state.players.size === n, guests.length + 1), "everyone in the room"); return { code, m: matchOf(code) };
 }
-export async function goLive(host, all, m) { await host.click(".btn.go:not(.resume)"); await until(() => m.phase === "live", "live"); for (const p of all) { await p.enter(); await until(() => p.g((g) => g.phase === "live" && g.alive && g.predict.active), `${p.name} live`); } }
+/** Starts the match. The warheads wait unless the test is about them. */
+export async function goLive(host, all, m, { fallout = false } = {}) { await host.click(".btn.go:not(.resume)"); await until(() => m.phase === "live", "live"); if (!fallout) m.zone.start = m.tickNo + 1e7; for (const p of all) { await p.enter(); await until(() => p.g((g) => g.phase === "live" && g.alive && g.predict.active), `${p.name} live`); } }
 export const idOf = (p) => p.g((g) => g.me);
 export const look = (yaw, pitch = 0) => viewDir(yaw, pitch);
 export function check(ok, what, detail = "") { if (!ok) throw new Error(`${what}${detail === "" ? "" : ` (${typeof detail === "string" ? detail : JSON.stringify(detail)})`}`); }

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, BTN, EV, MODE, MOVE, OUTPOST, POWER, POWERS, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, eyePosition, initPhysics, mapAt, zoneMargin } from "@winkit/shared";
+import { BODY, BTN, DETAIL_RANGE, EV, MODE, MOVE, POWER, POWERS, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, eyePosition, initPhysics, meridian, zoneMargin } from "@winkit/shared";
 import { at, flatWorld, run, speed } from "./helpers";
 
 let flat: WorldPhysics;
@@ -124,8 +124,7 @@ describe("weapons in the hand", () => {
 });
 
 describe("Meridian", () => {
-  const map = mapAt(1); let w: WorldPhysics; beforeAll(async () => { await initPhysics(); w = new WorldPhysics(map); });
-  it("covers twenty times the ground of Outpost", () => { const k = (map.bounds.x * map.bounds.z) / (OUTPOST.bounds.x * OUTPOST.bounds.z); console.log(`Meridian is ${k.toFixed(1)} times Outpost`); expect(k).toBeGreaterThan(18); });
+  const map = meridian(); let w: WorldPhysics; beforeAll(async () => { await initPhysics(); w = new WorldPhysics(map); });
   it("every spawn is clear and every item can be reached", () => {
     for (const p of map.spawns) expect(w.fits(p.x, p.y + 0.01, p.z, BODY.standHeight, BODY.radius), `spawn ${p.x},${p.z}`).toBe(true);
     for (const i of map.items) expect(w.fits(i.x, i.y + 0.05, i.z, 1, 0.2), `item ${i.x},${i.z}`).toBe(true);
@@ -133,12 +132,16 @@ describe("Meridian", () => {
   it("warheads differ every match and always leave exactly one place to go", () => {
     const seen = new Set<string>(); for (let k = 1; k <= 12; k++) { const z = createZone(map, k * 977, 480, 0); expect(closes(map, z)).toBe(true); expect(z.blasts.length).toBeGreaterThanOrEqual(5); expect(zoneMargin(z, z.pocketAt - 1, z.x, z.z)).toBeGreaterThan(0); expect(zoneMargin(z, z.closeAt + 1, z.x, z.z)).toBeLessThan(0); expect(zoneMargin(z, 5, z.x, z.z)).toBe(Infinity); seen.add(z.blasts.map((b) => Math.round(b.x)).join()); } expect(seen.size).toBe(12);
   });
-  it("few enough draws and triangles for a browser", () => { const m = buildMapMeshes(map); expect(m.length).toBeLessThan(450); expect(m.reduce((n, q) => n + q.index.length / 3, 0)).toBeLessThan(300000); });
+  it("few enough draws and triangles for a browser, wherever you stand", () => {
+    const all = buildMapMeshes(map).map((m) => { let x = 0, z = 0; const n = m.position.length / 3; for (let i = 0; i < n * 3; i += 3) { x += m.position[i]! / n; z += m.position[i + 2]! / n; } let r = 0; for (let i = 0; i < n * 3; i += 3) r = Math.max(r, Math.hypot(m.position[i]! - x, m.position[i + 2]! - z)); return { x, z, range: r + DETAIL_RANGE[m.detail], tris: m.index.length / 3 }; });
+    for (const p of map.spawns) { const near = all.filter((m) => Math.hypot(m.x - p.x, m.z - p.z) < m.range); expect(near.length).toBeLessThan(450); expect(near.reduce((n, m) => n + m.tris, 0)).toBeLessThan(330000); }
+    expect(all.reduce((n, m) => n + m.tris, 0)).toBeLessThan(600000);
+  });
 });
 
 describe("nobody gets out", () => {
-  it.each([["Outpost", 0], ["Meridian", 1]] as const)("%s holds players who use every power against its edges", (_, i) => {
-    const map = mapAt(i), w = new WorldPhysics(map); let seed = 9 + i; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  it("Meridian holds players who use every power against its edges", () => {
+    const map = meridian(), w = new WorldPhysics(map); let seed = 10; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     for (let p = 0; p < 36; p++) {
       const sp = map.spawns[Math.floor(rnd() * map.spawns.length)]!, s = at(sp.x, sp.z, sp.y), side = p % 4, out = [0, Math.PI / 2, Math.PI, -Math.PI / 2][side]!;
       for (let k = 0; k < 45; k++) { s.cdPounce = s.cdFlash = 0; if (k % 9 === 8) s.cdGiant = 0; const b = [BTN.pounce, BTN.flash, BTN.jump, k % 9 === 8 ? BTN.giant : 0][Math.floor(rnd() * 4)]!; run(s, w, 1, { my: 1, yaw: out + rnd() - 0.5, buttons: b | BTN.sprint }); run(s, w, 24, { my: 1, mx: rnd() - 0.5, yaw: out + (rnd() - 0.5) * 1.2, buttons: BTN.sprint | (rnd() < 0.4 ? BTN.jump : 0) }); expect(Math.abs(s.x), `x after ${k}`).toBeLessThan(map.bounds.x + 3); expect(Math.abs(s.z), `z after ${k}`).toBeLessThan(map.bounds.z + 3); expect(s.y).toBeGreaterThan(-4); expect(s.y).toBeLessThan(60); }
@@ -146,71 +149,16 @@ describe("nobody gets out", () => {
   }, 30000);
 });
 
-describe("Outpost", () => {
+describe("the simulation on the real map", () => {
   let w: WorldPhysics;
-  beforeAll(async () => { await initPhysics(); w = new WorldPhysics(OUTPOST); });
-  it("every spawn point is clear and on the ground", () => {
-    for (const p of OUTPOST.spawns) expect(w.fits(p.x, p.y + 0.01, p.z, BODY.standHeight, BODY.radius), `spawn ${p.x},${p.z}`).toBe(true);
-  });
-  it("is rotationally symmetric", () => {
-    const key = (b: (typeof OUTPOST.boxes)[number], f: number) => [b.x * f, b.y, b.z * f, b.sx, b.sy, b.sz].map((n) => (Math.round(n * 1000) || 0)).join();
-    const all = new Set(OUTPOST.boxes.map((b) => key(b, 1)));
-    for (const b of OUTPOST.boxes) expect(all.has(key(b, -1))).toBe(true);
-  });
-  it("HQ stairs lead upstairs and back down on foot", () => {
-    const s = at(1, -0.9); run(s, w, 130, { my: 1, yaw: -Math.PI / 2 });
-    expect(s.y).toBeCloseTo(3.45, 1); expect(s.x).toBeGreaterThan(7);
-    run(s, w, 150, { my: 1, yaw: Math.PI / 2 }); expect(s.y).toBeLessThan(0.1); expect(s.x).toBeLessThan(2);
-  });
-  it("the garage catwalk is reachable", () => {
-    const s = at(-23.4, 21.2); run(s, w, 150, { my: 1, yaw: Math.PI / 2 }); expect(s.y).toBeCloseTo(2.35, 1);
-  });
-  it("the watchtower ladder leads onto the platform", () => {
-    const s = at(-17.6, -25.5); run(s, w, 200, { my: 1, yaw: -Math.PI / 2 }); expect(s.y).toBeCloseTo(5, 1);
-  });
-  it("random movement never escapes or falls out of the map", () => {
-    let seed = 1; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    for (let p = 0; p < 40; p++) {
-      const sp = OUTPOST.spawns[p % OUTPOST.spawns.length]!, s = at(sp.x, sp.z);
-      let yaw = rnd() * 6;
-      for (let i = 0; i < 60; i++) {
-        yaw += (rnd() - 0.5) * 2;
-        const buttons = (rnd() < 0.7 ? BTN.sprint | BTN.tac : 0) | (rnd() < 0.5 ? BTN.jump : 0) | (rnd() < 0.3 ? BTN.crouch : 0);
-        run(s, w, 25, { my: 1, mx: rnd() - 0.5, yaw, pitch: rnd() - 0.5, buttons });
-        expect(Math.abs(s.x)).toBeLessThan(46); expect(Math.abs(s.z)).toBeLessThan(33); expect(s.y).toBeGreaterThan(-2.9);
-      }
-    }
-  });
-  it("the footbridge runs from the yard over the lane into HQ, and is railed", () => {
-    const s = at(-32.4, -3); run(s, w, 400, { my: 1, yaw: -Math.PI / 2 }); expect(s.y).toBeCloseTo(3.45, 1); expect(s.x).toBeGreaterThan(-8.5);
-    const r = Object.assign(at(-15, -3), { y: 3.45 }); run(r, w, 60, { my: 1, yaw: Math.PI }); expect(r.y).toBeCloseTo(3.45, 1);
-  });
-  it("the breach can be climbed into the upper floor", () => {
-    const s = at(-7.35, -11.2); run(s, w, 130, { my: 1, yaw: Math.PI }); expect(s.y).toBeCloseTo(3.45, 1); expect(s.z).toBeGreaterThan(-5.7);
-  });
-  it("the trench can be entered, hides a standing man's body and can be left", () => {
-    const s = at(2, -23.7); run(s, w, 100, { my: 1, yaw: -Math.PI / 2 }); expect(s.y).toBeCloseTo(-1.3, 1);
-    expect(w.rayDistance(10, 0.5, -30, 0, 0, 1, 5)).toBe(-1); expect(w.rayDistance(10, -0.4, -23.7, 0, 0, 1, 3)).toBeGreaterThan(0);
-    run(s, w, 200, { my: 1, yaw: -Math.PI / 2 }); expect(s.y).toBeCloseTo(0, 1); expect(s.x).toBeGreaterThan(18);
-  });
-  it("the bunker connects the trench to the north road on foot", () => {
-    for (const f of [1, -1]) { // Both sides
-      const s = at(10.85 * f, -23.7 * f), t = f > 0 ? 0 : Math.PI; s.y = -1.3;
-      run(s, w, 140, { my: 1, yaw: Math.PI + t }); expect(s.y).toBeCloseTo(-2.85, 1); expect(s.z * f).toBeGreaterThan(-19.6);
-      s.x = 9.4 * f; s.z = -14.6 * f; run(s, w, 170, { my: 1, yaw: Math.PI / 2 + t }); expect(s.y).toBeCloseTo(0, 1); expect(s.x * f).toBeLessThan(-1.2);
-    }
-  });
-  it("the armoury and hospital can be walked through", () => {
-    const a = at(-30, -20.4); run(a, w, 40, { my: 1 }); a.x = -29.6; run(a, w, 70, { my: 1 }); expect(a.z).toBeLessThan(-25); a.z = -26.4; run(a, w, 90, { my: 1, yaw: -Math.PI / 2 }); expect(a.x).toBeGreaterThan(-27.6);
-    const h = at(-39, 28.6); run(h, w, 135, { my: 1, yaw: -Math.PI / 2 }); expect(h.x).toBeGreaterThan(-31);
-  });
+  beforeAll(async () => { await initPhysics(); w = new WorldPhysics(meridian()); });
   it("is deterministic: the same inputs give the same state", () => {
-    const a = at(-40, 0, 0, WP.bow), b = copySim(a, createSim());
+    const a = at(-60, 0, 0, WP.bow), b = copySim(a, createSim());
     for (let i = 0; i < 400; i++) { const c = { my: 1, yaw: Math.sin(i / 40) * 2, buttons: i % 90 < 10 ? BTN.jump : i % 70 < 20 ? BTN.crouch | BTN.sprint : BTN.sprint }; run(a, w, 1, c); run(b, w, 1, c); }
     expect(a).toEqual(b);
   });
   it("one simulation step is cheap", () => {
-    const s = at(-40, 0); const t = performance.now(); run(s, w, 20000, { my: 1, yaw: 0.7, buttons: BTN.sprint });
-    const us = (performance.now() - t) / 20; console.log(`step: ${us.toFixed(1)} us`); expect(us).toBeLessThan(60);
+    const s = at(-60, 0); const t = performance.now(); run(s, w, 20000, { my: 1, yaw: 0.7, buttons: BTN.sprint });
+    const us = (performance.now() - t) / 20; expect(us).toBeLessThan(60);
   });
 });

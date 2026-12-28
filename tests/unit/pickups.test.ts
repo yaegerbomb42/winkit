@@ -1,10 +1,10 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { ARMOR_MAX, BTN, HEALTH, ITEMS, ITEM_REACH, POWER, WEAPONS, WP, WorldPhysics, canTakeAxe, canTakeDrop, canTakeItem, createSim, initPhysics, mapAt, type Drop, type ItemKind, type Resting, type SimState, type Taker } from "@winkit/shared";
+import { ARMOR_MAX, BTN, HEALTH, ITEMS, ITEM_REACH, POWER, WEAPONS, WP, WorldPhysics, canTakeAxe, canTakeDrop, canTakeItem, createSim, initPhysics, meridian, type Drop, type ItemKind, type Resting, type SimState, type Taker } from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
 import { cmd } from "./helpers";
 
 const HAIR = 1e-6, SIZES = [["normal", 1], ["Giant", POWER.giantSize]] as const;
-const taker = (sim: Partial<SimState> = {}, rest: Partial<Taker> = {}): Taker => ({ id: 1, health: HEALTH, collects: true, sim: { ...createSim(WP.pistol), ...sim }, ...rest });
+const taker = (sim: Partial<SimState> = {}, rest: Partial<Taker> = {}): Taker => ({ id: 1, health: HEALTH, sim: { ...createSim(WP.pistol), ...sim }, ...rest });
 const item = (kind: ItemKind, x = 0, y = 0, z = 0) => ({ kind, x, y, z });
 const drop = (x: number, y = 0, z = 0): Drop => ({ id: 1, weapon: WP.rifle, ammo: 30, x, y, z });
 const axe = (x: number, y = 0, z = 0, owner = 1): Resting => ({ id: 1, owner, x, y, z, nx: 0, ny: 1, nz: 0 });
@@ -30,20 +30,20 @@ describe("only what does some good", () => {
   it("field kits need a wound", () => { expect(canTakeItem(taker(), item("med"))).toBe(false); expect(canTakeItem(taker({}, { health: HEALTH - 1 }), item("med"))).toBe(true); expect(canTakeItem(taker({ leg: 0.1 }), item("med"))).toBe(true); expect(canTakeItem(taker({ leg: 0.1 }, { health: ARMOR_MAX }), item("med"))).toBe(true); });
   it("plates need room", () => { expect(canTakeItem(taker({}, { health: ARMOR_MAX - 1 }), item("armor"))).toBe(true); expect(canTakeItem(taker({}, { health: ARMOR_MAX }), item("armor"))).toBe(false); expect(canTakeItem(taker({}, { health: HEALTH + POWER.giantHealth }), item("armor"))).toBe(false); });
   it("cores need a cooldown", () => { expect(canTakeItem(taker(), item("core"))).toBe(false); for (const cd of ["cdPounce", "cdFlash", "cdMega", "cdGiant"] as const) expect(canTakeItem(taker({ [cd]: 0.1 }), item("core")), cd).toBe(true); });
-  it("weapons need a mode that collects them", () => { for (const collects of [true, false]) { expect(canTakeItem(taker({}, { collects }), item("rifle"))).toBe(collects); expect(canTakeDrop(taker({}, { collects }), drop(0))).toBe(collects); } });
+  it("weapons are always worth taking", () => { expect(canTakeItem(taker(), item("rifle"))).toBe(true); expect(canTakeDrop(taker(), drop(0))).toBe(true); });
   it("tomahawks need their owner, tomahawk in hand", () => { const p = taker({ weapon: WP.tomahawk }); expect(canTakeAxe(p, axe(0))).toBe(true); expect(canTakeAxe(p, axe(0, 0, 0, 2))).toBe(false); expect(canTakeAxe(taker({ weapon: WP.rifle }), axe(0))).toBe(false); });
 });
 
 /** What the HUD would offer against what the server then does, on the many-storeyed map. */
 describe.each(SIZES)("the server gives a %s player exactly what is offered", (_, size) => {
   let big: WorldPhysics;
-  beforeAll(async () => { await initPhysics(); big = new WorldPhysics(mapAt(1)); });
+  beforeAll(async () => { await initPhysics(); big = new WorldPhysics(meridian()); });
   const game = () => {
-    const taken: string[] = [], m = new Match({ mode: "br", isPrivate: true, seed: 7 }, big, { send: (_to, type, msg) => { const by = (msg as { by?: number }).by; if ((type === "item" || type === "take" || type === "axe") && by) taken.push(type); } });
-    const p = m.join(1, "P1", 0); let seq = 0;
+    const taken: string[] = [], m = new Match({ isPrivate: true, seed: 7 }, big, { send: (_to, type, msg) => { const by = (msg as { by?: number }).by; if ((type === "item" || type === "take" || type === "axe") && by) taken.push(type); } });
+    const p = m.join(1, "P1"); let seq = 0;
     /** One fresh press, standing exactly here. */
     const press = (sim: Partial<SimState>) => { m.command(1, cmd({ seq: ++seq })); m.tick(); Object.assign(p.sim, { vx: 0, vy: 0, vz: 0, size, giantT: size > 1 ? 5 : 0, ...sim }); p.giant = size > 1; taken.length = 0; m.command(1, cmd({ seq: ++seq, buttons: BTN.use })); m.tick(); return [...taken]; };
-    return { m, p, press, me: (): Taker => ({ id: 1, health: p.health, collects: true, sim: p.sim }) };
+    return { m, p, press, me: (): Taker => ({ id: 1, health: p.health, sim: p.sim }) };
   };
   it("map items, on their floor and on the ones above and below", () => {
     const g = game(), seen = { yes: 0, no: 0 };
@@ -72,14 +72,14 @@ describe.each(SIZES)("the server gives a %s player exactly what is offered", (_,
 
 describe("looking for things to pick up", () => {
   let phys: WorldPhysics;
-  beforeAll(async () => { await initPhysics(); phys = new WorldPhysics(mapAt(1)); });
+  beforeAll(async () => { await initPhysics(); phys = new WorldPhysics(meridian()); });
   /** A match that counts how often it looks at an item, a drop or a player's eligibility. */
   const game = (n: number) => {
     const real = phys.map.items, looks = { items: 0, drops: 0 }, sent: { type: string; msg: any }[] = [];
     const count = <T extends object>(list: T, k: keyof typeof looks) => new Proxy(list, { get(t, p) { if (typeof p === "string" && /^\d+$/.test(p)) looks[k]++; return Reflect.get(t, p); } });
     const world = Object.create(phys, { map: { value: { ...phys.map, items: count(real, "items") } } }) as WorldPhysics;
-    const m = new Match({ mode: "br", isPrivate: true, seed: 7 }, world, { send: (_to, type, msg) => { sent.push({ type, msg }); } });
-    const p = Array.from({ length: n }, (_, i) => m.join(i + 1, `P${i + 1}`, 0)); m.tick(); let seq = 0;
+    const m = new Match({ isPrivate: true, seed: 7 }, world, { send: (_to, type, msg) => { sent.push({ type, msg }); } });
+    const p = Array.from({ length: n }, (_, i) => m.join(i + 1, `P${i + 1}`)); m.tick(); let seq = 0;
     const tick = (...users: number[]) => { seq++; for (const q of p) m.command(q.id, cmd({ seq, buttons: users.includes(q.id) ? BTN.use : 0 })); m.tick(); };
     const stand = (id: number, i: number) => Object.assign(p[id - 1]!.sim, { x: real[i]!.x + 0.3, y: real[i]!.y, z: real[i]!.z, vx: 0, vy: 0, vz: 0 });
     m.drops.push({ ...drop(0, -100), id: 77 }); m.drops = count(m.drops, "drops");

@@ -74,6 +74,12 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
     giantStep: [0.7, () => { const l = lp(); return (t) => Math.tanh(Math.sin(6.283 * (30 * t + 2.6 * (1 - Math.exp(-t * 22)))) * env(t, 0.002, 0.14) * 2 + l(rnd(), 0.06) * env(t, 0.004, 0.09) * 4); }],
     squash: [0.5, () => { const l = lp(); return (t) => Math.tanh(l(rnd(), 0.16 + 0.1 * Math.sin(t * 160)) * env(t, 0.002, 0.06) * 6 + Math.sin(6.283 * (44 * t + 3 * (1 - Math.exp(-t * 40)))) * env(t, 0.001, 0.09) * 1.6); }],
     med: [0.7, bell(523.25, [[0, 1], [0.09, 1.335], [0.18, 1.5]], 0.2)], armor: [0.4, seq([0, () => click(620, 8, 0.012, 2.1)], [0.08, () => click(980, 10, 0.012, 1.9)], [0.14, () => click(1320, 12, 0.01, 1.4)])], core: [1.1, bell(392, [[0, 1], [0.05, 1.5], [0.1, 2], [0.15, 3], [0.22, 4]], 0.28)],
+    // Kill streaks: thunder, the crackle before it, a dog, an engine turning over
+    thunder: [4.2, () => { const a = lp(), b = lp(), c = lp(); return (t) => { const n = rnd(), tear = t < 0.22 ? (Math.random() < 0.35 ? n : 0) * env(t, 0.0005, 0.09) * 1.9 : 0; return Math.tanh(tear + a(n, 0.4 * Math.exp(-t * 9) + 0.02) * env(t, 0.002, 0.2) * 3.4 + b(n, 0.014) * env(t, 0.08, 1.1) * 6 * (1 + 0.6 * Math.sin(t * 13) * Math.sin(t * 5.1)) + c(n, 0.005) * env(t, 0.3, 1.3) * 7); }; }],
+    crackle: [0.95, () => { const h = lp(); let q = 0; return (t) => { if (Math.random() < 0.004 + t * 0.02) q = 1; q *= 0.9; const n = rnd(); return (n - h(n, 0.5)) * q * (0.3 + t) + Math.sin(6.283 * 118 * t) * 0.09 * t; }; }],
+    bark: [0.32, () => { const a = reso(620, 4, sr), b = reso(1250, 5, sr); let w = 0; return (t) => { const f = 210 + 190 * Math.sin(Math.min(1, t / 0.13) * Math.PI); w += (6.283 * f) / sr; const s = (Math.sin(w) > 0.3 ? 1 : -0.4) + rnd() * 0.6; return Math.tanh((a(s) * 2.4 + b(s) * 1.7 + s * 0.12) * env(t, 0.012, 0.075) * 1.6); }; }],
+    engine: [0.34, () => { const l = lp(); let w = 0; return (t) => { w += (6.283 * 58) / sr; const s = Math.sin(w) + 0.6 * Math.sin(w * 2.01) + 0.45 * Math.sin(w * 3.98) + rnd() * 0.5; return l(Math.tanh(s * 1.6), 0.16) * Math.sin(clamp(t / 0.34, 0, 1) * Math.PI) ** 2; }; }],
+    streakReady: [0.9, bell(440, [[0, 1], [0.1, 1.25], [0.2, 1.5], [0.3, 2]], 0.24)],
     // The end of the world
     siren: [4.4, () => { let w = 0; const l = lp(); return (t) => { const f = 260 + 300 * Math.sin(clamp((t % 2.2) / 2.2, 0, 1) * Math.PI); w += (6.283 * f) / sr; return l(Math.tanh(Math.sin(w) * 2.4) + 0.3 * Math.sin(w * 1.005), 0.22) * Math.min(1, t / 0.25) * clamp((4.4 - t) / 0.7, 0, 1) * 0.7; }; }],
     nuke: [8, () => { const a = lp(), b = lp(), c = lp(); return (t) => { const n = rnd(); return Math.tanh((a(n, 0.3 * Math.exp(-t * 3) + 0.02) * env(t, 0.004, 0.35) * 3.2 + b(n, 0.012) * env(t, 0.25, 2) * 5.4 * (1 + 0.4 * Math.sin(t * 11) * Math.sin(t * 3.7)) + c(n, 0.004) * env(t, 0.6, 2.6) * 8 + Math.sin(6.283 * (24 * t + 5 * (1 - Math.exp(-t * 6)))) * env(t, 0.01, 0.8) * 1.1) * 0.85); }; }],
@@ -88,8 +94,8 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
   };
 }
 /** Sounds loud enough to come back off the walls, and sounds that must never be ducked. */
-const ECHO = new Set(["shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "giantStep", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
-const FEEDBACK = new Set(["mark", "markHead", "killThump", "killBell", "medal", "medalBig", "victory", "defeat", "xp", "levelUp", "heart", "hurt", "ui", "beep", "go", "med", "armor", "core", "boom", "riser", "siren", "geiger"]);
+const ECHO = new Set(["shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "giantStep", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
+const FEEDBACK = new Set(["mark", "markHead", "killThump", "killBell", "medal", "medalBig", "victory", "defeat", "xp", "levelUp", "heart", "hurt", "ui", "beep", "go", "med", "armor", "core", "boom", "riser", "siren", "geiger", "streakReady"]);
 const VARIANTS: Record<string, number> = { shot: 5, step_concrete: 4, step_dirt: 4, step_wood: 3, step_metal: 3, hit_metal: 2, ricochet: 3, crack: 2, arrowHit: 2, axeHit: 2 };
 export const footSurface = (m: number) => { const n = MATERIALS[m]; return n === "metal" ? "step_metal" : n === "wood" ? "step_wood" : n === "dirt" || n === "sandbag" ? "step_dirt" : "step_concrete"; };
 export const impactSound = (m: number) => { const n = MATERIALS[m]; return n === "metal" ? "hit_metal" : n === "wood" ? "hit_wood" : n === "dirt" || n === "sandbag" ? "hit_dirt" : "hit_concrete"; };
@@ -167,9 +173,10 @@ export class AudioSystem {
     if (l.positionX) { l.positionX.value = p.x; l.positionY.value = p.y; l.positionZ.value = p.z; l.forwardX.value = fx; l.forwardY.value = fy; l.forwardZ.value = fz; l.upX.value = 0; l.upY.value = 1; l.upZ.value = 0; }
     else { l.setPosition(p.x, p.y, p.z); l.setOrientation(fx, fy, fz, 0, 1, 0); }
   }
-  private source(name: string, rate: number) {
+  /** A random take of a sound, other than `not` when there is a choice. A source accepts a buffer only once. */
+  private source(name: string, rate: number, not: AudioBuffer | null = null) {
     const b = this.bufs.get(name); if (!this.ctx || !b) return null;
-    const s = this.ctx.createBufferSource(); s.buffer = b[Math.floor(Math.random() * b.length)]!; s.playbackRate.value = rate; return s;
+    const s = this.ctx.createBufferSource(), fresh = b.length > 1 ? b.filter((x) => x !== not) : b; s.buffer = fresh[Math.floor(Math.random() * fresh.length)]!; s.playbackRate.value = rate; return s;
   }
   /** Sound in the player's own head. */
   play(name: string, gain = 1, rate = 1, delay = 0) {
@@ -220,7 +227,7 @@ export class AudioSystem {
   /** Somebody on the net every so often. */
   chatter(now: number) {
     if (!this.ctx || !settings.radio || !this.bufs.has("radio")) return; if (!this.nextRadio) this.nextRadio = now + 6000; if (now < this.nextRadio) return;
-    this.nextRadio = now + 16000 + Math.random() * 24000; const s = this.source("radio", 1); if (!s) return; if (s.buffer === this.lastLine) s.buffer = this.bufs.get("radio")![0]!; this.lastLine = s.buffer;
+    this.nextRadio = now + 16000 + Math.random() * 24000; const s = this.source("radio", 1, this.lastLine); if (!s) return; this.lastLine = s.buffer;
     const g = this.ctx.createGain(); g.gain.value = 0.09; s.connect(g).connect(this.world); s.start();
   }
   private lastLine: AudioBuffer | null = null;

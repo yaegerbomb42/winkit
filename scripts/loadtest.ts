@@ -19,7 +19,7 @@ const q = (a: number[], p: number) => a.length ? a.sort((x, y) => x - y)[Math.mi
 if (process.send) { // ---- Bot process
   const url = arg("url", ""), rtt: number[] = [], gaps: number[] = []; let snapshots = 0, drops = 0;
   const add = async (n: number) => {
-    const room = await new Client(url).joinOrCreate("match", { mode: n % 40 < 20 ? "tdm" : "ffa", name: `Bot ${n}`, weapon: n % 5 });
+    const room = await new Client(url).joinOrCreate("match", { name: `Bot ${n}` });
     let seq = 0, last: Snapshot | null = null, lastAt = 0, yaw = Math.random() * 6, turn = 0; const sent = new Map<number, number>(), w = new Writer();
     room.onMessage(MSG.snapshot, (b: Uint8Array) => {
       const now = performance.now(), s = readSnapshot(b); snapshots++; if (lastAt) gaps.push(now - lastAt); lastAt = now; last = s;

@@ -1,10 +1,10 @@
 # Winkit
 
-A multiplayer first-person shooter that runs in the browser. Five weapons, four powers that everyone has, two maps, voice chat, no accounts.
+A multiplayer first-person shooter that runs in the browser. Seven weapons, four powers that everyone has, kill streaks, voice chat, no accounts.
 
-- Team Deathmatch, 10 v 10, first to 50
-- Free For All, up to 20, first to 25
-- Battle Royale, up to 20, one life each, on a map twenty times the size. Warheads fall in different places every match and their fallout slowly closes in on one last circle
+- Battle Royale, up to 20 players, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
+- One large map, Meridian, with furnished houses and seven landmarks to fight through: a cinema, an observatory, a bus terminal, a lodge over the creek, a lighthouse, a windmill and a fire station
+- Kill streaks: drones, dogs, vehicles, lightning and heavy armour for staying alive
 - Public matchmaking, and private matches with a six-character code or link
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
 - Killcam of the winning kill, rematch vote, spectating in private matches
@@ -45,7 +45,8 @@ See [docs/DEPLOY.md](docs/DEPLOY.md). In short: run `./deploy/vps.sh` on the ser
 | Crouch, or slide while sprinting | C or Ctrl | B |
 | Jump, vault, climb | Space | A |
 | Lean | Q, E | D-pad left, right |
-| Pick up | E | D-pad down |
+| Pick up, get in or out | E | D-pad down |
+| Call in a kill streak | B | Start |
 | Swap knife and gun | T or mouse wheel | D-pad up |
 | Reload | R | X |
 | Pounce, Flash Run, Mega Rounds, Giant | F, X, Z, G (or 1 to 4) | RB, LB, Y, R3 |
@@ -57,7 +58,7 @@ Phones and tablets get on-screen controls.
 
 ## Weapons and powers
 
-Pick a weapon in the menu or the lobby: Assault Rifle, Bolt-Action Sniper, Hunting Bow, Tomahawks (five to throw, press E near them to take them back) or Pocket Minigun. Battle Royale skips that choice: everyone starts with a pistol and a knife, and finds the rest on the ground and inside buildings.
+Everyone starts with a pistol and a knife. The Assault Rifle, Bolt-Action Sniper, Hunting Bow, Tomahawks (five to throw, press E near them to take them back) and Pocket Minigun lie on the ground and inside buildings.
 
 | Power | What it does | Again after |
 |---|---|---|
@@ -68,11 +69,29 @@ Pick a weapon in the menu or the lobby: Assault Rifle, Bolt-Action Sniper, Hunti
 
 Field kits heal, armour plates protect, and power cores make every power ready again. Press E when you are close; they come back after about three minutes.
 
+## Kill streaks
+
+Kills without dying earn rewards. They wait until you call them in with B, oldest first.
+
+| Kills | Reward | What it does |
+|---:|---|---|
+| 1 | UAV | Everyone shows on your map for 30 seconds |
+| 2 | Double Punch | Shoot twice as fast for 25 seconds |
+| 3 | ATV | A quad bike, delivered under you |
+| 4 | Attack Dog | Hunts the nearest enemy for 45 seconds |
+| 5 | Lightning Strike | A real bolt where you are looking. A roof stops it |
+| 6 | Car | Fast, armoured, and hard on anyone in front of it |
+| 7 | Juggernaut | 200% health for 3 minutes |
+| 8 | Dog Pack | Three attack dogs at once |
+| 10 | Thunderstorm | Six bolts look for people out in the open |
+
+Press E to get out of a vehicle. Anyone can take one that is parked.
+
 ## Tests
 
 ```sh
 npm test                 # simulation, match rules, matchmaking, isolation, netcode
-npm run build && npm run test:e2e      # plays the game in real browsers (needs Playwright with Chromium)
+npm run build && npm run test:e2e      # plays the game in real browsers (needs Playwright; E2E_CHANNEL=chrome uses your installed Chrome)
 npm run build && npm run loadtest      # measures one server under simulated players
 ```
 
@@ -80,10 +99,10 @@ npm run build && npm run loadtest      # measures one server under simulated pla
 
 | | |
 |---|---|
-| `shared/` | The simulation, run identically by server and browser: movement, recoil, hitboxes, damage, the maps, the wire format. All tuning is in `shared/src/constants.ts` |
+| `shared/` | The simulation, run identically by server and browser: movement, recoil, hitboxes, damage, kill streaks, the map, the wire format. All tuning is in `shared/src/constants.ts` |
 | `server/` | `game/match.ts` is one match as plain code with no networking. `room.ts` connects it to Colyseus |
 | `client/` | Rendering, input, prediction, sound, interface |
 | `docs/` | [Deployment](docs/DEPLOY.md), [architecture](docs/ARCHITECTURE.md), [performance](docs/PERFORMANCE.md), [voice](docs/VOICE.md) |
 | `assets/` | A note on where the art and sound come from |
 
-After changing a map, run `npm run bake` to recompute its lighting. The build does this for you.
+After changing the map, run `npm run bake` to recompute its lighting. The build does this for you.

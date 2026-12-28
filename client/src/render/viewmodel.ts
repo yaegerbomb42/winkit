@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import { MODE, MOVE, WEAPONS, WP, clamp, horizSpeed, lerp, type SimState } from "@winkit/shared";
 import { Kit, kitMaterial } from "./kit";
+import { SLIDE_TRAVEL } from "./sidearms";
 import { BOW, HOLDS, held, type Held, type Hold } from "./weapons";
 
-const CLOTH = [0x74705d, 0x5e6c74, 0x9b8462];
+const CLOTH = 0x74705d;
 
 /** Tapered cylinder between two points. */
 function limb(k: Kit, a: [number, number, number], b: [number, number, number], ra: number, rb: number) {
@@ -18,17 +19,14 @@ export class ViewModel {
   readonly camera = new THREE.PerspectiveCamera(52, 1, 0.01, 6);
   private rig = new THREE.Group(); private gun = new THREE.Group(); private left = new THREE.Group(); private right = new THREE.Group(); private item!: Held; private hold: Hold = HOLDS[0]!; private weapon = -1; private flash: THREE.Mesh; private dot: THREE.Mesh; private bolt = 0;
   private sun = new THREE.DirectionalLight(0xffe2b8, 3); private hemi = new THREE.HemisphereLight(0xc4d6ea, 0x8d7c62, 1.7); private flashLight = new THREE.PointLight(0xffb45e, 0, 2.5);
-  private arms: THREE.Mesh[] = [];
   /** Walking phase, half a turn per footfall, shared with the camera and the footstep sounds. */
   gait = 0; private fallLag = 0;
   private t = 0; private swayX = 0; private swayY = 0; private kick = 0; private kickR = 0; private kickV = 0; private flashT = 0; private dip = 0; private dipV = 0; private raise = 1; private sprint = 0; private slide = 0; private mantle = 0; private away = 0; private lit = 1; private amb = 1; private speed = 0; private rand = 0;
-  private armGeo: THREE.BufferGeometry[] = [];
 
   constructor(private pbr: boolean, atlas: THREE.Texture) {
     const mat = kitMaterial(pbr, 0.8);
-    for (const c of CLOTH) this.armGeo.push(this.buildArm(c, true), this.buildArm(c, false));
-    const r = new THREE.Mesh(this.armGeo[0], mat), l = new THREE.Mesh(this.armGeo[1], mat);
-    this.arms = [r, l]; this.right.add(r); this.left.add(l); this.gun.add(this.right, this.left);
+    const r = new THREE.Mesh(this.buildArm(CLOTH, true), mat), l = new THREE.Mesh(this.buildArm(CLOTH, false), mat);
+    this.right.add(r); this.left.add(l); this.gun.add(this.right, this.left);
 
     const fg = new THREE.PlaneGeometry(0.2, 0.2), uv = fg.attributes.uv!;
     for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.5 + uv.getX(i) * 0.25, 0.5 + uv.getY(i) * 0.5);
@@ -66,7 +64,6 @@ export class ViewModel {
     }
     return k.build();
   }
-  setTeam(team: number) { this.arms[0]!.geometry = this.armGeo[team * 2]!; this.arms[1]!.geometry = this.armGeo[team * 2 + 1]!; }
   resize(aspect: number) { this.camera.aspect = aspect; this.camera.updateProjectionMatrix(); }
   look(dx: number, dy: number) { this.swayX = clamp(this.swayX + dx * 0.9, -0.05, 0.05); this.swayY = clamp(this.swayY + dy * 0.9, -0.04, 0.04); }
   fire() { this.sinceFire = 0; this.kickV += this.hold.kick; this.kickR = Math.random() - 0.5; this.flashT = this.weapon === WP.bow || this.weapon === WP.tomahawk || this.weapon === WP.knife ? 0 : 0.045; this.rand = Math.random() * 6; this.bolt = 1; }
@@ -112,7 +109,9 @@ export class ViewModel {
     );
     const it = this.item; if (it.mag) { it.mag.position.set(0, rel.mag, rel.mag * -0.25); it.mag.rotation.x = rel.mag * -1.4; it.mag.visible = rel.mag > -0.42; }
     if (it.barrels) { this.turn += dt * s.spin * 46; it.barrels.rotation.z = this.turn; if (s.spin > 0.05) { g.position.x += (Math.random() - 0.5) * 0.0016 * s.spin; g.position.y += (Math.random() - 0.5) * 0.0016 * s.spin; } }
-    this.left.position.copy(H.guard).add(rel.hand); this.left.rotation.set(H.left[0] + rel.hx, H.left[1], H.left[2] + rel.hz); this.left.visible = s.weapon !== WP.tomahawk || s.reload > 0; this.right.position.copy(c.right); this.right.rotation.set(0, 0, 0); this.right.rotation.z = c.wrist;
+    this.left.position.copy(H.guard).add(rel.hand); this.left.rotation.set(H.left[0] + rel.hx, H.left[1], H.left[2] + rel.hz); this.left.visible = s.weapon !== WP.knife && (s.weapon !== WP.tomahawk || s.reload > 0);
+    if (it.slide) { const shut = s.reload > 0 ? clamp((1 - s.reload / s.reloadDur - 0.8) / 0.04, 0, 1) : 0, open = s.ammo === 0 ? 1 - shut : 0; it.slide.position.z = SLIDE_TRAVEL * Math.max(open, clamp(1.4 - Math.abs(this.sinceFire - 0.028) * 50, 0, 1)); }
+    this.right.position.copy(c.right); this.right.rotation.set(0, 0, 0); this.right.rotation.z = c.wrist;
 
     this.dot.visible = s.weapon === WP.rifle && ads > 0.55 && blind < 0.9; (this.dot.material as THREE.MeshBasicMaterial).opacity = clamp((ads - 0.55) * 3, 0, 1);
     this.flashT -= dt; const on = this.flashT > 0;
@@ -135,6 +134,8 @@ export class ViewModel {
     } else if (it.axe) {
       const has = s.ammo > 0 && s.reload <= 0, out = u(0, 0.07), back = u(0.13, interval), swing = out * (1 - back); it.axe.visible = has ? f > 0.13 : false; if (f < 0.045 && s.reload <= 0) it.axe.visible = true;
       const low = has ? 0 : 1; c.rx = 0.2 - swing * 1.75; c.z = -0.16 * swing; c.y = 0.07 * swing - (f < interval ? Math.sin(clamp((f - 0.1) / (interval - 0.1), 0, 1) * Math.PI) * 0.17 : 0) - low * 0.1; c.x = -0.07 * swing; c.rz = 0.16 * hip - swing * 0.35; c.ry = 0.25 * hip; c.wrist = 0.12;
+    } else if (it.knife) { // A slash from the shoulder, right to left and back
+      const cut = u(0, 0.075) - u(0.13, interval), arc = Math.sin(clamp(f / 0.2, 0, 1) * Math.PI); c.rx = -0.62 - cut * 0.75; c.rz = 0.42 * hip + cut * 1.0; c.ry = 0.3 - cut * 0.35; c.x = -0.2 * cut; c.y = 0.03 * arc - 0.02 * cut; c.z = -0.13 * arc;
     }
     return c;
   }
@@ -152,8 +153,9 @@ export class ViewModel {
     p.hand.set(-0.012 * on, (-0.135 - 0.5 * out) * on, (0.2 + 0.1 * out) * on);
     if (rack > 0) p.hand.lerp(rackAt, rack);
     p.hx = 0.35 * on; p.hz = -0.2 * on;
+    if (s.weapon === WP.pistol) { p.hand.set(0.012 * on, (-0.045 - 0.42 * out) * on, (0.02 + 0.12 * out) * on); if (rack > 0) p.hand.lerp(slideAt, rack); }
     if (s.weapon === WP.bow || s.weapon === WP.tomahawk) { p.mag = 0; p.hand.set(0, 0, 0); p.hx = p.hz = 0; p.y = -0.1 * tilt; p.rz = -0.2 * tilt; p.rx = -0.15 * tilt; } // Reaching over the shoulder, or to the belt
     return p;
   }
 }
-const rackAt = new THREE.Vector3(-0.035, 0.03, 0.27);
+const rackAt = new THREE.Vector3(-0.035, 0.03, 0.27), slideAt = new THREE.Vector3(-0.008, 0.088, 0.028);

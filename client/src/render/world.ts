@@ -1,9 +1,8 @@
 import * as THREE from "three";
-import { MATERIALS, buildMapMeshes, mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
+import { DETAIL_RANGE, MATERIALS, buildMapMeshes, mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
 import type { Quality } from "../settings";
 import { Turf, addFoliage } from "./foliage";
-import { addScenery, tuft } from "./scenery";
-import { Landmarks } from "./landmarks";
+import { tuft } from "./scenery";
 import { addSigns } from "./signs";
 import { loadSurfaces, noiseTexture } from "./textures";
 
@@ -15,7 +14,7 @@ const HAZE = 0xc3c2b8;
  * read as interiors without a single extra realtime light.
  */
 function patch(mat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial, macro: boolean, name: string, size: number, wear: THREE.Texture, grass: THREE.Texture) {
-  mat.customProgramCacheKey = () => `outpost-${name}`; // The hook's source is the same for all, so three would share one program.
+  mat.customProgramCacheKey = () => `winkit-${name}`; // The hook's source is the same for all, so three would share one program.
   mat.onBeforeCompile = (s) => {
     s.uniforms.wearMap = { value: wear }; s.uniforms.grassMap = { value: grass };
     s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute vec2 bake; varying vec2 vBake;")
@@ -45,16 +44,15 @@ function patch(mat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial, macr
 }
 
 /** One map, built and ready to be shown. */
-interface Place { map: GameMap; group: THREE.Group; details: { mesh: THREE.Mesh; x: number; z: number; r: number }[]; turf: Turf | null; landmarks: Landmarks | null }
+interface Place { map: GameMap; group: THREE.Group; details: { mesh: THREE.Mesh; x: number; z: number; range: number }[]; turf: Turf | null }
 
 export class World {
   readonly sun: THREE.DirectionalLight;
   readonly hemi: THREE.HemisphereLight;
-  private sky: THREE.Mesh; private places: (Place | undefined)[] = []; private loading: (Promise<Place> | undefined)[] = []; private mats: THREE.Material[] = []; private grass!: THREE.BufferGeometry; private aniso: number;
-  now = 0;
+  private sky: THREE.Mesh; private place: Place | null = null; private loading: Promise<Place> | null = null; private mats: THREE.Material[] = []; private grass!: THREE.BufferGeometry; private aniso: number;
 
   private constructor(readonly scene: THREE.Scene, private renderer: THREE.WebGLRenderer, private q: Quality) {
-    scene.fog = new THREE.FogExp2(HAZE, 0.0042);
+    scene.fog = new THREE.FogExp2(HAZE, 0.0034);
     this.hemi = new THREE.HemisphereLight(0xc4d6ea, 0x8d7c62, q.pbr ? 1 : 1.6);
     this.sun = new THREE.DirectionalLight(0xffdfb0, 4.3);
     this.sun.castShadow = true; this.sun.shadow.mapSize.set(q.shadowSize, q.shadowSize); this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.05;
@@ -79,9 +77,8 @@ export class World {
     }
     return w;
   }
-  has(i: number) { return !!this.places[i]; }
   /** Builds a map once; later calls get the same one. */
-  load(i: number, map: GameMap, phys: WorldPhysics) { return (this.loading[i] ??= this.build(map, phys).then((p) => { p.group.visible = false; this.scene.add(p.group); this.places[i] = p; return p; })); }
+  load(map: GameMap, phys: WorldPhysics) { return (this.loading ??= this.build(map, phys).then((p) => { this.scene.add(p.group); this.place = p; return p; })); }
   private async build(map: GameMap, phys: WorldPhysics): Promise<Place> {
     const group = new THREE.Group(), details: Place["details"] = [], light = loadBake(map.id), breathe = () => new Promise((r) => setTimeout(r)); await breathe();
     const meshes = buildMapMeshes(map), verts = meshes.reduce((n, m) => n + m.position.length / 3, 0), bake = await light.then((b) => { if (b?.length === verts * 2) return b; console.warn(`Baked lighting for ${map.name} is missing or does not match. Run: npm run bake`); const flat = new Uint8Array(verts * 2); for (let k = 0; k < flat.length; k += 2) flat[k] = 215; return flat; });
@@ -96,26 +93,23 @@ export class World {
       g.setIndex(m.index); g.computeBoundingSphere();
       const mesh = new THREE.Mesh(g, this.mats[m.material]), name = MATERIALS[m.material];
       mesh.castShadow = name !== "lamp" && name !== "asphalt" && !m.detail; mesh.receiveShadow = true; mesh.matrixAutoUpdate = false;
-      group.add(mesh); if (m.detail) { const s = g.boundingSphere!; details.push({ mesh, x: s.center.x, z: s.center.z, r: s.radius }); }
+      group.add(mesh); if (m.detail) { const s = g.boundingSphere!; details.push({ mesh, x: s.center.x, z: s.center.z, range: s.radius + DETAIL_RANGE[m.detail] }); }
     }
-    let turf: Turf | null = null, landmarks: Landmarks | null = null; const d = this.q.scenery;
-    if (map.large) { await breathe(); await addFoliage(group, map, this.q.pbr, this.aniso); if (d) turf = new Turf(group, map, phys, d, this.grass); }
-    else { addScenery(group, map, phys, d); landmarks = new Landmarks(); group.add(landmarks.group); }
-    addSigns(group, map, phys, this.aniso); group.add(makeHorizon(map.large ? 2 : 1)); return { map, group, details, turf, landmarks };
+    let turf: Turf | null = null; const d = this.q.scenery;
+    await breathe(); await addFoliage(group, map, this.q.pbr, this.aniso); if (d) turf = new Turf(group, map, phys, d, this.grass);
+    addSigns(group, map, phys, this.aniso); group.add(makeHorizon()); return { map, group, details, turf };
   }
   /** Shows one map and hides the other. */
-  use(i: number, cam: THREE.PerspectiveCamera) {
-    this.now = i; this.places.forEach((p, k) => { if (p) p.group.visible = k === i; }); const p = this.places[i]!, big = p.map.large, c = this.sun.shadow.camera;
-    // The small map fits one shadow map. On the big one it travels with the camera.
-    if (big) { c.left = c.bottom = -SPAN; c.right = c.top = SPAN; c.near = 1; c.far = 320; } else { c.left = -56; c.right = 56; c.top = 44; c.bottom = -44; c.near = 10; c.far = 180; } c.updateProjectionMatrix();
-    this.sun.target.position.set(0, 0, 0); this.sun.position.copy(SUN).multiplyScalar(90); this.sun.target.updateMatrixWorld(); this.lit.set(NaN, 0, 0); this.renderer.shadowMap.needsUpdate = true;
-    cam.near = big ? 0.09 : 0.05; cam.far = big ? 1100 : 600; cam.updateProjectionMatrix(); (this.scene.fog as THREE.FogExp2).density = big ? 0.0034 : 0.0042; this.sky.scale.setScalar(big ? 2 : 1);
+  show(cam: THREE.PerspectiveCamera): void {
+    const c = this.sun.shadow.camera; c.left = c.bottom = -SPAN; c.right = c.top = SPAN; c.near = 1; c.far = 320; c.updateProjectionMatrix();
+    this.lit.set(NaN, 0, 0); this.renderer.shadowMap.needsUpdate = true;
+    cam.near = 0.09; cam.far = 1100; cam.updateProjectionMatrix(); this.sky.scale.setScalar(2);
   }
   private lit = new THREE.Vector3(NaN, 0, 0);
   follow(cam: THREE.Vector3) {
-    this.sky.position.copy(cam); const p = this.places[this.now]; if (!p) return; p.landmarks?.update(performance.now() / 1000); p.turf?.update(cam);
-    for (const d of p.details) d.mesh.visible = Math.hypot(d.x - cam.x, d.z - cam.z) < d.r + 62;
-    if (p.map.large && !(Math.hypot(cam.x - this.lit.x, cam.z - this.lit.z) < 9)) { this.lit.set(Math.round(cam.x / 6) * 6, 0, Math.round(cam.z / 6) * 6); this.sun.target.position.copy(this.lit); this.sun.position.copy(SUN).multiplyScalar(150).add(this.lit); this.sun.target.updateMatrixWorld(); this.renderer.shadowMap.needsUpdate = true; }
+    this.sky.position.copy(cam); const p = this.place; if (!p) return; p.turf?.update(cam);
+    for (const d of p.details) d.mesh.visible = Math.hypot(d.x - cam.x, d.z - cam.z) < d.range;
+    if (!(Math.hypot(cam.x - this.lit.x, cam.z - this.lit.z) < 9)) { this.lit.set(Math.round(cam.x / 6) * 6, 0, Math.round(cam.z / 6) * 6); this.sun.target.position.copy(this.lit); this.sun.position.copy(SUN).multiplyScalar(150).add(this.lit); this.sun.target.updateMatrixWorld(); this.renderer.shadowMap.needsUpdate = true; }
   }
 }
 /** Half the width of the travelling shadow, in metres. */
@@ -151,7 +145,7 @@ function makeSky() {
   return s;
 }
 /** Open country beyond the wall: scrubland, a treeline and two ranges of hills, all hazed into the sky. */
-function makeHorizon(k: number) {
+function makeHorizon() {
   const g = new THREE.Group(), noise = `float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
     float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
     float fbm(vec2 p){ return n(p)*.5 + n(p*2.1+3.)*.27 + n(p*4.3+7.)*.15 + n(p*9.1)*.08; }`;
@@ -161,14 +155,14 @@ function makeHorizon(k: number) {
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }` });
-  const plane = new THREE.Mesh(new THREE.RingGeometry(30 * k, 400 * k, 64, 1), mat(`float d = length(w.xz), a = fbm(w.xz * .09), b = fbm(w.xz * .6);
-    c = mix(vec3(.30,.235,.15), vec3(.17,.18,.085), smoothstep(.42,.62,a)) * (.72 + .56 * b); c = mix(c, haze, 1. - exp(-pow(max(d - ${(40 * k).toFixed(1)}, 0.) * ${(0.0062 / k).toFixed(5)}, 1.15)));`));
+  const plane = new THREE.Mesh(new THREE.RingGeometry(60, 800, 64, 1), mat(`float d = length(w.xz), a = fbm(w.xz * .09), b = fbm(w.xz * .6);
+    c = mix(vec3(.30,.235,.15), vec3(.17,.18,.085), smoothstep(.42,.62,a)) * (.72 + .56 * b); c = mix(c, haze, 1. - exp(-pow(max(d - 80.0, 0.) * 0.00310, 1.15)));`));
   plane.rotation.x = -Math.PI / 2; plane.position.y = -0.6; g.add(plane);
   const ring = (r: number, h: number, seed: number, trees: boolean, color: number, fade: number) => {
-    const N = trees ? 1400 * Math.round(k) : 360, pos: number[] = [], uv: number[] = [], idx: number[] = [];
+    const N = trees ? 2800 : 360, pos: number[] = [], uv: number[] = [], idx: number[] = [];
     for (let i = 0; i <= N; i++) {
       const a = (i / N) * Math.PI * 2, f = (k: number, o: number) => Math.sin(a * k + seed * o);
-      const wave = 0.45 + 0.27 * f(3, 1) + 0.15 * f(7, 2) + 0.07 * f(17, 1) + 0.035 * f(37, 3) + 0.02 * f(71, 5), crown = trees ? 2.1 * Math.abs(f(163 * k, 1)) ** 0.7 * (0.6 + 0.4 * f(47, 2)) + 1.1 * Math.abs(f(389, 2)) + 0.5 * Math.abs(f(701, 3)) : 0, y = h * wave + crown;
+      const wave = 0.45 + 0.27 * f(3, 1) + 0.15 * f(7, 2) + 0.07 * f(17, 1) + 0.035 * f(37, 3) + 0.02 * f(71, 5), crown = trees ? 2.1 * Math.abs(f(326, 1)) ** 0.7 * (0.6 + 0.4 * f(47, 2)) + 1.1 * Math.abs(f(389, 2)) + 0.5 * Math.abs(f(701, 3)) : 0, y = h * wave + crown;
       pos.push(Math.cos(a) * r, -4, Math.sin(a) * r, Math.cos(a) * r, y, Math.sin(a) * r); uv.push(a * r, 0, a * r, 1);
       if (i < N) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
     }
@@ -178,6 +172,6 @@ function makeHorizon(k: number) {
         : "float e = fbm(p * vec2(.035, .05)), e2 = fbm((p + vec2(9., 0.)) * vec2(.035, .05)); c = base * (.72 + .5 * side) * (.86 + 3.2 * (e - e2)) * (.85 + .3 * fbm(p * .16));"}
       c = mix(c, haze, ${fade.toFixed(2)} + .22 * (1. - smoothstep(0., ${(h * 0.8 + 3).toFixed(1)}, w.y)));`, color)));
   };
-  ring(330 * k, 62 * k ** 0.8, 1.7, false, 0x6d7c80, 0.6); ring(230 * k, 34 * k ** 0.7, 4.1, false, 0x6d7452, 0.36); ring(k > 1 ? 268 : 120, k > 1 ? 9 : 5, 2.6, true, 0x5b6638, k > 1 ? 0.3 : 0.16);
+  ring(660, 108, 1.7, false, 0x6d7c80, 0.6); ring(460, 55, 4.1, false, 0x6d7452, 0.36); ring(268, 9, 2.6, true, 0x5b6638, 0.3);
   return g;
 }

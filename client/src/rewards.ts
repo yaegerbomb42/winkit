@@ -1,4 +1,4 @@
-import { CAUSE, MODES, WP, type ServerMessages } from "@winkit/shared";
+import { CAUSE, WP, type ServerMessages } from "@winkit/shared";
 import type { MatchState } from "./net";
 
 /*
@@ -39,14 +39,13 @@ export class Rewards {
     const out: Medal[] = [], add = (name: string, xp: number, tier: number) => out.push({ name, xp, tier });
     if (this.chain > 1) add(MULTI[Math.min(this.chain, 5)]!, 50 * (Math.min(this.chain, 5) - 1), Math.min(3, this.chain - 1));
     const st = STREAKS[this.streak]; if (st) add(st[0], st[1], this.streak >= 8 ? 3 : 2);
-    if (m.weapon === CAUSE.stomp) add("Flattened", 75, 2); else if (m.region === 0) add("Headshot", 25, 1);
+    if (m.weapon === CAUSE.stomp) add("Flattened", 75, 2); else if (m.weapon === CAUSE.bolt) add("Thunderstruck", 50, 2); else if (m.weapon === CAUSE.dog) add("Good dog", 50, 1); else if (m.weapon === CAUSE.roadkill) add("Roadkill", 50, 2); else if (m.region === 0) add("Headshot", 25, 1);
     if (m.weapon === WP.tomahawk && m.distance >= 15) add("Lumberjack", 75, 2); if (m.weapon === WP.bow && m.distance >= 40) add("Robin Hood", 75, 2);
     if (m.distance >= 35) add("Long shot", 50, 1);
     if (first && live) add("First blood", 50, 2);
     if (this.nemesis === m.victim) { add("Payback", 25, 1); this.nemesis = 0; }
     if (ended >= 3) add("Streak ended", 50, 1);
-    if (live && s && !MODES[s.mode].survival) { const top = MODES[s.mode].teams ? Math.max(s.alpha, s.bravo) : this.kills; if (top >= s.scoreToWin - 1 && (MODES[s.mode].teams ? (s.players.get(String(me))?.team === 1 ? s.alpha : s.bravo) === top : true)) add("Match point", 100, 3); }
-    if (live && s && MODES[s.mode].survival && m.left === 1) add("Last one standing", 300, 3);
+    if (live && s && m.left === 1) add("Last one standing", 300, 3);
     const revenge = out.some((q) => q.name === "Payback"), line = this.chain > 1 ? ["", "", "double", "triple", "quad", "rampage"][Math.min(this.chain, 5)]! : m.weapon === CAUSE.stomp ? "flattened" : revenge ? "revenge" : m.region === 0 ? "headshot" : "";
     const xp = KILL_XP + out.reduce((n, q) => n + q.xp, 0);
     if (live) { this.kills++; this.xp += xp; if (m.region === 0) this.headshots++; for (const q of out) this.medals.set(q.name, (this.medals.get(q.name) ?? 0) + 1); }
@@ -54,10 +53,10 @@ export class Rewards {
   }
 
   /** The match is over: adds it to the career, once. */
-  bank(won: boolean, abandoned: boolean) {
+  bank(won: boolean) {
     if (this.banked) return; this.banked = true; this.before = this.career.xp;
     const killXp = this.xp; this.lines = [[`${this.kills} ${this.kills === 1 ? "kill" : "kills"} and medals`, killXp]];
-    if (!abandoned) { this.lines.push(["Match finished", 150]); this.xp += 150; }
+    this.lines.push(["Match finished", 150]); this.xp += 150;
     if (won) { this.lines.push(["Victory", 250]); this.xp += 250; }
     const c = this.career; c.xp += this.xp; c.kills += this.kills; c.headshots += this.headshots; c.matches++; if (won) c.wins++; c.bestStreak = Math.max(c.bestStreak, this.best);
     try { localStorage.setItem(KEY, JSON.stringify(c)); } catch { /* Private browsing: counts for this visit only. */ }

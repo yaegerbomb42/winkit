@@ -1,6 +1,7 @@
 import { BODY, BTN, DT, LEG, MOVE, POWER, POWERS, PW, RECOIL_DELAY, WEAPONS } from "./constants";
 import { approach, clamp, hash01, lerp, v3, viewDir, type Vec3 } from "./math";
 import type { WorldPhysics } from "./physics";
+import { STREAK, VEHICLES, steer } from "./streaks";
 
 /*
  * The player simulation. The server runs it with authority; the client runs the same code to
@@ -27,6 +28,7 @@ export const SIM_FIELDS = [
   "ads", "ammo", "reload", "reloadDur", "fireCd", "burst", "sinceShot", "shots", "recP", "recY", "swP", "swY", "weaponLock", "time",
   "weapon", "spin", "size", "cdPounce", "cdFlash", "cdMega", "cdGiant", "flashT", "megaT", "giantT",
   "holster", "holsterAmmo",
+  "ride", "rideYaw", "doubleT", "juggT", "uavT",
 ] as const;
 export type SimField = (typeof SIM_FIELDS)[number];
 export type SimState = Record<SimField, number>;
@@ -74,7 +76,7 @@ const tmp = v3(), eye = v3();
 
 export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEnv, out: StepOut): void {
   out.ev = 0;
-  const btn = env.frozen ? 0 : c.buttons, pressed = btn & ~s.prev;
+  const ride = VEHICLES[s.ride] ?? null, btn = env.frozen ? 0 : ride ? c.buttons & DRIVER_BUTTONS : c.buttons, pressed = btn & ~s.prev;
   let mx = env.frozen ? 0 : c.mx, my = env.frozen ? 0 : c.my;
   const ml = Math.hypot(mx, my);
   if (ml > 1) { mx /= ml; my /= ml; }
@@ -88,6 +90,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   s.sinceShot = Math.min(9, s.sinceShot + DT); s.weaponLock = down(s.weaponLock);
   if (s.leg > s.legFloor) s.leg = Math.max(s.legFloor, s.leg - DT * LEG.recoverPerSecond);
 
+  s.doubleT = down(s.doubleT); s.juggT = down(s.juggT); s.uavT = down(s.uavT);
   powers(s, pressed, mx, my, w, out);
 
   const wantAds = (btn & BTN.ads) !== 0 && s.reload <= 0;
@@ -95,7 +98,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
 
   // ---- Sprint
   const wasSprinting = s.sprint;
-  const canSprint = my > 0.5 && !s.crouched && !(btn & BTN.crouch) && !wantAds && !wantFire && (s.mode === MODE.walk);
+  const canSprint = !ride && my > 0.5 && !s.crouched && !(btn & BTN.crouch) && !wantAds && !wantFire && (s.mode === MODE.walk);
   s.sprint = 0;
   if (canSprint && btn & (BTN.sprint | BTN.tac)) {
     const tac = (btn & BTN.tac) !== 0 && s.leg < 0.3 && (wasSprinting === 2 ? s.tac > 0 : s.tac > 0.6);
@@ -104,10 +107,11 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   s.tac = s.sprint === 2 ? down(s.tac) : Math.min(MOVE.tacTime, s.tac + DT * MOVE.tacRefill);
   if (s.sprint) s.weaponLock = gun.sprintOut;
 
-  move(s, btn, pressed, mx, my, w, out, gun.speed);
+  if (ride) { s.mode = MODE.walk; s.crouched = 0; steer(s, ride, mx, my); integrate(s, w, out, ride.height, ride.radius); }
+  else move(s, btn, pressed, mx, my, w, out, gun.speed);
 
   // ---- Stance, eye height and lean
-  const targetEye = s.mode === MODE.slide ? BODY.slideEye : s.crouched ? BODY.crouchEye : BODY.standEye;
+  const targetEye = ride ? ride.eye : s.mode === MODE.slide ? BODY.slideEye : s.crouched ? BODY.crouchEye : BODY.standEye;
   s.eye += (targetEye - s.eye) * Math.min(1, 15 * DT);
   if (Math.abs(targetEye - s.eye) < 0.002) s.eye = targetEye;
   let lean = 0;
@@ -127,6 +131,9 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
 
   weapon(s, pressed, out, wantAds, wantFire);
 }
+
+/** What a driver can still do with their hands. */
+const DRIVER_BUTTONS = BTN.fire | BTN.ads | BTN.reload | BTN.mega | BTN.use | BTN.swap;
 
 /** The four powers. All of them are movement or state of one body, so the client predicts them outright. */
 function powers(s: SimState, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut) {
@@ -264,11 +271,14 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
     }
   }
 
-  // ---- Integrate
+  integrate(s, w, out, bodyHeight(s), radius);
+}
+/** Gravity, collision and landing for one tick. */
+function integrate(s: SimState, w: WorldPhysics, out: StepOut, height: number, radius: number) {
   const stick = s.grounded !== 0 && s.vy <= 0;
   if (!stick) s.vy = Math.max(-MOVE.maxFall, s.vy - MOVE.gravity * DT); else s.vy = 0;
   const ox = s.x, oz = s.z, fall = s.vy, wasAir = !s.grounded;
-  w.move(s, s.vx * DT, s.vy * DT, s.vz * DT, bodyHeight(s), radius, stick, s.size);
+  w.move(s, s.vx * DT, s.vy * DT, s.vz * DT, height, radius, stick, s.size);
   if (w.wallX || w.wallZ) {
     // Lose only the speed that was going into the wall.
     const into = s.vx * w.wallX + s.vz * w.wallZ;
@@ -351,7 +361,7 @@ function weapon(s: SimState, pressed: number, out: StepOut, wantAds: boolean, wa
   if (g.spin && s.spin < 1) return;
 
   // ---- Shot
-  s.ammo--; s.fireCd = (s.fireCd < 1e-5 - DT ? 0 : s.fireCd) + g.interval; s.sinceShot = 0; s.shots = (s.shots + 1) % 4096;
+  s.ammo--; s.fireCd = (s.fireCd < 1e-5 - DT ? 0 : s.fireCd) + g.interval / (s.doubleT > 0 ? STREAK.doubleRate : 1); s.sinceShot = 0; s.shots = (s.shots + 1) % 4096;
   eyePosition(s, eye);
   const i = Math.floor(s.burst);
   const spread = g.adsSpread * s.ads + (1 - s.ads) * (Math.min(g.hipSpreadMax, g.hipSpreadFirst + g.hipSpreadStep * i) + g.moveSpread * Math.min(1, horizSpeed(s) / MOVE.sprint))

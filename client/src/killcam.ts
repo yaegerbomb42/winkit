@@ -60,7 +60,7 @@ export class KillCam {
     for (const id of new Set(c.frames.at(-1)!.map((e) => e.id))) {
       const e = this.frame(tick, id); if (!e) continue;
       if (id === c.victim && this.struck) continue;
-      const a = this.view.actor(id, id === c.killer ? c.killerTeam : id === c.victim ? c.victimTeam : 0, e.weapon);
+      const a = this.view.actor(id, e.weapon);
       a.soldier.root.visible = !(act === 2 && id === c.victim); a.soldier.update(e, anim);
     }
     const killer = this.view.actors.get(c.killer)?.soldier;

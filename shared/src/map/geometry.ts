@@ -5,18 +5,21 @@ import type { WorldPhysics } from "../physics";
 /** Plain vertex arrays, one mesh per (chunk, material). No rendering dependency, so the light baker can run in Node. */
 export interface MapMesh {
   material: number; chunk: number;
-  /** Small decoration on a large map, hidden from far away. */
-  detail: boolean;
+  /** 0 is always drawn, 1 is small decoration and 2 is furniture: see {@link DETAIL_RANGE}. */
+  detail: 0 | 1 | 2;
   position: number[]; normal: number[]; uv: number[]; color: number[]; index: number[];
 }
 
+/** How far beyond its own bounds, in metres, a mesh of each detail level is still shown. */
+export const DETAIL_RANGE = [Infinity, 62, 20] as const;
+
 export function buildMapMeshes(map: GameMap): MapMesh[] {
-  const CHUNKS_X = map.large ? 7 : 4, CHUNKS_Z = map.large ? 5 : 2, meshes = new Map<number, MapMesh>();
-  let detail = false;
+  const CHUNKS_X = 7, CHUNKS_Z = 5, meshes = new Map<number, MapMesh>();
+  let detail: 0 | 1 | 2 = 0;
   const meshFor = (material: number, x: number, z: number) => {
     const cx = clamp(Math.floor(((x + map.bounds.x) / (2 * map.bounds.x)) * CHUNKS_X), 0, CHUNKS_X - 1);
     const cz = clamp(Math.floor(((z + map.bounds.z) / (2 * map.bounds.z)) * CHUNKS_Z), 0, CHUNKS_Z - 1);
-    const chunk = cz * CHUNKS_X + cx, key = (chunk * 16 + material) * 2 + (detail ? 1 : 0);
+    const chunk = cz * CHUNKS_X + cx, key = (chunk * 16 + material) * 3 + detail;
     let m = meshes.get(key);
     if (!m) meshes.set(key, (m = { material, chunk, detail, position: [], normal: [], uv: [], color: [], index: [] }));
     return m;
@@ -28,7 +31,7 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
     const nu = Math.max(1, Math.ceil(lu / cell)), nv = Math.max(1, Math.ceil(lv / cell));
     const chunkStep = lu > 40 ? 1 : 0; // Split the ground and roads across chunks.
     const r = ((tint >> 16) & 255) / 255, g = ((tint >> 8) & 255) / 255, b = (tint & 255) / 255;
-    const strips = chunkStep ? CHUNKS_X * 2 : 1, rows = lv > 40 ? (map.large ? CHUNKS_Z * 2 : 4) : 1;
+    const strips = chunkStep ? CHUNKS_X * 2 : 1, rows = lv > 40 ? CHUNKS_Z * 2 : 1;
     for (let s = 0; s < strips; s++) for (let q = 0; q < rows; q++) {
       const i0 = Math.round((nu * s) / strips), i1 = Math.round((nu * (s + 1)) / strips);
       const j0 = Math.round((nv * q) / rows), j1 = Math.round((nv * (q + 1)) / rows);
@@ -72,17 +75,18 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
 
   map.boxes.forEach((b, id) => {
     if (!b.vis) return;
-    detail = map.large && !b.move && !b.shot && Math.max(b.sx, b.sy, b.sz) < 4;
+    detail = b.fine ? 2 : !b.move && !b.shot && Math.max(b.sx, b.sy, b.sz) < 4 ? 1 : 0;
     const cy = Math.cos(b.yaw), sy = Math.sin(b.yaw), cp = Math.cos(b.pitch), sp = Math.sin(b.pitch);
     // Columns of Ry * Rx
     const X = [cy, 0, -sy], Y = [sy * sp, cp, cy * sp], Z = [sy * cp, -sp, cy * cp];
     const mat = MATERIALS.indexOf(b.mat);
-    if (b.mat === "sandbag" && !b.shot && b.sx > 0.3) { bags(b, id, mat); return; }
+    if (b.mat === "sandbag" && !b.shot && !b.fine && b.sx > 0.3) { bags(b, id, mat); return; }
     const aligned = b.pitch === 0 && Math.abs(Math.sin(b.yaw)) < 1e-6;
     const flat = b.sy <= 0.35 && b.sx > 5 && b.sz > 5;
-    const cell = map.large ? (b.sx > 60 ? 5 : flat ? 3 : 2.8) : b.sx > 60 ? 1 : flat ? 1.1 : 1.3;
+    const cell = b.sx > 60 ? 5 : flat ? 3 : 2.8;
     const face = (ax: number[], bx: number[], nx: number[], la: number, lb: number, ln: number) => {
       const n = nx;
+      if (b.fine && n[1]! < -0.99 && b.sy > 0.02) return; // A ceiling is as thin as paint, and is all underside
       const low = b.y - b.sy / 2; if (n[1]! < -0.99 && (Math.abs(low) < 0.01 || low < -0.9)) return; // Resting on the ground or a cellar floor: never seen.
       const o = [0, 1, 2].map((k) => [b.x, b.y, b.z][k]! + n[k]! * ln / 2 - ax[k]! * la / 2 - bx[k]! * lb / 2);
       // World-aligned UVs keep texture continuous across split walls.
@@ -99,7 +103,7 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
     face(X, Y, Z, b.sx, b.sy, b.sz); face(neg(X), Y, neg(Z), b.sx, b.sy, b.sz);
   });
 
-  detail = false;
+  detail = 0;
   for (const c of map.cylinders) {
     const SEG = c.r > 2 ? 32 : 14;
     const m = meshFor(MATERIALS.indexOf(c.mat), c.x, c.z);
@@ -123,7 +127,7 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
       }
     }
   }
-  return [...meshes.values()].sort((a, b) => a.chunk - b.chunk || a.material - b.material || Number(a.detail) - Number(b.detail));
+  return [...meshes.values()].sort((a, b) => a.chunk - b.chunk || a.material - b.material || a.detail - b.detail);
 }
 
 /**
@@ -156,9 +160,9 @@ export function bakeLighting(map: GameMap, meshes: MapMesh[], phys: WorldPhysics
       const dx = l.x - p.x, dy = l.y - p.y, dz = l.z - p.z, d = Math.hypot(dx, dy, dz);
       if (d > 11) continue;
       const cos = (dx * n[0]! + dy * n[1]! + dz * n[2]!) / d;
-      if (cos <= 0 && n[1]! > -0.9) continue;
+      if (cos <= -0.2 && n[1]! > -0.9) continue;
       if (phys.rayDistance(p.x, p.y, p.z, dx / d, dy / d, dz / d, d - 0.05) >= 0) continue;
-      lamp += (Math.max(cos, 0) * 2.6 + 0.12) / (1 + d * d * 0.55) * (1 - d / 11);
+      lamp += (Math.max(cos, 0) * 3.4 + 0.4) / (1 + d * d * 0.34) * (1 - d / 11);
     }
     out[k++] = Math.round(clamp(sky / rays, 0, 1) * 255);
     out[k++] = Math.round(clamp(lamp, 0, 1) * 255);

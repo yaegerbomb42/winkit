@@ -1,9 +1,13 @@
 import { mulberry } from "../math";
 import { MapBuilder, type GameMap, type Material, type Opening } from "./builder";
-import { ammoBoxes, container, crate, desk, hesco, jersey, rifles, sandbags, shelf, tank, truck, waterTower } from "./outpost";
+import { bookcase, picture } from "./furniture";
+import { cinema, fireStation, lighthouse, lodge, observatory, terminal, windmill } from "./landmarks";
+import { cover, lining, type Rect } from "./shapes";
+import { PLANS, furnish, type Use } from "./rooms";
+import { ammoBoxes, container, crate, hesco, jersey, rifles, sandbags, shelf, tank, truck, waterTower } from "./props";
 
 /*
- * MERIDIAN: 410 x 296 m, twenty times the ground of Outpost, for battle royale. North is -Z.
+ * MERIDIAN: 410 x 296 m, the battle royale map. North is -Z.
  *
  *   Airfield        | Pinewood hill    | Power station
  *   ----------------+------ road ------+----------------
@@ -15,10 +19,16 @@ const X = 205, Z = 148, F = 3.25;
 const OLIVE = 0x6f7357, TAN = 0xb09a76, RUST = 0x8b5a44, BLUE = 0x4f6f86, GREY = 0x8c9296, RED = 0x96503c, SAND = 0xc9b48a, WOOD = 0x9b7950;
 const CARGO = [OLIVE, TAN, RUST, BLUE, GREY, RED, 0x5b7f6b, SAND];
 
-interface House { x: number; z: number; w: number; d: number; floors: number; mat: Material; tint: number; doors?: string; roof?: boolean; shop?: boolean }
+/** Wall colours indoors, by what the building is for. */
+const PAINT = { home: [0xf0e6d0, 0xd5dfd8, 0xe9d3c0, 0xd9dde6], shop: [0xefe9da, 0xdfe6e0], office: [0xe6e8e6, 0xdfe0d4], army: [0xc9cdb8, 0xd3d0c0] } as const;
+
+interface House { x: number; z: number; w: number; d: number; floors: number; mat: Material; tint: number; doors?: string; roof?: boolean; shop?: boolean; use?: Use }
+
+/** Ground kept clear round the landmarks, for their doors, porches and overhangs: middle and half sizes. */
+const LANDMARK_PLOTS = [[0, -65, 15.5, 11.5], [-176, -66, 8, 10], [-130, -67, 20.5, 11.5], [-52, -99, 12, 8], [168, 133, 6, 6.5], [-89, 79, 7, 7.5], [83, 27, 9.5, 13.5]] as const;
 
 export function buildMeridian(): GameMap {
-  const b = new MapBuilder("Meridian", "meridian", X, Z, true), R = mulberry(2027), pick = <T>(a: readonly T[]) => a[Math.floor(R() * a.length)]!;
+  const b = new MapBuilder("Meridian", "meridian", X, Z), R = mulberry(2027), pick = <T>(a: readonly T[]) => a[Math.floor(R() * a.length)]!;
   const M = { move: false }, N = { move: false, shot: false };
 
   // ---- Ground and the cliffs around it
@@ -50,19 +60,25 @@ export function buildMeridian(): GameMap {
         for (let i = 0; i < n; i++) { const at = n0 + (len * (i + 0.5)) / n; if (door !== null && Math.abs(at - door) < 1.9) continue; out.push({ at, w: wide, y: 0.95, h: 1.25 }); }
         if (door !== null) out.push({ at: door, w: 1.7, h: 2.35 }); return out;
       };
-      const g = k === 0, mx = x + (w > 9 ? 1.2 : 0), mz = z - 0.6;
-      b.wallX(x0, x1, z0 + T / 2, y, H, T, mat, h.shop && g ? [{ at: x, w: 1.8, h: 2.35 }, { at: x - w * 0.3, w: w * 0.26, y: 0.6, h: 1.8 }, { at: x + w * 0.3, w: w * 0.26, y: 0.6, h: 1.8 }] : win(x0, x1, g && doors.includes("N") ? mx : null), W);
-      b.wallX(x0, x1, z1 - T / 2, y, H, T, mat, win(x0, x1, g && doors.includes("S") ? x1 - 2 : null), W);
-      b.wallZ(z0 + T, z1 - T, x0 + T / 2, y, H, T, mat, win(z0 + T, z1 - T, g && doors.includes("W") ? mz : null), W);
-      b.wallZ(z0 + T, z1 - T, x1 - T / 2, y, H, T, mat, win(z0 + T, z1 - T, g && doors.includes("E") ? mz : null), W);
+      const g = k === 0, mx = x + (w > 9 ? 1.2 : 0), mz = z - 0.6, inside = [x0 + T, x1 - T, z0 + T, z1 - T] as const;
+      const ops = {
+        n: h.shop && g ? [{ at: x, w: 1.8, h: 2.35 }, { at: x - w * 0.3, w: w * 0.26, y: 0.6, h: 1.8 }, { at: x + w * 0.3, w: w * 0.26, y: 0.6, h: 1.8 }] : win(x0, x1, g && doors.includes("N") ? mx : null),
+        s: win(x0, x1, g && doors.includes("S") ? x1 - 2 : null), w: win(z0 + T, z1 - T, g && doors.includes("W") ? mz : null), e: win(z0 + T, z1 - T, g && doors.includes("E") ? mz : null),
+      };
+      b.wallX(x0, x1, z0 + T / 2, y, H, T, mat, ops.n, W); b.wallX(x0, x1, z1 - T / 2, y, H, T, mat, ops.s, W); b.wallZ(z0 + T, z1 - T, x0 + T / 2, y, H, T, mat, ops.w, W); b.wallZ(z0 + T, z1 - T, x1 - T / 2, y, H, T, mat, ops.e, W);
+      const use = h.shop ? "shop" : h.use ?? (mat === "concrete" ? "office" : "home"), hues = PAINT[use]; lining(b, inside, y, H, hues[Math.abs(Math.round(x + z + k)) % hues.length]!, ops);
       const last = k === floors - 1, up = !last || h.roof !== false, [e, f] = lane(k);
       slab(x0, x1, z0, z1, y + F, up ? [a - 0.1, c, e, f] : null);
+      const [ea, fa] = lane(k + 1), under: Rect | null = g ? null : [a - 0.1, c, ea, fa]; cover(b, inside, y, under, use === "home" || (use === "shop" && !g) ? "wood" : "concrete", use === "home" ? [0xc79a68, 0xa9794c, 0xd0ab7c][Math.abs(Math.round(x)) % 3]! : 0xcfcabb);
+      cover(b, inside, y + H - 0.016, up ? [a - 0.1, c, e, f] : null, "plaster", 0xf1eee6);
       if (up) { const dir = k % 2; b.stairsX(dir ? c : a, dir ? a : c, e, f, y, F, "concrete", 0xb9b6aa); }
       // A cross wall makes two rooms; furniture leaves the doorways clear
       if (w > 9 && d > 8) b.wallZ(z0 + T, z1 - T - 3.1, x - 0.6, y, H, 0.18, "plaster", [{ at: z0 + T + (d - 3.6) * 0.6, w: 1.5, h: 2.3 }], I);
       b.lamp(x + w * 0.22, y + H, z - d * 0.12); if (w > 9) b.lamp(x - w * 0.28, y + H, z - d * 0.12);
-      const q = R(); if (q < 0.35) desk(b, x + w * 0.27, z0 + T + 0.6, "x", y); else if (q < 0.6) shelf(b, x1 - T - 0.6, x1 - T - 0.08, z - 0.4, z + 1.2, y, 1.9); else if (q < 0.85) crate(b, x1 - 1.3, z0 + 1.4, 1, R() * 0.4, y);
-      if (w > 9 && R() < 0.6) b.box(x - w * 0.3, y, z0 + 1.1, 1.9, 0.42, 0.85, "sandbag", { tint: pick([0x7d6a55, 0x5b6a72, 0x75503f]) });
+      // Furniture fills the north end of both rooms; everything south of it stays open to walk through
+      const plan = PLANS[use], [west, east] = plan[Math.min(k, plan.length - 1)]!, v = Math.abs(Math.round(x * 3 + z * 7)) + k, za = z0 + T + 0.03, zb = z - 1.6, way = g && (h.shop || doors.includes("N"));
+      furnish(b, west, { x0: x0 + T + 0.03, x1: x - 0.69, z0: za, z1: zb, y, outer: -1, inner: true }, v); furnish(b, east, { x0: way ? x + 2.3 : x - 0.51, x1: x1 - T - 0.03, z0: za, z1: zb, y, outer: 1, inner: !way }, v + 1);
+      if (d > 11) bookcase(b, x1 - T - 0.03, z + 1.5, -Math.PI / 2, 1.1, y, v + 2); picture(b, x - 0.69, z1 - T - 3.6, -Math.PI / 2, 0.8, y, v);
       if (R() < 0.42) b.item(pick(["med", "med", "armor", "core"] as const), x + w * 0.24, z - d * 0.05, y);
       b.item((["rifle", "sniper", "bow", "tomahawk", "minigun", "pistol"] as const)[Math.abs(Math.round(x + z + k * 3)) % 6]!, x + 0.4, z + 0.4, y);
     }
@@ -115,7 +131,7 @@ export function buildMeridian(): GameMap {
   };
   hangar(-180, -90); hangar(-150, -90, 22, 18, 0x7f8a92); hangar(-118, -91, 20, 16, 0x94897a);
   truck(b, -151, -90, 0.4); crate(b, -183, -86, 1.4); crate(b, -181.4, -86.5, 1.2, 0.3); container(b, -114, -93, "z", BLUE); ammoBoxes(b, -124, -94, 0, 0.4);
-  house({ x: -94, z: -96, w: 11, d: 11, floors: 4, mat: "concrete", tint: 0xc9c6ba, doors: "NSEW" }); b.cyl(-97, 4 * F + 4, -98, 0.08, 8, "y", "metal", 0xa8483a);
+  house({ x: -94, z: -96, w: 11, d: 11, floors: 4, mat: "concrete", tint: 0xc9c6ba, doors: "NSEW", use: "army" }); b.cyl(-97, 4 * F + 4, -98, 0.08, 8, "y", "metal", 0xa8483a);
   { // Cargo plane: the hold is open at the back and runs through to the cockpit
     const x = -132, z = -126, G = { tint: 0x8b918b }, L = 13;
     b.span(x - L, x + L, 1, 1.2, z - 1.8, z + 1.8, "metal", { tint: 0x6d726c }); for (const s of [-1, 1]) { b.wallX(x - L, x + L, z + s * 1.8, 1.2, 2.6, 0.16, "metal", [{ at: x - L + 3, w: 1.3, h: 2.1 }, ...[-6, -2, 2, 6, 10].map((o) => ({ at: x + o, w: 0.6, y: 1.2, h: 0.6 }))], G); b.box(x + L * 0.1, 3.75, z + s * 1.4, 2 * L * 0.98, 0.16, 1.1, "metal", { ...G, pitch: s * 0.6 }); }
@@ -188,7 +204,7 @@ export function buildMeridian(): GameMap {
   const tent = (x: number, z: number) => { for (const s of [-1, 1]) b.box(x + s * 1.7, 1.05, z, 9, 0.1, 4, "sandbag", { tint: OLIVE, yaw: Math.PI / 2, pitch: -s * 0.72 }); for (const s of [-1, 1]) for (const e of [-2.4, 0.6]) b.box(x + s * 1.9, 0, z + e, 0.9, 0.45, 2, "sandbag", { tint: 0x7a7a5a }); b.item("med", x, z); };
   for (const x of [-44, -32, -20]) for (const z of [82, 98]) tent(x, z);
   for (const [x, z, n, m] of [[-40, 66, 9, 1], [-14, 66, 6, 1], [30, 66, 14, 1], [-55, 84, 1, 12], [-55, 116, 1, 10], [55, 90, 1, 14], [55, 122, 1, 10]] as const) hesco(b, x, z, n, m);
-  house({ x: 4, z: 90, w: 15, d: 12, floors: 2, mat: "concrete", tint: 0xa9a48f, doors: "NSEW" }); hangar(34, 112, 22, 18, 0x6f7a62); truck(b, 30, 112, 0.2); truck(b, 38, 111, 3); tank(b, 14, 128, 1.2); tank(b, -22, 126, 0.3); rifles(b, 1, 9, 84.6); container(b, -40, 124, "x", OLIVE); container(b, -40, 128, "x", TAN); container(b, -30, 131, "z", OLIVE); ammoBoxes(b, 40, 84, 0, 0.4); ammoBoxes(b, -8, 112, 0, 1.4); sandbags(b, 0, 72, 5, 0); sandbags(b, 22, 82, 4, 1.2); sandbags(b, -10, 134, 5, 0.2);
+  house({ x: 4, z: 90, w: 15, d: 12, floors: 2, mat: "concrete", tint: 0xa9a48f, doors: "NSEW", use: "army" }); hangar(34, 112, 22, 18, 0x6f7a62); truck(b, 30, 112, 0.2); truck(b, 38, 111, 3); tank(b, 14, 128, 1.2); tank(b, -22, 126, 0.3); rifles(b, 1, 9, 84.6); container(b, -40, 124, "x", OLIVE); container(b, -40, 128, "x", TAN); container(b, -30, 131, "z", OLIVE); ammoBoxes(b, 40, 84, 0, 0.4); ammoBoxes(b, -8, 112, 0, 1.4); sandbags(b, 0, 72, 5, 0); sandbags(b, 22, 82, 4, 1.2); sandbags(b, -10, 134, 5, 0.2);
   for (const [tx, tz] of [[-50, 70], [50, 134]] as const) { for (const sx of [-1.8, 1.8]) for (const sz of [-1.8, 1.8]) b.box(tx + sx, 0, tz + sz, 0.24, 8, 0.24, "wood", { tint: 0x7d6446 }); slab(tx - 2, tx + 2, tz - 2, tz + 2, 5.6, null); for (const s of [-1, 1]) { b.wallX(tx - 2, tx + 2, tz + s * 1.95, 5.6, 1, 0.1, "wood", [], { tint: 0x8d7150 }); b.wallZ(tz - 1.9, tz + 1.9, tx + s * 1.95, 5.6, 1, 0.1, "wood", s < 0 ? [{ at: tz, w: 1.3, h: 1 }] : [], { tint: 0x8d7150 }); } b.span(tx - 2.3, tx + 2.3, 8, 8.15, tz - 2.3, tz + 2.3, "metal", { tint: 0x6b706a });
     for (const s of [-0.28, 0.28]) b.box(tx - 2.06, 0, tz + s, 0.06, 6.6, 0.06, "metal", { ...M, tint: GREY }); for (let y = 0.3; y < 6.5; y += 0.36) b.box(tx - 2.06, y, tz, 0.05, 0.04, 0.56, "metal", { ...N, tint: GREY }); b.ladder(tx - 2.85, tx - 2, tz - 0.55, tz + 0.55, 0, 5.7, -1, 0); b.item("armor", tx + 1, tz + 1, 5.6); }
 
@@ -201,9 +217,13 @@ export function buildMeridian(): GameMap {
   for (const x of [122, 156]) { for (const z of [64, 122]) for (const s of [-3, 3]) { b.box(x + s, 0, z, 0.7, 17, 0.7, "metal", { tint: 0xc08a2e }); b.box(x + s, 0, z, 1.4, 1, 1.4, "metal", { tint: 0x3d4042 }); } for (const s of [-3, 3]) b.span(x + s - 0.5, x + s + 0.5, 17, 18.4, 60, 126, "metal", { tint: 0xc08a2e }); for (const z of [64, 122]) b.span(x - 3, x + 3, 15.6, 16.6, z - 0.35, z + 0.35, "metal", { tint: 0xc08a2e }); b.box(x, 15.8, 92 + (x - 122) * 0.4, 5, 2.4, 3, "metal", { tint: 0xe0e0d8 }); b.box(x, 8, 92 + (x - 122) * 0.4, 0.08, 8, 0.08, "metal", { ...N, tint: 0x222222 }); container(b, x, 92 + (x - 122) * 0.4, "x", RED, 6.2); }
   hangar(186, 84, 22, 24, 0x6d7f8a); crate(b, 184, 86, 1.4, 0.3); crate(b, 186, 87, 1.2); shelf(b, 190, 194, 80, 81, 0, 3); house({ x: 184, z: 120, w: 15, d: 12, floors: 3, mat: "concrete", tint: 0xb3b8b6, doors: "NSW" }); jersey(b, 92, 66, 0.4); jersey(b, 92, 96, 1.5); jersey(b, 176, 100, 0.2); b.item("core", 130.4, 93.6); b.item("bow", 188, 90); b.item("tomahawk", 176, 86); truck(b, 92, 128, 2.7);
 
+  // ---- One of a kind
+cinema(b, 0, -66); observatory(b, -176, -67); terminal(b, -130, -68); lodge(b, -53, -100); lighthouse(b, 168, 133); windmill(b, -89, 78); fireStation(b, 85, 27);
+
   // ---- Whatever is still open: trees, boulders, bushes, stray cover; then spawns and field kits
   const solid = b.map.boxes.filter((q) => q.move && q.y + q.sy / 2 > 0.25 && q.y - q.sy / 2 < 2.4 && Math.max(q.sx, q.sz) < 120).map((q) => ({ x: q.x, z: q.z, c: Math.cos(q.yaw), s: Math.sin(q.yaw), hx: q.sx / 2, hz: (q.sz / 2) * Math.cos(q.pitch) + Math.abs(q.sy * Math.sin(q.pitch)) }));
-  const flat = b.map.boxes.filter((q) => q.mat === "asphalt" || (q.mat === "concrete" && q.sy < 0.05) || (q.mat === "dirt" && q.sy < 0.05));
+  const flat = b.map.boxes.filter((q) => q.mat === "asphalt" || (q.mat === "concrete" && q.sy < 0.05) || (q.mat === "dirt" && q.sy < 0.05) || (q.fine && q.y < 0.05 && q.sx > 3)); // Floors too: nothing grows indoors
+  for (const [x, z, hx, hz] of LANDMARK_PLOTS) solid.push({ x, z, c: 1, s: 0, hx, hz });
   const open = (x: number, z: number, r: number) => Math.abs(x) < X - r && Math.abs(z) < Z - r && !solid.some((q) => { const dx = x - q.x, dz = z - q.z; return Math.abs(dx * q.c - dz * q.s) < q.hx + r && Math.abs(dx * q.s + dz * q.c) < q.hz + r; });
   const paved = (x: number, z: number, r: number) => flat.some((q) => Math.abs(x - q.x) < q.sx / 2 + r && Math.abs(z - q.z) < q.sz / 2 + r);
   const block = (x: number, z: number, r: number) => solid.push({ x, z, c: 1, s: 0, hx: r, hz: r });

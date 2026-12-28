@@ -1,21 +1,19 @@
-import { WEAPONS, clampLoadout } from "@winkit/shared";
 
 export type Preset = "low" | "medium" | "high";
 export interface Settings {
-  name: string; weapon: number; sensitivity: number; adsSensitivity: number; fov: number; invertY: boolean;
+  name: string; sensitivity: number; adsSensitivity: number; fov: number; invertY: boolean;
   toggleAds: boolean; toggleCrouch: boolean; preset: Preset | "auto"; adaptive: boolean; volume: number; /** Camera roll and bob, 0 to 1. Never moves the point of aim. */ motion: number; showFps: boolean;
   /** Voice chat: off, always open, or while the key is held. Off until asked for, because it needs the microphone. */ voice: "off" | "open" | "push"; voiceVolume: number;
   /** Radio chatter in the background, and the announcer. */ radio: boolean; announcer: boolean;
 }
 const DEFAULTS: Settings = {
-  name: "", weapon: 0, sensitivity: 1, adsSensitivity: 0.8, fov: 82, invertY: false,
+  name: "", sensitivity: 1, adsSensitivity: 0.8, fov: 82, invertY: false,
   toggleAds: false, toggleCrouch: false, preset: "auto", adaptive: true, volume: 0.8, motion: 0.7, showFps: false, voice: "off", voiceVolume: 1, radio: true, announcer: true,
 };
 const KEY = "winkit.settings";
 function load(): Settings {
   try {
     const s = { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<Settings>) };
-    s.weapon = clampLoadout(s.weapon); if (!WEAPONS[s.weapon]) s.weapon = 0;
     return s;
   } catch { return { ...DEFAULTS }; }
 }

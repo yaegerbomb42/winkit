@@ -1,19 +1,20 @@
 import {
-  ARMOR_MAX, CAUSE, DT, ENDED_TIMEOUT, EV, FAR_SNAPSHOT_EVERY, HEALTH, ITEMS, LATE_JOIN_WAIT, MODES, NET, POWER, PW, REGEN,
-  REGION, RESPAWN_TIME, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TEAM, TEAM_SIZE, TICK_RATE, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, clampLoadout, copySim, createSim,
-  createStepOut, createZone, defaultSettings, dist3, eyePosition, flightAdvance, flightStep, horizSpeed, isLeg, isLoadout, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip,
+  ARMOR_MAX, CAUSE, ENDED_TIMEOUT, EV, FAR_SNAPSHOT_EVERY, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
+  REGION, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
+  createStepOut, createZone, defaultSettings, dist3, eyePosition, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip,
   stepPlayer, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
-  type Command, type Drop, type EntitySample, type Flyer, type KillClip, type MatchSettings, type ModeId, type ModeRules, type Phase, type Resting, type ServerMessages, type ShotEvent,
+  type Command, type Drop, type EntitySample, type Flyer, type KillClip, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type StepOut, type Taker, type WorldPhysics, type Zone,
 } from "@winkit/shared";
 import { Player } from "./player";
 import { pickSpawn } from "./spawns";
+import { Streaks } from "./streaks";
 
 export interface MatchSink {
   /** Send to one player, or to everyone in the room when `to` is null. */
   send<K extends keyof ServerMessages>(to: number | null, type: K, msg: ServerMessages[K]): void;
 }
-export interface MatchOptions { mode: ModeId; isPrivate: boolean; seed?: number }
+export interface MatchOptions { isPrivate: boolean; seed?: number }
 
 const secs = (s: number) => Math.round(s * TICK_RATE);
 const FAR = 40;
@@ -26,18 +27,18 @@ const sample = (): EntitySample => ({ id: 0, flags: 0, x: 0, y: 0, z: 0, yaw: 0,
  */
 export class Match {
   readonly players = new Map<number, Player>();
-  rules: ModeRules;
-  settings: MatchSettings;
+  settings: MatchSettings = defaultSettings();
   tickNo = 0;
   phase: Phase = "waiting";
   /** Tick at which the current phase ends; 0 when it has no clock. */
   phaseEnd = 0;
-  score = [0, 0, 0];
   hostId = 0;
-  /** Tomahawks stuck in the world, and the blast fronts of a battle royale. */
+  /** Tomahawks stuck in the world, guns left on the ground, and the fallout. */
   axes: Resting[] = [];
   drops: Drop[] = [];
   zone: Zone | null = null;
+  /** Rewards for kills in a row: vehicles, dogs, bolts. */
+  readonly streaks = new Streaks(this);
   private nextDrop = 1;
   /** For each item on the map, the tick it comes back; 0 when it is there. */
   private taken: number[] = [];
@@ -47,40 +48,31 @@ export class Match {
   private deaths: { x: number; z: number; tick: number }[] = [];
   private bestClip: KillClip | null = null;
   private winningClip: KillClip | null = null;
-  private lonelySince = 0;
   private rnd: () => number;
   private out: StepOut = createStepOut();
   private env = { frozen: false };
   private pose = sample();
   private writer = new Writer();
 
-  constructor(readonly opts: MatchOptions, public phys: WorldPhysics, readonly sink: MatchSink, private worldFor?: (mode: ModeId) => WorldPhysics) {
-    this.settings = defaultSettings(opts.mode);
-    this.rules = { ...MODES[opts.mode] };
+  constructor(readonly opts: MatchOptions, readonly phys: WorldPhysics, readonly sink: MatchSink) {
     this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0);
   }
 
   // ---- People
 
-  join(id: number, name: string, weapon: number, team = 0): Player {
-    if (!this.rules.teams) team = TEAM.none;
-    else {
-      const a = this.count(TEAM.alpha), b = this.count(TEAM.bravo);
-      if (team !== TEAM.alpha && team !== TEAM.bravo) team = a <= b ? TEAM.alpha : TEAM.bravo;
-      if (this.count(team) >= TEAM_SIZE || this.count(team) > this.count(3 - team)) team = 3 - team;
-    }
-    const p = new Player(id, name, team, this.rules.survival ? WP.pistol : clampLoadout(weapon));
+  join(id: number, name: string): Player {
+    const p = new Player(id, name);
     this.players.set(id, p);
     if (!this.hostId) this.hostId = id;
-    if (this.phase === "live" && this.rules.survival) p.place = this.players.size; // Too late for this one: watch, then play the next
-    else if (this.phase !== "ended") this.spawn(p, this.phase === "countdown");
-    if (this.phase === "waiting" && this.phaseEnd && this.rules.survival) this.phaseEnd = Math.max(this.phaseEnd, this.tickNo + secs(LATE_JOIN_WAIT));
+    if (this.phase === "live") p.place = this.players.size; // Too late for this one: watch, then play the next
+    else if (this.phase !== "ended") this.spawn(p);
+    if (this.phase === "waiting" && this.phaseEnd) this.phaseEnd = Math.max(this.phaseEnd, this.tickNo + secs(LATE_JOIN_WAIT));
     return p;
   }
   leave(id: number) {
     const p = this.players.get(id);
     if (!p) return;
-    this.players.delete(id);
+    this.streaks.forget(p); this.players.delete(id);
     for (const q of this.players.values()) q.visible.delete(id);
     if (this.hostId === id) this.hostId = this.players.keys().next().value ?? 0;
     this.flyers = this.flyers.filter((q) => q.owner !== id);
@@ -91,45 +83,18 @@ export class Match {
     if (!p) return;
     p.connected = on; p.queue.length = 0; p.starved = 0; p.budget = 3; p.clearUse();
   }
-  count(team: number) { let n = 0; for (const p of this.players.values()) if (p.team === team) n++; return n; }
-
-  /** Takes effect at once before the match, otherwise with the next life. */
-  chooseWeapon(id: number, weapon: number) {
-    const p = this.players.get(id);
-    if (!p || this.rules.survival || !Number.isInteger(weapon) || !isLoadout(weapon)) return;
-    p.weapon = weapon;
-    if (this.phase !== "live" && p.sim.weapon !== p.weapon) { p.sim.weapon = p.weapon; p.sim.ammo = WEAPONS[p.weapon]!.magazine; p.sim.reload = p.sim.fireCd = p.sim.spin = p.sim.ads = 0; this.clearAxes(id); }
-  }
-  chooseTeam(id: number, team: number): boolean {
-    const p = this.players.get(id);
-    if (!p || !this.rules.teams || this.phase === "live" || p.team === team || (team !== 1 && team !== 2)) return false;
-    if (this.count(team) >= TEAM_SIZE || this.count(team) > this.count(p.team)) return false;
-    p.team = team;
-    if (this.phase !== "ended") this.spawn(p, true);
-    return true;
-  }
-  /** Host of a private room, waiting only. Public matches keep the mode defaults. */
+  /** Host of a private room, waiting only. Public matches keep the defaults. */
   applySettings(id: number, patch: unknown): boolean {
     if (!this.opts.isPrivate || this.phase !== "waiting" || id !== this.hostId) return false;
     const next = sanitizeSettings(this.settings, patch);
     if (!next) return false;
-    const modeChanged = next.mode !== this.settings.mode;
-    if (this.worldFor && modeChanged) { const w = this.worldFor(next.mode); if (w !== this.phys) { this.phys = w; this.reset(); } }
-    this.settings = next; this.opts.mode = next.mode;
-    this.rules = { ...MODES[next.mode], scoreToWin: next.scoreToWin, timeLimit: next.timeLimit };
-    if (modeChanged) { this.reseatTeams(); for (const p of this.players.values()) { p.weapon = this.rules.survival ? WP.pistol : clampLoadout(p.weapon); this.spawn(p, true); } }
+    this.settings = next;
     return true;
-  }
-  /** FFA clears teams. Returning to TDM deals balanced sides in join order. */
-  private reseatTeams() {
-    if (!this.rules.teams) { for (const p of this.players.values()) { p.team = TEAM.none; if (this.phase !== "ended") this.spawn(p, true); } return; }
-    let i = 0;
-    for (const p of this.players.values()) { p.team = i++ % 2 === 0 ? TEAM.alpha : TEAM.bravo; if (this.phase !== "ended") this.spawn(p, true); }
   }
   /** The host of a private room starts the match. */
   requestStart(id: number): boolean {
     if (this.phase !== "waiting" || !this.opts.isPrivate || id !== this.hostId) return false;
-    if (!this.canStart()) { this.sink.send(id, "notice", { text: this.rules.teams ? "Each team needs at least one player" : "You need at least two players" }); return false; }
+    if (!this.canStart()) { this.sink.send(id, "notice", { text: "You need at least two players" }); return false; }
     this.beginCountdown();
     return true;
   }
@@ -140,53 +105,46 @@ export class Match {
     const here = [...this.players.values()].filter((q) => q.connected), n = here.filter((q) => q.vote).length;
     if (n * 2 > here.length && this.canStart()) this.beginCountdown();
   }
-  private canStart() {
-    if (this.players.size < this.rules.minPlayers) return false;
-    return !this.rules.teams || (this.count(TEAM.alpha) > 0 && this.count(TEAM.bravo) > 0);
-  }
+  private canStart(): boolean { return this.players.size >= RULES.minPlayers; }
 
   // ---- Phases
 
   /** Puts the map back the way it was: items out, nothing in the air. */
   private reset() {
-    this.flyers = []; this.deaths = []; this.zone = null; this.clearAxes(); this.clearDrops();
+    this.flyers = []; this.deaths = []; this.zone = null; this.clearAxes(); this.clearDrops(); this.streaks.clear();
     this.taken.forEach((t, i) => { if (t) this.sink.send(null, "item", { i, on: true, by: 0 }); }); this.taken = [];
   }
   private clearAxes(owner = 0) {
     for (let i = this.axes.length - 1; i >= 0; i--) if (!owner || this.axes[i]!.owner === owner) { this.sink.send(null, "axe", { id: this.axes[i]!.id, by: 0 }); this.axes.splice(i, 1); }
   }
   private beginCountdown() {
-    this.phase = "countdown"; this.phaseEnd = this.tickNo + secs(this.rules.countdown);
-    this.score = [0, 0, 0]; this.bestClip = this.winningClip = null; this.lonelySince = 0; this.reset();
+    this.phase = "countdown"; this.phaseEnd = this.tickNo + secs(RULES.countdown);
+    this.bestClip = this.winningClip = null; this.reset();
     for (const p of this.players.values()) {
       p.kills = p.deaths = p.headshots = 0; p.vote = false; p.killTicks = []; p.shots = []; p.alive = false; p.place = 0;
     }
-    for (const p of this.players.values()) this.spawn(p, true);
+    for (const p of this.players.values()) this.spawn(p);
   }
   private advancePhase() {
     const t = this.tickNo;
     if (this.phase === "waiting") {
       if (this.opts.isPrivate || !this.canStart()) this.phaseEnd = 0;
-      else if (!this.phaseEnd) this.phaseEnd = t + secs(this.rules.wait);
+      else if (!this.phaseEnd) this.phaseEnd = t + secs(RULES.wait);
       else if (t >= this.phaseEnd) this.beginCountdown();
     } else if (this.phase === "countdown") {
       if (!this.canStart()) { this.phase = "waiting"; this.phaseEnd = 0; }
       else if (t >= this.phaseEnd) this.goLive();
     } else if (this.phase === "live") {
       if (t >= this.phaseEnd) this.finish("time");
-      else if (this.rules.survival) { if (this.left <= 1) this.finish("last"); }
-      else if (this.canStart()) this.lonelySince = 0;
-      else if (!this.lonelySince) this.lonelySince = t;
-      else if (t - this.lonelySince > secs(5)) this.finish("forfeit");
+      else if (this.left <= 1) this.finish("last");
     } else if (t >= this.phaseEnd) {
       if (!this.opts.isPrivate && this.canStart()) this.beginCountdown();
-      else { this.phase = "waiting"; this.phaseEnd = 0; for (const p of this.players.values()) { p.vote = false; p.place = 0; this.spawn(p, true); } this.reset(); }
+      else { this.phase = "waiting"; this.phaseEnd = 0; for (const p of this.players.values()) { p.vote = false; p.place = 0; this.spawn(p); } this.reset(); }
     }
   }
   private goLive() {
-    this.phase = "live"; this.phaseEnd = this.tickNo + secs(this.rules.timeLimit);
-    if (!this.rules.survival) return;
-    this.zone = createZone(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.rules.timeLimit, this.tickNo);
+    this.phase = "live"; this.phaseEnd = this.tickNo + secs(this.settings.timeLimit);
+    this.zone = createZone(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.settings.timeLimit, this.tickNo);
     this.sink.send(null, "zone", this.zone);
   }
   private get over() { return this.phase === "ended"; }
@@ -195,33 +153,26 @@ export class Match {
   /** Any kill, clock or departure may call this, but a match ends only once. */
   private finish(reason: ServerMessages["end"]["reason"]) {
     if (this.over) return;
-    let winner = 0, winnerTeam = 0;
-    if (this.rules.teams) {
-      const [, a, b] = this.score as [number, number, number];
-      winnerTeam = reason === "forfeit" ? (this.count(1) ? 1 : 2) : a === b ? 0 : a > b ? 1 : 2;
-    } else if (this.rules.survival) {
-      const last = [...this.players.values()].filter((p) => p.alive).sort((p, q) => q.health - p.health || q.kills - p.kills);
-      winner = last[0]?.id ?? this.lastOut; const w = this.players.get(winner); if (w) w.place = 1;
-    } else {
-      const top = [...this.players.values()].sort((p, q) => q.kills - p.kills || p.deaths - q.deaths);
-      if (top[0] && (top.length === 1 || top[0].kills !== top[1]!.kills || top[0].deaths !== top[1]!.deaths)) winner = top[0].id;
-    }
+    const last = [...this.players.values()].filter((p) => p.alive).sort((p, q) => q.health - p.health || q.kills - p.kills);
+    const winner = last[0]?.id ?? this.lastOut, w = this.players.get(winner);
+    if (w) w.place = 1;
     this.phase = "ended"; this.phaseEnd = this.tickNo + secs(ENDED_TIMEOUT);
     this.flyers = [];
-    this.sink.send(null, "end", { winner, winnerTeam, reason, clip: selectClip(reason === "score" || reason === "last" ? this.winningClip : null, this.bestClip) });
+    this.sink.send(null, "end", { winner, reason, clip: selectClip(reason === "last" ? this.winningClip : null, this.bestClip) });
   }
 
   // ---- Spawning
 
-  private spawn(p: Player, opening = false) {
-    const s = pickSpawn(this.phys.map, this.phys, p, this.players.values(), this.deaths, opening, this.rnd);
-    copySim(createSim(this.rules.survival ? WP.pistol : p.weapon), p.sim); this.clearAxes(p.id);
-    if (this.rules.survival) { p.sim.holster = WP.knife; p.sim.holsterAmmo = WEAPONS[WP.knife]!.magazine; p.weapon = WP.pistol; }
+  private spawn(p: Player) {
+    this.streaks.forget(p);
+    const s = pickSpawn(this.phys.map, this.phys, p, this.players.values(), this.deaths, this.rnd);
+    copySim(createSim(WP.pistol), p.sim); this.clearAxes(p.id);
+    p.sim.holster = WP.knife; p.sim.holsterAmmo = WEAPONS[WP.knife]!.magazine; p.weapon = WP.pistol;
     p.sim.x = s.x; p.sim.y = s.y; p.sim.z = s.z; p.sim.yaw = s.yaw; p.sim.grounded = 1;
-    p.health = HEALTH; p.alive = true; p.legHits = 0; p.hurtTick = -999; p.giant = false;
+    p.health = HEALTH; p.alive = true; p.legHits = 0; p.giant = false;
     p.spawnTick = this.tickNo; p.protectedUntil = this.tickNo + secs(SPAWN_PROTECTION);
     p.queue.length = 0; p.clearUse(); p.clearHistory(); p.record(this.tickNo);
-    this.sink.send(p.id, "spawn", { x: s.x, y: s.y, z: s.z, yaw: s.yaw, map: this.phys.map.large ? 1 : 0 });
+    this.sink.send(p.id, "spawn", { x: s.x, y: s.y, z: s.z, yaw: s.yaw });
   }
 
   // ---- Input
@@ -246,12 +197,13 @@ export class Match {
     for (const p of this.players.values()) {
       if (!p.alive) {
         this.drain(p);
-        if (this.tickNo >= p.respawnTick && !(this.rules.survival && this.phase === "live")) this.spawn(p);
+        if (this.tickNo >= p.respawnTick && this.phase !== "live") this.spawn(p);
         continue;
       }
       this.runCommands(p); if (this.over) return;
     }
     this.stepFlyers(); if (this.over) return;
+    this.streaks.step(); if (this.over) return;
     for (const p of this.players.values()) if (p.alive) { this.sustain(p); if (this.over) return; p.record(this.tickNo); }
     this.tryPickups();
     if (this.tickNo % 6 === 0) { this.stepItems(); this.stepZone(); this.updateVisibility(); }
@@ -287,7 +239,7 @@ export class Match {
       if (ev & EV.giant) { if (p.giant) this.shrink(p); p.health += POWER.giantHealth; this.power(p, PW.giant); }
       if (ev & EV.reloaded && p.sim.weapon === WP.tomahawk) this.clearAxes(p.id); // Fresh ones from the belt: the thrown ones are gone
       if (ev & EV.fire) { this.fire(p, c.view); if (this.over) return; }
-      if (this.rules.survival) p.weapon = p.sim.weapon; // Swaps. Elsewhere it is the choice for the next life
+      p.weapon = p.sim.weapon; // Swaps
     }
   }
 
@@ -312,19 +264,21 @@ export class Match {
     for (let leg = 0; ; leg++) {
       const wall = this.phys.castShot(ox, oy, oz, dx, dy, dz, range - gone), max = wall ? wall.distance : range - gone;
       const ev: ShotEvent = { id: p.id, chain: leg > 0, x: 0, y: 0, z: 0, nx: wall?.nx ?? 0, ny: wall?.ny ?? 0, nz: wall?.nz ?? 0, surface: wall?.material ?? SURFACE_NONE };
-      const hit = this.firstBody(p, seen, ox, oy, oz, dx, dy, dz, max, mega ? POWER.megaRadius : 0), d = hit ? hit.distance : max;
-      ev.x = ox + dx * d; ev.y = oy + dy * d; ev.z = oz + dz * d; if (hit) ev.surface = SURFACE_BODY;
+      const fat = mega ? POWER.megaRadius : 0, hit = this.firstBody(p, seen, ox, oy, oz, dx, dy, dz, max, fat), reach = hit ? hit.distance : max;
+      const bark = this.streaks.shootDog(p, t - seen, ox, oy, oz, dx, dy, dz, reach, fat, weaponDamage(p.sim.weapon, REGION.chest, gone + reach) * (mega ? POWER.megaDamage : 1)), d = bark < 0 ? reach : bark;
+      ev.x = ox + dx * d; ev.y = oy + dy * d; ev.z = oz + dz * d; if (hit || bark >= 0) ev.surface = SURFACE_BODY;
       this.shots.push(ev);
-      p.shots.push({ tick: t, o: [r2(ox), r2(oy), r2(oz)], e: [r2(ev.x), r2(ev.y), r2(ev.z)], hit: hit ? hit.who.id : 0 }); if (p.shots.length > 40) p.shots.shift();
+      p.shots.push({ tick: t, o: [r2(ox), r2(oy), r2(oz)], e: [r2(ev.x), r2(ev.y), r2(ev.z)], hit: hit && bark < 0 ? hit.who.id : 0 }); if (p.shots.length > 40) p.shots.shift();
+      if (bark >= 0) return;
       if (hit) { if (t >= hit.who.protectedUntil) this.damage(p, hit.who, hit.region, gone + d, t - seen, p.sim.weapon, mega); return; }
       if (!wall || !mega || leg >= POWER.bounces) return;
       gone += d; const k = 2 * (dx * ev.nx + dy * ev.ny + dz * ev.nz); dx -= k * ev.nx; dy -= k * ev.ny; dz -= k * ev.nz; ox = ev.x + ev.nx * 0.02; oy = ev.y + ev.ny * 0.02; oz = ev.z + ev.nz * 0.02;
     }
   }
-  private firstBody(p: { id: number; team: number }, seen: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number, fat: number) {
+  private firstBody(p: { id: number }, seen: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number, fat: number) {
     let who: Player | null = null, distance = max, region = 0;
     for (const q of this.players.values()) {
-      if (q.id === p.id || !q.alive || (p.team && q.team === p.team)) continue;
+      if (q.id === p.id || !q.alive) continue;
       const pose = q.poseAt(seen, this.pose), h = pose && rayBody(pose, ox, oy, oz, dx, dy, dz, distance, fat);
       if (h) { distance = h.distance; region = h.region; who = q; }
     }
@@ -358,9 +312,9 @@ export class Match {
     const r = (n: number) => Math.round(n * 1000) / 1000, a = { id: f.id, owner: f.owner, x: r(x), y: r(y), z: r(z), nx: r(nx), ny: r(ny), nz: r(nz) }; this.axes.push(a); return a;
   }
 
-  private damage(from: Player, to: Player, region: number, distance: number, lag: number, weapon: number, mega = false) {
-    const base = weapon === CAUSE.stomp ? POWER.stompDamage : weaponDamage(weapon, region, distance) * (mega ? POWER.megaDamage : 1), dmg = Math.min(to.health, Math.round(base));
-    to.health -= dmg; to.hurtTick = this.tickNo;
+  private damage(from: Player, to: Player, region: number, distance: number, lag: number, weapon: number, mega = false, amount: number = POWER.stompDamage) {
+    const base = weapon >= CAUSE.stomp ? amount : weaponDamage(weapon, region, distance) * (mega ? POWER.megaDamage : 1) * (1 - (VEHICLES[to.sim.ride]?.armor ?? 0)), dmg = Math.min(to.health, Math.round(base));
+    to.health -= dmg;
     if (isLeg(region) && weapon < 100) woundLeg(to.sim, ++to.legHits);
     const kill = to.health <= 0;
     this.sink.send(from.id, "hit", { region, damage: dmg, kill, victim: to.id });
@@ -368,10 +322,14 @@ export class Match {
     if (kill) this.kill(from, to, region, distance, lag, weapon);
   }
 
+  /** Harm that no weapon did: a bolt, a dog, a bumper. Returns nothing; look at `phase` to see whether it ended the match. */
+  harm(from: Player, to: Player, cause: number, amount: number, distance = 0) { this.out.dy = 0; this.damage(from, to, REGION.chest, distance, 0, cause, false, amount); }
+
   /** Common to every death. */
   private fall(to: Player) {
     const t = this.tickNo; to.alive = false; to.respawnTick = t + secs(RESPAWN_TIME); to.deaths++; this.lastOut = to.id;
-    if (this.rules.survival && this.phase === "live") to.place = this.left + 1;
+    this.streaks.forget(to);
+    if (this.phase === "live") to.place = this.left + 1;
     this.deaths.push({ x: to.sim.x, z: to.sim.z, tick: t });
   }
   private lastOut = 0;
@@ -379,11 +337,11 @@ export class Match {
     if (!to.alive) return;
     const t = this.tickNo, dir = this.out.dy; this.fall(to);
     this.sink.send(null, "kill", { killer: from.id, victim: to.id, region, distance: Math.round(distance), weapon, left: this.left });
+    this.streaks.earn(from);
     if (this.phase !== "live") return; // Warm-up kills do not count.
     from.kills++; if (region === 0) from.headshots++;
-    if (from.team) this.score[from.team]!++;
     from.killTicks = from.killTicks.filter((k) => t - k < secs(4)); from.killTicks.push(t);
-    const last = this.rules.survival && this.left <= 1, won = last || (!this.rules.survival && (from.team ? this.score[from.team]! : from.kills) >= this.rules.scoreToWin);
+    const won = this.left <= 1;
     const score = scoreKill({
       distance, region, victimSpeed: horizSpeed(to.sim), killerSpeed: horizSpeed(from.sim), chain: from.killTicks.length,
       burst: from.burstShots, elevation: Math.asin(clamp(dir, -1, 1)), airborne: !from.sim.grounded,
@@ -393,7 +351,7 @@ export class Match {
       if (!this.bestClip || score > this.bestClip.score) this.bestClip = clip;
       if (won) this.winningClip = clip;
     }
-    if (won) this.finish(last ? "last" : "score");
+    if (won) this.finish("last");
   }
 
   /** Copies the recorded poses and shots around a kill, with others shown as the killer saw them. */
@@ -414,31 +372,30 @@ export class Match {
       frames.push(row);
     }
     return {
-      killer: from.id, victim: to.id, killerName: from.name, victimName: to.name, killerTeam: from.team, victimTeam: to.team,
+      killer: from.id, victim: to.id, killerName: from.name, victimName: to.name,
       tick: end, start: end - (frames.length - 1) * CLIP_STEP, step: CLIP_STEP, frames,
       shots: from.shots.filter((s) => s.tick >= start), region, distance: Math.round(distance * 10) / 10,
       weapon: { id: from.sim.weapon, ads: r(from.sim.ads), ammo: from.sim.ammo, mega: from.sim.megaT > 0 }, score, reason: "best",
     };
   }
 
-  private isEnemy(a: Player, b: Player) { return a !== b && !(a.team && a.team === b.team); }
   /** Clear bullet line to the target's head or chest. */
   private sees(eye: { x: number; y: number; z: number }, q: Player) {
     const s = q.sim;
     return this.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * s.size, s.z) || this.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * 0.6 * s.size, s.z);
   }
 
-  /** Per-tick state of a living body: what a giant does to people underfoot, and health coming back. */
+  /** Per-tick state of a living body: what a giant does to people underfoot. */
   private sustain(p: Player) {
     const s = p.sim, t = this.tickNo;
     if (s.size > 2.5) for (const q of this.players.values()) {
-      if (!q.alive || q.sim.size > 2 || !this.isEnemy(p, q) || t < q.protectedUntil || Math.hypot(q.sim.x - s.x, q.sim.z - s.z) > POWER.stompRadius || q.sim.y > s.y + 1.6 || q.sim.y < s.y - 1) continue;
+      if (!q.alive || q.sim.size > 2 || q === p || t < q.protectedUntil || Math.hypot(q.sim.x - s.x, q.sim.z - s.z) > POWER.stompRadius || q.sim.y > s.y + 1.6 || q.sim.y < s.y - 1) continue;
       this.damage(p, q, REGION.chest, 0, 0, CAUSE.stomp); if (this.over) return;
     }
     if (s.giantT > 0 && !p.giant) p.beforeGiant = p.health - POWER.giantHealth;
     if (s.giantT <= 0 && p.giant) this.shrink(p);
     p.giant = s.giantT > 0;
-    if (!this.rules.survival && p.health < HEALTH && t - p.hurtTick > secs(REGEN.delay)) { p.health = Math.min(HEALTH, p.health + REGEN.perSecond * DT); if (p.health >= HEALTH) this.heal(p); }
+    this.streaks.sustain(p);
   }
   /** Takes back the extra health. Also needed when one transformation ends and the next begins within a tick. */
   private shrink(p: Player) { p.giant = false; p.health = Math.min(p.health, Math.max(HEALTH, p.beforeGiant)); }
@@ -447,8 +404,8 @@ export class Match {
   /** Reused: players pressing E this tick in joining order, which decides who wins a tie, and the one being judged. */
   private users: Player[] = []; private who: Taker | null = null;
   private taker(p: Player): Taker {
-    const w = this.who ??= { id: 0, health: 0, collects: false, sim: p.sim };
-    w.id = p.id; w.health = p.health; w.collects = this.rules.survival; w.sim = p.sim; return w;
+    const w = this.who ??= { id: 0, health: 0, sim: p.sim };
+    w.id = p.id; w.health = p.health; w.sim = p.sim; return w;
   }
   private tryAxes() {
     for (let i = this.axes.length - 1; i >= 0; i--) {
@@ -463,6 +420,7 @@ export class Match {
     for (const p of this.players.values()) p.endUse();
   }
   private stepPickups() {
+    for (const p of this.users) if (p.canTake && this.streaks.useVehicle(p)) p.canTake = false;
     const items = this.phys.map.items, t = this.tickNo;
     for (let i = 0; i < items.length; i++) {
       if (this.taken[i]) continue;
@@ -518,7 +476,7 @@ export class Match {
     const z = this.zone; if (!z || this.phase !== "live") return; const t = (this.tickNo - z.start) / TICK_RATE, dmg = zoneDamage(z, t) * 0.1;
     for (const p of [...this.players.values()]) {
       if (!p.alive || zoneMargin(z, t, p.sim.x, p.sim.z) >= 0) continue;
-      p.health -= dmg; p.hurtTick = this.tickNo; if (this.tickNo % 60 < 6) this.sink.send(p.id, "hurt", { from: 0, x: p.sim.x, z: p.sim.z, damage: Math.round(dmg * 10), region: REGION.chest });
+      p.health -= dmg; if (this.tickNo % 60 < 6) this.sink.send(p.id, "hurt", { from: 0, x: p.sim.x, z: p.sim.z, damage: Math.round(dmg * 10), region: REGION.chest });
       if (p.health > 0) continue;
       p.health = 0; this.fall(p); this.sink.send(null, "kill", { killer: 0, victim: p.id, region: REGION.chest, distance: 0, weapon: CAUSE.blast, left: this.left });
       if (this.left <= 1) { this.finish("last"); return; }
@@ -547,7 +505,7 @@ export class Match {
     w.u8(0);
     for (const q of this.players.values()) {
       if (q === me || !q.alive) continue;
-      if (alive && !(me!.team && me!.team === q.team) && !me!.visible.has(q.id)
+      if (alive && !me!.visible.has(q.id)
         && t % FAR_SNAPSHOT_EVERY !== 0 && dist3(me!.sim, q.sim) >= FAR) continue;
       const s = q.sim, e = this.pose;
       e.id = q.id; e.flags = q.flags(t);

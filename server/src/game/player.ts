@@ -1,4 +1,4 @@
-import { BTN, FL, HEALTH, MODE, NET, createSim, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
+import { BTN, FL, HEALTH, MODE, NET, RIDE, WP, createSim, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
 
 export class Player {
   sim: SimState;
@@ -7,16 +7,16 @@ export class Player {
   respawnTick = 0; spawnTick = 0; protectedUntil = 0;
   kills = 0; deaths = 0; headshots = 0;
   legHits = 0;
+  /** Kills since the last death, the rewards still to be called in, and whether the extra health is on. */
+  streak = 0; earned: readonly number[] = []; juggernaut = false;
   killTicks: number[] = [];
   burstShots = 0; lastShotTick = -999;
   shots: ClipShot[] = [];
   connected = true;
   vote = false;
-  /** Tick of the last hit taken: health comes back once this is long enough ago. */
-  hurtTick = -999;
   /** Was a giant last tick, and the health to return to afterwards. */
   giant = false; beforeGiant = HEALTH;
-  /** Finishing position in battle royale; 0 while still in it. */
+  /** Finishing position; 0 while still in it. */
   place = 0;
   /** Has voice chat switched on. */
   voice = false;
@@ -38,7 +38,7 @@ export class Player {
   private ring: EntitySample[] = [];
   private newest = -1; private oldest = 0;
 
-  constructor(readonly id: number, public name: string, public team: number, public weapon: number) {
+  constructor(readonly id: number, public name: string, public weapon: number = WP.pistol) {
     this.sim = createSim(weapon);
     for (let i = 0; i < NET.historyTicks; i++) this.ring.push({ id, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, lean: 0, weapon: 0, size: 1 });
   }
@@ -57,7 +57,8 @@ export class Player {
     return (s.grounded ? FL.grounded : 0) | (s.mode === MODE.slide ? FL.slide : 0) | (s.mode === MODE.mantle ? FL.mantle : 0)
       | (s.mode === MODE.climb ? FL.climb : 0) | (s.ads > 0.5 ? FL.ads : 0) | (s.reload > 0 ? FL.reload : 0) | (s.sprint ? FL.sprint : 0)
       | (s.leg > 0.2 ? FL.limp : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0)
-      | (s.giantT > 0 ? FL.giant : 0) | (s.crouched ? FL.crouch : 0) | (tick < this.protectedUntil ? FL.protected : 0);
+      | (s.giantT > 0 ? FL.giant : 0) | (s.crouched ? FL.crouch : 0) | (tick < this.protectedUntil ? FL.protected : 0)
+      | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0);
   }
   record(tick: number) {
     const s = this.sim, e = this.ring[tick % NET.historyTicks]!;

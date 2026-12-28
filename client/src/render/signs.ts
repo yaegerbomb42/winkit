@@ -19,7 +19,7 @@ function map(c: CanvasRenderingContext2D, w: number, h: number) {
   for (let k = 0; k < 9; k++) { c.strokeStyle = `rgba(90,190,170,${0.15 + (k % 3 === 0 ? 0.25 : 0)})`; for (const [x, y, s] of [[0.28, 0.35, 1], [0.74, 0.66, 1.25]] as const) { c.beginPath(); for (let a = 0; a <= 6.3; a += 0.1) { const r = (14 + k * 15) * s * (1 + 0.16 * Math.sin(a * 3 + k * 0.4) + 0.08 * Math.sin(a * 5)); c.lineTo(w * x + Math.cos(a) * r, h * y + Math.sin(a) * r * 0.8); } c.stroke(); } }
   c.strokeStyle = "rgba(140,220,200,.18)"; for (let i = 1; i < 10; i++) { c.beginPath(); c.moveTo(w * i / 10, 0); c.lineTo(w * i / 10, h); c.moveTo(0, h * i / 10); c.lineTo(w, h * i / 10); c.stroke(); }
   c.fillStyle = "#e9b04a"; c.fillRect(w * 0.44, h * 0.42, w * 0.12, h * 0.16); c.strokeStyle = "#e9b04a"; for (const [x, y] of [[0.2, 0.3], [0.8, 0.7], [0.25, 0.75], [0.75, 0.25]] as const) c.strokeRect(w * x - 14, h * y - 9, 28, 18);
-  c.strokeStyle = "#ff6a4a"; c.lineWidth = 3; c.setLineDash([9, 6]); c.beginPath(); c.moveTo(w * 0.06, h * 0.5); c.quadraticCurveTo(w * 0.25, h * 0.1, w * 0.44, h * 0.45); c.stroke(); c.setLineDash([]); word(c, "OUTPOST", w * 0.5, h * 0.93, 18, w, "#9fe0cf");
+  c.strokeStyle = "#ff6a4a"; c.lineWidth = 3; c.setLineDash([9, 6]); c.beginPath(); c.moveTo(w * 0.06, h * 0.5); c.quadraticCurveTo(w * 0.25, h * 0.1, w * 0.44, h * 0.45); c.stroke(); c.setLineDash([]); word(c, "MERIDIAN", w * 0.5, h * 0.93, 18, w, "#9fe0cf");
 }
 function screens(c: CanvasRenderingContext2D, w: number, h: number) {
   c.fillStyle = "#121617"; c.fillRect(0, 0, w, h);
