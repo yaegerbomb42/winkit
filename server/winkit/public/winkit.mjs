@@ -48,7 +48,7 @@ export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseL
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore, normalizeTaskContract, amendTaskContract, summarizeRunMeta } from "../daemon/runs/library.mjs";
 import { buildDashboardState } from "../daemon/runs/dashboard-state.mjs";
 import { preflight as loopPreflight, refineWithLocalModel, buildPathCards } from "../daemon/loop/preflight.mjs";
-import { createRunGovernor, resolvePath, runConfigFor, pathBrief } from "../daemon/loop/governor.mjs";
+import { createRunGovernor, resolvePath, runConfigFor, pathBrief, zeroFreeCost } from "../daemon/loop/governor.mjs";
 import { createShadowGit } from "../daemon/loop/shadow-git.mjs";
 import { createReceiptStore } from "../daemon/loop/calibration.mjs";
 import { createLedger, MarketError } from "../daemon/market/ledger.mjs";
@@ -7438,7 +7438,7 @@ async function startRun(w, req, res, body, opts = {}) {
   let responseStarted = false;
   const rawSend = (o) => { if (attached && !clientGone && !res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
   // Attached NDJSON carries the journal-assigned seq/t, identical to replay.
-  const send = (o) => { attributeRunEvent(o, runId); const safe = redactRunEventForJournal(o); if (journal) journal.append(safe); else rawSend(safe); recordRunTelemetry(w.id, safe); governor?.observe(safe); };
+  const send = (o) => { attributeRunEvent(o, runId); zeroFreeCost(o, () => quote?.offer.free || routeIsFree(w.secrets?.translator)); const safe = redactRunEventForJournal(o); if (journal) journal.append(safe); else rawSend(safe); recordRunTelemetry(w.id, safe); governor?.observe(safe); };
   if (attached && res && typeof res.on === "function") {
     // A stop/disconnect during setup must prevent spawn (H2), not just kill
     // a process that may not exist yet.

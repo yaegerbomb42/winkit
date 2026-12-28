@@ -49,6 +49,15 @@ export function pathBrief(card, classification) {
   return lines.join("\n");
 }
 
+/**
+ * Claude Code prices its own model alias, not the model that answered, so on a
+ * free route its total is money nobody spent. The screen and history read it.
+ */
+export function zeroFreeCost(ev, isFree) {
+  if (ev?.type === "result" && ev.total_cost_usd > 0 && isFree()) ev.total_cost_usd = 0;
+  return ev;
+}
+
 export function createRunGovernor({
   runId, classification, card, shadow = null, stopRun = () => {}, emit = () => {},
   store = null, namespace = "local", isFree = () => false, price = null, trustReported = true, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
