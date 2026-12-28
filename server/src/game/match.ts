@@ -282,7 +282,7 @@ export class Match {
       stepPlayer(p.sim, c, this.phys, this.env, this.out); p.trackUse();
       const ev = this.out.ev;
       if (ev & EV.pounce) this.power(p, PW.pounce); if (ev & EV.flash) this.power(p, PW.flash); if (ev & EV.mega) this.power(p, PW.mega);
-      if (ev & EV.giant) { p.health += POWER.giantHealth; this.power(p, PW.giant); }
+      if (ev & EV.giant) { if (p.giant) this.shrink(p); p.health += POWER.giantHealth; this.power(p, PW.giant); }
       if (ev & EV.reloaded && p.sim.weapon === WP.tomahawk) this.clearAxes(p.id); // Fresh ones from the belt: the thrown ones are gone
       if (ev & EV.fire) { this.fire(p, c.view); if (this.phase === "ended") return; }
       if (this.rules.survival) p.weapon = p.sim.weapon; // Swaps. Elsewhere it is the choice for the next life
@@ -432,10 +432,12 @@ export class Match {
       this.damage(p, q, REGION.chest, 0, 0, CAUSE.stomp); if (this.phase === "ended") return;
     }
     if (s.giantT > 0 && !p.giant) p.beforeGiant = p.health - POWER.giantHealth;
-    if (s.giantT <= 0 && p.giant) p.health = Math.min(p.health, Math.max(HEALTH, p.beforeGiant));
+    if (s.giantT <= 0 && p.giant) this.shrink(p);
     p.giant = s.giantT > 0;
     if (!this.rules.survival && p.health < HEALTH && t - p.hurtTick > secs(REGEN.delay)) { p.health = Math.min(HEALTH, p.health + REGEN.perSecond * DT); if (p.health >= HEALTH) this.heal(p); }
   }
+  /** Takes back the extra health. Also needed when one transformation ends and the next begins within a tick. */
+  private shrink(p: Player) { p.giant = false; p.health = Math.min(p.health, Math.max(HEALTH, p.beforeGiant)); }
   private heal(p: Player) { p.legHits = 0; p.sim.leg = p.sim.legFloor = 0; }
 
   private tryAxes() {
