@@ -105,6 +105,11 @@ describe("powers", () => {
     const s = at(0, 0); run(s, flat, 60, { buttons: BTN.giant }); expect(s.size).toBeCloseTo(POWER.giantSize, 2); expect(eyePosition(s).y).toBeCloseTo(5 * BODY.standEye, 1); run(s, flat, 60 * 7, {}); expect(s.size).toBeCloseTo(1, 2);
     const w = await flatWorld((b) => b.box(0, 3, 0, 8, 0.3, 8, "concrete")), t = at(0, 0); expect(run(t, w, 5, { buttons: BTN.giant }) & EV.denied).toBeTruthy(); expect(t.size).toBe(1); expect(t.cdGiant).toBeLessThan(1);
   });
+  it("a giant cannot become a giant again until it has shrunk, even with the cooldown reset", () => {
+    const s = at(0, 0); run(s, flat, 1, { buttons: BTN.giant }); run(s, flat, 10, {}); s.cdGiant = 0; const left = s.giantT;
+    expect(run(s, flat, 1, { buttons: BTN.giant }) & (EV.giant | EV.denied)).toBe(0); expect(s.giantT).toBeLessThan(left); expect(s.cdGiant).toBe(0);
+    run(s, flat, 60 * 7, {}); expect(s.giantT).toBe(0); expect(run(s, flat, 1, { buttons: BTN.giant }) & EV.giant).toBeTruthy();
+  });
   it("every power has its own cooldown", () => {
     for (const [i, b] of [BTN.pounce, BTN.flash, BTN.mega, BTN.giant].entries()) { const s = at(0, 0), e = [EV.pounce, EV.flash, EV.mega, EV.giant][i]!; let n = 0; const ticks = Math.round(60 * (POWERS[i]!.cooldown * 1.5)); for (let k = 0; k < ticks; k++) if (run(s, flat, 1, { buttons: k % 10 < 5 ? b : 0 }) & e) n++; expect(n, POWERS[i]!.name).toBe(2); }
   });

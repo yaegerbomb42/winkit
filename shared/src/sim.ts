@@ -145,7 +145,7 @@ function powers(s: SimState, pressed: number, mx: number, my: number, w: WorldPh
   }
   if (pressed & BTN.flash && s.cdFlash <= 0) { s.flashT = POWERS[PW.flash]!.duration; s.cdFlash = POWERS[PW.flash]!.cooldown; s.tac = MOVE.tacTime; out.ev |= EV.flash; }
   if (pressed & BTN.mega && s.cdMega <= 0) { s.megaT = POWERS[PW.mega]!.duration; s.cdMega = POWERS[PW.mega]!.cooldown; out.ev |= EV.mega; }
-  if (pressed & BTN.giant && s.cdGiant <= 0) {
+  if (pressed & BTN.giant && s.cdGiant <= 0 && s.giantT <= 0) { // A power core can reset the cooldown mid-transformation
     if (roomToGrow(s, w)) { s.giantT = POWERS[PW.giant]!.duration; s.cdGiant = POWERS[PW.giant]!.cooldown; s.mode = MODE.walk; out.ev |= EV.giant; }
     else { s.cdGiant = POWER.deniedCooldown; out.ev |= EV.denied; }
   }

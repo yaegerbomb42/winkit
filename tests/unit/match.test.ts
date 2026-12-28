@@ -150,6 +150,28 @@ describe("powers and items", () => {
     const g = duel(); g.input(g.a, { buttons: BTN.giant }); g.ticks(30, () => g.input(g.a, {})); expect(g.a.health).toBe(HEALTH + POWER.giantHealth); expect(g.a.flags(g.m.tickNo) & FL.giant).toBeTruthy(); g.place(g.b, g.a.sim.x + 1, g.a.sim.z); g.ticks(6, () => g.input(g.a, { my: 1, yaw: -Math.PI / 2 }));
     expect(g.b.alive).toBe(false); expect(g.of("kill")[0]).toMatchObject({ killer: 1, weapon: CAUSE.stomp }); g.ticks(60 * 7, () => g.input(g.a, {})); expect(g.a.sim.size).toBeCloseTo(1, 1); expect(g.a.health).toBeLessThanOrEqual(HEALTH);
   });
+  describe("giant health does not stack", () => {
+    const BIG = HEALTH + POWER.giantHealth;
+    /** Player one, already a giant, able to press buttons for one tick at a time. */
+    const giant = (health = HEALTH) => {
+      const g = duel(), step = (buttons = 0) => { g.input(g.a, { buttons }); g.ticks(1); }; g.place(g.b, 30, 30);
+      const grow = () => { step(BTN.giant); step(); }; g.a.health = health; grow(); expect(g.a.health).toBe(health + POWER.giantHealth); return { ...g, step, grow };
+    };
+    it("a power core taken mid-transformation resets the cooldown but allows no second one", () => {
+      const g = giant(), it = OUTPOST.items.find((i) => i.kind === "core")!; g.place(g.a, it.x, it.z); g.a.sim.y = it.y; g.step(BTN.use); expect(g.a.sim.cdGiant).toBe(0); g.place(g.a, -30, -30.5); // Back where there is room to grow
+      const left = g.a.sim.giantT; for (let i = 0; i < 5; i++) g.grow();
+      expect(g.a.health).toBe(BIG); expect(g.a.sim.giantT).toBeLessThan(left); expect(g.a.sim.cdGiant).toBe(0); expect(g.of("power")).toHaveLength(1);
+      while (g.a.sim.giantT > 0) g.step(); g.step(); expect(g.a.health).toBe(HEALTH); g.grow(); expect(g.a.health).toBe(BIG); expect(g.of("power")).toHaveLength(2);
+    });
+    it.each([["the same command", [BTN.giant]], ["the next command of the same tick", [0, BTN.giant]]])("activated again in %s it expires in", (_, presses) => {
+      const g = giant(); g.a.sim.cdGiant = 0; g.a.sim.giantT = 0.001; g.a.budget = 3; for (const buttons of presses) g.input(g.a, { buttons }); g.ticks(1);
+      expect(g.of("power")).toHaveLength(2); expect(g.a.sim.giantT).toBeGreaterThan(6); expect(g.a.health).toBe(BIG); g.ticks(60 * 7, () => g.input(g.a, {})); expect(g.a.health).toBe(HEALTH);
+    });
+    it("armour worn before is kept after, also across back-to-back transformations", () => {
+      const g = giant(ARMOR_MAX); g.a.sim.cdGiant = 0; g.a.sim.giantT = 0.001; g.step(BTN.giant); expect(g.a.health).toBe(ARMOR_MAX + POWER.giantHealth);
+      g.ticks(60 * 7, () => g.input(g.a, {})); expect(g.a.health).toBe(ARMOR_MAX);
+    });
+  });
   it("field kits heal, plates add armour, cores reset cooldowns, and they come back later", () => {
     const g = duel(), at = (k: string) => OUTPOST.items.findIndex((i) => i.kind === k), stand = (i: number) => { const it = OUTPOST.items[i]!; g.place(g.a, it.x, it.z); g.a.sim.y = it.y; g.ticks(4, () => g.input(g.a, { buttons: BTN.use })); };
     g.a.health = 20; const med = at("med"); g.place(g.a, OUTPOST.items[med]!.x, OUTPOST.items[med]!.z); g.a.sim.y = OUTPOST.items[med]!.y; g.ticks(2); expect(g.m.gone()).not.toContain(med); stand(med); expect(g.a.health).toBeGreaterThan(20); expect(g.of("item").at(-1)).toMatchObject({ on: false, by: 1 }); g.a.health = HEALTH; stand(at("armor")); expect(g.a.health).toBeGreaterThan(HEALTH); expect(g.a.health).toBeLessThanOrEqual(ARMOR_MAX);
