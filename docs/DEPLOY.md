@@ -63,5 +63,5 @@ WINKIT_HOST=play.example.com docker compose --profile tls up -d --build   # with
 docker compose --profile tls ps
 docker compose logs -f winkit
 curl https://<host>/health
-curl https://<host>/status          # players online
+curl https://<host>/status          # players online, and people and bots in each public match
 ```

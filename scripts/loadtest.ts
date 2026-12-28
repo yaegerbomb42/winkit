@@ -3,6 +3,9 @@
  *   npm run build && npm run loadtest
  *   npm run loadtest -- --stages 20,50,100,200 --seconds 12
  *   npm run loadtest -- --url https://host     (a server you own, started with METRICS=1)
+ *   npm run loadtest -- --stages 15 --alone --settle 42 --windows 5
+ *     fifteen public matches of one simulated player each, the rest of the places taken by the server's own bots;
+ *     a match starts 40 s after its first player, so `--settle` waits for the fight and `--windows` measures on through it
  * Bots run in their own processes, send 60 commands a second like a browser does, walk, sprint, jump,
  * turn towards visible people and shoot them, and time how long each command takes to come back acknowledged.
  */
@@ -19,7 +22,7 @@ const q = (a: number[], p: number) => a.length ? a.sort((x, y) => x - y)[Math.mi
 if (process.send) { // ---- Bot process
   const url = arg("url", ""), rtt: number[] = [], gaps: number[] = []; let snapshots = 0, drops = 0;
   const add = async (n: number) => {
-    const room = await new Client(url).joinOrCreate("match", { name: `Bot ${n}` });
+    const client = new Client(url), who = { name: `Load ${n}` }, room = await (args.includes("--alone") ? client.create("match", who) : client.joinOrCreate("match", who));
     let seq = 0, last: Snapshot | null = null, lastAt = 0, yaw = Math.random() * 6, turn = 0; const sent = new Map<number, number>(), w = new Writer();
     room.onMessage(MSG.snapshot, (b: Uint8Array) => {
       const now = performance.now(), s = readSnapshot(b); snapshots++; if (lastAt) gaps.push(now - lastAt); lastAt = now; last = s;
@@ -41,7 +44,7 @@ if (process.send) { // ---- Bot process
     if (m.read) { process.send!({ stats: { p50: q(rtt, 0.5), p95: q(rtt, 0.95), p99: q(rtt, 0.99), gap99: q(gaps, 0.99), snapshots, drops } }); rtt.length = gaps.length = 0; snapshots = 0; }
   });
 } else { // ---- Controller
-  const stages = arg("stages", "20,50,100,200,300").split(",").map(Number), seconds = Number(arg("seconds", "12")), port = 2580, url = arg("url", `http://127.0.0.1:${port}`), root = fileURLToPath(new URL("..", import.meta.url));
+  const stages = arg("stages", "20,50,100,200,300").split(",").map(Number), seconds = Number(arg("seconds", "12")), settle = Number(arg("settle", "5")), windows = Number(arg("windows", "1")), port = 2580, url = arg("url", `http://127.0.0.1:${port}`), root = fileURLToPath(new URL("..", import.meta.url));
   const srv = args.includes("--url") ? null : spawn("node", ["server/dist/index.js"], { cwd: root, env: { ...process.env, PORT: String(port), METRICS: "1" }, stdio: "inherit" });
   for (let i = 0; ; i++) { try { if ((await fetch(`${url}/health`)).ok) break; } catch { /* starting */ } if (i > 50) throw new Error("server did not start"); await sleep(200); }
   const metrics = async () => (await (await fetch(`${url}/metrics`)).json()) as any;
@@ -50,11 +53,14 @@ if (process.send) { // ---- Bot process
   const ask = (k: (typeof kids)[number], m: object, key: string) => new Promise<any>((r) => { const h = (x: any) => { if (x[key]) { k.off("message", h); r(x[key]); } }; k.on("message", h); k.send(m); });
   for (const target of stages) {
     const jobs = new Map<number, number[]>(); for (; n < target; n++) { const k = Math.floor(n / PER); if (!jobs.has(k)) jobs.set(k, []); jobs.get(k)!.push(n); }
-    for (const [k, ids] of jobs) { kids[k] ??= fork(fileURLToPath(import.meta.url), ["--url", url]).on("message", (m: any) => { if (m.failed) failed.push(m.failed); }); await ask(kids[k], { add: ids }, "added"); }
-    await sleep(5000); await metrics(); await Promise.all(kids.map((k) => ask(k, { read: true }, "stats"))); await sleep(seconds * 1000);
-    const m = await metrics(), s = await Promise.all(kids.map((k) => ask(k, { read: true }, "stats"))), worst = (f: string) => +Math.max(...s.map((x) => x[f])).toFixed(1), mean = (f: string) => +(s.reduce((a, x) => a + x[f], 0) / s.length).toFixed(1);
-    rows.push({ players: m.clients, rooms: m.rooms, "ticks/s": m.ticksPerSecond, "tick p50": m.tickMs.p50, "tick p99": m.tickMs.p99, "tick max": m.tickMs.max, "late ticks": m.lateTicks, skipped: m.skippedTicks, "cpu %": m.cpuPercent, "rss MB": m.rssMb, "out kB/s": m.out.kbPerSecond, "in kB/s": m.in.kbPerSecond, "msg out/s": m.out.messagesPerSecond, "msg in/s": m.in.messagesPerSecond, "ack p50 ms": mean("p50"), "ack p99 ms": worst("p99"), "snap gap p99": worst("gap99"), drops: s.reduce((a, x) => a + x.drops, 0) });
-    console.log(JSON.stringify(rows.at(-1)));
+    for (const [k, ids] of jobs) { kids[k] ??= fork(fileURLToPath(import.meta.url), ["--url", url, ...(args.includes("--alone") ? ["--alone"] : [])]).on("message", (m: any) => { if (m.failed) failed.push(m.failed); }); await ask(kids[k], { add: ids }, "added"); }
+    await sleep(settle * 1000);
+    for (let w = 0; w < windows; w++) {
+      await metrics(); await Promise.all(kids.map((k) => ask(k, { read: true }, "stats"))); await sleep(seconds * 1000);
+      const m = await metrics(), s = await Promise.all(kids.map((k) => ask(k, { read: true }, "stats"))), worst = (f: string) => +Math.max(...s.map((x) => x[f])).toFixed(1), mean = (f: string) => +(s.reduce((a, x) => a + x[f], 0) / s.length).toFixed(1);
+      rows.push({ players: m.clients, rooms: m.rooms, "ticks/s": m.ticksPerSecond, "tick p50": m.tickMs.p50, "tick p99": m.tickMs.p99, "tick max": m.tickMs.max, "late ticks": m.lateTicks, skipped: m.skippedTicks, "cpu %": m.cpuPercent, "rss MB": m.rssMb, "out kB/s": m.out.kbPerSecond, "in kB/s": m.in.kbPerSecond, "msg out/s": m.out.messagesPerSecond, "msg in/s": m.in.messagesPerSecond, "ack p50 ms": mean("p50"), "ack p99 ms": worst("p99"), "snap gap p99": worst("gap99"), drops: s.reduce((a, x) => a + x.drops, 0) });
+      console.log(JSON.stringify(rows.at(-1)));
+    }
   }
   const cols = Object.keys(rows[0]!); console.log(`\n| ${cols.join(" | ")} |\n|${cols.map(() => "---:").join("|")}|\n${rows.map((r) => `| ${cols.map((c) => r[c]).join(" | ")} |`).join("\n")}`);
   if (failed.length) console.log(`${failed.length} joins failed: ${failed[0]}`);

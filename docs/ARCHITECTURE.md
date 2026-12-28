@@ -6,7 +6,7 @@
 
 **Shooting.** A shot leaves the camera exactly along the crosshair plus a fixed recoil pattern. The server rewinds everyone else to what the shooter saw, never more than 250 ms, and tests five body regions. Hit markers and damage wait for the server; muzzle flash, tracer and impact do not.
 
-**Snapshots.** 30 a second, binary, 16 bytes per visible person. People who are far away and out of sight are sent at 10 a second. The scoreboard uses Colyseus state, which sends only changes. Other players are drawn 83 ms in the past so their movement is smooth.
+**Snapshots.** 30 a second, binary, 16 bytes per visible person. People who are far away and out of sight are sent at 10 a second; who sees whom is checked in turns, so no single tick pays for all of it. The scoreboard uses Colyseus state, which sends only changes. Other players are drawn 83 ms in the past so their movement is smooth.
 
 **Collision.** Rapier handles bullets, line of sight and thrown devices. Players move with a small purpose-built solver in `physics.ts`: Rapier's character controller took about 340 µs per step here and this takes about 3, which is what lets one core run hundreds of players. Players do not collide with each other.
 
@@ -17,6 +17,8 @@
 **Battle Royale.** The seed picks a last circle and a list of warheads, each with a place, a time and a growing radius (`shared/src/zone.ts`). The browser gets the list once and draws the same fallout the server measures, so nothing about it is sent during play.
 
 **Kill streaks.** `server/src/game/streaks.ts` hands out rewards and runs dogs, lightning and parked vehicles. Anything that changes how a body moves or shoots (what it rides, Double Punch, Juggernaut) lives in the simulation state, so driving is predicted like walking. Dogs are few and are sent as short lists of positions; bolts are announced ahead of time, which is also the warning players see.
+
+**Bots.** `bot.ts` plays through the same commands a person sends, and sees only what a clear line shows. `nav.ts` finds ways through doors and remembers them for all rooms. A `Crew` holds the bots of one public match. The room fills it to `PUBLIC_SIZE` (50) right before each start, and in between only ever sends a bot away, when a person needs its place. At most `MAX_PLAYERS` (20) people fit. Bots never host, vote or keep a room open, and private matches have none. `shownName` and the `bot` flag mark them everywhere a name appears.
 
 **The map.** `shared/src/map/` builds Meridian from boxes in code: `rooms.ts` furnishes houses by what they are for, `landmarks.ts` holds the one-off buildings. Pieces carry a detail tier. Structure is always drawn, small decoration a little way off, and furniture, floors and paint only when you are near.
 

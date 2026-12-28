@@ -2,15 +2,17 @@ import { randomInt } from "node:crypto";
 import { Room, ServerError, matchMaker, type Client } from "@colyseus/core";
 import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
 import {
-  MAX_PLAYERS, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, meridian, readCommand,
-  type JoinOptions, type ServerMessages,
+  MAX_PLAYERS, PUBLIC_SIZE, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, meridian, readCommand,
+  type JoinOptions, type LobbyInfo, type ServerMessages,
 } from "@winkit/shared";
+import { Crew } from "./game/crew";
 import { Match } from "./game/match";
+import { Nav } from "./game/nav";
 import { ticker, traffic } from "./ticker";
 
 export const PlayerInfo = schema({
   id: t.uint8(), name: t.string(), weapon: t.uint8(), kills: t.uint16(), deaths: t.uint16(),
-  alive: t.boolean(), connected: t.boolean(), vote: t.boolean(), place: t.uint8(), voice: t.boolean(),
+  alive: t.boolean(), connected: t.boolean(), vote: t.boolean(), place: t.uint8(), voice: t.boolean(), bot: t.boolean(),
 }, "PlayerInfo");
 export type PlayerInfo = SchemaType<typeof PlayerInfo>;
 export const RoomState = schema({
@@ -22,6 +24,13 @@ export type RoomState = SchemaType<typeof RoomState>;
 /** Static collision is immutable, so one copy serves every room. */
 let shared: WorldPhysics | null = null;
 const world = () => (shared ??= new WorldPhysics(meridian()));
+/** Ways through that world are the same for every room too, and are remembered once found. */
+let ways: Nav | null = null;
+const nav = () => (ways ??= new Nav(world()));
+const SEEDS = 2 ** 32;
+/** Every public match running here, for the count on the start menu. */
+const lobbies = new Set<MatchRoom>();
+export const publicMatches = (): LobbyInfo[] => [...lobbies].map((r) => r.info());
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // No 0/O or 1/I.
 export const CODE_LENGTH = 6;
 const newCode = () => Array.from({ length: CODE_LENGTH }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("");
@@ -32,6 +41,8 @@ const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 15;
 /** Thin adapter between Colyseus and {@link Match}: seats, messages and the scoreboard state. */
 export class MatchRoom extends Room<{ state: RoomState }> {
   match!: Match;
+  /** The bots of a public match; private ones have none. */
+  private crew: Crew | null = null;
   private ids = new Map<string, number>(); // sessionId -> player id; 0 for spectators
   private byId = new Map<number, Client>();
   private stop: (() => void) | null = null;
@@ -43,9 +54,10 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.maxMessagesPerSecond = 300;
     this.patchRate = 100;
     this.roomId = newCode(); // The room id is the invite code.
-    this.match = new Match({ isPrivate }, world(), {
+    this.match = new Match(isPrivate ? { isPrivate } : { isPrivate, staff: () => this.crew?.staff(PUBLIC_SIZE) }, world(), {
       send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
     });
+    if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav()); lobbies.add(this); }
     const s = new RoomState();
     s.code = this.roomId; s.isPrivate = isPrivate; s.timeLimit = this.match.settings.timeLimit; s.players = new MapSchema<PlayerInfo>();
     this.state = s;
@@ -83,13 +95,21 @@ export class MatchRoom extends Room<{ state: RoomState }> {
 
   onJoin(client: Client, o: JoinOptions) {
     if (o?.spectate === true && this.match.opts.isPrivate) { this.ids.set(client.sessionId, 0); return; }
-    if (this.match.players.size >= MAX_PLAYERS) throw new ServerError(4100, "This match is full");
-    let id = 1;
-    while (this.match.players.has(id)) id++;
+    const id = this.seat();
+    if (!id) throw new ServerError(4100, "This match is full");
     this.ids.set(client.sessionId, id); this.byId.set(id, client);
     this.match.join(id, this.uniqueName(cleanName(o?.name)));
     this.sync();
   }
+  /** The id for somebody new, or 0 when there is no place. People come first: in a full match a bot gives up its place. */
+  private seat(): number {
+    const m = this.match;
+    if (m.people.length >= MAX_PLAYERS) return 0;
+    if (this.crew && m.players.size >= PUBLIC_SIZE) return this.crew.dismiss();
+    let id = 1; while (m.players.has(id)) id++;
+    return id;
+  }
+  info(): LobbyInfo { const people = this.match.people.length; return { phase: this.match.phase, people, bots: this.match.players.size - people }; }
   private uniqueName(name: string) {
     const taken = new Set([...this.match.players.values()].map((p) => p.name));
     for (let i = 2, base = name; taken.has(name); i++) name = `${base.slice(0, 13)} ${i}`;
@@ -109,10 +129,11 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.ids.delete(client.sessionId);
     if (id) { this.byId.delete(id); this.match.leave(id); this.sync(); }
   }
-  onDispose() { this.stop?.(); }
+  onDispose() { this.stop?.(); lobbies.delete(this); }
 
   private update() {
     const m = this.match;
+    this.crew?.drive();
     m.tick();
     if (m.snapshotDue()) {
       for (const client of this.clients) {
@@ -132,7 +153,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     for (const p of m.players.values()) {
       const key = String(p.id);
       let i = s.players.get(key);
-      if (!i || i.name !== p.name) { i = new PlayerInfo(); i.id = p.id; i.name = p.name; s.players.set(key, i); }
+      if (!i || i.name !== p.name || i.bot !== p.bot) { i = new PlayerInfo(); i.id = p.id; i.name = p.name; i.bot = p.bot; s.players.set(key, i); }
       i.weapon = p.weapon; i.place = p.place; i.voice = p.voice; i.kills = p.kills; i.deaths = p.deaths; i.alive = p.alive; i.connected = p.connected; i.vote = p.vote;
     }
     for (const key of [...s.players.keys()]) if (!m.players.has(Number(key))) s.players.delete(key);

@@ -5,6 +5,12 @@ import type { Bolt, DogRow, Parked } from "./streaks";
 import type { Zone } from "./zone";
 
 export type Phase = "waiting" | "countdown" | "live" | "ended";
+/** One public match, as the start menu shows it. */
+export interface LobbyInfo { phase: Phase; people: number; bots: number }
+/** Answer of the server's /status address. */
+export interface ServerStatus { players: number; matches: LobbyInfo[] }
+/** A name as everybody sees it, so no bot passes for a person. */
+export const shownName = (p: { name: string; bot: boolean }): string => (p.bot ? `${p.name} (bot)` : p.name);
 export interface JoinOptions { name?: string; private?: boolean; spectate?: boolean }
 
 /** Low-rate messages, server -> client. */

@@ -2,10 +2,11 @@
 
 A multiplayer first-person shooter that runs in the browser. Seven weapons, four powers that everyone has, kill streaks, voice chat, no accounts.
 
-- Battle Royale, up to 20 players, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
+- Battle Royale, up to 20 people, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
 - One large map, Meridian, with furnished houses and seven landmarks to fight through: a cinema, an observatory, a bus terminal, a lodge over the creek, a lighthouse, a windmill and a fire station
 - Kill streaks: drones, dogs, vehicles, lightning and heavy armour for staying alive
-- Public matchmaking, and private matches with a six-character code or link
+- Public matches start for one person too: bots fill them to 50, are marked everywhere as bots, and give up their place when a person joins. The start menu shows how many people and bots are in each match
+- Public matchmaking, and private matches without bots with a six-character code or link
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
 - Killcam of the winning kill, rematch vote, spectating in private matches
 

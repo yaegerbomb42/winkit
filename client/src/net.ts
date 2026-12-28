@@ -1,7 +1,7 @@
 import { Client, type Room } from "@colyseus/sdk";
 import { MSG, type ClientMessages, type JoinOptions, type Phase, type ServerMessages } from "@winkit/shared";
 
-export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean }
+export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean; bot: boolean }
 export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; timeLimit: number; players: Map<string, PlayerRow> }
 
 const TOKEN = "winkit.session";

@@ -79,7 +79,7 @@ describe("finding a way", () => {
 });
 
 describe("good company", () => {
-  const world = async (count: number, seed = 4) => { await initPhysics(); const m = new Match({ isPrivate: true, seed }, new WorldPhysics(meridian()), { send: () => {} }), crew = new Crew(m, seed); m.join(1, "Ada"); crew.fill(Array.from({ length: count }, (_, i) => i + 2)); return { m, crew }; };
+  const world = async (count: number, seed = 4) => { await initPhysics(); const m = new Match({ isPrivate: true, seed }, new WorldPhysics(meridian()), { send: () => {} }), nav = new Nav(m.phys), crew = new Crew(m, seed, nav); m.join(1, "Ada"); crew.fill(Array.from({ length: count }, (_, i) => i + 2)); return { m, crew, nav }; };
   it("gives a person warning: being shot at does not mean being hit at once", async () => {
     let quick = 0;
     for (let seed = 1; seed <= 12; seed++) {
@@ -93,6 +93,11 @@ describe("good company", () => {
     const { m, crew } = await world(15); m.requestStart(1); let worst = 0, sum = 0, n = 0;
     while (m.tickNo < 60 * 70 && m.phase !== "ended") { crew.drive(); m.tick(); const me = m.players.get(1)!; me.health = 100; if (m.phase === "live") { const on = crew.after(1); worst = Math.max(worst, on); sum += on; n++; } }
     expect(worst).toBeLessThanOrEqual(5); expect(sum / n).toBeLessThan(2.5);
+  });
+  it("does not take the countdown, when nobody can move, for being stuck", async () => {
+    const { m, crew, nav } = await world(15); let asked = 0; const path = nav.path.bind(nav); nav.path = (a, b) => { asked++; return path(a, b); };
+    m.requestStart(1); while (m.phase === "countdown") { crew.drive(); m.tick(); }
+    expect(asked).toBeGreaterThan(0); expect(asked).toBeLessThanOrEqual(crew.size * 2);
   });
   it("runs for a med kit when hurt", async () => {
     const { m, crew } = await world(5); m.requestStart(1); let hurt = 0, healed = 0; const low = new Set<number>();

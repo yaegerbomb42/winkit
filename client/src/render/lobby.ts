@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { FL, type EntitySample } from "@winkit/shared";
+import { FL, shownName, type EntitySample } from "@winkit/shared";
 import type { MatchState, PlayerRow } from "../net";
 import type { Quality } from "../settings";
 import { Soldier } from "./soldier";
@@ -49,7 +49,7 @@ export class LobbyStage {
         this.people.set(p.id, s);
       }
       s.pose.x = x; s.pose.z = z; s.pose.y = 0; s.pose.yaw = this.stage.yaw; s.pose.weapon = p.weapon;
-      this.marks.push({ id: p.id, x, y: 2.12, z, name: p.name, host: p.id === host, weapon: p.weapon, me: p.id === me });
+      this.marks.push({ id: p.id, x, y: 2.12, z, name: shownName(p), host: p.id === host, weapon: p.weapon, me: p.id === me });
     }
     for (const id of [...this.people.keys()]) if (!seen.has(id)) this.drop(id);
     this.active = true;

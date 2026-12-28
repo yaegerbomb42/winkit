@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import {
-  BTN, CAUSE, DT, EV, FL, ITEMS, MODE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, PW, SOUND, RIDE, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canTakeAxe, canTakeDrop, canTakeItem, clamp, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, rayBody, readSnapshot, viewDir, zoneMargin,
+  BTN, CAUSE, DT, EV, FL, ITEMS, MODE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, PW, SOUND, RIDE, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canTakeAxe, canTakeDrop, canTakeItem, clamp, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, rayBody, readSnapshot, shownName, viewDir, zoneMargin,
   type EntitySample, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone,
 } from "@winkit/shared";
 import { AudioSystem, footSurface, impactSound } from "./audio";
@@ -46,6 +46,7 @@ export class Game {
   }
   get row(): PlayerRow | undefined { return this.state?.players.get(String(this.me)); }
   private rowOf(id: number) { return this.state?.players.get(String(id)); }
+  private nameOf(id: number, otherwise: string) { const p = this.rowOf(id); return p ? shownName(p) : otherwise; }
   get phase() { return this.state?.phase ?? "waiting"; }
   /** Seconds left in the current phase. */
   get clock() { return this.state?.phaseEnd ? Math.max(0, (this.state.phaseEnd - this.remote.serverTick(performance.now())) / TICK_RATE) : 0; }
@@ -86,7 +87,7 @@ export class Game {
       end: (m) => this.onEnd(m),
       notice: (m) => this.ui.notice(m.text),
       earned: (m) => this.streaks.earned(m),
-      streak: (m) => this.streaks.called(this.rowOf(m.by)?.name ?? "Someone", m.by === this.me, m.streak, m.by === this.me ? this.predict.cur : this.remote.tracks.get(m.by)?.out ?? null),
+      streak: (m) => this.streaks.called(this.nameOf(m.by, "Someone"), m.by === this.me, m.streak, m.by === this.me ? this.predict.cur : this.remote.tracks.get(m.by)?.out ?? null),
       dogs: (m) => this.streaks.setDogs(m),
       bolt: (m) => this.streaks.bolt(m, performance.now()),
       park: (m) => this.streaks.park(m),
@@ -122,12 +123,12 @@ export class Game {
     const row = this.rowOf(m.killer), live = this.phase === "live"; this.ui.killfeed(row, this.rowOf(m.victim), m, m.killer === this.me || m.victim === this.me);
     const won = m.killer ? this.rewards.kill(m, this.me, performance.now(), this.phase === "live", this.state) : null, from = this.remote.tracks.get(m.killer)?.out ?? (m.killer === this.me ? this.predict.cur : null), t = this.remote.tracks.get(m.victim), dx = from && t ? t.out.x - from.x : 0, dz = from && t ? t.out.z - from.z : 1, l = Math.hypot(dx, dz) || 1;
     if (won) {
-      const tier = won.medals.reduce((q, w) => Math.max(q, w.tier), 0); this.ui.elimination(this.rowOf(m.victim)?.name ?? "", m, won.xp, won.medals, won.chain); this.punch = 1 + tier * 0.6; this.shake = Math.max(this.shake, 0.25 + tier * 0.2);
+      const tier = won.medals.reduce((q, w) => Math.max(q, w.tier), 0); this.ui.elimination(this.nameOf(m.victim, ""), m, won.xp, won.medals, won.chain); this.punch = 1 + tier * 0.6; this.shake = Math.max(this.shake, 0.25 + tier * 0.2);
       this.audio.reward(won.chain, tier, m.region === 0); if (won.line) this.audio.say(won.line, 0.12); if (m.weapon === CAUSE.stomp) { this.audio.play("squash", 1); this.shake = 1; }
       if (t) this.view.effects.killBurst({ x: t.out.x, y: t.out.y + 1.2 * t.out.size, z: t.out.z }, dx / l, dz / l, tier, m.region === 0);
     }
     if (live) { if (m.left === 2) this.audio.say("final", 0.8); this.ui.left(m.left); }
-    if (m.victim === this.me) { this.alive = false; this.deathAt = performance.now(); this.deathPos.copy(this.view.camera.position); this.killer = m.killer; this.watch = m.killer || this.watch; this.predict.reset(); this.ui.died(this.rowOf(m.killer)?.name ?? "", m, live); return; }
+    if (m.victim === this.me) { this.alive = false; this.deathAt = performance.now(); this.deathPos.copy(this.view.camera.position); this.killer = m.killer; this.watch = m.killer || this.watch; this.predict.reset(); this.ui.died(this.nameOf(m.killer, ""), m, live); return; }
     if (t) { this.view.kill(m.victim, t.out, dx, dz); if (!won) this.view.effects.killBurst({ x: t.out.x, y: t.out.y + 1.2 * t.out.size, z: t.out.z }, dx / l, dz / l, 0, false); if (m.weapon === CAUSE.stomp) this.audio.at("squash", t.out, 1, 40); }
     this.remote.forget(m.victim); this.strides.delete(m.victim);
   }
@@ -162,7 +163,7 @@ export class Game {
   }
   private onEnd(m: ServerMessages["end"]) {
     this.ended = true; this.alive = false; const row = this.row, won = m.winner === this.me && m.winner !== 0, place = row?.place ?? 0;
-    const title = m.winner ? `${this.rowOf(m.winner)?.name ?? "Unknown"} wins` : "Draw";
+    const title = m.winner ? `${this.nameOf(m.winner, "Unknown")} wins` : "Draw";
     this.input.unlock(); this.ui.banner(this.spectating ? "" : won ? "Victory" : m.winner ? "Defeat" : "Time", m.reason === "last" && !won && place ? `${title}. You came ${ordinal(place)}` : title, 2.4); if (!this.spectating) { this.rewards.bank(won); this.audio.play(won ? "victory" : "defeat", 0.9); this.audio.say(won ? "win" : "lose", 0.5); if (won) this.ui.confetti(); }
     const board = () => { if (this.ended) this.ui.showEnd(title); };
     const clip = m.clip;
@@ -332,7 +333,7 @@ export class Game {
   get canSwitchWatch() { return this.watchingOthers && !this.ended && !this.killcam.playing; }
   cycleWatch(dir: -1 | 1) { if (this.canSwitchWatch && this.input.captured) this.watch = this.remote.cycle(this.watch, dir, this.canWatch) || this.watch; }
   /** Name of the person being watched, if there is one. */
-  get watching() { return this.canSwitchWatch && this.canWatch(this.watch) ? this.rowOf(this.watch)?.name ?? "" : ""; }
+  get watching() { return this.canSwitchWatch && this.canWatch(this.watch) ? this.nameOf(this.watch, "") : ""; }
 
   /** Slow pass over the base behind the menus. */
   private menuCamera(dt: number, draw = true) {
@@ -346,7 +347,7 @@ export class Game {
     for (const [id, t] of this.remote.tracks) {
       if (!t.shown) continue; const e = t.out, talking = this.voice.speaking(id, now); if (!talking && !this.watchingOthers) continue;
       const p = this.view.project(e.x, e.y + (e.eye + 0.42) * e.size, e.z); if (!p) continue;
-      yield { id, x: p.x, y: p.y, name: this.rowOf(id)?.name ?? "", dist: Math.hypot(e.x - c.x, e.z - c.z), talking };
+      yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking };
     }
   }
   /** What the little map shows besides walls. Enemies appear only when they have just given themselves away. */

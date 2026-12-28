@@ -4,8 +4,8 @@
  *   npm run test:e2e -- duel    one scenario
  *   SHOTS=dir npm run test:e2e  also save screenshots
  */
-import { FL, RIDE, ST, WEAPONS, WP, meridian, zoneMargin } from "@winkit/shared";
-import { arm, bystander, check, goLive, idOf, matchOf, place, player, privateMatch, revive, server, sleep, tidily, until } from "./lib.mjs";
+import { FL, PUBLIC_SIZE, RIDE, ST, WEAPONS, WP, meridian, zoneMargin } from "@winkit/shared";
+import { arm, bystander, check, goLive, idOf, matchOf, open, place, player, privateMatch, revive, server, sleep, tidily, until } from "./lib.mjs";
 
 const MAP = meridian();
 const A = [70, -90], B = [70, -96], FAR = [70, -123], NORTH = -140; // The straight road north of town: six metres apart, a long way off, and a point to walk towards
@@ -17,6 +17,8 @@ const own = (p) => p.g((g) => ({ x: g.predict.cur.x, y: g.predict.cur.y, z: g.pr
 const seen = (p, id) => p.g((g, id) => { const t = g.remote.tracks.get(id); return t && t.shown ? { x: t.out.x, y: t.out.y, z: t.out.z, flags: t.out.flags } : null; }, id);
 /** Fires at somebody's head until they are down. */
 const finish = async (p, foe, at, tries = 14) => { await p.aim(at[0], 1.6, at[1]); for (let i = 0; i < tries && foe.alive; i++) { await p.shoot(); await sleep(120); await p.aim(at[0], 1.6, at[1]); } };
+/** Sends the bots of a public match away, for checks that need to know who is where. */
+const alone = (m) => { for (const p of [...m.players.values()]) if (p.bot) m.leave(p.id); };
 const clean = (...ps) => { for (const p of ps) check(!p.errors.length, `${p.name} has browser errors`, p.errors.slice(0, 3)); };
 
 const scenarios = {
@@ -89,11 +91,25 @@ const scenarios = {
   async matchmaking(ok) {
     const ps = await Promise.all(["Cy", "Dot", "Eli"].map((n) => player(n))); for (const p of ps) { await p.click(".play"); await until(() => p.g((g) => g.state?.code && g.me), `${p.name} matched`); }
     const codes = await Promise.all(ps.map((p) => p.g((g) => g.state.code))); check(new Set(codes).size === 1, "public matchmaking put everyone together", codes); const m = matchOf(codes[0]); ok("Play finds the same public match for three browsers");
-    m.phaseEnd = Math.min(m.phaseEnd, m.tickNo + 30); await until(() => m.phase === "live", "public match starts by itself", 20000); m.zone.start = m.tickNo + 1e7; for (const p of ps) await p.enter(); const [a, b, c] = ps, ids = await Promise.all(ps.map(idOf)), [me, one, two] = ids.map((id) => m.players.get(id));
+    m.phaseEnd = Math.min(m.phaseEnd, m.tickNo + 30); await until(() => m.phase === "live", "public match starts by itself", 20000); alone(m); m.zone.start = m.tickNo + 1e7; for (const p of ps) await p.enter(); const [a, b, c] = ps, ids = await Promise.all(ps.map(idOf)), [me, one, two] = ids.map((id) => m.players.get(id));
     place(m, ids[0], ...A); place(m, ids[1], ...B); place(m, ids[2], ...FAR); await sleep(800); await finish(a, one, B); await until(() => !one.alive, "first down", 3000); check(m.phase === "live" && one.place === 3, "goes on with two left, third place", one.place); await sleep(3500); check(!one.alive, "nobody comes back in a live match"); ok("one down: third place, no respawn, the match goes on");
     place(m, ids[0], ...A); place(m, ids[2], ...B); await sleep(700); await finish(a, two, B); await until(() => m.phase === "ended", "the last kill ends it", 3000); check(me.place === 1 && me.kills === 2, "winner's place and kills");
     await until(() => b.g((g) => g.killcam.playing), "the one who was watching gets the killcam", 6000); await b.page.keyboard.press("Space"); await b.page.waitForSelector(".again", { timeout: 4000 }); check(/Cy wins/.test(await b.page.textContent(".end h2")), "winner"); ok("the match ends with one left; everyone sees the killcam and can skip it");
     await b.click(".quit"); await b.page.waitForSelector(".play"); await until(() => m.players.size === 2, "left the room"); ok("return to menu frees the seat"); clean(a, b, c); await close(a, b, c);
+  },
+
+  async bots(ok) { // An earlier public match may still hold its seats for 20 s
+    const count = (m) => [...m.players.values()].filter((p) => p.bot).length, menu = (p) => p.page.textContent(".live");
+    const [a, b] = await Promise.all([player("Lou", { w: 1280, h: 720 }), player("Mia", { w: 1280, h: 720 })]); await until(async () => /No public match/.test(await menu(b)), "menu says nothing is running", 40000);
+    await a.click(".play"); await until(() => a.g((g) => g.state?.code && g.me), "Lou matched"); const m = matchOf(await a.g((g) => g.state.code)), ia = await idOf(a); await until(async () => /1 person and 0 bots in 1 public match/.test(await menu(b)) && /bots join at the start/.test(await menu(b)), "menu counts the wait", 9000);
+    await until(() => m.phaseEnd, "the wait has a clock"); m.phaseEnd = m.tickNo + 30; await until(() => m.phase === "countdown", "starts for one person"); m.phaseEnd = m.tickNo + 120; await until(() => m.phase === "live", "live", 9000); check(m.players.size === PUBLIC_SIZE && count(m) === PUBLIC_SIZE - 1, "filled up", m.players.size); ok(`one person alone gets a match of ${PUBLIC_SIZE}`);
+    await until(async () => (await menu(b)).includes(`1 person, ${PUBLIC_SIZE - 1} bots`), "menu counts the bots", 9000); await b.shot("menu-count"); ok("the start menu shows how many people and bots are in the match");
+    await a.enter(); m.players.get(ia).protectedUntil = Infinity; await a.page.keyboard.down("Tab"); await until(() => a.page.isVisible(".board table"), "scoreboard", 4000); const list = await a.g(() => { const e = document.querySelector(".board"), r = e.getBoundingClientRect(); return { tags: e.querySelectorAll(".bot").length, rows: e.querySelectorAll("tr").length - 1, mix: e.querySelector(".mix").textContent, fits: r.bottom <= innerHeight, you: e.querySelector(".me .bot") === null }; });
+    check(list.tags === list.rows - 1 && list.you && list.fits && list.mix.startsWith(`1 person and ${PUBLIC_SIZE - 1} bots`), "every bot is marked and the list fits", list); await a.shot("bots-scoreboard"); await a.page.keyboard.up("Tab"); ok("every bot is marked in the player list");
+    await until(async () => /\(bot\)/.test(await a.page.textContent(".feed")), "kill feed marks bots", 60000); await a.shot("bots-feed"); ok("bots fight each other, and the kill feed marks them");
+    await b.click(".play"); await until(() => b.g((g) => g.state?.code && g.me), "Mia matched"); check((await b.g((g) => g.state.code)) === (await a.g((g) => g.state.code)), "same match"); check(m.players.size === PUBLIC_SIZE && count(m) === PUBLIC_SIZE - 2, "took a bot's place", count(m)); ok("somebody joining a full match takes the place of a bot");
+    m.phaseEnd = m.tickNo + 5; await until(() => m.phase === "ended", "over", 5000); for (const p of [a, b]) { await p.page.waitForSelector(".again", { timeout: 25000 }); } await a.click(".again"); await until(async () => /1 of 2 want a rematch/.test(await b.page.textContent(".end .sub")), "only people are counted", 4000); await b.shot("bots-end"); await b.click(".again"); await until(() => m.phase === "countdown", "rematch", 4000); check(count(m) === PUBLIC_SIZE - 2, "filled up again"); ok("two people's votes start a rematch with bots");
+    clean(a, b); const code = await a.g((g) => g.state.code); await close(a, b); await until(() => !open(code), "room closed", 40000); ok("the match closes once both have left");
   },
 
   async weapons(ok) {

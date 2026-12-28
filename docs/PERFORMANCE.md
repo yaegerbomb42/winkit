@@ -22,6 +22,21 @@ After the weapons and powers, 28 December 2026, 12 s per stage:
 | 50 | 3 | 60.0 | 2.1 / 8.5 ms | 1 | 0 | 22% | 282 MB | 572 kB/s |
 | 100 | 5 | 60.0 | 4.0 / 11.3 ms | 0 | 0 | 36% | 280 MB | 1.2 MB/s |
 
+With bots filling public matches to 50, 28 December 2026, on a **14-core Apple M4 Max** (much faster than the machine above, so compare only within this table). Highest 10 s window of each run, 15 matches:
+
+| Case | In the matches | Ticks/s | Tick p50 / p99 / max | Late | Skipped | CPU of one core | Out |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Before bots | 300 people | 60.0 | 5.1 / 8.6 / 13.7 ms | 0 | 0 | 43% | 3.4 MB/s |
+| One person each | 15 people, 735 bots | 60.0 | 5.1 / 12.5 / 14.5 ms | 0 | 0 | 37% | 0.3 MB/s |
+| Every place for people taken | 300 people, 450 bots | 60.0 | 8.5 / 14.0 / 17.8 ms | 0 | 0 | 66% | 5.1 MB/s |
+
+Filling a match takes one longer tick of about 6 ms. When all 15 fill at the same instant that adds up to 85 ms once, with 9 ticks skipped. This has **not** been measured on the virtual machine: full matches there may need a lower `MAX_ROOMS`.
+
+```sh
+npm run loadtest -- --stages 300 --settle 5 --seconds 10 --windows 8
+npm run loadtest -- --stages 15 --alone --settle 18 --seconds 10 --windows 8
+```
+
 In the older run, up to 300 players it holds its rate. At 400 the core is full, and at 500 it falls behind. That is why `MAX_ROOMS` defaults to 15.
 
 Bandwidth is the payload, before WebSocket, TLS and TCP headers: about 11 kB/s down and 1.4 kB/s up per player. Command to ack includes up to 33 ms spent waiting for the next snapshot, and no real network.

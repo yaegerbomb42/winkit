@@ -1,7 +1,7 @@
 import {
   ARMOR_MAX, CAUSE, ENDED_TIMEOUT, EV, FAR_SNAPSHOT_EVERY, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
   REGION, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
-  createStepOut, createZone, defaultSettings, dist3, eyePosition, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip,
+  createStepOut, createZone, defaultSettings, dist3, eyePosition, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
   stepPlayer, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type EntitySample, type Flyer, type KillClip, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type StepOut, type Taker, type WorldPhysics, type Zone,
@@ -14,10 +14,16 @@ export interface MatchSink {
   /** Send to one player, or to everyone in the room when `to` is null. */
   send<K extends keyof ServerMessages>(to: number | null, type: K, msg: ServerMessages[K]): void;
 }
-export interface MatchOptions { isPrivate: boolean; seed?: number }
+export interface MatchOptions {
+  isPrivate: boolean; seed?: number;
+  /** Called right before every match starts, to take in or send away bots. With it, one person is enough to start. */
+  staff?: () => void;
+}
 
 const secs = (s: number) => Math.round(s * TICK_RATE);
 const FAR = 40;
+/** Ticks between looks at whether two people, or a person and a bot, can see each other from afar. */
+const SEE_EVERY = 6, SEE_BOT_EVERY = 12;
 const CLIP_TICKS = 150, CLIP_STEP = 3, CLIP_PEOPLE = 10;
 const sample = (): EntitySample => ({ id: 0, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 0, lean: 0, weapon: 0, size: 1 });
 
@@ -60,13 +66,13 @@ export class Match {
 
   // ---- People
 
-  join(id: number, name: string): Player {
-    const p = new Player(id, name);
+  join(id: number, name: string, bot = false): Player {
+    const p = new Player(id, name, undefined, bot);
     this.players.set(id, p);
-    if (!this.hostId) this.hostId = id;
+    if (!this.hostId && !bot) this.hostId = id;
     if (this.phase === "live") p.place = this.players.size; // Too late for this one: watch, then play the next
-    else if (this.phase !== "ended") this.spawn(p);
-    if (this.phase === "waiting" && this.phaseEnd) this.phaseEnd = Math.max(this.phaseEnd, this.tickNo + secs(LATE_JOIN_WAIT));
+    else if (this.phase !== "ended" && !bot) this.spawn(p); // Bots come in with the next start
+    if (!bot && this.phase === "waiting" && this.phaseEnd) this.phaseEnd = Math.max(this.phaseEnd, this.tickNo + secs(LATE_JOIN_WAIT));
     return p;
   }
   leave(id: number) {
@@ -74,7 +80,8 @@ export class Match {
     if (!p) return;
     this.streaks.forget(p); this.players.delete(id);
     for (const q of this.players.values()) q.visible.delete(id);
-    if (this.hostId === id) this.hostId = this.players.keys().next().value ?? 0;
+    if (this.hostId === id) this.hostId = this.people[0]?.id ?? 0;
+    if (this.lastOut === id) this.lastOut = 0; // Whoever gets this id next did not win anything
     this.flyers = this.flyers.filter((q) => q.owner !== id);
     this.clearAxes(id);
   }
@@ -102,10 +109,12 @@ export class Match {
     const p = this.players.get(id);
     if (!p || this.phase !== "ended") return;
     p.vote = yes;
-    const here = [...this.players.values()].filter((q) => q.connected), n = here.filter((q) => q.vote).length;
+    const here = this.people.filter((q) => q.connected), n = here.filter((q) => q.vote).length;
     if (n * 2 > here.length && this.canStart()) this.beginCountdown();
   }
-  private canStart(): boolean { return this.players.size >= RULES.minPlayers; }
+  /** Everybody who is not a bot, in the order they came. Only they host, vote and keep a match going. */
+  get people(): Player[] { return [...this.players.values()].filter((p) => !p.bot); }
+  private canStart(): boolean { return this.opts.staff ? this.people.length > 0 : this.players.size >= RULES.minPlayers; }
 
   // ---- Phases
 
@@ -118,6 +127,7 @@ export class Match {
     for (let i = this.axes.length - 1; i >= 0; i--) if (!owner || this.axes[i]!.owner === owner) { this.sink.send(null, "axe", { id: this.axes[i]!.id, by: 0 }); this.axes.splice(i, 1); }
   }
   private beginCountdown() {
+    this.opts.staff?.();
     this.phase = "countdown"; this.phaseEnd = this.tickNo + secs(RULES.countdown);
     this.bestClip = this.winningClip = null; this.reset();
     for (const p of this.players.values()) {
@@ -206,7 +216,8 @@ export class Match {
     this.streaks.step(); if (this.over) return;
     for (const p of this.players.values()) if (p.alive) { this.sustain(p); if (this.over) return; p.record(this.tickNo); }
     this.tryPickups();
-    if (this.tickNo % 6 === 0) { this.stepItems(); this.stepZone(); this.updateVisibility(); }
+    if (this.tickNo % 6 === 0) { this.stepItems(); this.stepZone(); }
+    this.updateVisibility();
     if (this.deaths.length && this.deaths[0]!.tick < this.tickNo - secs(6)) this.deaths.shift();
   }
   private drain(p: Player) { const c = p.queue.at(-1); if (c) { p.lastSeq = c.seq; p.queue.length = 0; } }
@@ -372,7 +383,7 @@ export class Match {
       frames.push(row);
     }
     return {
-      killer: from.id, victim: to.id, killerName: from.name, victimName: to.name,
+      killer: from.id, victim: to.id, killerName: shownName(from), victimName: shownName(to),
       tick: end, start: end - (frames.length - 1) * CLIP_STEP, step: CLIP_STEP, frames,
       shots: from.shots.filter((s) => s.tick >= start), region, distance: Math.round(distance * 10) / 10,
       weapon: { id: from.sim.weapon, ads: r(from.sim.ads), ammo: from.sim.ammo, mega: from.sim.megaT > 0 }, score, reason: "best",
@@ -380,9 +391,10 @@ export class Match {
   }
 
   /** Clear bullet line to the target's head or chest. */
-  private sees(eye: { x: number; y: number; z: number }, q: Player) {
-    const s = q.sim;
-    return this.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * s.size, s.z) || this.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * 0.6 * s.size, s.z);
+  /** `headsBlocked` says that the line between their heads was just found blocked from the other end. */
+  private sees(p: Player, q: Player, headsBlocked = false): boolean {
+    const eye = eyePosition(p.sim), s = q.sim;
+    return (!headsBlocked && this.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * s.size, s.z)) || this.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * 0.6 * s.size, s.z);
   }
 
   /** Per-tick state of a living body: what a giant does to people underfoot. */
@@ -485,13 +497,18 @@ export class Match {
 
   // ---- Interest management and snapshots
 
+  /**
+   * Keeps `visible` right for everybody the server sends snapshots to. Looking is what costs, so each pair has its
+   * own turn: ten times a second between people, five when one of them is a bot, never between two bots.
+   */
   private updateVisibility() {
-    const all = [...this.players.values()];
-    for (const p of all) p.visible.clear();
+    const all = [...this.players.values()], t = this.tickNo;
     for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
-      const a = all[i]!, b = all[j]!;
-      if (!a.alive || !b.alive || dist3(a.sim, b.sim) < FAR) continue;
-      if (this.sees(eyePosition(a.sim), b) || this.sees(eyePosition(b.sim), a)) { a.visible.add(b.id); b.visible.add(a.id); }
+      const a = all[i]!, b = all[j]!; if (a.bot && b.bot) continue;
+      const every = a.bot || b.bot ? SEE_BOT_EVERY : SEE_EVERY; if ((a.id * 7 + b.id) % every !== t % every) continue;
+      const far = a.alive && b.alive && dist3(a.sim, b.sim) >= FAR, [me, other] = a.bot ? [b, a] : [a, b];
+      const seen = far && (this.sees(me, other) || (!other.bot && this.sees(other, me, me.sim.lean === 0 && other.sim.lean === 0)));
+      for (const [p, q] of [[a, b], [b, a]] as const) if (seen) p.visible.add(q.id); else p.visible.delete(q.id);
     }
   }
   snapshotDue() { return this.tickNo % SNAPSHOT_EVERY === 0; }

@@ -10,6 +10,7 @@ export const PORT = Number(process.env.E2E_PORT ?? 2571), URL_ = `http://127.0.0
 export const server = () => startServer({ port: PORT, staticDir: new URL("../../client/dist", import.meta.url).pathname, metrics: true });
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function until(fn, what, ms = 30000) { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) throw new Error(`Timed out: ${what}`); await sleep(50); } }
+export const open = (code) => !!matchMaker.getLocalRoomById(code);
 export const matchOf = (code) => matchMaker.getLocalRoomById(code).match;
 
 /** Puts someone at a spot on the server. Their browser finds out the way it finds out about anything: from a snapshot. */

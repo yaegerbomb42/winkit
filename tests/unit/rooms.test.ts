@@ -1,36 +1,20 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { matchMaker, type Server } from "@colyseus/core";
 import { Client, type Room } from "@colyseus/sdk";
 import { MOVE, MSG, TIME_CHOICES, WEAPONS, Writer, buildMapMeshes, defaultSettings, meridian, readSnapshot, voiceGain, writeCommand, type JoinOptions, type ServerMessages, type Snapshot } from "@winkit/shared";
-import { startServer } from "../../server/src/app";
-import type { MatchRoom } from "../../server/src/room";
+import { Online, until, type Guest } from "./online";
 
 /* Real server, real sockets, no browser: matchmaking, codes, isolation and hostile input. */
-const PORT = 2590;
 const OTHER = TIME_CHOICES.find((t) => t !== defaultSettings().timeLimit)!;
-let server: Server;
-const open: Room[] = [];
-interface Bot { room: Room; id: number; snaps: Snapshot[]; got: string[] }
-const until = async <T>(fn: () => T, ms = 5000) => { const t = Date.now(); for (;;) { const v = fn(); if (v) return v; if (Date.now() - t > ms) throw new Error("timed out"); await new Promise((r) => setTimeout(r, 15)); } };
-async function bot(how: (c: Client) => Promise<Room>): Promise<Bot> {
-  const room = await how(new Client(`http://127.0.0.1:${PORT}`)), b: Bot = { room, id: 0, snaps: [], got: [] }; open.push(room);
-  room.onMessage(MSG.snapshot, (m: Uint8Array) => { b.snaps.push(readSnapshot(m)); if (b.snaps.length > 50) b.snaps.shift(); });
-  room.onMessage("welcome", (m: ServerMessages["welcome"]) => { b.id = m.id; });
-  room.onMessage("*", (type) => { b.got.push(String(type)); });
-  room.send("hello", {});
-  await until(() => b.id); return b;
-}
-const quick = (o: JoinOptions) => bot((c) => c.joinOrCreate("match", o));
-const matchIn = (id: string) => (matchMaker.getLocalRoomById(id) as MatchRoom).match;
-const leaveAll = async () => { await Promise.all(open.splice(0).map((r) => r.leave().catch(() => {}))); };
+const net = new Online(2590), quick = (o: JoinOptions) => net.quick(o), bot = (how: (c: Client) => Promise<Room>) => net.guest(how);
+const matchIn = (id: string) => net.roomOf(id)!.match, leaveAll = () => net.leaveAll();
 
-beforeAll(async () => { server = await startServer({ port: PORT, host: "127.0.0.1" }); });
-afterAll(async () => { await leaveAll(); await server.gracefullyShutdown(false); });
+beforeAll(() => net.start());
+afterAll(() => net.stop());
 
 describe("matchmaking", () => {
   it("fills a public room to 20 then opens another", async () => {
-    const bots: Bot[] = []; for (let i = 0; i < 21; i++) bots.push(await quick({ name: `P${i}` }));
+    const bots: Guest[] = []; for (let i = 0; i < 21; i++) bots.push(await quick({ name: `P${i}` }));
     expect(new Set(bots.slice(0, 20).map((b) => b.room.roomId)).size).toBe(1);
     expect(bots[20]!.room.roomId).not.toBe(bots[0]!.room.roomId);
     await leaveAll();
@@ -45,7 +29,7 @@ describe("matchmaking", () => {
     const b = await bot((c) => c.joinById(a.room.roomId, { name: "Sam" })), c = await bot((q) => q.joinById(a.room.roomId, { name: "<img onerror=x>" + "y".repeat(99) }));
     expect(matchIn(a.room.roomId).players.get(b.id)!.name).toBe("Sam 2");
     expect(matchIn(a.room.roomId).players.get(c.id)!.name).toMatch(/^[\w .-]{1,16}$/);
-    await expect(new Client(`http://127.0.0.1:${PORT}`).joinById("ZZZZZZ", {})).rejects.toThrow();
+    await expect(new Client(net.url).joinById("ZZZZZZ", {})).rejects.toThrow();
     await leaveAll();
   });
   it("only the host can start a private match", async () => {
@@ -85,7 +69,7 @@ describe("matchmaking", () => {
   });
   it("spectators see the match without taking a seat", async () => {
     const a = await bot((c) => c.create("match", { private: true })), snaps: Snapshot[] = [];
-    const s = await new Client(`http://127.0.0.1:${PORT}`).joinById(a.room.roomId, { spectate: true }); open.push(s); s.onMessage(MSG.snapshot, (m: Uint8Array) => { snaps.push(readSnapshot(m)); }); s.onMessage("*", () => {});
+    const s = await new Client(net.url).joinById(a.room.roomId, { spectate: true }); net.track(s); s.onMessage(MSG.snapshot, (m: Uint8Array) => { snaps.push(readSnapshot(m)); }); s.onMessage("*", () => {});
     await until(() => snaps.at(-1)?.entities.length); expect(snaps.at(-1)!.self).toBeNull(); expect(matchIn(a.room.roomId).players.size).toBe(1);
     await leaveAll();
   });

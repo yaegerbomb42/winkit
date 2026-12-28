@@ -3,8 +3,8 @@ import { resolve } from "node:path";
 import express from "express";
 import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
-import { initPhysics } from "@winkit/shared";
-import { MatchRoom } from "./room";
+import { initPhysics, type ServerStatus } from "@winkit/shared";
+import { MatchRoom, publicMatches } from "./room";
 import { ticker, traffic } from "./ticker";
 
 export interface AppOptions { port: number; host?: string; staticDir?: string; metrics?: boolean }
@@ -21,7 +21,8 @@ export async function startServer(o: AppOptions) {
       app.get("/health", (_q, r) => { r.json({ ok: true }); });
       app.get("/status", async (_q, r) => {
         r.set("Access-Control-Allow-Origin", "*");
-        r.json({ players: await matchMaker.stats.getGlobalCCU() });
+        r.set("Cache-Control", "no-store");
+        r.json({ players: await matchMaker.stats.getGlobalCCU(), matches: publicMatches() } satisfies ServerStatus);
       });
       if (o.metrics) app.get("/metrics", (_q, r) => {
         const cpu = process.cpuUsage(last.cpu), secs = (performance.now() - last.at) / 1000, t = { ...traffic };

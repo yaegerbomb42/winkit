@@ -6,7 +6,10 @@ export const DT = 1 / TICK_RATE;
 export const SNAPSHOT_EVERY = 2;
 /** Entities the receiver cannot see or hear are sent every N ticks (10 Hz). */
 export const FAR_SNAPSHOT_EVERY = 6;
+/** People in one match. */
 export const MAX_PLAYERS = 20;
+/** Everybody in a public match once bots have taken the empty places. */
+export const PUBLIC_SIZE = 50;
 
 export const NET = {
   /** Remote players are rendered this many ticks in the past. */

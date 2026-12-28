@@ -5,9 +5,13 @@ import { Nav } from "./nav";
 
 /*
  * The computer opponents of one match. Works for any host of a Match: call `drive` right before every tick.
- * An online room can `fill` the empty places and `dismiss` one whenever a person needs its place.
+ * A public room calls `staff` between matches and `dismiss` whenever a person needs a place.
  */
-const NAMES = ["Ash", "Birch", "Cinder", "Dune", "Ember", "Flint", "Gale", "Heath", "Iris", "Juniper", "Kestrel", "Lark", "Moss", "Nettle", "Onyx", "Pike", "Quill", "Rook", "Sorrel", "Thorn"];
+const NAMES = [
+  "Ash", "Birch", "Cinder", "Dune", "Ember", "Flint", "Gale", "Heath", "Iris", "Juniper", "Kestrel", "Lark", "Moss", "Nettle", "Onyx", "Pike", "Quill", "Rook", "Sorrel", "Thorn",
+  "Alder", "Badger", "Clover", "Drift", "Elm", "Fern", "Garnet", "Hazel", "Indigo", "Jasper", "Kelp", "Lichen", "Marten", "Newt", "Osprey", "Pebble", "Quartz", "Reed", "Sable", "Tansy",
+  "Umber", "Vetch", "Willow", "Yarrow", "Aspen", "Bramble", "Cobalt", "Dapple", "Finch", "Grouse", "Heron", "Ivy", "Jackdaw", "Larch", "Magpie", "Oriole", "Plover", "Rowan", "Slate", "Teal",
+];
 /** From somebody's first match to a good player. Nobody is perfect. */
 const EASIEST = 0.05, HARDEST = 0.7;
 
@@ -23,10 +27,16 @@ export class Crew {
   fill(ids: readonly number[]) {
     const taken = new Set([...this.m.players.values()].map((p) => p.name)), free = NAMES.map((n) => [this.rnd(), n] as const).sort((a, b) => a[0] - b[0]).map(([, n]) => n).filter((n) => !taken.has(n));
     const added = ids.map((id, i) => {
-      this.m.join(id, free[i] ?? `Recruit ${id}`);
-      return new Bot(id, EASIEST + (HARDEST - EASIEST) * ((i + 1) / ids.length), Math.floor(this.rnd() * 2 ** 32), this.nav, (target) => this.after(target));
+      this.m.join(id, free[i] ?? `Recruit ${id}`, true);
+      return new Bot(id, EASIEST + (HARDEST - EASIEST) * ((i + this.rnd()) / ids.length), Math.floor(this.rnd() * 2 ** 32), this.nav, (target) => this.after(target));
     });
     this.bots = [...this.bots, ...added];
+  }
+  /** Brings people and bots together to `total`. For between matches: nobody leaves or arrives halfway through one. */
+  staff(total: number) {
+    while (this.m.players.size > total && this.dismiss());
+    const free = Array.from({ length: total }, (_, i) => i + 1).filter((id) => !this.m.players.has(id));
+    this.fill(free.slice(0, Math.max(0, total - this.m.players.size)));
   }
   /** Takes one out, preferring somebody already out of the match. Gives back its id, or 0. */
   dismiss(): number {
@@ -36,5 +46,4 @@ export class Crew {
   /** How many are after this person right now. */
   after(id: number) { return this.bots.filter((b) => b.targeting === id).length; }
   drive() { for (const b of this.bots) { const c = b.think(this.m); if (c) this.m.command(b.id, c); } }
-  agree() { for (const b of this.bots) this.m.vote(b.id, true); }
 }

@@ -68,7 +68,7 @@ export class Bot {
     if (p.spawnTick !== this.spawned) this.reborn(p);
     if (m.phase === "live") this.liveSince = Math.min(this.liveSince, m.tickNo); else this.liveSince = Infinity;
     this.seq = Math.max(this.seq, p.lastSeq); this.jump = this.leap = false;
-    if ((m.tickNo + this.id) % STUCK_EVERY === 0) this.checkStuck(p);
+    if (m.phase !== "countdown" && (m.tickNo + this.id) % STUCK_EVERY === 0) this.checkStuck(p); // Nobody can move before the start
     if ((m.tickNo + this.id) % THINK_EVERY === 0) { this.look(m, p); this.choose(m, p); this.heading = this.route(m, p); this.reward(m, p); }
     else if (this.path.length) this.heading = this.route(m, p); // Corners need a steady hand
     const enemy = this.enemy(m);

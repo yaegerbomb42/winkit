@@ -38,7 +38,7 @@ export class Player {
   private ring: EntitySample[] = [];
   private newest = -1; private oldest = 0;
 
-  constructor(readonly id: number, public name: string, public weapon: number = WP.pistol) {
+  constructor(readonly id: number, public name: string, public weapon: number = WP.pistol, /** Played by the computer. */ readonly bot = false) {
     this.sim = createSim(weapon);
     for (let i = 0; i < NET.historyTicks; i++) this.ring.push({ id, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, lean: 0, weapon: 0, size: 1 });
   }
