@@ -343,7 +343,9 @@ export class Match {
         if (f.weapon === WP.tomahawk) { const down = this.phys.rayDistance(x, y, z, 0, -1, 0, 60); if (down >= 0) rest = this.stick(f, x, y - down, z, 0, 1, 0); } // Falls at their feet
         const r2 = (n: number) => Math.round(n * 100) / 100; p.shots.push({ tick: this.tickNo, o: [r2(f.o[0]), r2(f.o[1]), r2(f.o[2])], e: [r2(x), r2(y), r2(z)], hit: hit.who.id }); if (p.shots.length > 40) p.shots.shift();
         this.sink.send(null, "land", { id: f.id, x, y, z, nx: -st.dx, ny: -st.dy, nz: -st.dz, surface: SURFACE_BODY, rest });
-        if (this.tickNo >= hit.who.protectedUntil) { this.out.dy = st.dy; this.damage(p, hit.who, hit.region, dist3(f, p.sim), f.lag, f.weapon, f.mega); if (this.over) return; }
+        // Straight from where it was let go to where it struck, however it bounced and wherever the thrower is by now.
+        const flown = Math.hypot(x - f.o[0], y - f.o[1], z - f.o[2]);
+        if (this.tickNo >= hit.who.protectedUntil) { this.out.dy = st.dy; this.damage(p, hit.who, hit.region, flown, f.lag, f.weapon, f.mega); if (this.over) return; }
         continue;
       }
       if (!flightAdvance(f, st)) { if (this.tickNo - f.from > secs(6)) this.flyers.splice(i, 1); continue; }
