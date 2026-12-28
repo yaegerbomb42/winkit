@@ -344,3 +344,20 @@ describe("once the match is won, nothing more happens", () => {
     g.ticks(ends - g.m.tickNo + 1); expect(g.m.phase).toBe("waiting"); expect(g.p.every((q) => q.alive && q.health === HEALTH)).toBe(true);
   });
 });
+
+describe("how far an arrow or tomahawk flew", () => {
+  /** Lets go at a still target, then moves the thrower every tick. Returns what everyone was told. */
+  const shoot = (weapon: number, along: number) => {
+    const g = duel("ffa", [weapon]); g.place(g.b, -8, -30.5, Math.PI / 2); g.place(g.a, -20, -30.5, -Math.PI / 2); g.b.health = 175; g.ticks(1);
+    const aim = { ...g.aim(g.a, g.b, 0.8) }; g.ticks(20, () => g.input(g.a, { buttons: BTN.ads, ...aim })); g.b.health = 1; g.sent.length = 0;
+    g.input(g.a, { buttons: BTN.fire | BTN.ads, ...aim }); g.ticks(1);
+    const from = { ...g.of("fly")[0] }; for (let i = 0; i < 60 && g.b.alive; i++) { g.a.sim.x += along; g.input(g.a, aim); g.ticks(1); }
+    const land = g.of("land")[0], kill = g.of("kill")[0], flown = Math.hypot(land.x - from.x, land.y - from.y, land.z - from.z);
+    return { land, kill, flown, clip: (g.m as any).bestClip.distance as number, gap: Math.hypot(g.a.sim.x - land.x, g.a.sim.z - land.z) };
+  };
+  for (const [name, w] of [["arrow", WP.bow], ["tomahawk", WP.tomahawk]] as const) it(`${name}: from launch to impact, wherever the thrower has gone since`, () => {
+    const still = shoot(w, 0), near = shoot(w, 0.4), away = shoot(w, -0.4);
+    expect(still.flown).toBeGreaterThan(8); expect(near.gap).toBeLessThan(still.gap - 1); expect(away.gap).toBeGreaterThan(still.gap + 1);
+    for (const s of [still, near, away]) { expect(s.land).toMatchObject({ x: still.land.x, y: still.land.y, z: still.land.z }); expect(s.kill.distance).toBe(Math.round(s.flown)); expect(s.clip).toBeCloseTo(s.flown, 0); expect(s.clip).toBe(still.clip); }
+  });
+});
