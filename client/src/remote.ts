@@ -1,4 +1,4 @@
-import { NET, TICK_RATE, clamp, lerp, lerpAngle, type EntitySample, type Snapshot } from "@serth/shared";
+import { NET, TICK_RATE, clamp, lerp, lerpAngle, type EntitySample, type Snapshot } from "@winkit/shared";
 
 interface Track { ticks: number[]; samples: EntitySample[]; out: EntitySample; shown: boolean }
 const MS = 1000 / TICK_RATE;

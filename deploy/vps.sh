@@ -3,7 +3,7 @@
 #
 #   git clone https://github.com/yaegerbomb42/winkit.git && cd winkit && ./deploy/vps.sh
 #
-# Optional: SERTH_HOST=play.example.com   use your own name (its DNS must point here)
+# Optional: WINKIT_HOST=play.example.com   use your own name (its DNS must point here)
 #           MAX_ROOMS=15                  matches allowed at once
 # It never edits the firewall and never stops anything it did not start.
 set -euo pipefail
@@ -16,26 +16,26 @@ DOCKER=docker; docker info >/dev/null 2>&1 || DOCKER="$SUDO docker"
 $DOCKER compose version >/dev/null 2>&1 || { say "Docker Compose is missing. Install the docker-compose-plugin package, then run this again."; exit 1; }
 
 [ -f .env ] && { set -a; . ./.env; set +a; }
-if [ -z "${SERTH_HOST:-}" ]; then
+if [ -z "${WINKIT_HOST:-}" ]; then
   IP="$(curl -4fsS --max-time 10 https://api.ipify.org)"
-  SERTH_HOST="${IP//./-}.sslip.io"   # A public name that always resolves to that address.
+  WINKIT_HOST="${IP//./-}.sslip.io"   # A public name that always resolves to that address.
 fi
-printf 'SERTH_HOST=%s\nMAX_ROOMS=%s\nMETRICS=%s\nSERTH_PORT=%s\n' "$SERTH_HOST" "${MAX_ROOMS:-15}" "${METRICS:-0}" "${SERTH_PORT:-2567}" > .env
+printf 'WINKIT_HOST=%s\nMAX_ROOMS=%s\nMETRICS=%s\nWINKIT_PORT=%s\n' "$WINKIT_HOST" "${MAX_ROOMS:-15}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" > .env
 
 OURS="$($DOCKER compose --profile tls ps -q caddy 2>/dev/null || true)"
 if [ -z "$OURS" ] && ss -ltnH '( sport = :80 or sport = :443 )' | grep -q .; then
-  $DOCKER compose up -d --build serth
-  say "The game server is running on 127.0.0.1:${SERTH_PORT:-2567}, but another program already uses port 80 or 443, so HTTPS was not started.
+  $DOCKER compose up -d --build winkit
+  say "The game server is running on 127.0.0.1:${WINKIT_PORT:-2567}, but another program already uses port 80 or 443, so HTTPS was not started.
 Add this to that web server instead. Caddy:
 
-  $SERTH_HOST {
-    reverse_proxy 127.0.0.1:${SERTH_PORT:-2567}
+  $WINKIT_HOST {
+    reverse_proxy 127.0.0.1:${WINKIT_PORT:-2567}
   }
 
 nginx (inside a server block that already has a certificate for the name):
 
   location / {
-    proxy_pass http://127.0.0.1:${SERTH_PORT:-2567};
+    proxy_pass http://127.0.0.1:${WINKIT_PORT:-2567};
     proxy_http_version 1.1;
     proxy_set_header Upgrade \$http_upgrade;
     proxy_set_header Connection \"upgrade\";
@@ -47,22 +47,22 @@ fi
 
 say "Building and starting (a few minutes the first time)"
 $DOCKER compose --profile tls up -d --build
-say "Waiting for https://$SERTH_HOST"
+say "Waiting for https://$WINKIT_HOST"
 for _ in $(seq 1 45); do
-  if curl -fsS --max-time 5 "https://$SERTH_HOST/health" >/dev/null 2>&1; then
-    say "Ready. The whole game is already playable at https://$SERTH_HOST
+  if curl -fsS --max-time 5 "https://$WINKIT_HOST/health" >/dev/null 2>&1; then
+    say "Ready. The whole game is already playable at https://$WINKIT_HOST
 To connect the GitHub Pages site, set the repository variable WINKIT_SERVER to:
 
-  https://$SERTH_HOST
+  https://$WINKIT_HOST
 
 then run the Pages workflow again. With the GitHub CLI:
 
-  gh variable set WINKIT_SERVER --body https://$SERTH_HOST && gh workflow run pages.yml"
+  gh variable set WINKIT_SERVER --body https://$WINKIT_HOST && gh workflow run pages.yml"
     exit 0
   fi
   sleep 4
 done
-say "The containers run, but https://$SERTH_HOST does not answer yet. Almost always this is the cloud firewall:
+say "The containers run, but https://$WINKIT_HOST does not answer yet. Almost always this is the cloud firewall:
 in the Oracle console open Networking, your VCN, the subnet's security list, and add ingress rules for
 TCP 80 and TCP 443 from 0.0.0.0/0. Then run this script again.
 

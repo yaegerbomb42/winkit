@@ -5,7 +5,7 @@ import {
   stepPlayer, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type EntitySample, type Flyer, type KillClip, type MatchSettings, type ModeId, type ModeRules, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type StepOut, type WorldPhysics, type Zone,
-} from "@serth/shared";
+} from "@winkit/shared";
 import { Player } from "./player";
 import { pickSpawn } from "./spawns";
 

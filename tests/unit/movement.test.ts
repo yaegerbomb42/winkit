@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, BTN, EV, MODE, MOVE, OUTPOST, POWER, POWERS, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, eyePosition, initPhysics, mapAt, zoneMargin } from "@serth/shared";
+import { BODY, BTN, EV, MODE, MOVE, OUTPOST, POWER, POWERS, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, eyePosition, initPhysics, mapAt, zoneMargin } from "@winkit/shared";
 import { at, flatWorld, run, speed } from "./helpers";
 
 let flat: WorldPhysics;

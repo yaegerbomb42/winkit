@@ -22,7 +22,7 @@ It installs Docker if it is missing, builds for the machine's own processor (Arm
 To update later: `git pull && ./deploy/vps.sh`. Running matches end when the server restarts.
 The site updates itself on every push, the server does not. After a change to the map, movement or messages, the menu says the server needs an update until this is run.
 
-To use your own name: `SERTH_HOST=play.example.com ./deploy/vps.sh`.
+To use your own name: `WINKIT_HOST=play.example.com ./deploy/vps.sh`.
 
 ## 2. GitHub Pages
 
@@ -39,7 +39,7 @@ or Settings, Secrets and variables, Actions, Variables, New variable. It is a pu
 
 ```sh
 docker compose up -d --build                                          # http://localhost:2567
-SERTH_HOST=play.example.com docker compose --profile tls up -d --build   # with HTTPS
+WINKIT_HOST=play.example.com docker compose --profile tls up -d --build   # with HTTPS
 ```
 
 ## Settings
@@ -51,8 +51,8 @@ SERTH_HOST=play.example.com docker compose --profile tls up -d --build   # with 
 | `STATIC_DIR` | server | none | Folder of the built client to serve |
 | `MAX_ROOMS` | server | 15 | Matches at once; further ones are refused politely |
 | `METRICS` | server | 0 | `1` enables `/metrics`. Caddy never exposes it publicly |
-| `SERTH_HOST` | compose, script | from your IP | Public name for the certificate |
-| `SERTH_PORT` | compose, script | 2567 | Local port of the container |
+| `WINKIT_HOST` | compose, script | from your IP | Public name for the certificate |
+| `WINKIT_PORT` | compose, script | 2567 | Local port of the container |
 | `VITE_SERVER_URL` | client build | same origin | Where the match server is |
 | `BASE_PATH` | client build | `/` | Path the site is served under |
 | `WINKIT_SERVER` | Pages workflow | none | Becomes `VITE_SERVER_URL` |
@@ -61,7 +61,7 @@ SERTH_HOST=play.example.com docker compose --profile tls up -d --build   # with 
 
 ```sh
 docker compose --profile tls ps
-docker compose logs -f serth
+docker compose logs -f winkit
 curl https://<host>/health
 curl https://<host>/status          # players online
 ```

@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { FL, POWER_HEX, WP, WEAPONS, bodyJoints, clamp, lerp, wrapAngle, type EntitySample, type Joints } from "@serth/shared";
+import { FL, POWER_HEX, WP, WEAPONS, bodyJoints, clamp, lerp, wrapAngle, type EntitySample, type Joints } from "@winkit/shared";
 import { Kit, kitMaterial } from "./kit";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { HOLDS, addWorldWeapon } from "./weapons";

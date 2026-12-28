@@ -2,7 +2,7 @@ import * as THREE from "three";
 import {
   BTN, CAUSE, DT, EV, FL, ITEMS, ITEM_REACH, MAP, MODE, MODES, OUTPOST, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, PW, SOUND, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, clamp, eyePosition, isWeaponItem, lerp, mapAt, mapIndex, rayBody, readSnapshot, viewDir, zoneMargin,
   type EntitySample, type ServerMessages, type Snapshot, type Vec3, type Zone,
-} from "@serth/shared";
+} from "@winkit/shared";
 import { AudioSystem, footSurface, impactSound } from "./audio";
 import { Input } from "./input";
 import { KillCam } from "./killcam";

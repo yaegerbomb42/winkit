@@ -1,5 +1,5 @@
 import { Client, type Room } from "@colyseus/sdk";
-import { MSG, type ClientMessages, type JoinOptions, type ModeId, type Phase, type ServerMessages } from "@serth/shared";
+import { MSG, type ClientMessages, type JoinOptions, type ModeId, type Phase, type ServerMessages } from "@winkit/shared";
 
 export interface PlayerRow { id: number; name: string; team: number; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean }
 export interface MatchState { mode: ModeId; phase: Phase; phaseEnd: number; alpha: number; bravo: number; host: number; code: string; isPrivate: boolean; scoreToWin: number; timeLimit: number; players: Map<string, PlayerRow> }

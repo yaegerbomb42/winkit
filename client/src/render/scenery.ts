@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { mulberry, type GameMap, type WorldPhysics } from "@serth/shared";
+import { mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
 
 /*
  * Grass and rubble. Purely visual and ankle high, so it never hides anyone, and it is drawn in two

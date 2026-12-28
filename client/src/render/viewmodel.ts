@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { MODE, MOVE, WEAPONS, WP, clamp, horizSpeed, lerp, type SimState } from "@serth/shared";
+import { MODE, MOVE, WEAPONS, WP, clamp, horizSpeed, lerp, type SimState } from "@winkit/shared";
 import { Kit, kitMaterial } from "./kit";
 import { BOW, HOLDS, held, type Held, type Hold } from "./weapons";
 

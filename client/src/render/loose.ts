@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { DT, WEAPONS, WP, flightAdvance, flightStep, isWeaponItem, type Drop, type Flyer, type GameMap, type Resting, type Vec3, type WorldPhysics } from "@serth/shared";
+import { DT, WEAPONS, WP, flightAdvance, flightStep, isWeaponItem, type Drop, type Flyer, type GameMap, type Resting, type Vec3, type WorldPhysics } from "@winkit/shared";
 import type { Quality } from "../settings";
 import { scanMaterial, scans } from "./gun";
 import { kitMaterial } from "./kit";

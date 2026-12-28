@@ -1,4 +1,4 @@
-import { BTN, clamp } from "@serth/shared";
+import { BTN, clamp } from "@winkit/shared";
 import { isTouch, settings } from "./settings";
 
 const KEYS: Record<string, number> = {

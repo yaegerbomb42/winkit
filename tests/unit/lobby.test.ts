@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { MODES, OUTPOST, SCORE_CHOICES, TIME_CHOICES, TEAM, WorldPhysics, defaultSettings, initPhysics, sanitizeSettings } from "@serth/shared";
+import { MODES, OUTPOST, SCORE_CHOICES, TIME_CHOICES, TEAM, WorldPhysics, defaultSettings, initPhysics, sanitizeSettings } from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
 import { lobbyLineup } from "../../client/src/render/lobby";
 import type { PlayerRow } from "../../client/src/net";

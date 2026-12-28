@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { MATERIALS, buildMapMeshes, mulberry, type GameMap, type WorldPhysics } from "@serth/shared";
+import { MATERIALS, buildMapMeshes, mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
 import type { Quality } from "../settings";
 import { Turf, addFoliage } from "./foliage";
 import { addScenery, tuft } from "./scenery";

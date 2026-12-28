@@ -1,4 +1,4 @@
-import { MOVE, copySim, createSim, createStepOut, quantizeCommand, simDiffers, stepPlayer, writeCommand, Writer, type Command, type SimState, type Snapshot, type StepOut, type WorldPhysics } from "@serth/shared";
+import { MOVE, copySim, createSim, createStepOut, quantizeCommand, simDiffers, stepPlayer, writeCommand, Writer, type Command, type SimState, type Snapshot, type StepOut, type WorldPhysics } from "@winkit/shared";
 
 interface Pending { cmd: Command; after: SimState; sent: number }
 

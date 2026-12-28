@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { WEAPONS } from "@serth/shared";
+import { WEAPONS } from "@winkit/shared";
 import { held } from "./weapons";
 
 /** Photographs of the actual models for the weapon menu, so nothing has to be drawn twice. */

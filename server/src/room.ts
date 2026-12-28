@@ -4,7 +4,7 @@ import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
 import {
   MAX_PLAYERS, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isMode, mapAt, mapIndex, readCommand,
   type JoinOptions, type ModeId, type ServerMessages,
-} from "@serth/shared";
+} from "@winkit/shared";
 import { Match } from "./game/match";
 import { ticker, traffic } from "./ticker";
 

@@ -1,4 +1,4 @@
-import { VOICE, clamp, voiceGain, type Vec3 } from "@serth/shared";
+import { VOICE, clamp, voiceGain, type Vec3 } from "@winkit/shared";
 import type { MatchState } from "./net";
 import { settings } from "./settings";
 

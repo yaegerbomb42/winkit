@@ -1,4 +1,4 @@
-import { TICK_RATE } from "@serth/shared";
+import { TICK_RATE } from "@winkit/shared";
 
 /**
  * One drift-corrected 60 Hz clock for every match in the process. `setInterval(16.67)` rounds to

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import express from "express";
 import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
-import { initPhysics } from "@serth/shared";
+import { initPhysics } from "@winkit/shared";
 import { MatchRoom } from "./room";
 import { ticker, traffic } from "./ticker";
 

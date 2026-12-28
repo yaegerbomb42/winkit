@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { DECAL, MATERIALS, SURFACE_BODY, SURFACE_NONE, type Vec3 } from "@serth/shared";
+import { DECAL, MATERIALS, SURFACE_BODY, SURFACE_NONE, type Vec3 } from "@winkit/shared";
 import type { Quality } from "../settings";
 
 const QUAD = new THREE.PlaneGeometry(1, 1);

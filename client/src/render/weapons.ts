@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { WP } from "@serth/shared";
+import { WP } from "@winkit/shared";
 import { gun, scanMaterial, scans } from "./gun";
 import type { Kit, V } from "./kit";
 import { Kit as MakeKit, kitMaterial } from "./kit";

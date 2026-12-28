@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { REGION_NAMES, WEAPONS, WP, clamp, lerp, lerpAngle, type EntitySample, type KillClip, type WorldPhysics } from "@serth/shared";
+import { REGION_NAMES, WEAPONS, WP, clamp, lerp, lerpAngle, type EntitySample, type KillClip, type WorldPhysics } from "@winkit/shared";
 import type { AudioSystem } from "./audio";
 import { scanMaterial, scans } from "./render/gun";
 import { kitMaterial } from "./render/kit";

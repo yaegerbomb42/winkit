@@ -1,4 +1,4 @@
-import { ZONE, clamp, type GameMap, type Material } from "@serth/shared";
+import { ZONE, clamp, type GameMap, type Material } from "@winkit/shared";
 import type { Game } from "./game";
 
 const GROUND: Record<Material, string> = { concrete: "#5b5d5a", plaster: "#6b655a", asphalt: "#3b3f41", dirt: "#544a39", wood: "#5d4a33", metal: "#4d5557", sandbag: "#665c44", lamp: "#777", brick: "#5c463c", grass: "#3d4a2c", rock: "#5a5850" };

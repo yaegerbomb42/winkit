@@ -1,6 +1,6 @@
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css";
-import { BTN, CAUSE, HEALTH, LOADOUT, MODES, MODE_IDS, POWERS, POWER_CD, POWER_COLOR, REGION_NAMES, SCORE_CHOICES, TIME_CHOICES, WEAPONS, WP, horizSpeed, powerTime, type JoinOptions, type ModeId, type Phase, type ServerMessages, type SimState, type Zone } from "@serth/shared";
+import { BTN, CAUSE, HEALTH, LOADOUT, MODES, MODE_IDS, POWERS, POWER_CD, POWER_COLOR, REGION_NAMES, SCORE_CHOICES, TIME_CHOICES, WEAPONS, WP, horizSpeed, powerTime, type JoinOptions, type ModeId, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
 import { ordinal, type Game } from "./game";
 import { Minimap } from "./minimap";
 import type { PlayerRow } from "./net";

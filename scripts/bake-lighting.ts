@@ -3,7 +3,7 @@ import { fork } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
-import { mapAt, WorldPhysics, bakeLighting, buildMapMeshes, initPhysics } from "@serth/shared";
+import { mapAt, WorldPhysics, bakeLighting, buildMapMeshes, initPhysics } from "@winkit/shared";
 
 const size = (i: number) => buildMapMeshes(mapAt(i)).map((m) => m.position.length / 3);
 /** Splits the meshes into runs with about the same number of vertices. */

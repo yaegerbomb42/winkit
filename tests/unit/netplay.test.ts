@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BTN, OUTPOST, WorldPhysics, initPhysics, mulberry, readCommand, readSnapshot } from "@serth/shared";
+import { BTN, OUTPOST, WorldPhysics, initPhysics, mulberry, readCommand, readSnapshot } from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
 import { Predictor } from "../../client/src/predict";
 

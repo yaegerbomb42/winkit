@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { mulberry, type GameMap, type WorldPhysics } from "@serth/shared";
+import { mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
 
 /*
  * Signs, posters, maps and screens. Every picture is drawn once into one canvas, and every sign on the

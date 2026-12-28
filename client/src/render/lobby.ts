@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { FL, MODES, type EntitySample } from "@serth/shared";
+import { FL, MODES, type EntitySample } from "@winkit/shared";
 import type { MatchState, PlayerRow } from "../net";
 import type { Quality } from "../settings";
 import { Soldier } from "./soldier";

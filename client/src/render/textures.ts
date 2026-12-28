@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { MATERIALS, clamp, lerp, type Material } from "@serth/shared";
+import { MATERIALS, clamp, lerp, type Material } from "@winkit/shared";
 import { fbm, noise, smooth } from "./noise";
 
 export interface SurfaceSet { map: THREE.Texture; normal: THREE.Texture | null; rough: THREE.Texture | null; metal: number; bump: number; size: number }

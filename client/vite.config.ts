@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 export default defineConfig({
   base: process.env.BASE_PATH ?? "/",
-  resolve: { alias: { "@serth/shared": fileURLToPath(new URL("../shared/src/index.ts", import.meta.url)) } },
+  resolve: { alias: { "@winkit/shared": fileURLToPath(new URL("../shared/src/index.ts", import.meta.url)) } },
   server: { port: 5173, host: true },
   build: { target: "es2022", chunkSizeWarningLimit: 4000 },
 });

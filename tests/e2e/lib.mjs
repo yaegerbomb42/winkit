@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { matchMaker } from "@colyseus/core";
-import { WEAPONS, viewDir } from "@serth/shared";
+import { WEAPONS, viewDir } from "@winkit/shared";
 import { startServer } from "../../server/src/app.ts";
 const { chromium } = createRequire(import.meta.url)("playwright");
 

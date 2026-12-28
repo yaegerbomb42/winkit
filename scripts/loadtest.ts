@@ -10,7 +10,7 @@ import { fork, spawn } from "node:child_process";
 import { cpus } from "node:os";
 import { fileURLToPath } from "node:url";
 import { Client } from "@colyseus/sdk";
-import { BTN, MSG, Writer, readSnapshot, writeCommand, type Snapshot } from "@serth/shared";
+import { BTN, MSG, Writer, readSnapshot, writeCommand, type Snapshot } from "@winkit/shared";
 
 const args = process.argv.slice(2), arg = (k: string, d: string) => { const i = args.indexOf(`--${k}`); return i < 0 ? d : args[i + 1] ?? d; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

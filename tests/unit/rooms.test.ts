@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { matchMaker, type Server } from "@colyseus/core";
 import { Client, type Room } from "@colyseus/sdk";
-import { MOVE, MSG, Writer, buildMapMeshes, mapAt, readSnapshot, voiceGain, writeCommand, type JoinOptions, type ServerMessages, type Snapshot } from "@serth/shared";
+import { MOVE, MSG, Writer, buildMapMeshes, mapAt, readSnapshot, voiceGain, writeCommand, type JoinOptions, type ServerMessages, type Snapshot } from "@winkit/shared";
 import { startServer } from "../../server/src/app";
 import type { MatchRoom } from "../../server/src/room";
 

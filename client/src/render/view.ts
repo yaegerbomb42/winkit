@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { BODY, FL, WEAPONS, WP, clamp, lerp, mapAt, type EntitySample, type SimState, type WorldPhysics } from "@serth/shared";
+import { BODY, FL, WEAPONS, WP, clamp, lerp, mapAt, type EntitySample, type SimState, type WorldPhysics } from "@winkit/shared";
 import { QUALITY, pickPreset, settings, type Quality } from "../settings";
 import { Effects } from "./effects";
 import { Blasts } from "./blasts";

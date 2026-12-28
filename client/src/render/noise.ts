@@ -1,4 +1,4 @@
-import { clamp, hash01 } from "@serth/shared";
+import { clamp, hash01 } from "@winkit/shared";
 
 /** Random values, looked up instead of computed: this file fills millions of texels while someone waits. */
 const RND = new Float32Array(4096), PERM = new Uint16Array(4096);

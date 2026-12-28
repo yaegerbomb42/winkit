@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   ARMOR_MAX, BTN, CAUSE, FL, HEALTH, MODE, MOVE, NET, OUTPOST, POWER, PW, REGION, WEAPONS, WP, SURFACE_BODY, WorldPhysics, bodyJoints, eyePosition, initPhysics, rayBody, readCommand,
   readSnapshot, mapAt, weaponDamage, writeCommand, Writer, quantizeCommand, type Command, type ModeId, type ServerMessages,
-} from "@serth/shared";
+} from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
 import type { Player } from "../../server/src/game/player";
 import { cmd } from "./helpers";

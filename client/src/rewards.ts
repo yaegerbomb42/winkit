@@ -1,4 +1,4 @@
-import { CAUSE, MODES, WP, type ServerMessages } from "@serth/shared";
+import { CAUSE, MODES, WP, type ServerMessages } from "@winkit/shared";
 import type { MatchState } from "./net";
 
 /*

@@ -1,4 +1,4 @@
-import { MapBuilder, WorldPhysics, createSim, createStepOut, initPhysics, stepPlayer, type Command, type SimState, type StepOut } from "@serth/shared";
+import { MapBuilder, WorldPhysics, createSim, createStepOut, initPhysics, stepPlayer, type Command, type SimState, type StepOut } from "@winkit/shared";
 
 export const cmd = (p: Partial<Command> = {}): Command => ({ seq: 0, buttons: 0, mx: 0, my: 0, yaw: 0, pitch: 0, view: 0, ...p });
 export async function flatWorld(build?: (b: MapBuilder) => void) {

@@ -4,7 +4,7 @@
  *   npm run test:e2e -- tdm     one scenario
  *   SHOTS=dir npm run test:e2e  also save screenshots
  */
-import { OUTPOST, POWERS, WEAPONS, WP, zoneMargin } from "@serth/shared";
+import { OUTPOST, POWERS, WEAPONS, WP, zoneMargin } from "@winkit/shared";
 import { check, goLive, idOf, matchOf, place, player, privateMatch, server, sleep, until } from "./lib.mjs";
 
 const A = [-31, -29.5], B = [-25, -29.5]; // Open ground by the north wall, six metres apart

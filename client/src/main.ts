@@ -1,4 +1,4 @@
-import { initPhysics } from "@serth/shared";
+import { initPhysics } from "@winkit/shared";
 import { Game } from "./game";
 import { UI } from "./ui";
 

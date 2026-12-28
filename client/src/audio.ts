@@ -1,4 +1,4 @@
-import { MATERIALS, WEAPONS, WP, clamp, type Vec3, type WorldPhysics } from "@serth/shared";
+import { MATERIALS, WEAPONS, WP, clamp, type Vec3, type WorldPhysics } from "@winkit/shared";
 import { isTouch, settings } from "./settings";
 
 /*

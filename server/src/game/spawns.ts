@@ -1,4 +1,4 @@
-import type { GameMap, SpawnPoint, WorldPhysics } from "@serth/shared";
+import type { GameMap, SpawnPoint, WorldPhysics } from "@winkit/shared";
 import type { Player } from "./player";
 
 /**

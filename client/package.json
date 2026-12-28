@@ -1,1 +1,1 @@
-{"name":"@serth/client","version":"0.1.0","private":true,"type":"module","scripts":{"dev":"vite","build":"vite build","preview":"vite preview"},"dependencies":{"@colyseus/sdk":"^0.18.11","@fontsource/barlow":"^6.0.1","@fontsource/barlow-condensed":"^6.0.1","three":"^0.188.0"}}
+{"name":"@winkit/client","version":"0.1.0","private":true,"type":"module","scripts":{"dev":"vite","build":"vite build","preview":"vite preview"},"dependencies":{"@colyseus/sdk":"^0.18.11","@fontsource/barlow":"^6.0.1","@fontsource/barlow-condensed":"^6.0.1","three":"^0.188.0"}}

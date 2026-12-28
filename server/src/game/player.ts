@@ -1,4 +1,4 @@
-import { FL, HEALTH, MODE, NET, createSim, type ClipShot, type Command, type EntitySample, type SimState } from "@serth/shared";
+import { FL, HEALTH, MODE, NET, createSim, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
 
 export class Player {
   sim: SimState;

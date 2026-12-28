@@ -1,4 +1,4 @@
-import { WEAPONS, clampLoadout } from "@serth/shared";
+import { WEAPONS, clampLoadout } from "@winkit/shared";
 
 export type Preset = "low" | "medium" | "high";
 export interface Settings {

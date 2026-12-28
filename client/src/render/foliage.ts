@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { mulberry, type GameMap, type Prop, type WorldPhysics } from "@serth/shared";
+import { mulberry, type GameMap, type Prop, type WorldPhysics } from "@winkit/shared";
 import { loadTexture } from "./textures";
 
 /* Trees, boulders and bushes of the big map, each kind drawn a chunk at a time, and grass that grows around wherever you are. */
