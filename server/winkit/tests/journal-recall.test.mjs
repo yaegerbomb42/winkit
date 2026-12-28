@@ -137,6 +137,24 @@ test("ties break deterministically: newer ts first", () => {
   assert.deepEqual(jr.search("ember").map((h) => h.id), ["new", "old"]);
 });
 
+test("incremental add: events added after construction are searchable without a rebuild", () => {
+  const jr = new JournalRecall([ev("seed", "routine morning walk", 1)]);
+  assert.deepEqual(jr.search("quasar").map((h) => h.id), []);
+  jr.add(ev("late", "the quasar lantern was carried home", 2));
+  assert.deepEqual(jr.search("quasar lantern").map((h) => h.id), ["late"]);
+  jr.addAll([ev("later", "quasar paperwork filed at noon", 3)]);
+  assert.deepEqual(
+    jr.search("quasar", { limit: 10 }).map((h) => h.id).sort(),
+    ["late", "later"],
+  );
+  // ISO-string ts values also break ties, newer first.
+  const byDate = createJournalRecall([
+    ev("jan", "identical ember text", "2026-01-01T00:00:00Z"),
+    ev("dec", "identical ember text", "2026-12-01T00:00:00Z"),
+  ]);
+  assert.deepEqual(byDate.search("ember").map((h) => h.id), ["dec", "jan"]);
+});
+
 test("validation: bad events and bad queries throw TypeError", () => {
   const jr = new JournalRecall();
   assert.throws(() => jr.add(null), TypeError);

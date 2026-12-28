@@ -14,7 +14,7 @@ export const isWork = (e: Entry) => WORK.has(e.kind);
 
 export function buildTrace(entries: readonly Entry[], running: boolean): Trace | null {
   let from = -1;
-  for (let i = entries.length - 1; i >= 0; i--) if (entries[i].kind === "user") { from = i; break; }
+  for (let i = entries.length - 1; i >= 0; i--) if (entries[i].kind === "user" && !entries[i].aside) { from = i; break; }
   if (from < 0) return null;
   const run = entries.slice(from).filter((e) => typeof e.at === "number");
   if (!run.length) return null;
@@ -57,7 +57,7 @@ export type StreamBlock = { type: "entry"; entry: Entry } | { type: "work"; id: 
 export function groupStream(entries: readonly Entry[]): StreamBlock[] {
   const out: StreamBlock[] = [];
   for (const e of entries) {
-    if (e.kind === "user" || e.kind === "assistant" || (e.kind === "error" && e.tag !== "mcp")) { out.push({ type: "entry", entry: e }); continue; }
+    if (e.kind === "user" || e.kind === "assistant" || e.settlement || (e.kind === "error" && e.tag !== "mcp")) { out.push({ type: "entry", entry: e }); continue; }
     const last = out[out.length - 1];
     if (last?.type === "work") last.entries.push(e);
     else out.push({ type: "work", id: e.id, entries: [e] });
@@ -69,10 +69,11 @@ const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? o
 export function describeWork(entries: readonly Entry[]): string {
   const n = (k: EntryKind) => entries.filter((e) => e.kind === k).length;
   const files = new Set(entries.filter((e) => e.kind === "file").map((e) => e.text)).size;
+  const web = entries.filter((e) => e.tag === "web").length;
   const contexts = entries.filter((e) => e.context).length, tools = n("tool") - contexts;
   const parts = [
     files && `edited or read ${plural(files, "file")}`, n("bash") && `ran ${plural(n("bash"), "command")}`,
-    n("browser") && `${plural(n("browser"), "browser step")}`, n("computer") && `${plural(n("computer"), "computer step")}`, tools && `used ${plural(tools, "tool")}`, contexts && `opened ${plural(contexts, "context")}`,
+    web && `looked up ${plural(web, "page or search", "pages and searches")}`, n("browser") - web > 0 && `${plural(n("browser") - web, "browser step")}`, n("computer") && `${plural(n("computer"), "computer step")}`, tools && `used ${plural(tools, "tool")}`, contexts && `opened ${plural(contexts, "context")}`,
   ].filter(Boolean) as string[];
   const saved = entries.find((e) => e.kind === "checkpoint" && (e.checkpoint?.filesChanged ?? 0) > 0)?.checkpoint;
   if (!parts.length && saved) return `Saved a version, ${plural(saved.filesChanged, "file")} changed`;

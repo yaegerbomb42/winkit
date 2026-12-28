@@ -36,7 +36,9 @@ export function RunTrace({ entries, running, stats, limits, free }: { entries: E
   const main = trace.lanes[0];
   const end = main.to ?? Math.max(now, trace.startedAt);
   const elapsed = end - trace.startedAt;
-  const deadline = running ? limits.minutes * 60_000 : 0;
+  // The run's own limits once the daemon reports them; the dials only until then.
+  const left = rails?.remainingMs, deadline = running ? (left === undefined ? limits.minutes * 60_000 : elapsed + left) : 0;
+  const cap = rails?.capUsd ?? limits.usd, nothing = free && !(cap > 0);
   const past = headAt(elapsed, deadline) * (W - PAD * 2);
   const x = (at: number) => PAD + (Math.min(Math.max(0, at - trace.startedAt), elapsed) / Math.max(1, elapsed)) * past;
   const h = 12 + trace.lanes.length * LANE;
@@ -59,8 +61,8 @@ export function RunTrace({ entries, running, stats, limits, free }: { entries: E
         {running && <circle className="head" cx={x(end)} cy={10} r={3.5} />}
       </svg>
       <dl>
-        <div><dt>Time</dt><dd>{clock(elapsed)}{running && <span> of {clock(deadline)}</span>}</dd></div>
-        <div><dt>Spent</dt><dd>{free ? "$0" : spent === undefined ? "—" : "$" + spent.toFixed(2)}{running && !free && <span> of ${limits.usd}</span>}</dd></div>
+        <div><dt>Time</dt><dd>{clock(elapsed)}{running && <span>, {clock(Math.max(0, deadline - elapsed))} left</span>}</dd></div>
+        <div><dt>Spent</dt><dd>{nothing ? "$0" : spent === undefined ? "—" : "$" + spent.toFixed(2)}{running && !nothing && <span> of ${cap.toFixed(2)}</span>}</dd></div>
         <div><dt>Tokens</dt><dd>{compact(stats.tokens)}</dd></div>
         <div><dt>Contexts</dt><dd>{contexts}</dd></div>
         <div><dt>Steps</dt><dd>{trace.steps}</dd></div>

@@ -193,6 +193,26 @@ export function terminateRunProc(proc, { graceMs = 5000 } = {}) {
  * queue is held (journal events already surfaced them) rather than injected
  * into whichever run happens to call next.
  */
+/**
+ * Messages the user sends while a run is working. They wait on the run itself and
+ * go out with that run's next model request; a run that ends first hands them
+ * back, so nothing the user typed is lost.
+ */
+export const MAX_WAITING_MESSAGES = 20;
+export function queueUserMessage(run, text, id) {
+  const waiting = (run.userMessages ||= []);
+  if (waiting.length >= MAX_WAITING_MESSAGES) return false;
+  waiting.push({ id, text });
+  return true;
+}
+/** Empties the queue into one note for the model, or null when nothing waits. */
+export function takeUserMessages(run) {
+  const waiting = run?.userMessages || [];
+  if (!waiting.length) return null;
+  run.userMessages = [];
+  return { ids: waiting.map((m) => m.id), note: "[New message from the user while you work. Take it into account from here on; it overrides earlier instructions where they conflict.]\n" + waiting.map((m) => m.text).join("\n\n") };
+}
+
 export function drainNudgesForGateway(w) {
   const queued = w && Array.isArray(w.pendingNudges) ? w.pendingNudges : [];
   if (!queued.length) return [];

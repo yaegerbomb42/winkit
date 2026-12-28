@@ -37,6 +37,7 @@ import { copyableReply, replyMeta } from "@/lib/replyActions";
 import { codeBlockMeta, copyableCode } from "@/lib/codeBlock";
 import { copyableOutput, outputCopyMeta } from "@/lib/outputCopy";
 import { searchBarState, trajectoryErrorCount } from "@/lib/searchBar";
+import { nextFoldSignal, stepBlockCount, stepFoldState, type StepFoldSignal } from "@/lib/stepFold";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -1111,8 +1112,17 @@ function Row({ e, isRunActive, onRestored, onRetry, nested = false, loopJournal 
 }
 
 /** Collapsible summary row for a run of low-level tool calls; full detail stays one click away. */
-function Step({ entries, isRunActive, onRestored, loopJournal = [] }: { entries: Entry[]; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; loopJournal?: LoopBreakerMeta[] }) {
+function Step({ entries, isRunActive, onRestored, loopJournal = [], foldSignal = null }: { entries: Entry[]; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; loopJournal?: LoopBreakerMeta[]; foldSignal?: StepFoldSignal | null }) {
   const [open, setOpen] = useState(false);
+  // Bulk expand/collapse: applies on each nonce bump (and on mount, so a
+  // step group that appears mid-run matches the last bulk fold). Toggling
+  // this step individually afterwards still wins until the next bulk fold.
+  const foldNonce = foldSignal?.nonce ?? 0;
+  const [appliedFoldNonce, setAppliedFoldNonce] = useState(0);
+  if (foldSignal && appliedFoldNonce !== foldNonce) {
+    setAppliedFoldNonce(foldNonce);
+    setOpen(foldSignal.open);
+  }
   const { title, detail, icon } = stepSummary(entries);
   const suppressed = outputTotals(entries);
   const stepTime = stepToolTime(entries);
@@ -1670,6 +1680,7 @@ export function ActivityLog({
   const audit = useMemo(() => auditActionLog(entries), [entries]);
   const filtered = useMemo(() => filterActionLog(entries, { query, errorsOnly }), [entries, query, errorsOnly]);
   const bar = searchBarState({ query, errorsOnly, filtered: filtered.length, total: entries.length, errorCount: trajectoryErrorCount(entries) });
+  const [foldSignal, setFoldSignal] = useState<StepFoldSignal | null>(null);
   const clearSearch = () => { setQuery(""); setErrorsOnly(false); };
   // Replay prefix is by identity over the FULL list; the filter only hides rows.
   const visible = useMemo(() => {
@@ -1692,6 +1703,7 @@ export function ActivityLog({
     () => mergeAuditIntoBlocks(toBlocks(visible), (b) => (b.kind === "entry" ? b.entry.at ?? null : b.entries[0]?.at ?? null), visibleAudit),
     [visible, visibleAudit],
   );
+  const fold = stepFoldState({ stepCount: stepBlockCount(timelineRows), signal: foldSignal });
   const selectEntry = (e: Entry) => setCursor(cursorSelect(cur, sessionId, e));
   useEffect(() => {
     const onVmFocus = () => {
@@ -1837,6 +1849,11 @@ export function ActivityLog({
               title={replaying ? "Adapter audit events in this session (hidden during replay)" : "Adapter audit events recorded by the daemon during this session, interleaved in the trajectory"}
               className={`rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums ${showAudit ? "border-amber-300/30 text-amber-100/90" : "border-white/[0.08] text-white/35"}`}>audit {windowAudit.length}</button>
           )}
+          {fold.show && (
+            <button type="button" aria-label={fold.ariaLabel} title={`${fold.ariaLabel} — individual steps still toggle on their own`}
+              onClick={() => setFoldSignal((v) => nextFoldSignal(v))}
+              className="shrink-0 rounded-full border border-white/[0.08] px-1.5 py-px font-mono text-[9px] tabular-nums text-white/35 hover:text-white/80">{fold.label}</button>
+          )}
           <span className="font-mono text-[9px] tabular-nums text-white/25" title={[...audit.violations, ...audit.gaps].join("\n") || "Sequence integrity verified"}>
             {bar.countLabel}{audit.violations.length ? ` · ⚠ ${audit.violations.length}` : " · ✓"}
           </span>
@@ -1877,7 +1894,7 @@ export function ActivityLog({
             {timelineRows.map((r) => {
               if (r.kind === "audit") return <AuditRow key={r.item.id} item={r.item} />;
               const b = r.block;
-              if (b.kind === "step") return <Step key={b.key} entries={b.entries} isRunActive={running} onRestored={restored} loopJournal={loopJournal} />;
+              if (b.kind === "step") return <Step key={b.key} entries={b.entries} isRunActive={running} onRestored={restored} loopJournal={loopJournal} foldSignal={foldSignal} />;
               const e = b.entry;
               return (
                 <div key={e.id} data-entry-id={e.id} onClick={() => selectEntry(e)}

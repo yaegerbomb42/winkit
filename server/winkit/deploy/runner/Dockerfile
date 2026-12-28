@@ -25,7 +25,9 @@ COPY daemon ./daemon
 COPY shared ./shared
 COPY vm ./vm
 # Stdio bridge from an agent run here to the desktop container's controller.
-COPY deploy/computer/desk-mcp.cjs ./deploy/computer/desk-mcp.cjs
+COPY deploy/computer/desk-mcp.cjs deploy/computer/desk-tools.json ./deploy/computer/
+# Child isolation for hosts that mount the Docker socket (docker-compose.computer.yml).
+COPY deploy/runner/isolate.mjs deploy/runner/as-agent.pl ./deploy/runner/
 # Ops: workspace bundle export from inside the runner (see selfhost README).
 COPY scripts/workspace-bundle.mjs ./scripts/workspace-bundle.mjs
 

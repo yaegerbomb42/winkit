@@ -112,7 +112,7 @@ test("egress allowlist defaults, parses and rejects bad hosts", () => {
   assert.deepEqual(custom.allowlist, ["github.com", "*.example.com"]);
   assert.equal(runtimeEgress({ WINKIT_RUNTIME_EGRESS: "none" }).allowlist.length, 0);
   assert.throws(() => runtimeEgress({ WINKIT_RUNTIME_EGRESS_ALLOWLIST: "bad host!" }), /invalid egress allowlist host/);
-  assert.throws(() => runtimeEgress({ WINKIT_RUNTIME_EGRESS: "nope" }), /none\|allowlist\|open/);
+  assert.throws(() => runtimeEgress({ WINKIT_RUNTIME_EGRESS: "nope" }), /none\|allowlist\|web\|open/);
 });
 
 /* ───────────────────────── snapshot + pill ───────────────────────── */

@@ -27,24 +27,9 @@ ENV = dict(os.environ, DISPLAY=os.environ.get("DISPLAY", ":99"))
 METHODS = ("ax", "browser", "vision")
 MAX_LINES, MAX_STEPS, MAX_BODY = 90, 12, 1 << 20
 
-STEP = {"type": "object", "required": ["do"], "properties": {
-    "do": {"type": "string", "enum": ["click", "double", "right", "hover", "type", "key", "scroll", "drag", "open", "wait"]},
-    "at": {"type": "string", "description": "Ref from look (a12, b5, v3) or pixels 'x,y'"},
-    "to": {"type": "string", "description": "drag target"},
-    "text": {"type": "string", "description": "type: text. key: combo like ctrl+l. open: URL, or terminal|files|editor|browser"},
-    "clear": {"type": "boolean", "description": "type: replace existing text"},
-    "amount": {"type": "integer", "description": "scroll notches (negative = up) or wait ms"}}}
-TOOLS = [
-    {"name": "computer_look", "description": "Read the desktop as short text lines, each with a ref to act on. Cheap; prefer it to images.",
-     "parameters": {"type": "object", "properties": {
-         "method": {"type": "string", "enum": ["auto", *METHODS], "description": "default auto"},
-         "find": {"type": "string", "description": "only lines containing this"},
-         "text": {"type": "boolean", "description": "also return readable page text"},
-         "image": {"type": "boolean", "description": "attach a screenshot (costly)"}}}},
-    {"name": "computer_act", "description": "Do 1-12 steps in order, stopping at the first failure. Returns only what changed, so another look is rarely needed.",
-     "parameters": {"type": "object", "required": ["steps"], "properties": {
-         "steps": {"type": "array", "minItems": 1, "maxItems": MAX_STEPS, "items": STEP}}}},
-]
+# The two tools every model gets. desk-mcp.cjs publishes the same file.
+with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "desk-tools.json"), encoding="utf-8") as f:
+    TOOLS = json.load(f)
 
 
 class DeskError(Exception):

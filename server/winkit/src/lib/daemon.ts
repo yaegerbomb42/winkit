@@ -710,7 +710,7 @@ export type HitlStatus = { locked: boolean; lock: { since: string | null; by: st
 export type ContextPlane = { id: string; label: string; budget: number; tokens: number; pct: number };
 export type ContextStats = { runId: string | null; events: number; budget: number; total: number; usedPct: number; planes: ContextPlane[]; masked: number; dropped: number; images: { kept: number; archived: number }; lastCompaction: { at: string } | null };
 
-async function daemonJson<T>(s: Settings, pathname: string, init?: { method?: string; body?: unknown }): Promise<T> {
+export async function daemonJson<T>(s: Settings, pathname: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const r = await fetch(`${daemonBase(s)}${pathname}`, {
     method: init?.method ?? "GET",
     headers: daemonHeaders(s),

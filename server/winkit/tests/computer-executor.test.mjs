@@ -238,17 +238,44 @@ test("egress: WINKIT_COMPUTER_PROXY_IMAGE overrides the sidecar image", async ()
   assert.equal(runArgv.at(-1), "winkit/tinyproxy:local");
 });
 
-test("egress: keeps a running proxy container", async () => {
-  const calls = [];
+test("egress: keeps a running proxy until its policy changes", async () => {
+  let calls = [], version = null;
   const run = async (cmd, args) => {
     calls.push(args);
-    if (args[0] === "inspect" && args[1] === "-f") return { stdout: "true\n" };
+    if (args[0] === "inspect" && !version) throw new Error("no such container");
+    if (args[0] === "inspect" && args[1] === "-f") return { stdout: "true " + version + "\n" };
+    if (args[0] === "run") version = args.find((a) => a.startsWith("winkit.computer.egress-version=")).split("=")[1];
     return { stdout: "" };
   };
-  const { executor } = harness({}, run);
-  await executor.ensureEgress();
-  assert.ok(!calls.some((a) => a[0] === "rm"), "running proxy not removed");
-  assert.ok(!calls.some((a) => a[0] === "run"), "running proxy not recreated");
+  await harness({}, run).executor.ensureEgress();
+  assert.ok(version, "started once");
+  calls = [];
+  await harness({}, run).executor.ensureEgress();
+  assert.ok(!calls.some((a) => a[0] === "rm" || a[0] === "run"), "same policy: left alone");
+  await harness({ WINKIT_COMPUTER_EGRESS: "web" }, run).executor.ensureEgress();
+  assert.ok(calls.some((a) => a[0] === "rm" && a[2] === "winkit-egress-proxy"), "new policy: replaced");
+  const started = calls.find((a) => a[0] === "run");
+  assert.ok(started.includes("/opt/winkit/egress-proxy.cjs") && started.includes("winkit-egress") && !started.includes("--privileged"));
+});
+
+test("egress: a new image under the same tag replaces the sidecar", async () => {
+  let id = "sha256:one", version = null, calls = [];
+  const run = async (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "image") return { stdout: id + "\n" };
+    if (args[0] === "inspect" && !version) throw new Error("no such container");
+    if (args[0] === "inspect" && args[1] === "-f") return { stdout: "true " + version + "\n" };
+    if (args[0] === "run") version = args.find((a) => a.startsWith("winkit.computer.egress-version=")).split("=")[1];
+    return { stdout: "" };
+  };
+  const ensure = () => harness({ WINKIT_COMPUTER_EGRESS: "web" }, run).executor.ensureEgress();
+  await ensure();
+  calls = [];
+  await ensure();
+  assert.ok(!calls.some((a) => a[0] === "rm"), "same image: left alone");
+  id = "sha256:two";
+  await ensure();
+  assert.ok(calls.some((a) => a[0] === "rm" && a[2] === "winkit-egress-proxy"), "new image: replaced");
 });
 
 test("egress: recreates a stopped/exited proxy container", async () => {

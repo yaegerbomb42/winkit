@@ -39,9 +39,10 @@ function redactErrorText(value, maxChars = 300) {
   return text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text;
 }
 
-const ALLOWED_PROVIDERS = new Set(["gmail", "gcal", "gdrive", "imap", "caldav", "github"]);
+const ALLOWED_PROVIDERS = new Set(["web", "gmail", "gcal", "gdrive", "imap", "caldav", "github"]);
 /** Tool prefix -> connectors allowed to serve it (fail closed on mismatched pairs). */
 const PROVIDERS_BY_PREFIX = {
+  web: ["web"],
   email: ["gmail", "imap"],
   calendar: ["gcal", "caldav"],
   drive: ["gdrive"],
@@ -53,6 +54,8 @@ const PROVIDERS_BY_PREFIX = {
 
 /** tool name -> [connector, action]. Connector may be overridden per call (provider arg). */
 const TOOL_MAP = {
+  web_search: ["web", "web.search"],
+  web_read: ["web", "web.fetch"],
   email_search: ["gmail", "email.search"],
   email_read: ["gmail", "email.read"],
   email_draft: ["gmail", "email.draft"],
@@ -116,6 +119,15 @@ const TOOLS = [
   tool("pr_merge", "Merge a GitHub pull request. APPROVAL REQUIRED.", { owner: str("Repository owner"), repo: str("Repository name"), pr: { type: "integer", description: "Pull request number" }, commit_title: str("Merge commit title") }, ["owner", "repo", "pr"]),
 ];
 
+/** Mounted on its own in every run; needs no connected account. */
+const WEB_TOOLS = [
+  { name: "web_search", description: "Search the web. Returns titles, links and extracts. Follow with web_read for the page itself.",
+    inputSchema: { type: "object", properties: { query: str("What to search for"), count: { type: "integer", minimum: 1, maximum: 10 } }, required: ["query"], additionalProperties: false } },
+  { name: "web_read", description: "Read a public web page or text file as plain text. Long pages come in slices: use find to jump to a passage, or offset with the returned nextOffset.",
+    inputSchema: { type: "object", properties: { url: str("Full URL"), find: str("Jump to this text"), offset: { type: "integer", minimum: 0 }, chars: { type: "integer", minimum: 500, maximum: 20000 } }, required: ["url"], additionalProperties: false } },
+];
+const WEB_ONLY = process.env.WINKIT_TOOLSET === "web";
+
 async function callAction(connector, action, args, fetchImpl = fetch) {
   if (typeof connector !== "string" || !connector || typeof action !== "string" || !action) throw new Error("connector and action are required");
   let res;
@@ -152,12 +164,19 @@ async function callTool(name, args = {}, fetchImpl = fetch) {
   const compatible = PROVIDERS_BY_PREFIX[prefix] || [];
   if (!compatible.includes(connector)) throw new Error("provider cannot be used for this tool");
   const { provider, ...rest } = args;
-  const defn = TOOLS.find((t) => t.name === name);
+  const defn = [...TOOLS, ...WEB_TOOLS].find((t) => t.name === name);
   for (const key of (defn && defn.inputSchema && defn.inputSchema.required) || []) {
     const v = rest[key];
     if (v === undefined || v === null || (typeof v === "string" && !v.trim())) throw new Error(name + " needs " + key);
   }
-  return callAction(connector, action, rest, fetchImpl);
+  if (name === "web_read") rest.slice = true;
+  const result = await callAction(connector, action, rest, fetchImpl);
+  // Page and search text reads better, and costs less, as text than as escaped JSON.
+  if (connector === "web" && result && typeof result.text === "string") {
+    const { text, ...meta } = result;
+    return JSON.stringify(meta) + "\n\n" + text;
+  }
+  return result;
 }
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -169,15 +188,16 @@ const out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: 
 async function handle(msg) {
   if (msg.id === undefined || msg.id === null) return;
   const id = msg.id;
-  if (msg.method === "initialize") return out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: "winkit-connectors", version: "1.0.0" } } });
-  if (msg.method === "tools/list") return out({ id, result: { tools: TOOLS } });
+  if (msg.method === "initialize") return out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: WEB_ONLY ? "winkit-web" : "winkit-connectors", version: "1.0.0" } } });
+  if (msg.method === "tools/list") return out({ id, result: { tools: WEB_ONLY ? WEB_TOOLS : TOOLS } });
   if (msg.method === "ping") return out({ id, result: {} });
   if (msg.method === "tools/call") {
     const p = msg.params || {};
     const a = p.arguments && typeof p.arguments === "object" ? p.arguments : {};
     try {
+      if (WEB_ONLY !== /^web_/.test(String(p.name))) throw new Error("unknown tool " + p.name);
       const r = await callTool(p.name, a);
-      return out({ id, result: { content: [{ type: "text", text: JSON.stringify(r) }] } });
+      return out({ id, result: { content: [{ type: "text", text: typeof r === "string" ? r : JSON.stringify(r) }] } });
     } catch (e) {
       const text = redactErrorText((e && e.message) || e) || "connector action failed";
       return out({ id, result: { isError: true, content: [{ type: "text", text }] } });
@@ -203,4 +223,4 @@ if (require.main === module) process.stdin.on("data", (d) => {
   }
 });
 
-module.exports = { TOOLS, TOOL_MAP, callTool, callAction, negotiateProtocolVersion, resolveProxyBase, redactErrorText, BASE };
+module.exports = { TOOLS, WEB_TOOLS, TOOL_MAP, callTool, callAction, negotiateProtocolVersion, resolveProxyBase, redactErrorText, BASE };

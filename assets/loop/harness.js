@@ -69,13 +69,14 @@ const ASK = [
 
 /**
  * System-1 gate: deterministic, zero tokens. `deny` is never run; `ask` needs a
- * human; read-only autonomy turns any write into `deny`.
+ * human unless the owner chose Autopilot; read-only autonomy turns any write into `deny`.
  */
 export function gate(action, { autonomy = "local-edits" } = {}) {
   const tool = String(action?.tool ?? "");
   const command = typeof action?.input === "string" ? action.input : String(action?.input?.command ?? "");
   if (command && DENY.some((re) => re.test(command))) return { verdict: "deny", reason: "destructive command is never allowed" };
   if (autonomy === "read-only" && /^(write|edit|multiedit|notebookedit)$/i.test(tool)) return { verdict: "deny", reason: "run is read-only" };
+  if (autonomy === "full") return { verdict: "allow", reason: "" };
   if (command && ASK.some((re) => re.test(command))) return { verdict: "ask", reason: "irreversible or leaves this machine" };
   if (/send|publish|deploy|purchase/i.test(tool)) return { verdict: "ask", reason: "external action" };
   return { verdict: "allow", reason: "" };

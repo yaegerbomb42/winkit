@@ -13,7 +13,7 @@ import { getSettingsV2, recordHealth, updateRouting } from "./settingsV2";
 import { resolveModelCapabilities, perceptionTier, resolveProviderRoute, routingIsConfigured, type ModelRef, type RoutingHealth, type SettingsV2, type TierRole } from "./providers/router";
 import { compilePromptContext, effectiveContextControls, loadIdentityDocs, receiptForCompiled, summarizeTurns, turnsFromEntries, type CompiledContext, type ContextControls, type ContextReceipt } from "./contextEngine";
 import { resolveToolLatencyMs } from "./toolDuration";
-import { emptyTrajectory, projectEvents, reconcileTerminal, reduceTrajectory, SeqGate, trajectoryDelta, TrajectoryProjector } from "./trajectory";
+import { emptyTrajectory, projectEvents, withPrompts, reconcileTerminal, reduceTrajectory, SeqGate, trajectoryDelta, TrajectoryProjector } from "./trajectory";
 import { extractMemoryCandidates, MemoryClient, memorySimilarity, isActiveMemory, retrieveMemories, type MemoryRecord } from "./memory";
 import {
   distillTaste,
@@ -38,6 +38,7 @@ import { cachedGoalContext } from "./goals";
 import { loopBreakerCard, loopBreakerFromDeniedText, parseLoopBreakerEvent, type LoopBreakerMeta } from "./loopBreaker";
 import type { PlanItem } from "./planCard";
 import { getLimits, pathForRun, planForTime } from "./runLimits";
+import { parseSettlement, type Choice, type Settlement } from "./market";
 import type { FileEdit } from "./changedFiles";
 
 export type EntryKind = "user" | "assistant" | "thought" | "thinking" | "bash" | "file" | "computer" | "browser" | "tool" | "status" | "error" | "checkpoint" | "rollback";
@@ -77,6 +78,12 @@ export type Entry = {
   fileEdit?: FileEdit;
   /** Tool wall latency (tool_use -> tool_result) when both stamps were recorded; absent = unmeasured. */
   toolLatencyMs?: number;
+  /** A message sent while the task was running; it does not start a new run. */
+  aside?: boolean;
+  /** Set while such a message has not reached the agent yet. */
+  waiting?: string;
+  /** The closing receipt of a quoted run. */
+  settlement?: Settlement;
   /** A context the agent opened (sub-agent); endedAt appears when the harness reports it finished. */
   context?: { taskId: string; endedAt?: number };
   /** Served-model badge for the turn that produced this entry; absent when unknown (older entries). */
@@ -996,7 +1003,18 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         return;
       }
       if (ev.type === "winkit") {
+        if (ev.event === "message:queued" && ev.id) {
+          const id = String(ev.id);
+          // Already on screen when it was typed here; new when it came from another device or a replay.
+          setEntries((l) => l.some((e) => e.waiting === id) ? l : [...l, { id: ++seq.current, kind: "user", tag: "you", text: String(ev.text ?? ""), at: Date.now(), aside: true, waiting: id }]);
+        }
+        if (ev.event === "message:delivered" && Array.isArray(ev.ids)) {
+          const ids = new Set(ev.ids.map(String));
+          setEntries((l) => l.map((e) => (e.waiting && ids.has(e.waiting) ? { ...e, waiting: undefined } : e)));
+        }
         if (ev.event === "usage") setStats((x) => ({ ...x, tokens: x.tokens + (Number(ev.inputTokens) || 0) + (Number(ev.outputTokens) || 0) }));
+        const settlement = ev.event === "market:settled" ? parseSettlement(ev.settlement) : null;
+        if (settlement) add({ kind: "status", tag: "receipt", text: settlement.outcomeLabel, settlement });
         if (ev.event === "stderr" && ev.text) add({ kind: "error", tag: "error", text: /--resume|session/i.test(String(ev.text)) ? "Couldn't resume the previous session — send again to start fresh." : oneLine(String(ev.text), 300), err: true });
         if (ev.event === "checkpoint") {
           const cp = checkpointEntry(ev);
@@ -1180,7 +1198,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   );
 
   const send = useCallback(
-    async (prompt: string, atts: Attachment[]) => {
+    async (prompt: string, atts: Attachment[], quote?: Choice) => {
       const s = getSettings();
       const startSeq = seq.current;
       ledger.current = emptyTrajectory();
@@ -1305,8 +1323,9 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           prompt,
           sessionId: session.current,
           provider: providerBody,
-          runtimePlan: planForTime(plan, getLimits()),
-          path: pathForRun(getLimits()),
+          runtimePlan: planForTime(plan, { ...getLimits(), minutes: quote?.customize.minutes ?? getLimits().minutes }),
+          // A quote already fixes the model, the limits and the price.
+          ...(quote ? { quote } : { path: pathForRun(getLimits()) }),
           brainContext: prepared.brainContext,
           focusGraveyard: deadEnds.map((entry) => entry.approach).filter((value) => /^[^:\s]{1,80}:[a-f0-9]{16}$/.test(value)).slice(-100),
           brain: { role: brainRoute.role, taskKind: brainRoute.taskKind, source: brainRoute.source },
@@ -1392,6 +1411,25 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
     [add, addCtx, handle, finishRun, follow, resetVmAfterTask, ensureSession],
   );
 
+  /** Says something to the running task. False when it could not be handed over; the text is then still the caller's. */
+  const say = useCallback(async (text: string): Promise<boolean> => {
+    const runId = activeRun.current;
+    if (!runId) return false;
+    const id = crypto.randomUUID();
+    const entry = add({ kind: "user", tag: "you", text, aside: true, waiting: id });
+    const r = await post(getSettings(), "/runs/" + runId + "/message", { text, id });
+    if (r?.ok) return true;
+    setEntries((l) => l.filter((e) => e.id !== entry));
+    return false;
+  }, [add]);
+
+  /** Takes back messages that never reached the agent, so they can start the next task. */
+  const takeWaiting = useCallback((): string => {
+    const left = entries.filter((e) => e.waiting);
+    if (left.length) setEntries((l) => l.filter((e) => !e.waiting));
+    return left.map((e) => e.text).join("\n\n");
+  }, [entries]);
+
   const stop = useCallback(() => {
     if (runGoal.current) recordCompassSignal({ kind: "run-canceled", topic: tasteTopic(runGoal.current), sessionId: persistSession.current });
     abort.current?.abort();
@@ -1462,9 +1500,10 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           classifyTool: (name, input) => classify(name, input),
         });
         projector.current = projected;
-        if (projected.entries.length) {
+        const history = withPrompts(bundle.runs, projected.entries);
+        if (history.length) {
           setEntries(
-            projected.entries.map((e, i) => ({
+            history.map((e, i) => ({
               id: i + 1,
               kind: e.kind as EntryKind,
               tag: e.tag,
@@ -1477,13 +1516,15 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
               ...(e.plan?.length ? { plan: e.plan } : {}),
               ...(e.fileEdit ? { fileEdit: e.fileEdit } : {}),
               ...(e.toolLatencyMs !== undefined ? { toolLatencyMs: e.toolLatencyMs } : {}),
+              ...(e.settlement ? { settlement: e.settlement } : {}),
+              ...(e.aside ? { aside: true } : {}),
               turn: e.turn,
               runId: e.identity.runId,
               seq: e.identity.seq,
               blockIndex: e.identity.blockIndex,
             })),
           );
-          seq.current = projected.entries.length;
+          seq.current = history.length;
         }
         const usage = projected.usage();
         setStats((x) => ({ ...x, tools: usage.tools, tokens: usage.inputTokens + usage.outputTokens, cost: usage.cost, turns: usage.turns }));
@@ -1606,5 +1647,5 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   const usedSet = useMemo(() => new Set(used), [used]);
   const liveSet = useMemo(() => new Set(live), [live]);
 
-  return { entries, running, stats, sessionId, sessionTitle, used: usedSet, live: liveSet, ctx, mcpStatus, watchdogVerdict, send, stop, reset, switchSession, noteRollback };
+  return { entries, running, stats, sessionId, sessionTitle, used: usedSet, live: liveSet, ctx, mcpStatus, watchdogVerdict, send, say, takeWaiting, stop, reset, switchSession, noteRollback };
 }

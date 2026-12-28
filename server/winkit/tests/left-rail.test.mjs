@@ -63,6 +63,20 @@ test("recents: running dot only for sessions with a real active run", () => {
   assert.equal(none[0].running, false);
 });
 
+test("recents: untouched drafts are not listed, real or kept ones are", () => {
+  const at = "2026-12-24T07:00:00Z";
+  const rows = [
+    { ...sess("draft", "New session", at), runCount: 0 },
+    { ...sess("ran", "New session", at), runCount: 1 },
+    { ...sess("named", "Plan", at), runCount: 0 },
+    { ...sess("pin", "New session", at), runCount: 0, pinned: true },
+    { ...sess("busy", "New session", at), runCount: 0 },
+    sess("unknown", "New session", at),
+  ];
+  const ids = r.buildRailRecents(rows, { now: NOW, activeSessionIds: ["busy"] }).map((x) => x.id).sort();
+  assert.deepEqual(ids, ["busy", "named", "pin", "ran", "unknown"]);
+});
+
 test("collapse: persisted parse/serialize round-trip, garbage defaults open", () => {
   assert.equal(r.parseRailCollapsed("1"), true);
   assert.equal(r.parseRailCollapsed("0"), false);

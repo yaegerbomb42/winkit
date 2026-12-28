@@ -51,7 +51,10 @@ export function buildRailRecents(
   if (!sessions?.length) return [];
   const active = new Set((opts.activeSessionIds ?? []).filter((id): id is string => !!id));
   const limit = Math.max(0, opts.limit ?? RAIL_RECENTS_LIMIT);
-  return sortSessions(sessions.filter((s) => !s.archivedAt))
+  // A draft nobody typed into is not a task: listing it only adds a row that says nothing.
+  const blank = (s: StoredSession) => s.runCount === 0 && !s.pinned && !active.has(s.id)
+    && ((s.title || "").trim() || SESSION_TITLE_DEFAULT) === SESSION_TITLE_DEFAULT;
+  return sortSessions(sessions.filter((s) => !s.archivedAt && !blank(s)))
     .slice(0, limit)
     .map((s) => {
       const raw = (s.title || "").trim() || SESSION_TITLE_DEFAULT;

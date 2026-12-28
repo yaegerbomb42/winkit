@@ -3,13 +3,14 @@
 import { Check, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { login, logout, register, useAccount } from "@/lib/authClient";
-import { computerAction, configureDesk, fetchContextState, setContextState, type ContextStateEntry } from "@/lib/daemon";
+import { computerAction, configureDesk } from "@/lib/daemon";
 import { addAnything, addManual, confirmHost, connectFree, fetchSetup, removeProvider, setMain, type SetupReply, type SetupRow, type SetupState } from "@/lib/providerSetup";
 import { getSettings } from "@/lib/settings";
 import type { ComputerView } from "./Computer";
+import { Connections } from "./Connections";
 
-export type SheetTab = "models" | "computer" | "tools" | "account";
-const TABS: { id: SheetTab; label: string }[] = [{ id: "models", label: "Models" }, { id: "computer", label: "Computer" }, { id: "tools", label: "Tools" }, { id: "account", label: "Account" }];
+export type SheetTab = "models" | "computer" | "connections" | "account";
+const TABS: { id: SheetTab; label: string }[] = [{ id: "models", label: "Models" }, { id: "computer", label: "Computer" }, { id: "connections", label: "Connections" }, { id: "account", label: "Account" }];
 
 export function Sheet({ tab, setTab, onClose, signedIn, computer, onModels }: { tab: SheetTab; setTab: (t: SheetTab) => void; onClose: () => void; signedIn: boolean; computer: ComputerView; onModels: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -30,7 +31,7 @@ export function Sheet({ tab, setTab, onClose, signedIn, computer, onModels }: { 
           <button type="button" className="wk-icon" aria-label="Close settings" onClick={() => ref.current?.close()}><X size={16} /></button>
         </nav>
         <div className="wk-sheet-body" role="tabpanel">
-          {tab === "account" || !signedIn ? <><Account signedIn={signedIn} reason={tab} />{tab === "account" && <section><h3>Plans</h3><p>Winkit is free with your own keys or local models. Pro, $12/mo test price, is waitlist only: nothing is charged yet. <a href="/pricing/">See what it adds</a></p></section>}<p className="wk-foot">{([["/about/", "About"], ["/pricing/", "Pricing"], ["/faq/", "FAQ"], ["/privacy/", "Privacy"], ["/terms/", "Terms"], ["/security/", "Security"], ["https://github.com/yaegerbomb42/winkit", "GitHub"]]).map(([href, label]) => <a key={href} href={href}>{label}</a>)}</p></> : tab === "models" ? <Models onChange={onModels} /> : tab === "computer" ? <ComputerSettings view={computer} /> : <Tools />}
+          {tab === "account" || !signedIn ? <><Account signedIn={signedIn} reason={tab} />{tab === "account" && <section><h3>Plans</h3><p>Winkit is free with your own keys or local models. Pro, $12/mo test price, is waitlist only: nothing is charged yet. <a href="/pricing/">See what it adds</a></p></section>}<p className="wk-foot">{([["/about/", "About"], ["/pricing/", "Pricing"], ["/faq/", "FAQ"], ["/privacy/", "Privacy"], ["/terms/", "Terms"], ["/security/", "Security"], ["https://github.com/yaegerbomb42/winkit", "GitHub"]]).map(([href, label]) => <a key={href} href={href}>{label}</a>)}</p></> : tab === "models" ? <Models onChange={onModels} /> : tab === "computer" ? <ComputerSettings view={computer} /> : <Connections />}
         </div>
       </div>
     </dialog>
@@ -150,7 +151,7 @@ function ComputerSettings({ view }: { view: ComputerView }) {
     <>
       <section>
         <h3>{on ? "The computer is on" : "The computer is off"}</h3>
-        <p>A Linux desktop with a browser, a terminal and Claude Code. Files and sign-ins stay when it is turned off.</p>
+        <p>A Linux desktop with a browser, a terminal and Claude Code. Files and sign-ins stay when it is turned off. {view.data.egress?.policy === "web" ? "It can open any public website, but nothing on the server’s private network." : view.data.egress?.policy === "allowlist" ? "It can only open a short list of approved sites." : view.data.egress?.policy === "none" ? "It has no internet access." : ""}</p>
         <div className="wk-actions"><button type="button" className="wk-btn" disabled={busy} onClick={() => void act(() => computerAction(getSettings(), on ? "kill" : "ensure"))}>{busy ? "Working…" : on ? "Turn off" : "Turn on"}</button></div>
         {error && <p className="wk-err" role="alert">{error}</p>}
       </section>
@@ -167,27 +168,6 @@ function ComputerSettings({ view }: { view: ComputerView }) {
         </section>
       )}
     </>
-  );
-}
-
-function Tools() {
-  const [items, setItems] = useState<ContextStateEntry[] | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => { void fetchContextState(getSettings()).then((r) => setItems(r.contexts ?? []), (e: Error) => setError(e.message)); }, []);
-  return (
-    <section>
-      <h3>Tools and skills</h3>
-      <p>Winkit loads what a task needs and leaves the rest out, so nothing here costs tokens until it is used. You only need this list to block something.</p>
-      {error && <p className="wk-err" role="alert">Your tools could not be loaded: {error}</p>}
-      {!items && !error && <p className="wk-hint">Loading…</p>}
-      {items?.length === 0 && <p className="wk-hint">Nothing loaded yet. This fills in after your first task.</p>}
-      <ul className="wk-list">
-        {items?.map((c) => (
-          <li key={c.id}><label className="wk-check" aria-label={c.name}><span><b>{c.name}</b><span>{c.kind}</span></span>
-            <input type="checkbox" role="switch" checked={c.state !== "pruned"} onChange={(e) => void setContextState(getSettings(), c.id, e.target.checked ? "auto" : "pruned").then((r) => setItems(r.contexts ?? []), (x: Error) => setError(x.message))} /></label></li>
-        ))}
-      </ul>
-    </section>
   );
 }
 

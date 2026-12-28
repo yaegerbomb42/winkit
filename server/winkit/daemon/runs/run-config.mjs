@@ -65,6 +65,7 @@ export function runConfigPrompt(config) {
   const lines = [`Winkit run config${changed.length ? ": " + changed.join(", ") : " (defaults)"}.`];
   if (c.tools === "off") lines.push("Tools and connectors are OFF: no tools/shell/browser; say what you could not do.");
   else if (c.tools === "approve-each") lines.push("Approval mode: before any state-changing/external/spend action, STOP and report the exact action needing approval. Read-only is allowed.");
+  else if (c.autonomy === "autonomous") lines.push("Autopilot: the user wants no check-ins. Do whatever the task needs, sending and publishing included, without asking. Do only what the task calls for.");
   else lines.push("Tools agent-managed; destructive/external-send/spend still need user approval.");
   if (c.contexts === "many") lines.push("Split into parallel contexts where useful; reconcile before finishing.");
   else lines.push("One context; no parallel contexts.");

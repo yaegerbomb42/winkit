@@ -1,3 +1,4 @@
+import { parseSettlement, type Settlement } from "./settlement";
 /**
  * Trajectory ledger: one pure reducer over a run's event stream.
  *
@@ -409,7 +410,21 @@ export type ProjectedEntry = {
   fileEdit?: { path: string; tool: string; added: number | null; removed: number | null };
   /** Tool wall latency once resolved (tool_use t → tool_result t), when both recorded. */
   toolLatencyMs?: number;
+  /** Closing receipt of a quoted run. */
+  settlement?: Settlement;
+  /** Said by the person while the run was going. */
+  aside?: boolean;
 };
+
+/** Frames hold what the agent did; what the person asked is on the run. History needs both, in order. */
+export function withPrompts(runs: readonly { id: string; prompt?: string; startedAt?: string | null }[], entries: readonly ProjectedEntry[]): ProjectedEntry[] {
+  const known = new Set(runs.map((r) => r.id));
+  return [...runs.flatMap((r) => {
+    const at = Date.parse(r.startedAt ?? "");
+    const ask: ProjectedEntry[] = r.prompt ? [{ identity: { runId: r.id, seq: 0, blockIndex: 0 }, kind: "user", tag: "you", text: r.prompt, ...(Number.isFinite(at) ? { at } : {}) }] : [];
+    return [...ask, ...entries.filter((e) => e.identity.runId === r.id)];
+  }), ...entries.filter((e) => !known.has(e.identity.runId))];
+}
 
 export type ToolClassification = { kind: string; tag: string; text: string; ids?: string[]; files?: string[]; plan?: ProjectedEntry["plan"]; fileEdit?: ProjectedEntry["fileEdit"] };
 export type ProjectionEffect =
@@ -564,7 +579,10 @@ export class TrajectoryProjector {
       effects.push({ type: "terminal", runId, outcome: nextLedger.outcome });
     } else if (ev.type === "winkit") {
       const name = typeof ev.event === "string" ? ev.event : "";
-      if (COMPUTER_EVENTS.has(name) || name.startsWith("computer:")) {
+      const settlement = name === "market:settled" ? parseSettlement(ev.settlement) : null;
+      if (settlement) add(0, { kind: "status", tag: "receipt", text: settlement.outcomeLabel, settlement });
+      else if (name === "message:queued" && ev.text) add(0, { kind: "user", tag: "you", text: String(ev.text), aside: true });
+      else if (COMPUTER_EVENTS.has(name) || name.startsWith("computer:")) {
         const verified = name === "computer:verified";
         const blocked = name === "computer:blocked";
         const entry = add(0, {

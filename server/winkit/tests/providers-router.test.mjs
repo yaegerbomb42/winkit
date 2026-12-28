@@ -422,12 +422,16 @@ test("resolveRoutingPlan resolves every candidate from one profiles+vault snapsh
 
   // Latency: the snapshot plan beats the per-candidate resolution it replaced
   // (same process, same fixture — reads + AES decrypts are the difference).
-  const t0 = performance.now();
-  for (let i = 0; i < 10; i++) daemon.resolveRoutingPlan({ strategy: "priority", priority: [], fallback: [] });
-  const planMs = performance.now() - t0;
-  const t1 = performance.now();
-  for (let i = 0; i < 10; i++) for (const id of ids) { daemon.resolveProfileUpstream(id); daemon.resolveProfileUpstream(id); }
-  const naiveMs = performance.now() - t1;
+  // Best of several interleaved rounds: one GC pause on a busy runner must not decide it.
+  let planMs = Infinity, naiveMs = Infinity;
+  for (let round = 0; round < 7; round++) {
+    const t0 = performance.now();
+    for (let i = 0; i < 10; i++) daemon.resolveRoutingPlan({ strategy: "priority", priority: [], fallback: [] });
+    planMs = Math.min(planMs, performance.now() - t0);
+    const t1 = performance.now();
+    for (let i = 0; i < 10; i++) for (const id of ids) { daemon.resolveProfileUpstream(id); daemon.resolveProfileUpstream(id); }
+    naiveMs = Math.min(naiveMs, performance.now() - t1);
+  }
   assert.ok(planMs < naiveMs, `snapshot plan ${planMs.toFixed(2)}ms < per-candidate resolution ${naiveMs.toFixed(2)}ms`);
 
   // No cross-call caching: a key rotated between plans is visible to the next
