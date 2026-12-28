@@ -93,4 +93,10 @@ test("SERTH deployment is known optional infra; other extras still flagged", () 
   assert.equal(evaluateProxyConfs(CLEAN.proxyConfs + "\n63.conf\n64.conf").verdict, VERDICT.UNCERTAIN);
   assert.equal(evaluateImagesVolumes({ images: CLEAN.images + "\nserth-caddy", volumes: "" }).verdict, VERDICT.UNCERTAIN);
   assert.equal(evaluateCron(CLEAN.cron + "\n0 0 * * * /tmp/unknown-job").verdict, VERDICT.UNCERTAIN);
+  // Exactly the tagged SERTH auto-update line is known; variants are not.
+  const auto = "0 10,11 * * * /home/ubuntu/serth-autoupdate.sh --cron >> /home/ubuntu/Serth-deploy.log 2>&1 # serth-autoupdate";
+  assert.equal(evaluateCron(CLEAN.cron + "\n" + auto).verdict, VERDICT.PASS);
+  assert.equal(auditVps({ ...serth, cron: serth.cron + "\n" + auto }).verdict, VERDICT.PASS);
+  assert.equal(evaluateCron(CLEAN.cron + "\n0 10,11 * * * /home/ubuntu/other.sh --cron # serth-autoupdate").verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateCron(CLEAN.cron + "\n0 10,11 * * * /home/ubuntu/serth-autoupdate.sh --cron").verdict, VERDICT.UNCERTAIN);
 });

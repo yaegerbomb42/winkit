@@ -11,6 +11,10 @@ export const ALLOWED_CONTAINERS = ["winkit-runner", "traffic-controller", "litel
 export const ALLOWED_PROXY_CONFS = ["55.conf", "60.conf", "61.conf", "62.conf"];
 export const ALLOWED_PUBLIC_PORTS = [22, 80, 443];
 const CRON_ALLOW = [/backup\.sh/, /certbot/, /letsencrypt/, /winkit/i, /sslip/i];
+// SERTH daily auto-update (2026-12-27, approved by James): exactly this line,
+// tagged "# serth-autoupdate". Fires at 10:00 and 11:00 UTC; the script itself
+// only acts when it is 05:00 in America/Chicago.
+const SERTH_AUTOUPDATE_CRON = /^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\/home\/ubuntu\/serth-autoupdate\.sh --cron >> \/home\/ubuntu\/Serth-deploy\.log 2>&1 # serth-autoupdate$/;
 
 // SERTH game server (2026-12-27, approved by James): deployed separately from
 // this repo, in ~/Serth on the VPS. Known optional infra: its absence is not a
@@ -68,7 +72,7 @@ export function evaluateListeners(addrs) {
 export function evaluateCron(entries) {
   const got = lines(entries).filter((l) => !l.startsWith("#"));
   if (!got.length) return check("cron", VERDICT.UNCERTAIN, "no crontab evidence (empty or unreadable)");
-  const unknown = got.filter((l) => !CRON_ALLOW.some((re) => re.test(l)));
+  const unknown = got.filter((l) => !CRON_ALLOW.some((re) => re.test(l)) && !SERTH_AUTOUPDATE_CRON.test(l));
   if (unknown.length) return check("cron", VERDICT.WARN ?? VERDICT.UNCERTAIN, `${unknown.length} unrecognized cron entr${unknown.length === 1 ? "y" : "ies"}: ${unknown[0].slice(0, 120)}`);
   return check("cron", VERDICT.PASS, `${got.length} known backup/cert/winkit cron entries`);
 }
