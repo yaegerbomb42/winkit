@@ -189,9 +189,12 @@ export class Match {
     this.zone = createZone(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.rules.timeLimit, this.tickNo);
     this.sink.send(null, "zone", this.zone);
   }
+  private get over() { return this.phase === "ended"; }
   /** Players still standing. */
   get left() { let n = 0; for (const p of this.players.values()) if (p.alive) n++; return n; }
+  /** Any kill, clock or departure may call this, but a match ends only once. */
   private finish(reason: ServerMessages["end"]["reason"]) {
+    if (this.over) return;
     let winner = 0, winnerTeam = 0;
     if (this.rules.teams) {
       const [, a, b] = this.score as [number, number, number];
@@ -234,10 +237,11 @@ export class Match {
 
   // ---- Simulation
 
+  /** Whatever wins the match is the last thing to happen in it: each step below stops at once when it is over. */
   tick() {
     this.tickNo++;
     this.advancePhase();
-    if (this.phase === "ended") { for (const p of this.players.values()) this.drain(p); return; }
+    if (this.over) { for (const p of this.players.values()) this.drain(p); return; }
     this.env.frozen = this.phase === "countdown";
     for (const p of this.players.values()) {
       if (!p.alive) {
@@ -245,12 +249,10 @@ export class Match {
         if (this.tickNo >= p.respawnTick && !(this.rules.survival && this.phase === "live")) this.spawn(p);
         continue;
       }
-      this.runCommands(p);
-      // A kill inside runCommands may have ended the match.
-      if (this.phase !== "live" && this.phase !== "waiting" && this.phase !== "countdown") break;
+      this.runCommands(p); if (this.over) return;
     }
-    if ((this.phase as Phase) !== "ended") this.stepFlyers();
-    for (const p of this.players.values()) if (p.alive) { this.sustain(p); p.record(this.tickNo); }
+    this.stepFlyers(); if (this.over) return;
+    for (const p of this.players.values()) if (p.alive) { this.sustain(p); if (this.over) return; p.record(this.tickNo); }
     this.tryPickups();
     if (this.tickNo % 6 === 0) { this.stepItems(); this.stepZone(); this.updateVisibility(); }
     if (this.deaths.length && this.deaths[0]!.tick < this.tickNo - secs(6)) this.deaths.shift();
@@ -284,7 +286,7 @@ export class Match {
       if (ev & EV.pounce) this.power(p, PW.pounce); if (ev & EV.flash) this.power(p, PW.flash); if (ev & EV.mega) this.power(p, PW.mega);
       if (ev & EV.giant) { if (p.giant) this.shrink(p); p.health += POWER.giantHealth; this.power(p, PW.giant); }
       if (ev & EV.reloaded && p.sim.weapon === WP.tomahawk) this.clearAxes(p.id); // Fresh ones from the belt: the thrown ones are gone
-      if (ev & EV.fire) { this.fire(p, c.view); if (this.phase === "ended") return; }
+      if (ev & EV.fire) { this.fire(p, c.view); if (this.over) return; }
       if (this.rules.survival) p.weapon = p.sim.weapon; // Swaps. Elsewhere it is the choice for the next life
     }
   }
@@ -341,7 +343,7 @@ export class Match {
         if (f.weapon === WP.tomahawk) { const down = this.phys.rayDistance(x, y, z, 0, -1, 0, 60); if (down >= 0) rest = this.stick(f, x, y - down, z, 0, 1, 0); } // Falls at their feet
         const r2 = (n: number) => Math.round(n * 100) / 100; p.shots.push({ tick: this.tickNo, o: [r2(f.o[0]), r2(f.o[1]), r2(f.o[2])], e: [r2(x), r2(y), r2(z)], hit: hit.who.id }); if (p.shots.length > 40) p.shots.shift();
         this.sink.send(null, "land", { id: f.id, x, y, z, nx: -st.dx, ny: -st.dy, nz: -st.dz, surface: SURFACE_BODY, rest });
-        if (this.tickNo >= hit.who.protectedUntil) { this.out.dy = st.dy; this.damage(p, hit.who, hit.region, dist3(f, p.sim), f.lag, f.weapon, f.mega); if (this.phase === "ended") return; }
+        if (this.tickNo >= hit.who.protectedUntil) { this.out.dy = st.dy; this.damage(p, hit.who, hit.region, dist3(f, p.sim), f.lag, f.weapon, f.mega); if (this.over) return; }
         continue;
       }
       if (!flightAdvance(f, st)) { if (this.tickNo - f.from > secs(6)) this.flyers.splice(i, 1); continue; }
@@ -429,7 +431,7 @@ export class Match {
     const s = p.sim, t = this.tickNo;
     if (s.size > 2.5) for (const q of this.players.values()) {
       if (!q.alive || q.sim.size > 2 || !this.isEnemy(p, q) || t < q.protectedUntil || Math.hypot(q.sim.x - s.x, q.sim.z - s.z) > POWER.stompRadius || q.sim.y > s.y + 1.6 || q.sim.y < s.y - 1) continue;
-      this.damage(p, q, REGION.chest, 0, 0, CAUSE.stomp); if (this.phase === "ended") return;
+      this.damage(p, q, REGION.chest, 0, 0, CAUSE.stomp); if (this.over) return;
     }
     if (s.giantT > 0 && !p.giant) p.beforeGiant = p.health - POWER.giantHealth;
     if (s.giantT <= 0 && p.giant) this.shrink(p);
