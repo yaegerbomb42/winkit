@@ -1,4 +1,4 @@
-import { FL, HEALTH, MODE, NET, createSim, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
+import { BTN, FL, HEALTH, MODE, NET, createSim, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
 
 export class Player {
   sim: SimState;
@@ -23,6 +23,14 @@ export class Player {
   /** Far enemies with a clear line, refreshed a few times a second. */
   visible = new Set<number>();
 
+  // ---- Use button
+  /** Down in the last command the client really sent; a silent spell does not count as letting go. */
+  useHeld = false;
+  /** Down at some point this tick, even if already released. */
+  used = false;
+  /** This press has not taken a weapon yet. */
+  canTake = false;
+
   // ---- Command stream
   queue: Command[] = [];
   lastSeq = 0; budget = 3; starved = 0; dropped = 0;
@@ -34,6 +42,16 @@ export class Player {
     this.sim = createSim(weapon);
     for (let i = 0; i < NET.historyTicks; i++) this.ring.push({ id, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, lean: 0, weapon: 0, size: 1 });
   }
+  /** Call after every client command, before the next one overwrites its buttons. */
+  trackUse() {
+    const down = (this.sim.prev & BTN.use) !== 0;
+    if (down) { this.used = true; if (!this.useHeld) this.canTake = true; }
+    this.useHeld = down;
+  }
+  get using() { return this.used || (this.sim.prev & BTN.use) !== 0; }
+  /** Once a tick, after pickups: a released press is over. */
+  endUse() { this.used = false; if (!this.useHeld) this.canTake = false; }
+  clearUse() { this.useHeld = this.used = this.canTake = false; }
   flags(tick: number): number {
     const s = this.sim;
     return (s.grounded ? FL.grounded : 0) | (s.mode === MODE.slide ? FL.slide : 0) | (s.mode === MODE.mantle ? FL.mantle : 0)

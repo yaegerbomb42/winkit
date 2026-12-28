@@ -173,6 +173,57 @@ describe("battle royale", () => {
     const p = g.p[0]!; expect(p.weapon).toBe(WP.rifle);
     for (const w of [WP.knife, WP.rifle]) { g.input(p, { buttons: BTN.swap }); g.ticks(1); g.input(p, {}); g.ticks(1); expect(p.sim.weapon).toBe(w); expect(p.weapon).toBe(w); }
   });
+  describe("one Use press takes at most one weapon", () => {
+    const USE = { buttons: BTN.use }, MAG = RIFLE.magazine, PISTOL_AMMO = 5;
+    /** Everyone stands on a lone rifle with a part-used pistol; `extra` items lie on the same spot. */
+    const armory = (n = 2, extra: string[] = []) => {
+      const g = setup(n, "br"); g.live();
+      const spot = g.m.phys.map.items.find((i) => i.kind === "rifle")!, kinds = ["rifle", ...extra];
+      g.m.phys = Object.create(g.m.phys, { map: { value: { ...g.m.phys.map, items: kinds.map((kind) => ({ ...spot, kind })) } } });
+      const stand = (q: Player) => { g.place(q, spot.x, spot.z); q.sim.y = spot.y; };
+      const [a, b] = g.p as [Player, Player]; stand(a); a.sim.ammo = PISTOL_AMMO; g.sent.length = 0;
+      const hold = (k: number, q = a) => g.ticks(k, () => g.input(q, USE)), release = (q = a) => { g.input(q, {}); g.ticks(1); };
+      const takes = () => g.of("take").length + g.of("item").filter((i) => !i.on).length;
+      return { ...g, a, b, stand, hold, release, takes };
+    };
+    const expectRifle = (g: ReturnType<typeof armory>) => {
+      expect(g.a.sim).toMatchObject({ weapon: WP.rifle, ammo: MAG, holster: WP.knife, holsterAmmo: WEAPONS[WP.knife]!.magazine });
+      expect(g.m.drops).toHaveLength(1); expect(g.m.drops[0]).toMatchObject({ weapon: WP.pistol, ammo: PISTOL_AMMO });
+      expect(g.takes()).toBe(1); expect(g.of("drop")).toHaveLength(1);
+    };
+    it.each([1, 2, 3, 4, 5, 120])("held for %i ticks", (k) => { const g = armory(); g.hold(k); expectRifle(g); });
+    it("pressing again exchanges once, with each gun's own ammunition", () => {
+      const g = armory(); g.hold(5); g.a.sim.ammo = 17; g.release(); expect(g.a.sim.weapon).toBe(WP.rifle); g.hold(120);
+      expect(g.a.sim).toMatchObject({ weapon: WP.pistol, ammo: PISTOL_AMMO, holster: WP.knife }); expect(g.m.drops).toHaveLength(1); expect(g.m.drops[0]).toMatchObject({ weapon: WP.rifle, ammo: 17 });
+      expect(g.takes()).toBe(2); expect(g.of("drop")).toHaveLength(2);
+      g.input(g.a, { buttons: BTN.swap }); g.ticks(1); expect(g.a.sim.weapon).toBe(WP.knife);
+    });
+    it("a tap pressed and released within one server tick still counts, once", () => {
+      const g = armory(); g.ticks(3); g.input(g.a, USE); g.input(g.a, {}); g.ticks(1); expect(g.a.sim.prev & BTN.use).toBe(0); expectRifle(g);
+      g.ticks(10, () => g.input(g.a, {})); expectRifle(g);
+    });
+    it("a tap within one server tick works on gear too", () => { const g = armory(2, ["med"]); g.a.health = 20; g.input(g.a, USE); g.input(g.a, {}); g.ticks(1); expect(g.a.health).toBe(80); expect(g.m.gone()).toEqual([0, 1]); });
+    it("a release and new press within one server tick is a new press", () => {
+      const g = armory(); g.hold(3); g.ticks(3); g.input(g.a, {}); g.input(g.a, USE); g.ticks(1); expect(g.a.sim.weapon).toBe(WP.pistol); g.hold(9); expect(g.takes()).toBe(2);
+    });
+    it("a network stall while holding is not a new press", () => { const g = armory(); g.hold(3); g.ticks(NET.starveTicks + 10); g.hold(5); expectRifle(g); });
+    it("a tap away from any gun is not saved for later", () => { const g = armory(); g.place(g.a, 0, 0); g.input(g.a, USE); g.input(g.a, {}); g.ticks(3); g.stand(g.a); g.ticks(5, () => g.input(g.a, {})); expect(g.a.sim.weapon).toBe(WP.pistol); });
+    it("holding Use while walking up to a gun takes it", () => { const g = armory(); g.place(g.a, 0, 0); g.hold(5); g.stand(g.a); g.hold(5); expectRifle(g); });
+    it("overlapping guns come one per press, and gear does not use the press up", () => {
+      const g = armory(2, ["sniper", "med"]); g.a.health = 20; g.hold(121); expect(g.a.sim.weapon).toBe(WP.rifle); expect(g.a.health).toBe(80); expect(g.m.gone()).toEqual([0, 2]);
+      g.release(); g.hold(5); expect(g.a.sim.weapon).toBe(WP.sniper); expect(g.m.gone()).toEqual([0, 1, 2]);
+    });
+    it("two players contesting a gun: one gets it, and nobody trades back and forth", () => {
+      const g = armory(); g.stand(g.b); g.ticks(121, () => { g.input(g.a, USE); g.input(g.b, USE); });
+      expect([g.a.sim.weapon, g.b.sim.weapon]).toEqual([WP.rifle, WP.pistol]); expect(g.of("item")).toEqual([{ i: 0, on: false, by: 1 }]);
+      const ids = g.of("take").map((t) => t.id); expect(new Set(ids).size).toBe(ids.length); expect(ids.length).toBeLessThanOrEqual(1);
+    });
+    it("respawning and reconnecting forget the press", () => {
+      const g = armory(), clear = { useHeld: false, used: false, canTake: false };
+      g.place(g.a, 0, 0); g.hold(2); expect(g.a.canTake).toBe(true); g.m.setConnected(1, false); expect(g.a).toMatchObject(clear);
+      g.m.setConnected(1, true); g.hold(2); expect(g.a.canTake).toBe(true); (g.m as any).spawn(g.a); expect(g.a).toMatchObject(clear);
+    });
+  });
   it("fallout hurts whoever stands in it and nobody else, and ends every match", () => {
     const g = setup(2, "br"); g.live(); const [a, b] = g.p as [Player, Player], z = g.m.zone!, w = z.blasts.reduce((p, q) => (p.at < q.at ? p : q)); a.protectedUntil = b.protectedUntil = 0; z.start = g.m.tickNo - (w.at + 3) * 60;
     g.place(a, w.x, w.z); a.sim.y = 0; g.place(b, z.x, z.z); g.ticks(62); expect(a.health).toBeLessThan(HEALTH); expect(b.health).toBe(HEALTH); z.start = g.m.tickNo - (z.closeAt + 2) * 60; g.ticks(60 * 40); expect(g.m.phase).toBe("ended"); expect(g.of("kill").some((k) => k.killer === 0 && k.weapon === CAUSE.blast)).toBe(true);

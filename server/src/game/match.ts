@@ -1,5 +1,5 @@
 import {
-  ARMOR_MAX, BTN, CAUSE, DT, ENDED_TIMEOUT, EV, FAR_SNAPSHOT_EVERY, HEALTH, ITEMS, ITEM_REACH, LATE_JOIN_WAIT, MODES, NET, POWER, PW, REGEN,
+  ARMOR_MAX, CAUSE, DT, ENDED_TIMEOUT, EV, FAR_SNAPSHOT_EVERY, HEALTH, ITEMS, ITEM_REACH, LATE_JOIN_WAIT, MODES, NET, POWER, PW, REGEN,
   REGION, RESPAWN_TIME, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TEAM, TEAM_SIZE, TICK_RATE, WEAPONS, WP, Writer, clamp, clampLoadout, copySim, createSim,
   createStepOut, createZone, defaultSettings, dist3, eyePosition, flightAdvance, flightStep, horizSpeed, isLeg, isLoadout, isWeaponItem, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip,
   stepPlayer, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
@@ -89,7 +89,7 @@ export class Match {
   setConnected(id: number, on: boolean) {
     const p = this.players.get(id);
     if (!p) return;
-    p.connected = on; p.queue.length = 0; p.starved = 0; p.budget = 3;
+    p.connected = on; p.queue.length = 0; p.starved = 0; p.budget = 3; p.clearUse();
   }
   count(team: number) { let n = 0; for (const p of this.players.values()) if (p.team === team) n++; return n; }
 
@@ -217,7 +217,7 @@ export class Match {
     p.sim.x = s.x; p.sim.y = s.y; p.sim.z = s.z; p.sim.yaw = s.yaw; p.sim.grounded = 1;
     p.health = HEALTH; p.alive = true; p.legHits = 0; p.hurtTick = -999; p.giant = false;
     p.spawnTick = this.tickNo; p.protectedUntil = this.tickNo + secs(SPAWN_PROTECTION);
-    p.queue.length = 0; p.clearHistory(); p.record(this.tickNo);
+    p.queue.length = 0; p.clearUse(); p.clearHistory(); p.record(this.tickNo);
     this.sink.send(p.id, "spawn", { x: s.x, y: s.y, z: s.z, yaw: s.yaw, map: this.phys.map.large ? 1 : 0 });
   }
 
@@ -279,7 +279,7 @@ export class Match {
     while (p.queue.length && p.budget >= 1 && p.alive) {
       const c = p.queue.shift()!;
       p.budget--; p.lastSeq = c.seq;
-      stepPlayer(p.sim, c, this.phys, this.env, this.out);
+      stepPlayer(p.sim, c, this.phys, this.env, this.out); p.trackUse();
       const ev = this.out.ev;
       if (ev & EV.pounce) this.power(p, PW.pounce); if (ev & EV.flash) this.power(p, PW.flash); if (ev & EV.mega) this.power(p, PW.mega);
       if (ev & EV.giant) { p.health += POWER.giantHealth; this.power(p, PW.giant); }
@@ -440,28 +440,29 @@ export class Match {
 
   private tryAxes() {
     for (let i = this.axes.length - 1; i >= 0; i--) {
-      const a = this.axes[i]!, p = this.players.get(a.owner); if (!p || !p.alive || p.sim.weapon !== WP.tomahawk || !(p.sim.prev & BTN.use)) continue;
+      const a = this.axes[i]!, p = this.players.get(a.owner); if (!p || !p.alive || p.sim.weapon !== WP.tomahawk || !p.using) continue;
       const s = p.sim; if (Math.hypot(a.x - s.x, a.z - s.z) > 1.5 * s.size || a.y < s.y - 1 || a.y > s.y + 2.7 * s.size) continue;
       this.axes.splice(i, 1); s.ammo = Math.min(WEAPONS[WP.tomahawk]!.magazine, s.ammo + 1); s.reload = 0; this.sink.send(null, "axe", { id: a.id, by: p.id });
     }
   }
-  /** Pressing E near something takes it, if it would do any good. */
+  /** Pressing E near something takes it, if it would do any good. One press takes at most one weapon. */
   private tryPickups() {
     const items = this.phys.map.items, t = this.tickNo;
     for (let i = 0; i < items.length; i++) {
       if (this.taken[i]) continue;
       const it = items[i]!;
       for (const p of this.players.values()) {
-        const s = p.sim; if (!p.alive || !(s.prev & BTN.use) || Math.abs(s.x - it.x) > ITEM_REACH * Math.max(1, s.size * 0.45) || Math.abs(s.z - it.z) > ITEM_REACH * Math.max(1, s.size * 0.45) || s.y > it.y + 1.6 || s.y < it.y - 1.2) continue;
+        const s = p.sim; if (!p.alive || !p.using || Math.abs(s.x - it.x) > ITEM_REACH * Math.max(1, s.size * 0.45) || Math.abs(s.z - it.z) > ITEM_REACH * Math.max(1, s.size * 0.45) || s.y > it.y + 1.6 || s.y < it.y - 1.2) continue;
         if (it.kind === "med") { if (p.health >= HEALTH && s.leg <= 0) continue; p.health = Math.max(p.health, Math.min(HEALTH, p.health + 60)); this.heal(p); }
         else if (it.kind === "armor") { if (p.health >= ARMOR_MAX) continue; p.health = Math.min(ARMOR_MAX, p.health + 50); }
         else if (it.kind === "core") { if (s.cdPounce + s.cdFlash + s.cdMega + s.cdGiant <= 0) continue; s.cdPounce = s.cdFlash = s.cdMega = s.cdGiant = 0; }
-        else if (isWeaponItem(it.kind)) { if (!this.rules.survival) continue; this.giveWeapon(p, weaponOfItem(it.kind), WEAPONS[weaponOfItem(it.kind)]!.magazine); }
+        else if (isWeaponItem(it.kind)) { if (!this.rules.survival || !p.canTake) continue; this.giveWeapon(p, weaponOfItem(it.kind), WEAPONS[weaponOfItem(it.kind)]!.magazine); }
         else continue;
         this.taken[i] = t + secs(ITEMS[it.kind].respawn); this.sink.send(null, "item", { i, on: false, by: p.id }); break;
       }
     }
     this.stepDrops();
+    for (const p of this.players.values()) p.endUse();
   }
   /** Items come back on their own clock. */
   private stepItems() {
@@ -472,7 +473,7 @@ export class Match {
     }
   }
   private giveWeapon(p: Player, weapon: number, ammo: number) {
-    const s = p.sim;
+    const s = p.sim; p.canTake = false;
     if (s.weapon === weapon) { s.ammo = Math.max(s.ammo, ammo); s.reload = 0; p.weapon = s.weapon; return; }
     if (s.holster === weapon) { const w = s.weapon, a = s.ammo; s.weapon = s.holster; s.ammo = Math.max(s.holsterAmmo, ammo); s.holster = w; s.holsterAmmo = a; s.reload = s.fireCd = s.spin = s.ads = 0; p.weapon = s.weapon; return; }
     if (s.weapon !== WP.knife) this.leaveDrop(s.weapon, s.ammo, s.x, s.y, s.z);
@@ -490,7 +491,7 @@ export class Match {
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const d = this.drops[i]!;
       for (const p of this.players.values()) {
-        const s = p.sim; if (!p.alive || !(s.prev & BTN.use) || !this.rules.survival) continue;
+        const s = p.sim; if (!p.alive || !p.using || !p.canTake || !this.rules.survival) continue;
         if (Math.hypot(d.x - s.x, d.z - s.z) > ITEM_REACH * s.size || d.y < s.y - 1.2 || d.y > s.y + 1.8) continue;
         this.drops.splice(i, 1); this.giveWeapon(p, d.weapon, d.ammo); this.sink.send(null, "take", { id: d.id, by: p.id }); break;
       }
