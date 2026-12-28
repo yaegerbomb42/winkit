@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BTN, OUTPOST, WorldPhysics, initPhysics, mulberry, readCommand, readSnapshot } from "@winkit/shared";
+import { BTN, NET, OUTPOST, WorldPhysics, initPhysics, mulberry, readCommand, readSnapshot, type EntitySample, type Snapshot } from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
 import { Predictor } from "../../client/src/predict";
+import { RemoteWorld } from "../../client/src/remote";
 
 /* The browser's real predictor against the real match, over an ordered link with delay and jitter. */
 let world: WorldPhysics;
@@ -35,4 +36,64 @@ describe("prediction over a real network", () => {
   });
   it("heavy jitter causes few and small corrections", () => { const r = play(60, 80, 90, 5); console.log("90 ms jitter:", r); expect(r.corrections).toBeLessThan(60); });
   it("a 100 ms freeze every five seconds is absorbed", () => { const r = play(60, 40, 10, 6, 6); console.log("100 ms freezes:", r); expect(r.worst).toBeLessThan(0.6); });
+});
+
+describe("remote interpolation across sessions", () => {
+  const FRAME = 1000 / 60, SPEED = 0.1;
+  const entity = (id: number, x: number): EntitySample => ({ id, x, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, lean: 0, size: 1, flags: 0, weapon: 0 });
+  const snapshot = (tick: number, id: number): Snapshot => ({ tick, ack: 0, health: 100, alive: true, protectedT: 0, self: null, entities: [entity(id, tick * SPEED)], shots: [] });
+  /** One snapshot every other tick, one frame per tick. `lag(tick)` delays the clock the snapshot is stamped with. Returns the time of the last frame. */
+  function run(r: RemoteWorld, id: number, from: number, to: number, start: number, lag: (tick: number) => number = () => 0, onFrame: (tick: number) => void = () => {}) {
+    for (let tick = from; tick <= to; tick++) {
+      const now = start + (tick - from) * FRAME;
+      if ((tick - from) % 2 === 0) r.push(snapshot(tick, id), now + lag(tick) * FRAME);
+      r.update(now, FRAME / 1000); onFrame(tick);
+    }
+    return start + (to - from) * FRAME;
+  }
+
+  it("a new room at tick 20 keeps its players after a room at tick 36000", () => {
+    const r = new RemoteWorld(), end = run(r, 1, 35900, 36000, 1000);
+    expect(r.viewTick).toBeCloseTo(36000 - NET.interpTicks, 3);
+
+    r.reset();
+    expect(r.viewTick).toBe(0); expect(r.tracks.size).toBe(0); expect(r.serverTick(end)).toBe(0);
+
+    const now = end + 500; r.push(snapshot(20, 2), now); r.update(now, FRAME / 1000);
+    expect([...r.tracks.keys()]).toEqual([2]);
+    expect(r.viewTick).toBeCloseTo(20 - NET.interpTicks, 3);
+
+    run(r, 2, 21, 60, now + FRAME);
+    expect(r.tracks.get(2)!.shown).toBe(true);
+    expect(r.tracks.get(2)!.out.x).toBeCloseTo((60 - NET.interpTicks) * SPEED, 3);
+  });
+
+  it("jitter and delay built up on a bad link do not follow the player into the next session", () => {
+    const r = new RemoteWorld(), end = run(r, 1, 1000, 1300, 1000, (tick) => (tick % 20 === 0 ? 8 : 0));
+    expect(r.serverTick(end) - r.viewTick).toBeGreaterThan(NET.interpTicks + 1);
+
+    r.reset(); run(r, 2, 20, 21, end + 500);
+    expect(r.viewTick).toBeCloseTo(21 - NET.interpTicks, 3);
+  });
+
+  it("a reconnect to the same room resumes on that room's timeline", () => {
+    const r = new RemoteWorld(), end = run(r, 1, 35900, 36000, 1000);
+    r.reset(); r.update(end + 1000, FRAME / 1000);
+    expect(r.viewTick).toBe(0); // Nothing to show until the first snapshot arrives
+
+    const now = end + 5000; r.push(snapshot(36300, 1), now); r.update(now, FRAME / 1000);
+    expect(r.tracks.has(1)).toBe(true);
+    expect(r.viewTick).toBeCloseTo(36300 - NET.interpTicks, 3);
+  });
+
+  it("ordinary snapshots interpolate smoothly without a reset", () => {
+    const r = new RemoteWorld(); let last = NaN;
+    run(r, 1, 500, 800, 1000, undefined, (tick) => {
+      expect(r.viewTick).toBeCloseTo(tick - NET.interpTicks, 3);
+      if (tick < 510) return;
+      const x = r.tracks.get(1)!.out.x; expect(x).toBeCloseTo(r.viewTick * SPEED, 3);
+      if (!Number.isNaN(last)) expect(x - last).toBeCloseTo(SPEED, 3);
+      last = x;
+    });
+  });
 });

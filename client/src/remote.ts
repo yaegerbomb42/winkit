@@ -10,7 +10,7 @@ export class RemoteWorld {
   viewTick = 0;
   private offset = NaN; private jitter = 1; private delay: number = NET.interpTicks;
 
-  reset() { this.tracks.clear(); this.offset = NaN; }
+  reset() { this.tracks.clear(); this.offset = NaN; this.viewTick = 0; this.jitter = 1; this.delay = NET.interpTicks; }
   /** Estimate of the newest tick that could have reached us by now. */
   serverTick(now: number) { return Number.isNaN(this.offset) ? 0 : now / MS + this.offset; }
   forget(id: number) { this.tracks.delete(id); }
