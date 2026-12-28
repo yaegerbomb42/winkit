@@ -15,3 +15,4 @@ export * from "./voice";
 export * from "./projectile";
 export * from "./zone";
 export * from "./protocol";
+export * from "./pickups";

@@ -1,10 +1,10 @@
 import {
-  ARMOR_MAX, CAUSE, DT, ENDED_TIMEOUT, EV, FAR_SNAPSHOT_EVERY, HEALTH, ITEMS, ITEM_REACH, LATE_JOIN_WAIT, MODES, NET, POWER, PW, REGEN,
-  REGION, RESPAWN_TIME, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TEAM, TEAM_SIZE, TICK_RATE, WEAPONS, WP, Writer, clamp, clampLoadout, copySim, createSim,
-  createStepOut, createZone, defaultSettings, dist3, eyePosition, flightAdvance, flightStep, horizSpeed, isLeg, isLoadout, isWeaponItem, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip,
+  ARMOR_MAX, CAUSE, DT, ENDED_TIMEOUT, EV, FAR_SNAPSHOT_EVERY, HEALTH, ITEMS, LATE_JOIN_WAIT, MODES, NET, POWER, PW, REGEN,
+  REGION, RESPAWN_TIME, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TEAM, TEAM_SIZE, TICK_RATE, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, clampLoadout, copySim, createSim,
+  createStepOut, createZone, defaultSettings, dist3, eyePosition, flightAdvance, flightStep, horizSpeed, isLeg, isLoadout, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip,
   stepPlayer, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type EntitySample, type Flyer, type KillClip, type MatchSettings, type ModeId, type ModeRules, type Phase, type Resting, type ServerMessages, type ShotEvent,
-  type StepOut, type WorldPhysics, type Zone,
+  type StepOut, type Taker, type WorldPhysics, type Zone,
 } from "@winkit/shared";
 import { Player } from "./player";
 import { pickSpawn } from "./spawns";
@@ -440,11 +440,11 @@ export class Match {
   private shrink(p: Player) { p.giant = false; p.health = Math.min(p.health, Math.max(HEALTH, p.beforeGiant)); }
   private heal(p: Player) { p.legHits = 0; p.sim.leg = p.sim.legFloor = 0; }
 
+  private taker(p: Player): Taker { return { id: p.id, health: p.health, collects: this.rules.survival, sim: p.sim }; }
   private tryAxes() {
     for (let i = this.axes.length - 1; i >= 0; i--) {
-      const a = this.axes[i]!, p = this.players.get(a.owner); if (!p || !p.alive || p.sim.weapon !== WP.tomahawk || !p.using) continue;
-      const s = p.sim; if (Math.hypot(a.x - s.x, a.z - s.z) > 1.5 * s.size || a.y < s.y - 1 || a.y > s.y + 2.7 * s.size) continue;
-      this.axes.splice(i, 1); s.ammo = Math.min(WEAPONS[WP.tomahawk]!.magazine, s.ammo + 1); s.reload = 0; this.sink.send(null, "axe", { id: a.id, by: p.id });
+      const a = this.axes[i]!, p = this.players.get(a.owner); if (!p || !p.alive || !p.using || !canTakeAxe(this.taker(p), a)) continue;
+      const s = p.sim; this.axes.splice(i, 1); s.ammo = Math.min(WEAPONS[WP.tomahawk]!.magazine, s.ammo + 1); s.reload = 0; this.sink.send(null, "axe", { id: a.id, by: p.id });
     }
   }
   /** Pressing E near something takes it, if it would do any good. One press takes at most one weapon. */
@@ -454,12 +454,11 @@ export class Match {
       if (this.taken[i]) continue;
       const it = items[i]!;
       for (const p of this.players.values()) {
-        const s = p.sim; if (!p.alive || !p.using || Math.abs(s.x - it.x) > ITEM_REACH * Math.max(1, s.size * 0.45) || Math.abs(s.z - it.z) > ITEM_REACH * Math.max(1, s.size * 0.45) || s.y > it.y + 1.6 || s.y < it.y - 1.2) continue;
-        if (it.kind === "med") { if (p.health >= HEALTH && s.leg <= 0) continue; p.health = Math.max(p.health, Math.min(HEALTH, p.health + 60)); this.heal(p); }
-        else if (it.kind === "armor") { if (p.health >= ARMOR_MAX) continue; p.health = Math.min(ARMOR_MAX, p.health + 50); }
-        else if (it.kind === "core") { if (s.cdPounce + s.cdFlash + s.cdMega + s.cdGiant <= 0) continue; s.cdPounce = s.cdFlash = s.cdMega = s.cdGiant = 0; }
-        else if (isWeaponItem(it.kind)) { if (!this.rules.survival || !p.canTake) continue; this.giveWeapon(p, weaponOfItem(it.kind), WEAPONS[weaponOfItem(it.kind)]!.magazine); }
-        else continue;
+        const s = p.sim; if (!p.alive || !p.using || !canTakeItem(this.taker(p), it)) continue;
+        if (it.kind === "med") { p.health = Math.max(p.health, Math.min(HEALTH, p.health + 60)); this.heal(p); }
+        else if (it.kind === "armor") p.health = Math.min(ARMOR_MAX, p.health + 50);
+        else if (it.kind === "core") s.cdPounce = s.cdFlash = s.cdMega = s.cdGiant = 0;
+        else { if (!p.canTake) continue; this.giveWeapon(p, weaponOfItem(it.kind), WEAPONS[weaponOfItem(it.kind)]!.magazine); }
         this.taken[i] = t + secs(ITEMS[it.kind].respawn); this.sink.send(null, "item", { i, on: false, by: p.id }); break;
       }
     }
@@ -493,8 +492,7 @@ export class Match {
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const d = this.drops[i]!;
       for (const p of this.players.values()) {
-        const s = p.sim; if (!p.alive || !p.using || !p.canTake || !this.rules.survival) continue;
-        if (Math.hypot(d.x - s.x, d.z - s.z) > ITEM_REACH * s.size || d.y < s.y - 1.2 || d.y > s.y + 1.8) continue;
+        if (!p.alive || !p.using || !p.canTake || !canTakeDrop(this.taker(p), d)) continue;
         this.drops.splice(i, 1); this.giveWeapon(p, d.weapon, d.ammo); this.sink.send(null, "take", { id: d.id, by: p.id }); break;
       }
     }
