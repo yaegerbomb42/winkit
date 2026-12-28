@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { BODY, FL, WEAPONS, WP, clamp, lerp, mapAt, type EntitySample, type SimState, type WorldPhysics } from "@winkit/shared";
 import { QUALITY, pickPreset, settings, type Quality } from "../settings";
+import { AdaptiveScale } from "./adaptive";
 import { Effects } from "./effects";
 import { Blasts } from "./blasts";
 import { loadGuns } from "./gun";
@@ -24,7 +25,7 @@ export class View {
   /** Pictures of the weapons, for menus. */ portraits: string[] = [];
   readonly actors = new Map<number, Actor>();
   private corpses: { soldier: Soldier; pose: EntitySample; t: number }[] = [];
-  private scale = 1; private best = 20; private frames: number[] = []; private lastScale = 0; private frameNo = 0;
+  private adaptive = new AdaptiveScale(); private frameNo = 0;
   private light = { sun: 1, sky: 1, next: 0 };
   readonly gpu: string;
 
@@ -56,7 +57,7 @@ export class View {
   get showing() { return this.world.now; }
   show(i: number) { this.world.use(i, this.camera); this.clearPeople(); this.light.next = 0; }
   resize() {
-    const w = innerWidth, h = innerHeight, ratio = Math.min(devicePixelRatio, this.quality.maxPixelRatio) * this.scale;
+    const w = innerWidth, h = innerHeight, ratio = Math.min(devicePixelRatio, this.quality.maxPixelRatio) * this.renderScale;
     this.renderer.setPixelRatio(ratio); this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.vm?.resize(w / h);
   }
@@ -67,20 +68,13 @@ export class View {
   }
   /** Trades resolution for frame rate, never gameplay detail. */
   adapt(frameMs: number) {
-    if (!settings.adaptive || document.hidden || frameMs > 400) return;
-    this.frames.push(frameMs);
-    if (this.frames.length < 45) return;
-    const sorted = this.frames.sort((a, b) => a - b), mid = sorted[Math.floor(sorted.length * 0.7)]!; this.frames = [];
-    const now = performance.now(), before = this.scale;
-    // Aim for whatever this screen and machine have shown they can do, so a 144 Hz display is not settled at 60.
-    this.best = Math.max(6, Math.min(this.best, sorted[Math.floor(sorted.length * 0.3)]!)); const limit = Math.min(19, Math.max(8.5, this.best * 1.35));
-    if (mid > 19 || (mid > limit && this.scale > 0.75)) this.scale = Math.max(0.5, this.scale * 0.88);
-    else if (mid < Math.min(13.5, limit * 0.9) && this.scale < 1 && now - this.lastScale > 6000) this.scale = Math.min(1, this.scale * 1.08);
-    if (this.scale !== before) { this.lastScale = now; this.resize(); }
+    if (settings.adaptive && (document.hidden || frameMs > 400)) return;
+    const before = this.renderScale; this.adaptive.frame(frameMs, performance.now(), settings.adaptive);
+    if (this.renderScale !== before) this.resize();
   }
   /** 0 under open sky, 1 under a roof. */
   get indoors() { return this.light.sky < 1 ? 1 : 0; }
-  get renderScale() { return this.scale; }
+  get renderScale() { return this.adaptive.scale; }
 
   // ---- People
 
