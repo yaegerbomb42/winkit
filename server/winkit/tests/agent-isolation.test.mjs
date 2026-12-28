@@ -4,6 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { gate } from "../daemon/loop/harness.mjs";
 import { runConfigFor } from "../daemon/loop/governor.mjs";
 import { runConfigPrompt } from "../daemon/runs/run-config.mjs";
@@ -36,4 +38,20 @@ test("Autopilot answers every question itself but still never wipes a disk", () 
   assert.equal(runConfigFor({ lane: "balanced", autonomy: "full" }).autonomy, "autonomous");
   assert.match(runConfigPrompt({ autonomy: "autonomous" }), /without asking/);
   assert.match(runConfigPrompt({}), /need user approval/);
+});
+
+const rootLinux = process.platform === "linux" && process.getuid?.() === 0;
+test("no child of the isolated daemon stays root, however it is started", { skip: !rootLinux }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-iso-"));
+  try {
+    fs.chmodSync(dir, 0o755);
+    for (const f of ["isolate.mjs", "as-agent.pl"]) { fs.writeFileSync(path.join(dir, f), read("deploy/runner/" + f)); fs.chmodSync(path.join(dir, f), 0o644); }
+    fs.mkdirSync(path.join(dir, "home"));
+    fs.chownSync(path.join(dir, "home"), 10001, 10001);
+    fs.writeFileSync(path.join(dir, "child.cjs"), `const cp=require("child_process");process.chdir("/tmp");
+const a=["-c","id -u"],u=(c,o)=>cp.spawnSync(c,a,{encoding:"utf8",...o}).stdout;
+console.log(JSON.stringify([u("sh"),u("./sh",{cwd:"/bin"}),u("sh",{env:{}}),cp.spawnSync("winkit-no-such-program").error?.code]));`, { mode: 0o644 });
+    const r = spawnSync(process.execPath, ["--import", path.join(dir, "isolate.mjs"), path.join(dir, "child.cjs")], { encoding: "utf8", env: { ...process.env, WINKIT_AGENT_UID: "10001", WINKIT_HOME: path.join(dir, "home") } });
+    assert.deepEqual(JSON.parse(r.stdout.trim().split("\n").at(-1)), ["10001\n", "10001\n", "10001\n", "ENOENT"], r.stderr);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
