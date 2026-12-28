@@ -37,6 +37,7 @@ export class Game {
   constructor(canvas: HTMLCanvasElement, private ui: UI) {
     this.view = new View(canvas); this.lobby = new LobbyStage(this.view.scene, this.view.quality); this.input = new Input(canvas); this.predict = new Predictor(this.phys); this.killcam = new KillCam(this.view, this.phys, this.audio); this.audio.volume = settings.volume;
     this.input.onGesture = () => this.audio.unlock(); this.input.onLook = (dx, dy) => this.view.vm?.look(dx, dy);
+    this.input.onWatch = (dir) => this.cycleWatch(dir);
     this.net = new Net(this.handlers());
     this.voice = new Voice(() => this.audio.context, () => this.audio.voices, { voice: (on) => this.net.send("voice", { on }), rtc: (to, data) => this.net.send("rtc", { to, data }) });
   }
@@ -216,6 +217,7 @@ export class Game {
   private frame() {
     const now = performance.now(), raw = now - this.last, dt = Math.min(0.25, raw / 1000); this.last = now;
     this.fps += (1000 / Math.max(1, raw) - this.fps) * 0.06; this.view.adapt(raw);
+    this.input.watching = this.net.connected && this.canSwitchWatch;
     if (!this.net.connected) { this.input.sample(dt); this.menuCamera(dt); return; }
     if (this.killcam.playing) { this.killcam.update(dt); this.talk(now); this.view.render(dt, this.phys, null, 0, 0); this.ui.hud(this, 0); return; }
 
@@ -323,9 +325,15 @@ export class Game {
     cam.updateMatrixWorld(); this.audio.listener(cam.position, cam.rotation.y, cam.rotation.x); this.audio.surroundings(this.view.indoors, this.alive ? this.health : 100, now);
   }
   private fovKick = 0; private tilt = 0; private pace = 0; private gait = 0; private steps = 0; private slideK = 0; private jolt = 0;
-  private watchTarget(): EntitySample | null { const ids = [...this.remote.tracks.keys()].sort((a, b) => a - b); if (!ids.length) return null; if (!ids.includes(this.watch)) this.watch = ids[0]!; return this.remote.tracks.get(this.watch)?.out ?? null; }
-  nextWatch() { const ids = [...this.remote.tracks.keys()].sort((a, b) => a - b); this.watch = ids[(ids.indexOf(this.watch) + 1) % ids.length] ?? 0; }
-  get watching() { return this.rowOf(this.watch)?.name ?? ""; }
+  /** On screen and still in the match. The dead and the departed lose their track. */
+  private canWatch = (id: number) => !!this.remote.tracks.get(id)?.shown && this.rowOf(id)?.connected !== false;
+  /** Stays with the same person for as long as they last, then moves on to the next. */
+  private watchTarget(): EntitySample | null { if (!this.canWatch(this.watch)) { const id = this.remote.cycle(this.watch, 1, this.canWatch); if (!id) return null; this.watch = id; } return this.remote.tracks.get(this.watch)?.out ?? null; }
+  /** Whom to watch can be chosen: not during the death camera, replays or the end screen. */
+  get canSwitchWatch() { return this.watchingOthers && !this.ended && !this.killcam.playing; }
+  cycleWatch(dir: -1 | 1) { if (this.canSwitchWatch && this.input.captured) this.watch = this.remote.cycle(this.watch, dir, this.canWatch) || this.watch; }
+  /** Name of the person being watched, if there is one. */
+  get watching() { return this.canSwitchWatch && this.canWatch(this.watch) ? this.rowOf(this.watch)?.name ?? "" : ""; }
 
   /** Slow pass over the base behind the menus. */
   private menuCamera(dt: number, draw = true) {

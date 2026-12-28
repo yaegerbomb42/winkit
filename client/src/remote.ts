@@ -14,6 +14,16 @@ export class RemoteWorld {
   /** Estimate of the newest tick that could have reached us by now. */
   serverTick(now: number) { return Number.isNaN(this.offset) ? 0 : now / MS + this.offset; }
   forget(id: number) { this.tracks.delete(id); }
+  /** The next person on screen after `from`, up (1) or down (-1) in id order and round again at the end. 0 when there is nobody. */
+  cycle(from: number, dir: -1 | 1, ok: (id: number) => boolean = () => true): number {
+    let next = 0, first = 0;
+    for (const [id, t] of this.tracks) {
+      if (!t.shown || !ok(id)) continue;
+      if ((id - from) * dir > 0 && (!next || (id - next) * dir < 0)) next = id;
+      if (!first || (id - first) * dir < 0) first = id;
+    }
+    return next || first;
+  }
 
   push(s: Snapshot, now: number) {
     const o = s.tick - now / MS;

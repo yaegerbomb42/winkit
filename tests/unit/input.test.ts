@@ -92,3 +92,24 @@ describe("gamepad", () => {
     web.lock(canvas); expect(step([A]).buttons).toBe(BTN.jump);
   });
 });
+
+describe("watching others", () => {
+  const LB = 4, RB = 5, RT = 7, X = 2; let went: number[];
+  const NONE = { buttons: 0, mx: 0, my: 0 }, click = (button: number) => { web.fire("mousedown", { button }); web.fire("mouseup", { button }); };
+  const step = (...down: number[]) => { vi.stubGlobal("navigator", { getGamepads: () => [{ connected: true, mapping: "standard", axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: down.includes(i) })) }] }); return input.sample(DT); };
+  beforeEach(() => { went = []; input.onWatch = (d) => went.push(d); input.watching = true; });
+
+  it("left click is next and right click previous, without firing or aiming", () => { click(0); click(2); click(1); expect(went).toEqual([1, -1]); expect(input.urgent).toBe(0); expect(input.sample(DT)).toEqual(NONE); });
+  it("arrow keys go once per press and move nobody", () => { key("ArrowRight", true); web.fire("keydown", { code: "ArrowRight", repeat: true }); key("ArrowLeft", true); expect(went).toEqual([1, -1]); expect(input.sample(DT)).toEqual(NONE); });
+  it("shoulder buttons go once per press, and use no power", () => { for (const p of [[RB], [RB], [], [RB], [LB, RB], []]) expect(step(...p)).toEqual(NONE); expect(went).toEqual([1, 1, -1]); });
+  it("nothing else reaches the game", () => {
+    for (const c of ["KeyF", "Digit1", "KeyR", "KeyT", "KeyE", "Space", "KeyW", "KeyC"]) key(c, true); web.fire("wheel"); expect(input.urgent).toBe(0); expect(step(RT, X)).toEqual(NONE); expect(went).toEqual([]);
+    key("KeyM", true); expect(input.map).toBe(true); key("Tab", true); step(); // Still there for watchers
+  });
+  it("does nothing while a menu is open", () => { step(); web.lock(null); click(0); key("ArrowRight", true); step(RB); expect(went).toEqual([]); web.lock(canvas); step(RB); expect(went).toEqual([]); step(); step(RB); expect(went).toEqual([1]); });
+  it("what was held when it began or ended does not carry over", () => {
+    input.watching = false; web.fire("mousedown", { button: 0 }); step(RB); input.watching = true; expect(step(RB)).toEqual(NONE); expect(went).toEqual([]);
+    step(); step(RB, RT); expect(went).toEqual([1]); input.watching = false; expect(step(RB, RT).buttons).toBe(0); step(); expect(step(RT, RB).buttons).toBe(BTN.fire | BTN.pounce);
+  });
+  it("normal controls return afterwards", () => { input.watching = false; web.fire("mousedown", { button: 0 }); key("ArrowRight", true); expect(input.sample(DT)).toEqual({ buttons: BTN.fire, mx: 1, my: 0 }); expect(went).toEqual([]); });
+});
