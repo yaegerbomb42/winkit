@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import {
-  BTN, CAUSE, DT, EV, FL, ITEMS, ITEM_REACH, MAP, MODE, MODES, OUTPOST, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, PW, SOUND, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, clamp, eyePosition, isWeaponItem, lerp, mapAt, mapIndex, rayBody, readSnapshot, viewDir, zoneMargin,
-  type EntitySample, type ServerMessages, type Snapshot, type Vec3, type Zone,
+  BTN, CAUSE, DT, EV, FL, ITEMS, MAP, MODE, MODES, OUTPOST, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, PW, SOUND, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canTakeAxe, canTakeDrop, canTakeItem, clamp, eyePosition, isWeaponItem, lerp, mapAt, mapIndex, rayBody, readSnapshot, viewDir, zoneMargin,
+  type EntitySample, type ServerMessages, type Snapshot, type Taker, type Vec3, type Zone,
 } from "@winkit/shared";
 import { AudioSystem, footSurface, impactSound } from "./audio";
 import { Input } from "./input";
@@ -353,15 +353,14 @@ export class Game {
   }
   useHint(): string {
     if (!this.alive || !this.predict.active) return "";
-    const s = this.predict.cur, reach = ITEM_REACH * Math.max(1, s.size * 0.45), key = this.input.usingPad ? "D-pad" : "E";
-    for (const r of this.view.loose.mine()) if (s.weapon === WP.tomahawk && Math.hypot(r.x - s.x, r.z - s.z) < 1.6 * s.size) return `[${key}] Pick up Tomahawk`;
+    const me: Taker = { id: this.me, health: this.health, collects: !!this.state && MODES[this.state.mode].survival, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : "E";
+    for (const r of this.view.loose.mine()) if (canTakeAxe(me, r)) return `[${key}] Pick up Tomahawk`;
     const items = this.map.items;
     for (let i = 0; i < items.length; i++) {
-      if (this.view.loose.taken(i)) continue; const it = items[i]!;
-      if (Math.abs(s.x - it.x) > reach || Math.abs(s.z - it.z) > reach || s.y > it.y + 1.6 || s.y < it.y - 1.2) continue;
+      const it = items[i]!; if (this.view.loose.taken(i) || !canTakeItem(me, it)) continue;
       return `[${key}] Pick up ${ITEMS[it.kind].name}`;
     }
-    for (const d of this.view.loose.drops()) if (Math.hypot(d.x - s.x, d.z - s.z) < reach) return `[${key}] Pick up ${WEAPONS[d.weapon]?.name ?? "weapon"}`;
+    for (const d of this.view.loose.drops()) if (canTakeDrop(me, d)) return `[${key}] Pick up ${WEAPONS[d.weapon]?.name ?? "weapon"}`;
     return "";
   }
   radiusOf(i: number) { return this.zone ? blastRadius(this.zone, this.zone.blasts[i]!, this.zoneTime) : 0; }
