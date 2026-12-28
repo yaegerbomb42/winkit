@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, afterEach, describe, expect, it } from "vitest";
-import { PUBLIC_SIZE } from "@winkit/shared";
+import { MAX_PLAYERS, PUBLIC_SIZE } from "@winkit/shared";
 import type { MatchRoom } from "../../server/src/room";
 import { Online, until, type Guest } from "./online";
 
@@ -40,19 +40,33 @@ describe("bots in public matches", () => {
     const a = await net.quick({ name: "Ada" }), r = roomOf(a); await live(r); await until(() => rows(a).length === PUBLIC_SIZE);
     expect(rows(a).filter((p) => !p.bot).map((p) => p.name)).toEqual(["Ada"]); expect(new Set(rows(a).map((p) => p.name)).size).toBe(PUBLIC_SIZE);
   });
-  it("gives somebody joining a full match the place of a bot already out", async () => {
-    const a = await net.quick({ name: "Ada" }), r = roomOf(a), m = r.match; await live(r);
-    const out = [...m.players.values()].filter((p) => p.bot)[7]!; out.alive = false; const standing = m.left;
-    const b = await net.quick({ name: "Bea" });
-    expect(b.room.roomId).toBe(a.room.roomId); expect(b.id).toBe(out.id); expect(count(r)).toEqual({ total: PUBLIC_SIZE, bots: PUBLIC_SIZE - 2, people: 2 });
-    expect(m.players.get(b.id)!.name).toBe("Bea"); expect(m.left).toBeGreaterThanOrEqual(standing - 1); await until(() => rows(a).find((p) => p.id === b.id)?.bot === false);
+  it("sends somebody who comes while a match is running to a new one, and that one to the next", async () => {
+    const a = await net.quick({ name: "Ada" }), r = roomOf(a); await live(r);
+    const b = await net.quick({ name: "Bea" }), c = await net.quick({ name: "Cy" });
+    expect(b.room.roomId).not.toBe(a.room.roomId); expect(c.room.roomId).toBe(b.room.roomId); expect(roomOf(b).match.phase).toBe("waiting"); expect(count(r).people).toBe(1);
+  });
+  it("stays closed when somebody leaves a running match", async () => {
+    const a = await net.quick({}), b = await net.quick({}), r = roomOf(a); await live(r); await b.room.leave(); await until(() => count(r).people === 1);
+    expect((await net.quick({})).room.roomId).not.toBe(a.room.roomId);
+  });
+  it("takes people in again when the rematch counts down, not on the results", async () => {
+    const a = await net.quick({}), r = roomOf(a), m = r.match; await live(r); await end(r);
+    const b = await net.quick({}); expect(b.room.roomId).not.toBe(a.room.roomId); await b.room.leave(); await until(() => !net.roomOf(b.room.roomId));
+    a.room.send("rematch", { yes: true }); await until(() => m.phase === "countdown" && !r.locked);
+    expect((await net.quick({})).room.roomId).toBe(a.room.roomId); expect(count(r)).toEqual({ total: PUBLIC_SIZE, bots: PUBLIC_SIZE - 2, people: 2 });
+  });
+  it("sends the next person elsewhere when the rematch is full of people", async () => {
+    const all = []; for (let i = 0; i < MAX_PLAYERS; i++) all.push(await net.quick({})); const r = roomOf(all[0]!), m = r.match; await live(r); await end(r);
+    for (const g of all) g.room.send("rematch", { yes: true }); await until(() => m.phase === "countdown"); await new Promise((q) => setTimeout(q, 60));
+    expect((await net.quick({})).room.roomId).not.toBe(r.roomId); expect(count(r)).toEqual({ total: PUBLIC_SIZE, bots: PUBLIC_SIZE - MAX_PLAYERS, people: MAX_PLAYERS });
+    await all[3]!.room.leave(); await until(() => !r.locked);
   });
   it("still has room when no bot is out yet, during the countdown", async () => {
     const a = await net.quick({}), r = roomOf(a); await until(() => r.match.phaseEnd); hurry(r); await until(() => r.match.phase === "countdown");
     const b = await net.quick({}); expect(count(r)).toEqual({ total: PUBLIC_SIZE, bots: PUBLIC_SIZE - 2, people: 2 }); expect(r.match.players.get(b.id)!.alive).toBe(true);
   });
   it("never makes a bot host", async () => {
-    const a = await net.quick({}), r = roomOf(a); await live(r); const b = await net.quick({}); expect(r.match.hostId).toBe(a.id);
+    const a = await net.quick({}), b = await net.quick({}), r = roomOf(a); await live(r); expect(r.match.hostId).toBe(a.id);
     await a.room.leave(); await until(() => r.match.hostId !== a.id); expect(r.match.hostId).toBe(b.id);
   });
   it("closes the match once everyone has left, however many bots remain", async () => {

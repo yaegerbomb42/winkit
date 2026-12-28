@@ -43,6 +43,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   match!: Match;
   /** The bots of a public match; private ones have none. */
   private crew: Crew | null = null;
+  private shut = false;
   private ids = new Map<string, number>(); // sessionId -> player id; 0 for spectators
   private byId = new Map<number, Client>();
   private stop: (() => void) | null = null;
@@ -144,6 +145,12 @@ export class MatchRoom extends Room<{ state: RoomState }> {
       m.flushed();
     }
     if (m.tickNo % 6 === 0) this.sync();
+    this.door();
+  }
+  /** People are matched into a public match only until it starts; whoever comes later gets a new one instead of watching. */
+  private door() {
+    const p = this.match.phase, shut = this.crew !== null && (p === "live" || p === "ended" || (this.shut && this.hasReachedMaxClients())); if (shut === this.shut) return;
+    this.shut = shut; void (shut ? this.lock() : this.unlock());
   }
   /** Mirrors scoreboard facts into Colyseus state, which only transmits what changed. */
   private sync() {
