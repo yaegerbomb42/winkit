@@ -6,6 +6,8 @@ const KEYS: Record<string, number> = {
 };
 const PAD: [number, number][] = [[7, BTN.fire], [6, BTN.ads], [0, BTN.jump], [1, BTN.crouch], [2, BTN.reload], [5, BTN.pounce], [4, BTN.flash], [3, BTN.mega], [11, BTN.giant], [10, BTN.sprint], [14, BTN.leanL], [15, BTN.leanR], [13, BTN.use], [12, BTN.swap]];
 const DOUBLE_TAP = 280;
+/** Menu directions on the stick, in the bits above the pad's own buttons. */
+const NAV = { up: 1 << 20, down: 1 << 21, left: 1 << 22, right: 1 << 23 };
 
 /** Mouse and keyboard, gamepad and touch, merged into one command. Look applies the moment it happens. */
 export class Input {
@@ -88,7 +90,7 @@ export class Input {
 
   /** Reads everything once per simulation tick. Taps shorter than a tick still register. */
   sample(dt: number): { buttons: number; mx: number; my: number } {
-    const k = (c: string) => (this.keys.has(c) ? 1 : 0);
+    const playing = this.captured, k = (c: string) => (this.keys.has(c) ? 1 : 0); // Asked first: reading the pad may confirm a menu and capture, and that press belongs to the menu
     let mx = k("KeyD") + k("ArrowRight") - k("KeyA") - k("ArrowLeft"), my = k("KeyW") + k("ArrowUp") - k("KeyS") - k("ArrowDown");
     let b = this.held | this.tapped | this.touchBtn;
     if (k("ShiftLeft") || k("ShiftRight")) b |= BTN.sprint | (this.tac ? BTN.tac : 0);
@@ -97,30 +99,25 @@ export class Input {
     if (this.crouchOn) { b |= BTN.crouch; if (b & (BTN.sprint | BTN.jump)) this.crouchOn = false; }
     this.tapped = this.tappedE = this.urgent = 0;
     if (this.stick.x || this.stick.y) { mx += this.stick.x; my += this.stick.y; if (this.stick.y > 0.92) b |= BTN.sprint; }
-    const pad = this.readPad(dt); if (pad) { mx += pad.mx; my += pad.my; b |= pad.b; this.usingPad = true; }
+    const pad = this.readPad(dt, playing); if (!playing) return { buttons: 0, mx: 0, my: 0 };
+    if (pad) { mx += pad.mx; my += pad.my; b |= pad.b; this.usingPad = true; }
     if (this.nearUse && (b & BTN.leanR) && this.usingPad) { b = (b & ~BTN.leanR) | BTN.use; }
-    if (!this.captured && !pad) return { buttons: 0, mx: 0, my: 0 };
     return { buttons: b, mx: clamp(mx, -1, 1), my: clamp(my, -1, 1) };
   }
-  private readPad(dt: number) {
-    const p = navigator.getGamepads?.().find((g) => g?.connected && (g.mapping === "standard" || g.mapping === "")); if (!p) { this.usingPad = false; return null; }
+  private readPad(dt: number, playing: boolean) {
+    const p = navigator.getGamepads?.().find((g) => g?.connected && (g.mapping === "standard" || g.mapping === "")); if (!p) { if (this.padMenu & (1 << 8)) this.scoreboard = false; this.usingPad = this.padTac = false; this.padPrev = this.padMenu = this.padSpent = 0; return null; }
     const dead = (x: number, y: number) => { const l = Math.hypot(x, y); if (l < 0.16) return [0, 0] as const; const s = Math.min(1, (l - 0.16) / 0.8) / l; return [x * s, y * s] as const; };
     const [lx, ly] = dead(p.axes[0] ?? 0, p.axes[1] ?? 0), [rx, ry] = dead(p.axes[2] ?? 0, p.axes[3] ?? 0), mag = Math.hypot(rx, ry), curve = (0.32 + 0.68 * mag * mag) * 3.6 * dt * settings.sensitivity;
-    if (this.captured && mag) this.look(rx * curve, ry * curve * 0.72);
-    let b = 0; for (const [i, bit] of PAD) if (p.buttons[i]?.pressed) b |= bit;
-    if (this.nearUse && (p.buttons[15]?.pressed || p.buttons[13]?.pressed)) b |= BTN.use;
-    if (b & BTN.sprint && !(this.padPrev & BTN.sprint)) { const t = performance.now(); this.padTac = t - this.lastShift < 400; this.lastShift = t; }
+    if (playing && mag) this.look(rx * curve, ry * curve * 0.72);
     this.scoreboard = !!p.buttons[8]?.pressed || this.keys.has("Tab");
-    const edge = (i: number) => !!p.buttons[i]?.pressed && !(this.padMenu & (1 << i));
-    if (!this.captured) {
-      if (edge(12) || (p.axes[1] ?? 0) < -0.7 && !(this.padMenu & 256)) this.onMenu("up");
-      if (edge(13) || (p.axes[1] ?? 0) > 0.7 && !(this.padMenu & 512)) this.onMenu("down");
-      if (edge(14) || (p.axes[0] ?? 0) < -0.7 && !(this.padMenu & 1024)) this.onMenu("left");
-      if (edge(15) || (p.axes[0] ?? 0) > 0.7 && !(this.padMenu & 2048)) this.onMenu("right");
-      if (edge(0)) this.onMenu("ok"); if (edge(1) || edge(9)) this.onMenu("back");
-    }
-    this.padMenu = 0; for (let i = 0; i < 16; i++) if (p.buttons[i]?.pressed) this.padMenu |= 1 << i;
-    if ((p.axes[1] ?? 0) < -0.7) this.padMenu |= 256; if ((p.axes[1] ?? 0) > 0.7) this.padMenu |= 512; if ((p.axes[0] ?? 0) < -0.7) this.padMenu |= 1024; if ((p.axes[0] ?? 0) > 0.7) this.padMenu |= 2048;
+    let down = 0; for (let i = 0; i < 16; i++) if (p.buttons[i]?.pressed) down |= 1 << i;
+    this.padSpent = playing ? this.padSpent & down : down;
+    this.padNavigate(down, p.axes[0] ?? 0, p.axes[1] ?? 0, !playing);
+    if (!playing) { this.padPrev = 0; return null; }
+    const live = down & ~this.padSpent;
+    let b = 0; for (const [i, bit] of PAD) if (live & (1 << i)) b |= bit;
+    if (this.nearUse && live & (1 << 15 | 1 << 13)) b |= BTN.use;
+    if (b & BTN.sprint && !(this.padPrev & BTN.sprint)) { const t = performance.now(); this.padTac = t - this.lastShift < 400; this.lastShift = t; }
     if ((b & BTN.use) && !(this.padPrev & BTN.use)) this.urgent ||= performance.now();
     if ((b & BTN.swap) && !(this.padPrev & BTN.swap)) this.urgent ||= performance.now();
     this.padPrev = b;
@@ -128,7 +125,15 @@ export class Input {
     this.usingPad = true;
     return b || lx || ly || mag ? { mx: lx, my: -ly, b } : null;
   }
-  private padMenu = 0;
+  /** What was down last time, for menus. */ private padMenu = 0;
+  /** Buttons held since a menu was open. They do nothing in the game until let go. */ private padSpent = 0;
+  private padNavigate(down: number, x: number, y: number, open: boolean) {
+    if (y < -0.7) down |= NAV.up; if (y > 0.7) down |= NAV.down; if (x < -0.7) down |= NAV.left; if (x > 0.7) down |= NAV.right;
+    const fresh = down & ~this.padMenu; this.padMenu = down; if (!open) return;
+    if (fresh & (1 << 12 | NAV.up)) this.onMenu("up"); if (fresh & (1 << 13 | NAV.down)) this.onMenu("down");
+    if (fresh & (1 << 14 | NAV.left)) this.onMenu("left"); if (fresh & (1 << 15 | NAV.right)) this.onMenu("right");
+    if (fresh & 1) this.onMenu("ok"); if (fresh & (1 << 1 | 1 << 9)) this.onMenu("back");
+  }
 
   // ---- Touch: left thumb moves, right side looks, buttons sit under the right thumb
   private buildTouch() {

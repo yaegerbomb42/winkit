@@ -60,3 +60,35 @@ describe("losing the game", () => {
     expect(input.urgent).toBe(0); expect(buttons()).toBe(0);
   });
 });
+
+describe("gamepad", () => {
+  const A = 0, B = 1, BACK = 8, UP = 12, DOWN = 13, LEFT = 14, RT = 7, LT = 6, NONE = { buttons: 0, mx: 0, my: 0 };
+  let acts: string[];
+  /** A standard controller with these buttons down and sticks at these positions; null unplugs it. */
+  const pad = (down: number[] | null, axes = [0, 0, 0, 0]) => vi.stubGlobal("navigator", { getGamepads: () => [null, down && { connected: true, mapping: "standard", axes, buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: down.includes(i) })) }] });
+  const step = (...p: Parameters<typeof pad>) => { pad(...p); return input.sample(DT); };
+  beforeEach(() => { acts = []; input.onMenu = (a) => acts.push(a); });
+
+  it("moves through menus with stick and D-pad while the player stands still", () => {
+    web.lock(null); const yaw = input.yaw;
+    for (const p of [[[UP]], [[]], [[DOWN]], [[]], [[LEFT]], [[], [0, -1, 1, 1]], [[]], [[], [1, 0, 0, 0]], [[A, RT]], [[B]]] as Parameters<typeof pad>[]) expect(step(...p)).toEqual(NONE);
+    expect(acts).toEqual(["up", "down", "left", "up", "right", "ok", "back"]); expect(input.yaw).toBe(yaw); expect(input.urgent).toBe(0);
+  });
+  it("a held direction moves once, and no button hides a stick direction", () => {
+    web.lock(null); step([UP]); step([UP]); step([BACK]); step([BACK], [0, -1, 0, 0]); expect(acts).toEqual(["up", "up"]);
+  });
+  it("the press that resumes is not a jump until it is released and pressed again", () => {
+    web.lock(null); input.onMenu = (a) => { if (a === "ok") web.lock(canvas); };
+    expect(step([A])).toEqual(NONE); expect(input.captured).toBe(true); // Captured within the very sample that read the press
+    for (let i = 0; i < 5; i++) expect(step([A]).buttons).toBe(0);
+    expect(step([A, RT]).buttons).toBe(BTN.fire); expect(step([]).buttons).toBe(0); expect(step([A]).buttons).toBe(BTN.jump);
+  });
+  it("plays normally once captured, without moving through menus", () => {
+    expect(step([RT, LT, DOWN], [0, -1, 1, 0])).toMatchObject({ buttons: BTN.fire | BTN.ads | BTN.use, my: 1 }); expect(input.yaw).toBeLessThan(0); expect(acts).toEqual([]);
+  });
+  it("a button held from the game into the menu is not a menu press", () => { step([A]); web.lock(null); step([A]); expect(acts).toEqual([]); step([]); step([A]); expect(acts).toEqual(["ok"]); });
+  it("unplugging forgets what was held", () => {
+    web.lock(null); step([A, BACK]); expect(input.scoreboard).toBe(true); step(null); expect(input.usingPad).toBe(false); expect(input.scoreboard).toBe(false);
+    web.lock(canvas); expect(step([A]).buttons).toBe(BTN.jump);
+  });
+});
