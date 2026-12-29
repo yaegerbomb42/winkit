@@ -84,6 +84,10 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
     // The end of the world
     siren: [4.4, () => { let w = 0; const l = lp(); return (t) => { const f = 260 + 300 * Math.sin(clamp((t % 2.2) / 2.2, 0, 1) * Math.PI); w += (6.283 * f) / sr; return l(Math.tanh(Math.sin(w) * 2.4) + 0.3 * Math.sin(w * 1.005), 0.22) * Math.min(1, t / 0.25) * clamp((4.4 - t) / 0.7, 0, 1) * 0.7; }; }],
     nuke: [8, () => { const a = lp(), b = lp(), c = lp(); return (t) => { const n = rnd(); return Math.tanh((a(n, 0.3 * Math.exp(-t * 3) + 0.02) * env(t, 0.004, 0.35) * 3.2 + b(n, 0.012) * env(t, 0.25, 2) * 5.4 * (1 + 0.4 * Math.sin(t * 11) * Math.sin(t * 3.7)) + c(n, 0.004) * env(t, 0.6, 2.6) * 8 + Math.sin(6.283 * (24 * t + 5 * (1 - Math.exp(-t * 6)))) * env(t, 0.01, 0.8) * 1.1) * 0.85); }; }],
+    // A warhead on its way down: a whistle that drops as it nears, and the air tearing louder behind it. As long as the last of the fall
+    falling: [6, () => { let w = 0; const a = lp(), b = lp(); return (t) => { const k = t / 6, n = rnd(); w += (6.283 * (1750 - 1150 * k * k)) / sr; return (Math.sin(w + 0.6 * Math.sin(w * 0.013)) * 0.2 * (1 - 0.5 * k) + a(n, 0.06 + 0.2 * k) * 1.5 * k * k + b(n, 0.012) * 3.4 * k * k * k) * Math.min(1, t / 0.8) * clamp((6 - t) / 0.03, 0, 1); }; }],
+    // A spent case on something hard: brass rings high, and skips twice
+    casing: [0.34, () => { const f = 4300 + Math.random() * 1500; return (t) => { let s = 0; for (const [at, g] of [[0, 1], [0.085, 0.5], [0.14, 0.3], [0.175, 0.16]] as const) { const u = t - at; if (u > 0) s += (Math.sin(6.283 * f * u) + 0.6 * Math.sin(6.283 * f * 1.62 * u) + 0.3 * rnd() * Math.exp(-u * 900)) * env(u, 0.0004, 0.017) * g; } return s * 0.5; }; }],
     knife: [0.22, () => { const l = lp(), h = lp(); return (t) => { const n = l(rnd(), 0.18 + 0.4 * t); return (n - h(n, 0.04)) * env(t, 0.012, 0.07) * 2.2 + Math.sin(6.283 * 180 * t) * env(t, 0.001, 0.03) * 0.25; }; }],
     geiger: [0.5, () => { let q = 0; return (t) => { if (Math.random() < 0.0011) q = 1; q *= 0.94; return q * (Math.random() > 0.5 ? 0.8 : -0.8) * clamp((0.5 - t) / 0.05, 0, 1); }; }],
     riser: [0.7, () => { let w = 0; const h = lp(); return (t) => { w += (6.283 * (300 + 1500 * t * t)) / sr; const n = rnd(); return (Math.sin(w) * 0.2 + (n - h(n, 0.4)) * 0.2) * clamp(t / 0.6, 0, 1) ** 2 * clamp((0.7 - t) / 0.05, 0, 1); }; }],
@@ -100,11 +104,16 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
   };
 }
 /** Metres a second. Anything nearer than the second number is heard at once: the ear would not tell. */
-const SPEED_OF_SOUND = 343, NEAR_ENOUGH = 17;
+export const SPEED_OF_SOUND = 343;
+const NEAR_ENOUGH = 17;
 export const soundDelay = (metres: number): number => (metres < NEAR_ENOUGH ? 0 : metres / SPEED_OF_SOUND);
 /** Sounds loud enough to come back off the walls, and sounds that must never be ducked. */
-const ECHO = new Set(["bell", "shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "blast", "thunk", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
+/** Cut-off (Hz) of ears that nothing has happened to. */
+const OPEN_EAR = 20000;
+const ECHO = new Set(["bell", "falling", "casing", "shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "blast", "thunk", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
 const FEEDBACK = new Set(["mark", "markHead", "killThump", "killBell", "medal", "medalBig", "victory", "defeat", "xp", "levelUp", "heart", "hurt", "ui", "beep", "go", "med", "armor", "crate", "boom", "riser", "pulse", "siren", "geiger", "streakReady"]);
+/** The rock around the valley answers a loud noise: seconds later, and how strongly. */
+const CLIFFS = [[0.46, 0.2], [0.83, 0.11]] as const;
 /** What a gun sounds like next to the rifle: which recording, how high, and how loud to others and to whoever fires it. */
 interface GunVoice { id: "shot" | "sniper" | "mini"; rate: number; near: number; own: number; /** A push of bass under it. */ thump?: number }
 const RIFLE_VOICE: GunVoice = { id: "shot", rate: 1, near: 1, own: 0.72 };
@@ -112,7 +121,7 @@ const GUN_VOICE: Readonly<Record<number, GunVoice>> = {
   [WP.sniper]: { id: "sniper", rate: 1, near: 1, own: 0.95 }, [WP.minigun]: { id: "mini", rate: 1, near: 0.55, own: 0.42 }, [WP.pistol]: { id: "shot", rate: 1.17, near: 0.7, own: 0.62 },
   [WP.shotgun]: { id: "shot", rate: 0.66, near: 1, own: 0.8, thump: 0.34 }, [WP.smg]: { id: "shot", rate: 1.32, near: 0.6, own: 0.46 }, [WP.marksman]: { id: "sniper", rate: 1.18, near: 0.85, own: 0.72 }, [WP.revolver]: { id: "shot", rate: 0.82, near: 0.95, own: 0.78, thump: 0.24 },
 };
-const VARIANTS: Record<string, number> = { shot: 5, step_concrete: 4, step_dirt: 4, step_wood: 3, step_metal: 3, hit_metal: 2, ricochet: 3, crack: 2, arrowHit: 2, axeHit: 2 };
+const VARIANTS: Record<string, number> = { shot: 5, step_concrete: 4, step_dirt: 4, step_wood: 3, step_metal: 3, hit_metal: 2, ricochet: 3, crack: 2, casing: 4, arrowHit: 2, axeHit: 2 };
 export const footSurface = (m: number) => { const n = MATERIALS[m]; return n === "metal" ? "step_metal" : n === "wood" || n === "tatami" ? "step_wood" : n === "dirt" || n === "sandbag" ? "step_dirt" : "step_concrete"; };
 export const impactSound = (m: number) => { const n = MATERIALS[m]; return n === "metal" ? "hit_metal" : n === "wood" || n === "tatami" || n === "shoji" ? "hit_wood" : n === "dirt" || n === "sandbag" ? "hit_dirt" : "hit_concrete"; };
 
@@ -133,7 +142,7 @@ export class AudioSystem {
     const comp = c.createDynamicsCompressor(); comp.threshold.value = -12; comp.ratio.value = 6; comp.attack.value = 0.002; comp.release.value = 0.14; comp.knee.value = 8;
     // The world goes through its own bus so it can dip for a moment under a kill, and through a room: open yard or concrete interior
     this.world = c.createGain(); this.world.connect(this.master); this.voiceBus = c.createGain(); this.voiceBus.connect(this.master); this.yard = c.createGain(); this.room = c.createGain(); this.room.gain.value = 0;
-    for (const [g, len, first, bright] of [[this.yard, 1.3, 0.05, 0.14], [this.room, 0.4, 0.008, 0.3]] as const) { const v = c.createConvolver(); v.buffer = this.impulse(isTouch ? len * 0.5 : len, first, bright); g.connect(v).connect(this.world); }
+    for (const [g, len, first, bright] of [[this.yard, 1.3, 0.05, 0.14], [this.room, 0.4, 0.008, 0.3]] as const) { const v = c.createConvolver(); v.buffer = this.impulse(isTouch ? len * 0.5 : len, first, bright, g === this.yard ? CLIFFS : []); g.connect(v).connect(this.world); }
     this.master.connect(this.muffle).connect(comp).connect(c.destination); this.setVolume(this.volume);
     const r = recipes(c.sampleRate), names = Object.keys(r).sort((a, b) => Number(FEEDBACK.has(b)) - Number(FEEDBACK.has(a)));
     const make = () => { // A few per frame keeps the menu smooth
@@ -154,9 +163,10 @@ export class AudioSystem {
     } catch (e) { console.warn(`${file} did not load; the game goes on without it.`, e); }
   }
   /** Echo of a place: a few distinct slaps, then a dense tail that darkens as it fades. */
-  private impulse(len: number, first: number, bright: number) {
+  private impulse(len: number, first: number, bright: number, far: readonly (readonly [number, number])[]) {
     const sr = this.ctx!.sampleRate, n = Math.floor(len * sr), b = this.ctx!.createBuffer(2, n, sr);
-    for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch), l = lp(), slaps = Array.from({ length: 3 }, (_, i) => Math.floor((first * (1 + i * 0.9 + Math.random() * 0.7)) * sr)); for (let i = 0; i < n; i++) { const t = i / sr; d[i] = t < first ? 0 : l(rnd(), bright * Math.exp(-t * 2.2 / len) + 0.02) * Math.exp((-5.5 * t) / len) * Math.min(1, (t - first) / (first * 2)); } slaps.forEach((s, k) => { for (let i = 0; i < 220 && s + i < n; i++) d[s + i]! += rnd() * Math.exp(-i / 60) * 0.16 / (k + 1); }); }
+    for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch), l = lp(), slaps = Array.from({ length: 3 }, (_, i) => Math.floor((first * (1 + i * 0.9 + Math.random() * 0.7)) * sr)); for (let i = 0; i < n; i++) { const t = i / sr; d[i] = t < first ? 0 : l(rnd(), bright * Math.exp(-t * 2.2 / len) + 0.02) * Math.exp((-5.5 * t) / len) * Math.min(1, (t - first) / (first * 2)); } slaps.forEach((s, k) => { for (let i = 0; i < 220 && s + i < n; i++) d[s + i]! += rnd() * Math.exp(-i / 60) * 0.16 / (k + 1); });
+      for (const [at, loud] of far) { const s = Math.floor((at + ch * 0.013) * sr), q = lp(), m = Math.floor(sr * 0.09); for (let i = 0; i < m && s + i < n; i++) d[s + i]! += q(rnd(), 0.09) * Math.sin((i / m) * Math.PI) ** 2 * loud; } }
     return b;
   }
   /** Follows the listener: which echo they are in, and a heartbeat when badly hurt. */
@@ -225,6 +235,13 @@ export class AudioSystem {
     if (far < 1) this.at(near, p, 1.05 * (1 - far) * loud, 75, rate);
     if (far > 0) this.at(dist, p, 0.9 * far * loud, w.sound, rate);
   }
+  /** Something big went off close by: the world goes dull, then comes back over a couple of seconds. `k` is 0 to 1. */
+  deafen(k: number): void {
+    const c = this.ctx; if (!c || k < 0.15) return; const f = this.muffle.frequency, t = c.currentTime; f.cancelScheduledValues(t); f.setValueAtTime(Math.min(f.value, OPEN_EAR), t); f.exponentialRampToValueAtTime(5200 - 4300 * Math.min(1, k), t + 0.03); f.setTargetAtTime(OPEN_EAR, t + 0.25 + 0.5 * k, 0.5);
+  }
+  private caseAt = 0;
+  /** The case of a shot just fired reaching the floor. Not one for every round of a fast gun: they run together. */
+  casing(material: number): void { const c = this.ctx; if (!c || footSurface(material) === "step_dirt" || c.currentTime < this.caseAt) return; this.caseAt = c.currentTime + 0.1; this.play("casing", 0.09, 0.92 + Math.random() * 0.16, 0.42 + Math.random() * 0.12); }
   /** The player's own shot. */
   ownShot(weapon: number, mega: boolean) {
     const v = 0.97 + Math.random() * 0.06, low = mega ? 0.7 : 1;

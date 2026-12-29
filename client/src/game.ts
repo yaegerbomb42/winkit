@@ -3,10 +3,11 @@ import {
   BELL, BTN, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, viewDir, zoneMargin,
   type Crate, type EntitySample, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
-import { AudioSystem, footSurface, impactSound } from "./audio";
+import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
 import { Energy } from "./energy";
 import { Input } from "./input";
 import { KillCam } from "./killcam";
+import { Lens } from "./lens";
 import { tagFor, type Tag } from "./nametag";
 import { Net, type Handlers, type MatchState, type PlayerRow } from "./net";
 import { Predictor, stepHeight } from "./predict";
@@ -20,7 +21,9 @@ import type { UI } from "./ui";
 import { Voice } from "./voice";
 
 /** How loud the things heard most are, 0 to 1. Your own feet stay well under everybody else's: those are the ones worth hearing. */
-const LOUD = { ownCrouch: 0.03, ownWalk: 0.08, ownSprint: 0.13, walk: 0.5, sprint: 0.68, siren: 0.09, nuke: 0.2, nukeFar: 0.07, blast: 0.75 } as const;
+const LOUD = { ownCrouch: 0.03, ownWalk: 0.08, ownSprint: 0.13, walk: 0.5, sprint: 0.68, siren: 0.09, nuke: 0.2, nukeFar: 0.07, blast: 0.75, falling: 0.34 } as const;
+/** Seconds before it lands that a warhead is heard, how far that carries, and how high above its target the sound comes from. */
+const WHISTLE = { before: 6, range: 620, height: 60 } as const;
 /** Metres between footfalls. Sound, camera and weapon all step to this. */
 const stepLength = (s: { crouched: number; sprint: number; size: number; flashT: number }) => (s.crouched ? 1.5 : s.flashT > 0 ? 2.8 : s.sprint ? 2.5 : 1.85) * s.size ** 0.8;
 /** Sideways speed (m/s) at which tyres throw up dust. */
@@ -189,23 +192,28 @@ export class Game {
   /** Seen, heard and, up close, felt. */
   private explosion(p: Vec3, radius: number): void {
     const c = this.view.camera.position, d = Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z); this.startle(p, 80); this.view.effects.blast(p, radius); this.audio.at("blast", p, LOUD.blast, 190, 0.94 + Math.random() * 0.12);
-    if (d < radius * 4) this.shake = Math.max(this.shake, 0.75 * (1 - d / (radius * 4)));
+    if (d < radius * 2.5) this.audio.deafen(1 - d / (radius * 2.5)); if (d < radius * 4) this.shake = Math.max(this.shake, 0.75 * (1 - d / (radius * 4)));
   }
 
   // ---- Battle royale: warheads
 
-  private setZone(z: Zone | null) { this.zone = z; this.view.blasts?.set(z); this.warned.clear(); this.ui.zone(z); }
+  private setZone(z: Zone | null) { this.zone = z; this.view.setZone(z); this.warned.clear(); this.ui.zone(z); }
   private doomsday(now: number, dt: number) {
     const z = this.zone; if (!z || this.phase !== "live") { this.flashK = Math.max(0, this.flashK - dt * 0.6); return; } const t = this.zoneTime, c = this.view.camera.position; this.view.blasts.update(t);
     z.blasts.forEach((b, i) => {
       const d = Math.hypot(b.x - c.x, b.z - c.z), once = (k: string, at: number) => t >= at && !this.warned.has(k + i) && (this.warned.add(k + i), t - at < 1.5);
       if (once("w", b.at - 10)) { this.audio.play("siren", LOUD.siren); this.audio.say("warhead", 0.5); this.ui.alert(`Warhead inbound, ${compass(b.x - c.x, b.z - c.z)}, ${Math.round(d)} m`, d < 90); }
-      if (once("b", b.at)) { if (this.alive) this.energy.survivedBlast(); this.flashK = clamp(0.42 - d / 520, 0.08, 0.38); this.shake = Math.max(this.shake, clamp(0.62 - d / 280, 0.12, 0.62)); this.audio.play("nuke", clamp(LOUD.nuke - d / 1400, LOUD.nukeFar, LOUD.nuke), 1, Math.min(1.1, d / 340)); this.audio.say("detonation", 0.7); }
+      if (once("f", b.at - WHISTLE.before)) this.audio.at("falling", { x: b.x, y: WHISTLE.height, z: b.z }, LOUD.falling, WHISTLE.range);
+      // The light is there at once; the ground shivers; the shock and its sound take their time over the distance
+      if (once("b", b.at)) { if (this.alive) this.energy.survivedBlast(); this.flashK = clamp(0.42 - d / 520, 0.08, 0.38); this.shake = Math.max(this.shake, 0.12); this.audio.play("nuke", clamp(LOUD.nuke - d / 1400, LOUD.nukeFar, LOUD.nuke), 1, soundDelay(d)); this.audio.say("detonation", 0.7); }
+      if (once("s", b.at + soundDelay(d))) { this.shake = Math.max(this.shake, clamp(0.72 - d / 280, 0.12, 0.72)); this.audio.deafen(0.8 - d / 200); }
     });
     const m = zoneMargin(z, t, c.x, c.z); if (m < 28 && this.alive && now > this.geigerAt) { this.geigerAt = now + (m < 0 ? 380 : 500 + m * 40); this.audio.play("geiger", m < 0 ? 0.32 : 0.16); }
     this.fallout += ((m < 0 ? 1 : 0) - this.fallout) * (1 - Math.exp(-5 * dt)); this.flashK = Math.max(0, this.flashK - dt * 0.85);
   }
   private fallout = 0;
+  private lens = new Lens();
+  /** No eyes of your own to look through: the lens clears. */ private dim(dt: number): void { this.lens.update(dt, null); this.view.gain = this.lens.gain; }
   private remoteShot(id: number, end: Vec3, surface: number, nx: number, ny: number, nz: number, bounced: Vec3 | null, more: boolean) {
     const a = this.view.actors.get(id), t = this.remote.tracks.get(id); if (!t) return; const w = t.out.weapon, pellet = more && !!WEAPONS[w]?.pellets, mega = (t.out.flags & FL.mega) !== 0;
     const m = bounced ? new THREE.Vector3(bounced.x, bounced.y, bounced.z) : a?.soldier.root.visible ? a.soldier.muzzle.clone() : new THREE.Vector3(t.out.x, t.out.y + (t.out.eye - 0.1) * t.out.size, t.out.z), dx = end.x - m.x, dy = end.y - m.y, dz = end.z - m.z, l = Math.hypot(dx, dy, dz) || 1;
@@ -214,7 +222,7 @@ export class Game {
     if (surface < SURFACE_BODY) { if (!pellet || Math.random() < 0.25) this.audio.at(impactSound(surface), end, w === WP.minigun || pellet ? 0.35 : 0.6, 26, 0.9 + Math.random() * 0.2); if (mega || (surface === 5 && Math.random() < 0.25)) this.audio.at("ricochet", end, 0.5, 30, mega ? 0.8 : 1); }
     // Near miss: the supersonic crack passes close to the head
     const c = this.view.camera.position, k = clamp(((c.x - m.x) * dx + (c.y - m.y) * dy + (c.z - m.z) * dz) / (l * l), 0, 1), p = { x: m.x + dx * k, y: m.y + dy * k, z: m.z + dz * k };
-    if (!pellet && l > 6 && k > 0.1 && Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z) < 2.6) this.audio.at("crack", p, 1.2, 12);
+    if (!pellet && l > 6 && k > 0.1 && Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z) < 2.6) { this.audio.at("crack", p, 1.2, 12); this.lens.underFire(); }
   }
   private onEnd(m: ServerMessages["end"]) {
     this.ended = true; this.alive = false; const row = this.row, won = m.winner === this.me && m.winner !== 0, place = row?.place ?? 0;
@@ -234,7 +242,7 @@ export class Game {
     const m = third ? new THREE.Vector3(o.ox, o.oy, o.oz) : vm.point("muzzle", new THREE.Vector3(), cam);
     if (!third) vm.fire(); else this.view.actors.get(this.me)?.soldier.fire(); this.jolt = Math.random() < 0.5 ? -1 : 1; this.audio.ownShot(s.weapon, mega); if (s.weapon !== WP.knife && !g.flight) this.startle(s); if (s.weapon === WP.sniper) { this.shake = Math.max(this.shake, 0.35); this.reloadCue.push([-BOLT_CUE, "bolt"]); } else if (s.weapon === WP.shotgun) { this.shake = Math.max(this.shake, 0.3); this.reloadCue.push([-PUMP_CUE, "pump"]); }
     if (g.flight) { const v = g.flight.speed; this.view.loose.fly({ id: 0, owner: this.me, weapon: s.weapon, x: o.ox, y: o.oy, z: o.oz, vx: o.dx * v, vy: o.dy * v, vz: o.dz * v, mega, bounces: mega ? POWER.bounces : 0 }, m); if (s.weapon === WP.launcher) fx.muzzle(m, o.dx, o.dy, o.dz, !third, 0.6); return; }
-    if (s.weapon !== WP.knife) fx.muzzle(m, o.dx, o.dy, o.dz, !third, (s.weapon === WP.minigun ? 0.5 : 1) * (mega ? 1.8 : 1)); if (!third) { const e = vm.point("eject", new THREE.Vector3(), cam); if (s.weapon !== WP.sniper && s.weapon !== WP.knife && s.weapon !== WP.revolver) fx.brass(e, Math.cos(this.input.yaw), -Math.sin(this.input.yaw), s.y); }
+    if (s.weapon !== WP.knife) fx.muzzle(m, o.dx, o.dy, o.dz, !third, (s.weapon === WP.minigun ? 0.5 : 1) * (mega ? 1.8 : 1)); if (!third) { const e = vm.point("eject", new THREE.Vector3(), cam); if (s.weapon !== WP.sniper && s.weapon !== WP.knife && s.weapon !== WP.revolver) fx.brass(e, Math.cos(this.input.yaw), -Math.sin(this.input.yaw), s.y); if (s.weapon !== WP.sniper && s.weapon !== WP.knife && s.weapon !== WP.revolver && !WEAPONS[s.weapon]?.flight) { const under = this.phys.castShot(s.x, s.y + 0.3, s.z, 0, -1, 0, 0.8); if (under) this.audio.casing(under.material); } }
     if (!g.pellets) { this.ownRay(m, o.dx, o.dy, o.dz, mega, true); return; }
     const d = { x: 0, y: 0, z: 0 }; for (let i = 0; i < g.pellets.count; i++) { pelletDirection(o, s.shots, i, g.pellets, d); this.ownRay(m, d.x, d.y, d.z, mega, i % 4 === 0); }
   }
@@ -276,7 +284,7 @@ export class Game {
     this.fps += (1000 / Math.max(1, raw) - this.fps) * 0.06; this.view.adapt(raw);
     this.input.watching = this.net.connected && this.canSwitchWatch;
     if (!this.net.connected) { this.input.sample(dt); this.menuCamera(dt); return; }
-    if (this.killcam.playing) { this.killcam.update(dt); this.talk(now); this.view.render(dt, this.phys, null, 0, 0); this.ui.hud(this, 0); return; }
+    if (this.killcam.playing) { this.dim(dt); this.killcam.update(dt); this.talk(now); this.view.render(dt, this.phys, null, 0, 0); this.ui.hud(this, 0); return; }
 
     // Simulation: fixed 60 Hz, however fast or slow frames arrive
     this.acc += dt; this.remote.update(now, dt);
@@ -287,13 +295,14 @@ export class Game {
     this.predict.relax(dt);
     const a = this.acc / DT, b = Math.max(0, a);
     this.talk(now); this.audio.chatter(now);
-    if (this.lobbyShowing()) { this.drawLobby(dt, now); return; }
+    if (this.lobbyShowing()) { this.dim(dt); this.drawLobby(dt, now); return; }
     if (this.lobby.active) this.lobby.clear();
     this.ui.lobbyHud(false);
     this.people(dt, now, a); this.streaks.update(now, dt, this.view.camera.position); this.shake = Math.max(this.shake, this.streaks.takeShake()); this.camera(dt, a, b, now); this.doomsday(now, dt);
     this.view.crates.update(this.remote.serverTick(now), now, (c) => { this.audio.at("land", c, 1, 70, 0.7); this.view.effects.slam(c, 1.4); }); const hint = this.useHint();
     this.view.loose.update(dt, now, this.view.camera.position, this.phys, (f, len, dx, dy, dz) => { if (f.owner !== this.me) return false; for (const t of this.remote.tracks.values()) if (t.shown && rayBody(t.out, f.x, f.y, f.z, dx, dy, dz, len, WEAPONS[f.weapon]!.flight!.radius + (f.mega ? POWER.megaRadius : 0))) return true; return false; });
     const s = this.predict.cur, show = this.alive && this.predict.active, ads = show ? lerp(this.predict.prev.ads, s.ads, b) : 0;
+    this.lens.update(dt, show && !outside(s) ? this.view.lightHere() : null); this.view.gain = this.lens.gain;
     this.view.render(dt, this.phys, show && !outside(s) ? s : null, ads * ads * (3 - 2 * ads), 0);
     this.ui.overlay(Math.max(this.flashK, this.streaks.flash), this.fallout, show ? s : null); this.ui.scope(show && s.weapon === WP.sniper && ads > 0.8); this.ui.prompt(hint); this.energy.update(now, dt, this.alive && this.phase === "live"); this.ui.hud(this, ads);
     if (this.phase === "countdown") { const c = Math.ceil(this.clock); if (c !== this.countdownBeep && c <= 3 && c > 0) this.audio.play("beep", 0.8); this.countdownBeep = c; }
