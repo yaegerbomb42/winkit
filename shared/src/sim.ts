@@ -208,14 +208,15 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
 
   let speed = horizSpeed(s);
 
-  // ---- Slide
+  // ---- Slide. A second press of crouch ends it on one's feet
+  const slid = s.mode === MODE.slide;
   if (s.mode === MODE.walk && s.grounded && s.slideCd <= 0 && s.leg < 0.6
     && ((pressed & BTN.crouch) || (btn & BTN.crouch && s.air > 0)) && speed >= MOVE.slideMinSpeed) {
     const v = Math.min(Math.max(speed, MOVE.sprint) + MOVE.slideBoost, Math.max(MOVE.slideMax, speed));
     s.vx *= v / speed; s.vz *= v / speed; speed = v;
     s.mode = MODE.slide; s.modeT = 0; s.crouched = 1;
     out.ev |= EV.slide;
-  }
+  } else if (s.mode === MODE.slide && pressed & BTN.crouch && w.fits(s.x, s.y, s.z, stand, radius)) speed = standUp(s, speed);
   if (s.grounded) s.air = 0;
   if (s.mode === MODE.slide) {
     s.modeT += DT;
@@ -224,7 +225,8 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
 
   // ---- Stance: standing up needs headroom
   if (s.mode !== MODE.slide) {
-    if (btn & BTN.crouch) s.crouched = 1;
+    const spent = !s.crouched && s.slideCd > 0 && (slid || !(pressed & BTN.crouch)); // The press that ended a slide does not also crouch
+    if (btn & BTN.crouch && !spent) s.crouched = 1;
     else if (s.crouched && w.fits(s.x, s.y, s.z, stand, radius)) s.crouched = 0;
   }
 
@@ -266,6 +268,11 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
   }
 
   integrate(s, w, out, bodyHeight(s), radius);
+}
+/** Out of a slide and back on one's feet, no faster than one can run. Returns the speed left. */
+function standUp(s: SimState, speed: number): number {
+  const v = Math.min(speed, MOVE.tacSprint); s.vx *= v / speed; s.vz *= v / speed;
+  s.mode = MODE.walk; s.crouched = 0; s.slideCd = MOVE.slideCooldown; return v;
 }
 /** Gravity, collision and landing for one tick. */
 function integrate(s: SimState, w: WorldPhysics, out: StepOut, height: number, radius: number) {

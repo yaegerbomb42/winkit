@@ -63,7 +63,7 @@ export const MOVE = {
   stepHeight: 0.38, snap: 0.24, walkableNormalY: 0.64,
   /** Tactical sprint reserve in seconds, and how fast it refills. */
   tacTime: 4, tacRefill: 0.6,
-  /** Crouch at a sprint and you are committed to a slide: letting go does not cut it short, a jump does. */
+  /** Crouch at a sprint and you are committed to a slide: letting go does not cut it short, a jump or a second press does. */
   slideMinSpeed: 6.2, slideBoost: 3.4, slideMax: 12.6, slideFriction: 7.4, slideEnd: 3,
   slideTime: 1.2, slideCooldown: 0.45,
   /** Ledges between step height and mantleMax can be climbed; low thin ones are vaulted. */

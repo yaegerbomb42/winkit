@@ -49,7 +49,7 @@ See [docs/DEPLOY.md](docs/DEPLOY.md). In short: run `./deploy/vps.sh` on the ser
 | Move, look | W A S D, mouse | sticks |
 | Fire, aim | left, right mouse | RT, LT |
 | Sprint, tactical sprint | Shift, Shift twice | L3, L3 twice |
-| Crouch, or slide while sprinting | C or Ctrl | B |
+| Crouch, or slide while sprinting; press again to get up from a slide at once | C or Ctrl | B |
 | Jump, vault, climb | Space | A |
 | Pick up, get in or out | E | D-pad down |
 | Call in a kill streak | B | Start |

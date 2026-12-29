@@ -71,6 +71,27 @@ describe("transitions", () => {
   });
 });
 
+describe("getting up from a slide", () => {
+  const RUN = { my: 1, buttons: BTN.sprint }, DUCK = { my: 1, buttons: BTN.sprint | BTN.crouch };
+  /** Sprinting, then a tap of crouch and a moment of sliding. */
+  const sliding = (w = flat, z = 30): ReturnType<typeof at> => { const s = at(0, z); run(s, w, 40, RUN); run(s, w, 4, DUCK); run(s, w, 8, RUN); expect(s.mode).toBe(MODE.slide); return s; };
+  it("happens at once on a second press of crouch, back at a sprint", () => {
+    const s = sliding(); run(s, flat, 1, DUCK); expect(s.mode).toBe(MODE.walk); expect(s.crouched).toBe(0);
+    run(s, flat, 5, DUCK); expect(s.crouched, "while the press lasts").toBe(0); run(s, flat, 12, RUN); expect(speed(s)).toBeGreaterThanOrEqual(MOVE.sprint * 0.97); expect(s.eye).toBeGreaterThan(BODY.standEye - 0.1);
+  });
+  it("still ends in a crouch for somebody who keeps the key down", () => { const s = sliding(); run(s, flat, 60, { buttons: BTN.crouch }); expect(s.crouched).toBe(1); });
+  it("is never quicker than a tactical sprint, nor a way into the next slide at once", () => {
+    const s = sliding(); run(s, flat, 1, DUCK); expect(speed(s)).toBeLessThanOrEqual(MOVE.tacSprint + 0.01); run(s, flat, 3, RUN); expect(run(s, flat, 1, DUCK) & EV.slide).toBe(0);
+  });
+  it("over and over is no way to outrun somebody who slides and jumps", () => {
+    const far = (every: number, cut: number, then: number): number => { const s = at(0, 0); let sum = 0; for (let i = 0; i < 1200; i++) { const k = i % every, z = s.z; run(s, flat, 1, { my: 1, buttons: BTN.sprint | BTN.tac | (k < 3 ? BTN.crouch : 0) | (k >= cut && k < cut + 3 ? then : 0) }); sum += z - s.z; s.z = 0; } return sum; }, jumps = far(44, 5, BTN.jump);
+    for (const cut of [6, 14, 27, 40]) expect(far(56, cut, BTN.crouch), `after ${cut} ticks`).toBeLessThan(jumps * 0.95);
+  });
+  it("waits where there is no room to stand", async () => {
+    const w = await flatWorld((b) => b.box(0, 1.35, 20, 4, 0.3, 14, "concrete")), s = sliding(w, 33); run(s, w, 1, DUCK); expect(s.mode).toBe(MODE.slide); expect(s.crouched).toBe(1);
+  });
+});
+
 describe("obstacles", () => {
   it("does not pass through walls and slides along them", async () => {
     const w = await flatWorld((b) => b.box(0, 0, -3, 20, 3, 0.2, "concrete"));

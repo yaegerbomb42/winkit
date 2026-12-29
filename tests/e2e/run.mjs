@@ -42,6 +42,9 @@ const scenarios = {
     const c2 = await own(a); check(dist(c2, m.players.get(ia).sim) < 0.02, "agreement after sprint and jump"); ok(`walk ${moved.toFixed(1)} m, sprint ${v.toFixed(1)} m/s, jump: browser and server agree to 2 cm with ${c2.fixes - f0} corrections`);
     place(m, ia, ...A); await sleep(400); await a.aim(A[0], 1.64, NORTH); await a.page.keyboard.down("ShiftLeft"); await a.page.keyboard.down("KeyW"); await sleep(600); await a.page.keyboard.down("KeyC");
     const slid = await until(() => m.players.get(ia).sim.mode === 1, "server enters slide", 1500).catch(() => false); const fast = Math.hypot(m.players.get(ia).sim.vx, m.players.get(ia).sim.vz); for (const k of ["KeyC", "KeyW", "ShiftLeft"]) await a.page.keyboard.up(k); check(slid && fast > 5, "slide", { slid, fast }); ok(`sliding works at ${fast.toFixed(1)} m/s`);
+    place(m, ia, 0, 0); await sleep(800); await a.page.keyboard.down("KeyW"); await a.page.keyboard.down("ShiftLeft"); await until(() => m.players.get(ia).sim.sprint && Math.hypot(m.players.get(ia).sim.vx, m.players.get(ia).sim.vz) > 7, "sprints again", 3000);
+    await a.hold(["KeyC"], 60); await until(() => m.players.get(ia).sim.mode === 1, "slides again", 1500); await sleep(120); await a.hold(["KeyC"], 60); const up = await until(() => { const s = m.players.get(ia).sim; return s.mode === 0 && !s.crouched && { t: s.slideCd }; }, "gets up", 700); await until(() => a.g((g) => g.predict.cur.mode === 0 && !g.predict.cur.crouched), "browser agrees", 1000);
+    for (const k of ["KeyW", "ShiftLeft"]) await a.page.keyboard.up(k); check(up.t > 0, "got up before the slide was over", up); ok("a second press of crouch gets up from a slide at once");
 
     // Shooting
     place(m, ia, ...A); place(m, ib, ...B); await sleep(700); await a.aim(B[0], 1.25, B[1]); await a.shoot(); await until(() => m.players.get(ib).health < 100, "body shot lands", 3000);
