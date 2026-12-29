@@ -4,29 +4,36 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 
 export type V = readonly [number, number, number];
 const UP = new THREE.Vector3(0, 1, 0);
+/** Kinds of surface for `paint`: patterned cloth is 1, plain woven cloth and wood are these, and anything hard is 0. */
+export const WEBBING = 0.75, WOOD = -1;
+const MOST_WEAR = 0.45;
+/** How far each corner of a rounded or bevelled part lies on an edge, 0 to 1: where hands and doorways rub the finish off. */
+function edges(g: THREE.BufferGeometry, bevelled: boolean): Float32Array {
+  const n = g.attributes.normal!; return Float32Array.from({ length: n.count }, (_, i) => { const x = Math.abs(n.getX(i)), top = bevelled ? x : Math.max(x, Math.abs(n.getY(i)), Math.abs(n.getZ(i))); return bevelled && x < 0.12 ? 0 : Math.min(1, (1 - top) / 0.22); });
+}
 /** Collects primitive parts into one vertex-coloured mesh, optionally bound to bones. */
 export class Kit {
   private parts: THREE.BufferGeometry[] = [];
   private m = new THREE.Matrix4(); private e = new THREE.Euler(); private q = new THREE.Quaternion();
-  bone = 0; color = 0x888888; rough = 0.6; metal = 0; fabric = 0;
+  bone = 0; /** Steps in a rounded corner, unless a part asks for its own. */ corner = 2; color = 0x888888; rough = 0.6; metal = 0; fabric = 0;
   /** Offset applied to everything added, e.g. a gun placed in a hand. */
   base = new THREE.Matrix4();
 
   paint(color: number, rough = 0.6, metal = 0, fabric = 0) { this.color = color; this.rough = rough; this.metal = metal; this.fabric = fabric; return this; }
   add(g: THREE.BufferGeometry, p: V, r: V = [0, 0, 0], s: V = [1, 1, 1], colors?: Uint8Array) {
-    const geo = g.index ? g.toNonIndexed() : g, n = geo.attributes.position!.count;
+    const geo = g.index ? g.toNonIndexed() : g, n = geo.attributes.position!.count, cutOut = g instanceof THREE.ExtrudeGeometry, worn = this.fabric === 0 && (cutOut || g instanceof RoundedBoxGeometry) ? edges(geo, cutOut) : null;
     this.m.compose(new THREE.Vector3(...p), this.q.setFromEuler(this.e.set(...r)), new THREE.Vector3(...s)).premultiply(this.base);
     geo.applyMatrix4(this.m);
     for (const k of Object.keys(geo.attributes)) if (k !== "position" && k !== "normal") geo.deleteAttribute(k);
     const c = new THREE.Color(this.color), col = new Float32Array(n * 3), surf = new Float32Array(n * 3), bi = new Uint16Array(n * 4), bw = new Float32Array(n * 4);
-    for (let i = 0; i < n; i++) { if (colors) c.setRGB(colors[i * 3]! / 255, colors[i * 3 + 1]! / 255, colors[i * 3 + 2]! / 255, THREE.SRGBColorSpace); col.set([c.r, c.g, c.b], i * 3); surf.set([this.rough, this.metal, this.fabric], i * 3); bi[i * 4] = this.bone; bw[i * 4] = 1; }
+    for (let i = 0; i < n; i++) { if (colors) c.setRGB(colors[i * 3]! / 255, colors[i * 3 + 1]! / 255, colors[i * 3 + 2]! / 255, THREE.SRGBColorSpace); col.set([c.r, c.g, c.b], i * 3); surf.set([this.rough, this.metal, worn ? worn[i]! * MOST_WEAR : this.fabric], i * 3); bi[i * 4] = this.bone; bw[i * 4] = 1; }
     geo.setAttribute("color", new THREE.BufferAttribute(col, 3)); geo.setAttribute("surf", new THREE.BufferAttribute(surf, 3));
     geo.setAttribute("skinIndex", new THREE.BufferAttribute(bi, 4)); geo.setAttribute("skinWeight", new THREE.BufferAttribute(bw, 4));
     this.parts.push(geo);
     return this;
   }
   box(sx: number, sy: number, sz: number, p: V, r?: V) { return this.add(new THREE.BoxGeometry(sx, sy, sz), p, r); }
-  round(sx: number, sy: number, sz: number, rad: number, p: V, r?: V, seg = 2) { return this.add(new RoundedBoxGeometry(sx, sy, sz, seg, Math.min(rad, sx / 2.01, sy / 2.01, sz / 2.01)), p, r); }
+  round(sx: number, sy: number, sz: number, rad: number, p: V, r?: V, seg = this.corner) { return this.add(new RoundedBoxGeometry(sx, sy, sz, seg, Math.min(rad, sx / 2.01, sy / 2.01, sz / 2.01)), p, r); }
   cyl(r0: number, r1: number, h: number, p: V, r?: V, seg = 12, open = false) { return this.add(new THREE.CylinderGeometry(r0, r1, h, seg, 1, open), p, r); }
   ball(rad: number, p: V, s: V = [1, 1, 1], r?: V, seg = 12) { return this.add(new THREE.SphereGeometry(rad, seg, Math.ceil(seg * 0.7)), p, r, s); }
   capsule(rad: number, len: number, p: V, r?: V, seg = 9, s?: V) { return this.add(new THREE.CapsuleGeometry(rad, len, 3, seg), p, r, s); }
@@ -54,11 +61,17 @@ export function kitMaterial(pbr: boolean, camo = 1): THREE.MeshStandardMaterial 
         return mix(mix(mix(kh(i),kh(i+vec3(1,0,0)),f.x),mix(kh(i+vec3(0,1,0)),kh(i+vec3(1,1,0)),f.x),f.y),
                    mix(mix(kh(i+vec3(0,0,1)),kh(i+vec3(1,0,1)),f.x),mix(kh(i+vec3(0,1,1)),kh(i+vec3(1,1,1)),f.x),f.y),f.z); }`)
       .replace("#include <color_fragment>", `#include <color_fragment>
-        if (vSurf.z > .5) {
-          float a = smoothstep(.5, .6, kn(vObj * 17.) * .7 + kn(vObj * 47.) * .3), b = smoothstep(.58, .68, kn(vObj * 25. + 9.) * .75 + kn(vObj * 61.) * .25);
-          diffuseColor.rgb *= mix(1., (1. - .4 * a) * (1. + .32 * b), ${camo.toFixed(2)}) * mix(1., .45 + 1.1 * texture2D(clothMap, (abs(vObjN.x) > .6 ? vObj.zy : abs(vObjN.y) > .6 ? vObj.xz : vObj.xy) * 5.5).r, .8) * (.9 + .2 * kn(vObj * 7.));
-        } else diffuseColor.rgb *= .9 + .2 * kn(vObj * 70.);`)
-      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = vSurf.x;")
+        float kitWear = 0.;
+        if (vSurf.z > .5) { // Woven, and patterned in four tones where it is a uniform
+          float a = smoothstep(.5, .56, kn(vObj * 17.) * .7 + kn(vObj * 47.) * .3), b = smoothstep(.58, .64, kn(vObj * 25. + 9.) * .75 + kn(vObj * 61.) * .25), c = smoothstep(.66, .7, kn(vObj * vec3(34., 21., 34.) + 31.) * .8 + kn(vObj * 83.) * .2);
+          vec3 tone = mix(mix(mix(vec3(1.), vec3(.6, .66, .52), a), vec3(1.34, 1.24, 1.06), b), vec3(.5, .39, .3), c);
+          diffuseColor.rgb *= mix(vec3(1.), tone, ${camo.toFixed(2)} * step(.9, vSurf.z)) * mix(1., .45 + 1.1 * texture2D(clothMap, (abs(vObjN.x) > .6 ? vObj.zy : abs(vObjN.y) > .6 ? vObj.xz : vObj.xy) * 5.5).r, .8) * (.88 + .24 * kn(vObj * 7.));
+        } else if (vSurf.z < -.5) { // Oiled walnut, its grain running along the gun
+          float ring = kn(vObj * vec3(46., 46., 5.) + kn(vObj * 14.) * 1.6), pore = kn(vObj * vec3(420., 420., 22.)); diffuseColor.rgb *= mix(.52, 1.3, ring) * (.8 + .3 * pore);
+        } else { // Finish rubbed through to bright metal along the edges
+          diffuseColor.rgb *= .9 + .2 * kn(vObj * 70.); kitWear = smoothstep(.34, .74, vSurf.z / .45 * (.1 + .6 * kn(vObj * 95.) + .5 * kn(vObj * 31.))) * smoothstep(.25, .5, vSurf.y); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.36, .36, .37), kitWear * .5);
+        }`)
+      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = vSurf.z > .5 ? vSurf.x : clamp(vSurf.x * (.78 + .44 * kn(vObj * 42.)) - kitWear * .12, .06, 1.);") // Fingermarks
       .replace("#include <metalnessmap_fragment>", "float metalnessFactor = vSurf.y;")
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
         #ifdef STANDARD

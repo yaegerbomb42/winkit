@@ -1,11 +1,11 @@
 import * as THREE from "three";
 import { MODE, MOVE, WEAPONS, WP, clamp, horizSpeed, lerp, type SimState } from "@winkit/shared";
-import { Kit, kitMaterial } from "./kit";
+import { Kit, WEBBING, kitMaterial } from "./kit";
 import { DRUM, PUMP_TRAVEL } from "./arsenal";
 import { SLIDE_TRAVEL } from "./sidearms";
 import { BOW, HOLDS, held, type Held, type Hold } from "./weapons";
 
-const CLOTH = 0x74705d;
+const CLOTH = 0x706a55;
 
 /** Tapered cylinder between two points. */
 function limb(k: Kit, a: [number, number, number], b: [number, number, number], ra: number, rb: number) {
@@ -48,20 +48,22 @@ export class ViewModel {
     const k = new Kit(), glove = 0x4b4639, pad = 0x2b2923, H = Math.PI / 2;
     if (right) {
       // Hand wrapped round the grip, trigger finger along the receiver
-      k.paint(glove, 0.86).round(0.062, 0.088, 0.066, 0.024, [0.006, -0.052, 0.034], [-0.3, 0, 0], 3);
+      k.paint(glove, 0.86, 0, WEBBING).round(0.062, 0.088, 0.066, 0.024, [0.006, -0.052, 0.034], [-0.3, 0, 0], 3);
       for (let i = 0; i < 3; i++) k.capsule(0.0098, 0.03, [-0.001, -0.036 - i * 0.021, -0.008 + i * 0.006], [0.1, 0, H], 8).capsule(0.0092, 0.018, [-0.021, -0.036 - i * 0.021, 0.006 + i * 0.006], [H, 0, 0.1], 8);
       k.capsule(0.0088, 0.045, [0.0225, -0.008, -0.02], [H - 0.12, 0, 0], 8).capsule(0.0105, 0.036, [-0.021, -0.012, 0.03], [H - 0.4, 0, 0], 8);
-      k.paint(pad, 0.7).round(0.03, 0.03, 0.04, 0.008, [0.034, -0.04, 0.03], [-0.3, 0, 0]);
-      k.paint(glove, 0.86); limb(k, [0.012, -0.066, 0.05], [0.045, -0.125, 0.115], 0.03, 0.033);
+      k.paint(pad, 0.7).round(0.03, 0.03, 0.04, 0.008, [0.034, -0.04, 0.03], [-0.3, 0, 0]); for (let i = 0; i < 3; i++) k.round(0.009, 0.014, 0.012, 0.004, [0.0385, -0.026 - i * 0.016, 0.004 + i * 0.005], [-0.3, 0, 0]);
+      k.paint(glove, 0.86, 0, WEBBING); limb(k, [0.012, -0.066, 0.05], [0.045, -0.125, 0.115], 0.03, 0.033);
       k.paint(cloth, 0.93, 0, 1); limb(k, [0.04, -0.115, 0.105], [0.17, -0.33, 0.33], 0.037, 0.055); k.paint(pad, 0.9); limb(k, [0.039, -0.113, 0.103], [0.048, -0.128, 0.119], 0.0395, 0.0395);
     } else {
       // Hand cupping the handguard from below and left; local origin is the grip point
-      k.paint(glove, 0.86).round(0.06, 0.036, 0.09, 0.016, [-0.006, -0.032, 0.012], [0, 0, 0.22], 3).round(0.03, 0.052, 0.085, 0.013, [-0.034, -0.008, 0.012], [0, 0, 0.12], 3);
+      k.paint(glove, 0.86, 0, WEBBING).round(0.06, 0.036, 0.09, 0.016, [-0.006, -0.032, 0.012], [0, 0, 0.22], 3).round(0.03, 0.052, 0.085, 0.013, [-0.034, -0.008, 0.012], [0, 0, 0.12], 3);
       for (let i = 0; i < 4; i++) k.capsule(0.0098, 0.028, [0.026, -0.014 - (i % 2) * 0.001, -0.021 + i * 0.021], [0, 0, 0.2], 8).capsule(0.0095, 0.02, [0.012, -0.034, -0.021 + i * 0.021], [0, 0, H - 0.3], 8);
       k.capsule(0.0112, 0.05, [-0.026, 0.024, -0.018], [H, 0, -0.2], 8);
       k.paint(pad, 0.7).round(0.011, 0.03, 0.05, 0.005, [-0.05, -0.008, 0.012], [0, 0, 0.12]);
-      k.paint(glove, 0.86); limb(k, [-0.024, -0.03, 0.035], [-0.068, -0.078, 0.12], 0.029, 0.031);
+      k.paint(glove, 0.86, 0, WEBBING); limb(k, [-0.024, -0.03, 0.035], [-0.068, -0.078, 0.12], 0.029, 0.031);
       k.paint(cloth, 0.93, 0, 1); limb(k, [-0.062, -0.071, 0.108], [-0.225, -0.25, 0.42], 0.035, 0.054); k.paint(pad, 0.9); limb(k, [-0.0605, -0.069, 0.105], [-0.07, -0.08, 0.124], 0.0375, 0.0375);
+      for (let i = 0; i < 4; i++) k.round(0.012, 0.012, 0.015, 0.004, [-0.052, -0.004, -0.02 + i * 0.021], [0, 0, 0.12]); // Knuckles, and a watch over the cuff
+      k.paint(0x17191a, 0.45, 0.5); limb(k, [-0.0836, -0.0486, 0.1492], [-0.0862, -0.0379, 0.154], 0.0165, 0.0155); k.paint(0x6fb8a8, 0.12); limb(k, [-0.0862, -0.0379, 0.154], [-0.0864, -0.037, 0.1544], 0.0125, 0.0125); k.paint(pad, 0.8, 0, WEBBING); limb(k, [-0.072, -0.0825, 0.13], [-0.0795, -0.0905, 0.144], 0.0392, 0.0398);
     }
     return k.build();
   }

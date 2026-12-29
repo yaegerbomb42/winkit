@@ -7,9 +7,11 @@ export const OPTIC_Y = 0.118, OPTIC_Z = -0.05, MUZZLE = new THREE.Vector3(0, 0.0
 export const GRIP_POS = new THREE.Vector3(0, -0.045, 0.022), GUARD_POS = new THREE.Vector3(0, 0.014, -0.255), MAG_POS = new THREE.Vector3(0, -0.06, -0.105), EJECT = new THREE.Vector3(0.03, 0.045, -0.09);
 const BLACK = 0x1d1f21, H = Math.PI / 2;
 
+/** The scan was lit from everywhere; outdoors its colours come out pale. */
+const FINISH = 0.62;
 /** The rifle other players carry, as part of their body. */
 export function addWorldRifle(k: Kit) { addFar(k, gun.far); addOptic(k, false); }
-export function addFar(k: Kit, f: Far, metal = 0.35) { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(f.position.slice(), 3)); g.computeVertexNormals(); k.paint(0xffffff, 0.5, metal).add(g, [0, 0, 0], undefined, undefined, f.color); }
+export function addFar(k: Kit, f: Far, metal = 0.45) { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(f.position.slice(), 3)); g.computeVertexNormals(); k.paint(0xffffff, 0.45, metal).add(g, [0, 0, 0], undefined, undefined, f.color.map((c) => c * FINISH)); }
 /** Tube red dot on a riser. */
 export function addOptic(k: Kit, detail: boolean) {
   const seg = detail ? 28 : 12;
