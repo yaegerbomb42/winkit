@@ -1,0 +1,21 @@
+import { REGION, WP, type KillClip } from "@winkit/shared";
+
+type Facts = Pick<KillClip, "tick" | "region" | "distance"> & { weapon: Pick<KillClip["weapon"], "id" | "mega"> };
+/** Metres from which a shot counts as far, and up to which as close. */
+const FAR = 60, CLOSE = 4;
+const PLAIN = ["Well, that happened", "You zigged. They also zigged", "In your defence, you had none", "Noted for next time", "Gravity did the rest", "Nobody saw that. Except everybody"];
+const BY_WEAPON: Readonly<Record<number, readonly string[]>> = {
+  [WP.knife]: ["They brought a knife to a gunfight. It worked", "Personal space, violated"],
+  [WP.bow]: ["Medieval, but effective", "You have been arrowed"],
+  [WP.tomahawk]: ["Axed", "Special delivery, no signature needed"],
+  [WP.launcher]: ["Some assembly now required", "The floor disagreed with you"],
+  [WP.shotgun]: ["All of it hit you", "Ventilation, installed free of charge"],
+  [WP.minigun]: ["One of those had to hit", "They paid for all those bullets, too"],
+};
+const HEAD = ["Right in the thinking part", "Lost your head for a second", "Hats would not have helped"], LONG = ["That came from another postcode", "You will hear the shot tomorrow"], NEAR = ["Close enough to shake hands", "They could smell your lunch"], LEGS = ["Kneecapped. Literally", "Leg day was cancelled"], HEAVY = ["That was a bit much", "Overkill, by the book"];
+
+/** A line under your own death. Plain text; the rarest thing about it wins. */
+export function quip(f: Facts): string {
+  const lines = f.weapon.mega ? HEAVY : BY_WEAPON[f.weapon.id] ?? (f.region === REGION.head ? HEAD : f.distance >= FAR ? LONG : f.distance <= CLOSE ? NEAR : f.region === REGION.legs ? LEGS : PLAIN);
+  return lines[f.tick % lines.length]!;
+}

@@ -1,6 +1,6 @@
 import {
-  ARMOR_MAX, CAUSE, DIVE, DT, MODE, FUEL, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
-  REGION, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
+  ARMOR_MAX, CAUSE, DIVE, DT, FILM, FUEL, MODE, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
+  REGION, REPLAY, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
   createFlight, createStepOut, createZone, aloft, board, flightTime, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
   stepPlayer, swapHands, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type EntitySample, type Flight, type Flyer, type KillClip, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
@@ -30,12 +30,14 @@ export interface MatchOptions {
 }
 
 const secs = (s: number) => Math.round(s * TICK_RATE);
-const CLIP_TICKS = 150, CLIP_STEP = 3, CLIP_PEOPLE = 10;
+const CLIP_STEP = 3;
 const sample = (): EntitySample => ({ id: 0, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 0, weapon: 0, size: 1 });
 /** Shots remembered for a killcam. */
 const MOST_TRACERS = 60;
 /** How much of your own grenade you feel, and how hard one throws you in metres per second. */
 const SELF_BLAST = 0.35, BLAST_PUSH = 9;
+type Point = [number, number, number];
+const centimetres = ([x, y, z]: Point): Point => { const r = (n: number): number => Math.round(n * 100) / 100; return [r(x), r(y), r(z)]; };
 /** What one shot did, by victim. */
 type Hits = Map<Player, { amount: number; region: number; distance: number }>;
 /** Lower than anything there is to stand on. */
@@ -347,7 +349,7 @@ export class Match {
   }
   /** A grenade goes off: everybody in reach and in sight of it is hurt, less the farther they are. Your own only singes and throws you. */
   private explode(f: Flyer & { lag: number; o: [number, number, number] }, x: number, y: number, z: number, direct: { who: Player; region: number } | null) {
-    const b = WEAPONS[f.weapon]!.blast, from = this.players.get(f.owner); if (!b || !from) return;
+    const b = WEAPONS[f.weapon]!.blast, from = this.players.get(f.owner); if (!b || !from) return; if (!direct) this.trace(from, f.o, [x, y, z], 0);
     this.scenery.shaken(f.owner, x, y, z, b.radius * 0.6); this.shockwave(from, x, y, z, { radius: b.radius, damage: b.damage * (f.mega ? POWER.megaDamage : 1), weapon: f.weapon, lag: f.lag, origin: f.o }, direct);
   }
   /** A drum goes off on account of whoever lit it. */
@@ -371,9 +373,14 @@ export class Match {
     p.hurt(lost); this.sink.send(p.id, "hurt", { from: p.id, x: p.sim.x, z: p.sim.z, damage: lost, region: REGION.legs });
   }
 
+  /** Remembers where a shot came from and ended, for a killcam. */
+  private trace(p: Player, o: Point, e: Point, hit: number): void {
+    p.shots.push({ tick: this.tickNo, o: centimetres(o), e: centimetres(e), hit }); if (p.shots.length > MOST_TRACERS) p.shots.shift();
+  }
+
   /** Server-side hitscan against where everyone was on the shooter's screen. Heavy Rounds carry on off a wall. */
   private hitscan(p: Player, range: number, seen: number, mega: boolean, hits: Hits | null = null) {
-    let { ox, oy, oz, dx, dy, dz } = this.out, gone = 0; const t = this.tickNo, r2 = (n: number) => Math.round(n * 100) / 100;
+    let { ox, oy, oz, dx, dy, dz } = this.out, gone = 0; const t = this.tickNo;
     for (let leg = 0; ; leg++) {
       const wall = this.phys.castShot(ox, oy, oz, dx, dy, dz, range - gone), max = wall ? wall.distance : range - gone;
       const ev: ShotEvent = { id: p.id, chain: leg > 0, x: 0, y: 0, z: 0, nx: wall?.nx ?? 0, ny: wall?.ny ?? 0, nz: wall?.nz ?? 0, surface: wall?.material ?? SURFACE_NONE };
@@ -381,7 +388,7 @@ export class Match {
       const bark = this.streaks.shootDog(p, t - seen, ox, oy, oz, dx, dy, dz, reach, fat, weaponDamage(p.sim.weapon, REGION.chest, gone + reach) * (mega ? POWER.megaDamage : 1)), d = bark < 0 ? reach : bark;
       ev.x = ox + dx * d; ev.y = oy + dy * d; ev.z = oz + dz * d; if (hit || bark >= 0) ev.surface = SURFACE_BODY;
       this.shots.push(ev);
-      p.shots.push({ tick: t, o: [r2(ox), r2(oy), r2(oz)], e: [r2(ev.x), r2(ev.y), r2(ev.z)], hit: hit && bark < 0 ? hit.who.id : 0 }); if (p.shots.length > MOST_TRACERS) p.shots.shift();
+      this.trace(p, [ox, oy, oz], [ev.x, ev.y, ev.z], hit && bark < 0 ? hit.who.id : 0);
       if (bark >= 0) return;
       if (hit && hits) {
         const more = weaponDamage(p.sim.weapon, hit.region, gone + d) * (mega ? POWER.megaDamage : 1), was = hits.get(hit.who);
@@ -413,7 +420,7 @@ export class Match {
         this.flyers.splice(i, 1); const x = ox + st.dx * hit.distance, y = oy + st.dy * hit.distance, z = oz + st.dz * hit.distance;
         let rest: Resting | null = null;
         if (f.weapon === WP.tomahawk) { const down = this.phys.rayDistance(x, y, z, 0, -1, 0, 60); if (down >= 0) rest = this.stick(f, x, y - down, z, 0, 1, 0); } // Falls at their feet
-        const r2 = (n: number) => Math.round(n * 100) / 100; p.shots.push({ tick: this.tickNo, o: [r2(f.o[0]), r2(f.o[1]), r2(f.o[2])], e: [r2(x), r2(y), r2(z)], hit: hit.who.id }); if (p.shots.length > MOST_TRACERS) p.shots.shift();
+        this.trace(p, f.o, [x, y, z], hit.who.id);
         this.sink.send(null, "land", { id: f.id, weapon: f.weapon, x, y, z, nx: -st.dx, ny: -st.dy, nz: -st.dz, surface: SURFACE_BODY, rest });
         if (g.blast) { this.explode(f, x - st.dx * 0.1, y - st.dy * 0.1, z - st.dz * 0.1, hit); if (this.over) return; continue; }
         // Straight from where it was let go to where it struck, however it bounced and wherever the thrower is by now.
@@ -466,21 +473,23 @@ export class Match {
       distance, region, victimSpeed: horizSpeed(to.sim), killerSpeed: horizSpeed(from.sim), chain: from.killTicks.length,
       burst: from.burstShots, elevation: Math.asin(clamp(dir, -1, 1)), airborne: !from.sim.grounded,
     });
+    const how = { region, distance, lag, score, weapon: weapon < CAUSE.blast ? weapon : from.sim.weapon };
     if (won || !this.bestClip || score > this.bestClip.score) {
-      const clip = this.recordClip(from, to, { region, distance, lag, score, weapon: weapon < CAUSE.blast ? weapon : from.sim.weapon });
+      const clip = this.recordClip(from, to, how, FILM);
       if (!this.bestClip || score > this.bestClip.score) this.bestClip = clip;
       if (won) this.winningClip = clip;
     }
     if (won) this.finish("last");
+    else if (!to.bot && to.connected && weapon < CAUSE.blast) this.sink.send(to.id, "replay", this.recordClip(from, to, how, REPLAY));
   }
 
   /** Copies the recorded poses and shots around a kill, with others shown as the killer saw them. */
-  private recordClip(from: Player, to: Player, how: { region: number; distance: number; lag: number; score: number; weapon: number }): KillClip {
+  private recordClip(from: Player, to: Player, how: { region: number; distance: number; lag: number; score: number; weapon: number }, size: { ticks: number; people: number }): KillClip {
     const { region, distance, lag, score, weapon } = how;
-    const end = this.tickNo, start = Math.max(end - CLIP_TICKS, from.spawnTick, 0);
+    const end = this.tickNo, start = Math.max(end - size.ticks, from.spawnTick, 0);
     from.record(end); // The fatal tick itself has not been recorded yet.
     const near = (p: Player) => Math.min(dist3(p.sim, from.sim), dist3(p.sim, to.sim));
-    const cast = [from, to, ...[...this.players.values()].filter((p) => p !== from && p !== to && p.alive).sort((a, b) => near(a) - near(b)).slice(0, CLIP_PEOPLE - 2)];
+    const cast = [from, to, ...[...this.players.values()].filter((p) => p !== from && p !== to && p.alive).sort((a, b) => near(a) - near(b)).slice(0, size.people - 2)];
     const r = (n: number) => Math.round(n * 1000) / 1000, frames: EntitySample[][] = [];
     for (let t = end - Math.floor((end - start) / CLIP_STEP) * CLIP_STEP; t <= end; t += CLIP_STEP) {
       const row: EntitySample[] = [];

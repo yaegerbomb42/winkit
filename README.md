@@ -14,7 +14,7 @@ A multiplayer first-person shooter that runs in the browser. Twelve weapons, fou
 - Public matchmaking, and private matches without bots with a six-character code or link
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
 - Practice room: any weapon, vehicle or reward at a click, and targets to shoot at
-- Killcam of the winning kill, rematch vote, spectating in private matches
+- Killcam of your own death, told from changing angles, and of the winning kill, rematch vote, spectating in private matches
 
 ## Run it
 

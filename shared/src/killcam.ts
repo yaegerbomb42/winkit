@@ -14,6 +14,12 @@ export interface KillClip {
   weapon: { id: number; ads: number; ammo: number; mega: boolean };
   score: number; reason: "winning" | "best";
 }
+/** How much of a kill a clip holds: the film everybody sees at the end, and the short one for whoever just died. */
+export const FILM = { ticks: 150, people: 10 } as const, REPLAY = { ticks: 60, people: 4 } as const;
+/** The shot to follow: the one that hit, or for a blast the one that went off beside them. Null when nothing was fired at that moment. */
+export function fatalShot(c: Pick<KillClip, "tick" | "victim" | "shots">): ClipShot | null {
+  const now = c.shots.filter((s) => s.tick === c.tick); return now.findLast((s) => s.hit === c.victim) ?? now.at(-1) ?? null;
+}
 export interface KillFacts {
   distance: number; region: number; victimSpeed: number; killerSpeed: number;
   /** Kills by this player in the last few seconds, including this one. */
