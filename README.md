@@ -3,6 +3,8 @@
 A multiplayer first-person shooter that runs in the browser. Twelve weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
 
 - Battle Royale, up to 50 players, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
+- Every match opens on an island: fifty people board five planes, ten in each, which cross the map on random courses. Jump whenever you like or be thrown out at the edge. There are no parachutes: you hit the ground, unhurt, and leave a crater
+- A canyon splits the map in two halves, with a river, trails down its walls and one great suspension bridge across. Its cables and towers can be climbed
 - One large map, Meridian, with furnished houses and ten landmarks to fight through: a museum, a bath house, a pagoda, a cinema, an observatory, a bus terminal, a lodge over the creek, a lighthouse, a windmill and a fire station. Around them: a diner, a glasshouse, a graveyard, a hedge maze and a walkway through the treetops
 - Another sky every match: clear, golden evening, overcast, mist, high noon or blue hour
 - Red fuel drums that blow up and set each other off, a church bell that rings across the map when shot, crows that give away a gunfight

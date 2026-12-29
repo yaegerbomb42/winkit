@@ -6,7 +6,7 @@ export type Rect = readonly [x0: number, x1: number, z0: number, z1: number];
 const TAN = Math.tan(Math.PI / 8), SLAB = 0.22;
 
 /** A rectangle with another cut out of it. */
-function without([x0, x1, z0, z1]: Rect, hole: Rect | null): Rect[] {
+export function without([x0, x1, z0, z1]: Rect, hole: Rect | null): Rect[] {
   if (!hole) return [[x0, x1, z0, z1]];
   const a = Math.max(x0, hole[0]), c = Math.min(x1, hole[1]), e = Math.max(z0, hole[2]), f = Math.min(z1, hole[3]); if (a >= c || e >= f) return [[x0, x1, z0, z1]];
   return ([[x0, x1, z0, e], [x0, x1, f, z1], [x0, a, e, f], [c, x1, e, f]] as const).filter((q) => q[1] - q[0] > 0.02 && q[3] - q[2] > 0.02);

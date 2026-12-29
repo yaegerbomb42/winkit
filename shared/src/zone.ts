@@ -1,4 +1,5 @@
 import type { GameMap } from "./map/builder";
+import { CANYON } from "./map/canyon";
 import { clamp, lerp, mulberry } from "./math";
 
 /*
@@ -27,8 +28,10 @@ export const zoneDamage = (z: Zone, t: number) => lerp(ZONE.damageStart, ZONE.da
 
 export function createZone(map: GameMap, seed: number, limit: number, start: number): Zone {
   const { x: bx, z: bz } = map.bounds;
+  /** The last pocket is never cut in two by the canyon. */
+  const dry = (x: number): number => (map.canyon ? Math.sign(x || 1) * Math.max(Math.abs(x), CANYON.half + ZONE.pocket) : x);
   for (let round = 0; ; round++) {
-    const rnd = mulberry(seed + round * 7919), ex = (rnd() * 2 - 1) * bx * 0.55, ez = (rnd() * 2 - 1) * bz * 0.55, n = 5 + Math.floor(rnd() * 3) + Math.floor(round / 6), turn = rnd() * 6.283, blasts: Blast[] = [];
+    const rnd = mulberry(seed + round * 7919), ex = dry((rnd() * 2 - 1) * bx * 0.55), ez = (rnd() * 2 - 1) * bz * 0.55, n = 5 + Math.floor(rnd() * 3) + Math.floor(round / 6), turn = rnd() * 6.283, blasts: Blast[] = [];
     for (let i = 0; i < n; i++) {
       // Out along a spoke from the end area to somewhere near the edge of the map
       const a = turn + (i + (rnd() - 0.5) * 0.5) / n * 6.283, dx = Math.cos(a), dz = Math.sin(a);

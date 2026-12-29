@@ -1,6 +1,7 @@
 import type { Vec3 } from "../math";
 import type { ItemKind } from "../constants";
 import { FUEL } from "../scenery";
+import type { Canyon } from "./canyon";
 
 /** Surface materials. The order is part of the wire format (impact events). */
 export const MATERIALS = ["concrete", "plaster", "asphalt", "dirt", "wood", "metal", "sandbag", "lamp", "brick", "grass", "rock", "marble", "tile", "shingle", "tatami", "shoji"] as const;
@@ -36,6 +37,8 @@ export interface GameMap {
   /** Where the squad stands while a lobby waits, and which way it faces. */
   stage: { x: number; z: number; yaw: number };
   bounds: { x: number; z: number };
+  /** Set when a gorge splits the map in two: see `canyon.ts`. */
+  canyon: Canyon | null;
   boxes: MapBox[]; cylinders: MapCylinder[]; ladders: Ladder[]; spawns: SpawnPoint[]; lamps: Vec3[]; signs: Sign[];
 }
 export interface Opening { at: number; w: number; y?: number; h: number }
@@ -46,7 +49,7 @@ export class MapBuilder {
   readonly map: GameMap;
   private flip = false;
   constructor(name: string, id: string, bx: number, bz: number) {
-    this.map = { name, id, items: [], props: [], fuel: [], bell: null, stage: { x: 0, z: 0, yaw: 0 }, bounds: { x: bx, z: bz }, boxes: [], cylinders: [], ladders: [], spawns: [], lamps: [], signs: [] };
+    this.map = { name, id, items: [], props: [], fuel: [], bell: null, stage: { x: 0, z: 0, yaw: 0 }, bounds: { x: bx, z: bz }, canyon: null, boxes: [], cylinders: [], ladders: [], spawns: [], lamps: [], signs: [] };
   }
   both(fn: () => void) { fn(); this.flip = true; fn(); this.flip = false; }
 
@@ -136,11 +139,11 @@ export class MapBuilder {
   }
   item(kind: ItemKind, x: number, z: number, y = 0) { const f = this.flip ? -1 : 1; this.map.items.push({ kind, x: x * f, y, z: z * f }); }
   /** Walls from the ground up and a lid: whatever a player can do, they stay inside. Bullets pass. */
-  enclose(ground: number, top: number) {
+  enclose(ground: number, top: number, floor = -14) {
     const { x, z } = this.map.bounds, o = { vis: false, shot: false };
     for (const s of [-1, 1]) { this.span(-x - 2, x + 2, ground, top, s < 0 ? -z - 2 : z, s < 0 ? -z : z + 2, "concrete", o); this.span(s < 0 ? -x - 2 : x, s < 0 ? -x : x + 2, ground, top, -z - 2, z + 2, "concrete", o); }
     this.span(-x - 2, x + 2, top, top + 2, -z - 2, z + 2, "concrete", o);
-    this.span(-x - 2, x + 2, -14, -12, -z - 2, z + 2, "concrete", { vis: false }); // And a floor far below everything
+    this.span(-x - 2, x + 2, floor, floor + 2, -z - 2, z + 2, "concrete", { vis: false }); // And a floor far below everything
   }
   spawn(x: number, z: number, yaw: number, side: 0 | 1 | 2, y = 0) {
     const f = this.flip;

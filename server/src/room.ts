@@ -68,7 +68,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.patchRate = 100;
     this.roomId = newCode(); // The room id is the invite code.
     const turn = opened++ % TURNS;
-    this.match = new Match(isPrivate ? { isPrivate, turn } : { isPrivate, turn, staff: () => this.staff() }, world(), {
+    this.match = new Match({ isPrivate, turn, drop: !practising, ...(isPrivate ? {} : { staff: () => this.staff() }) }, world(), {
       send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
     });
     if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav()); lobbies.add(this); } else sideRooms.add(this);
@@ -89,7 +89,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
         if (id) fn(id, (msg && typeof msg === "object" ? msg : {}) as Partial<T>);
       });
     this.onMessage("hello", (client: Client) => {
-      const welcome: ServerMessages["welcome"] = { id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, crates: this.match.crates.list, burnt: this.match.scenery.spent(), earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
+      const welcome: ServerMessages["welcome"] = { id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, crates: this.match.crates.list, burnt: this.match.scenery.spent(), flight: this.match.flight, earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
       client.send("welcome", welcome);
     });
     if (practising) on<ClientMessages["practice"]>("practice", (id, msg) => { practice(this.match, id, msg); }); else on("start", (id) => this.match.requestStart(id));

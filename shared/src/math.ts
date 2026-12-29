@@ -4,6 +4,14 @@ export const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > h
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 export const approach = (v: number, target: number, step: number) =>
   v < target ? Math.min(v + step, target) : Math.max(v - step, target);
+/** Seconds a spring moves on at once at most. Longer frames are taken in pieces, or it would swing further each time. */
+const SPRING_STEP = 1 / 120;
+/** A damped spring towards 0 after `dt` seconds. */
+export function spring(at: number, v: number, stiff: number, damp: number, dt: number): { at: number; v: number } {
+  const n = Math.max(1, Math.ceil(dt / SPRING_STEP)), h = dt / n;
+  for (let i = 0; i < n; i++) { v += (-at * stiff - v * damp) * h; at += v * h; }
+  return { at, v };
+}
 export const dist3 = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 export const wrapAngle = (a: number) => {
   a %= Math.PI * 2;

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { WP } from "@winkit/shared";
+import { engraving, type Mark } from "./brand";
 import { gun, scanMaterial, scans } from "./gun";
 import type { Kit, V } from "./kit";
 import { Kit as MakeKit, kitMaterial } from "./kit";
@@ -83,6 +84,12 @@ export function addWorldWeapon(k: Kit, i: number) {
 }
 export const worldArrow = () => { const k = new MakeKit(); addArrow(k, false); return k.build(); };
 
+/** Where each gun carries the name. Blades and the bow have no flat side for it. */
+const MARKS: Readonly<Record<number, Mark>> = {
+  [WP.rifle]: { y: 0.03, z: -0.1, half: 0.021, long: 0.075 }, [WP.sniper]: { y: 0.03, z: -0.2, half: 0.024, long: 0.1 }, [WP.minigun]: { y: 0.052, z: -0.075, half: 0.0535, long: 0.05 },
+  [WP.pistol]: { y: 0.0275, z: -0.078, half: 0.01325, long: 0.04 }, [WP.shotgun]: { y: 0.04, z: -0.13, half: 0.018, long: 0.085 }, [WP.smg]: { y: 0.034, z: -0.12, half: 0.017, long: 0.07 },
+  [WP.marksman]: { y: 0.036, z: -0.14, half: 0.02, long: 0.085 }, [WP.revolver]: { y: 0.036, z: -0.17, half: 0.00725, long: 0.045 }, [WP.launcher]: { y: 0.05, z: -0.06, half: 0.015, long: 0.06 },
+};
 /** A weapon in the player's own hands, with the parts that move. */
 export interface Held {
   root: THREE.Group; mag: THREE.Object3D | null; bolt: THREE.Object3D | null; barrels: THREE.Object3D | null; arrow: THREE.Object3D | null; axe: THREE.Object3D | null; slide: THREE.Object3D | null; knife: THREE.Object3D | null; pump: THREE.Object3D | null; drum: THREE.Object3D | null;
@@ -111,7 +118,7 @@ export function held(i: number, pbr: boolean): Held {
   else if (i === WP.revolver) { kit((k) => addRevolver(k, true)); h.drum = kit((k) => addDrum(k, true)); h.drum.position.set(...DRUM); }
   else if (i === WP.launcher) { kit((k) => addLauncher(k, true)); h.drum = kit((k) => addChambers(k, true)); h.drum.position.set(...CHAMBERS); }
   else { kit((k) => addMinigun(k, true)); const spin = new THREE.Group(), m = kit((k) => addBarrels(k, true)); m.position.y = -0.045; spin.position.y = 0.045; spin.add(m); root.add(spin); h.barrels = spin; }
-  cache.set(i, h); return h;
+  const mark = MARKS[i]; if (mark) (h.slide ?? root).add(engraving(mark, pbr)); cache.set(i, h); return h;
 }
 const UP = v(0, 1, 0);
 export const BOW = { nock: NOCK, rest: REST };

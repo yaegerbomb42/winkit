@@ -7,6 +7,7 @@ const OLIVE = 0x6f7357, RUST = 0x8b5a44, CRATE = 0xb48a58, WOOD = 0x9b7950;
 export function container(b: MapBuilder, x: number, z: number, along: "x" | "z", tint: number, y = 0) {
   const [sx, sz] = along === "x" ? [6, 2.4] : [2.4, 6];
   b.box(x, y, z, sx, 2.55, sz, "metal", { tint });
+  if (Math.round(Math.abs(x) * 3 + Math.abs(z) + y) % 3 === 0) for (const s of [-1, 1]) { const o = s * 1.245, yaw = s > 0 ? 0 : Math.PI; if (along === "x") b.sign("ground", x, y + 1.35, z + o, 4.6, 1.21, yaw); else b.sign("ground", x + o, y + 1.35, z, 4.6, 1.21, yaw + Math.PI / 2); }
   // Corrugation ribs and corner posts, drawn only.
   for (let i = 0; i < 12; i++) {
     const o = -2.75 + i * 0.5;

@@ -1,6 +1,8 @@
 import { BODY, BTN, DT, LEG, MOVE, POWER, POWERS, PW, RECOIL_DELAY, WEAPONS } from "./constants";
 import { approach, clamp, hash01, v3, viewDir, type Vec3 } from "./math";
+import { stepFall } from "./fall";
 import type { WorldPhysics } from "./physics";
+import { DIVE, MODE_DIVE, MODE_SEAT, aloft } from "./planes";
 import { STREAK, VEHICLES, scrape, steer } from "./streaks";
 
 /*
@@ -8,7 +10,7 @@ import { STREAK, VEHICLES, scrape, steer } from "./streaks";
  * predict. It is animation-free: animation reads this state and can never hold it up.
  */
 
-export const MODE = { walk: 0, slide: 1, mantle: 2, climb: 3 } as const;
+export const MODE = { walk: 0, slide: 1, mantle: 2, climb: 3, seat: MODE_SEAT, dive: MODE_DIVE } as const;
 
 /** One 60 Hz input. Everything a client is allowed to tell the server about its player. */
 export interface Command {
@@ -46,7 +48,7 @@ export function copySim(from: SimState, to: SimState): SimState {
 
 export const EV = {
   fire: 1, jump: 2, land: 4, slide: 8, mantle: 16, reload: 32, reloaded: 64, pounce: 128, empty: 256,
-  flash: 512, mega: 1024, shield: 2048, swap: 8192,
+  flash: 512, mega: 1024, shield: 2048, /** Out of the plane. */ bail: 4096, swap: 8192, /** Hit the ground after a fall from a plane. */ crash: 16384,
 } as const;
 export interface StepOut { ev: number; ox: number; oy: number; oz: number; dx: number; dy: number; dz: number; landSpeed: number }
 export const createStepOut = (): StepOut => ({ ev: 0, ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 0, landSpeed: 0 });
@@ -90,6 +92,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   s.prev = btn; s.yaw = c.yaw; s.pitch = c.pitch;
   s.time += DT;
 
+  if (aloft(s)) { plummet(s, pressed, mx, my, w, out); return; }
   const gun = WEAPONS[s.weapon]!;
 
   // ---- Timers
@@ -131,6 +134,12 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   weapon(s, pressed, out, wantAds, wantFire);
 }
 
+/** In the plane or falling from it: nothing to do with one's hands but steer. */
+function plummet(s: SimState, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut) {
+  const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw), f = stepFall(s, pressed, cos * mx - sin * my, -sin * mx - cos * my, w);
+  s.sprint = s.ads = s.crouched = 0; if (f.left) out.ev |= EV.bail;
+  if (f.crash > 0) { out.ev |= EV.land | (f.crash > DIVE.crash ? EV.crash : 0); out.landSpeed = f.crash; }
+}
 /** What a driver can still do with their hands. Jump is the handbrake. */
 const DRIVER_BUTTONS = BTN.fire | BTN.ads | BTN.reload | BTN.mega | BTN.use | BTN.swap | BTN.jump;
 

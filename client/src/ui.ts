@@ -1,6 +1,6 @@
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css";
-import { BOTS_UP_TO, BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, STREAKS, TIME_CHOICES, WEAPONS, WP, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
+import { BOTS_UP_TO, BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
 import { ordinal, type Game } from "./game";
 import { showLobbies } from "./lobbies";
 import { Minimap } from "./minimap";
@@ -250,9 +250,9 @@ export class UI {
   }
   /** Called every frame; touches the DOM only where a value changed. */
   hud(g: Game, ads: number) {
-    const h = this.h, s = g.state, sim = g.predict.cur, on = g.alive && g.predict.active; if (!s) return; const film = !!this.film;
+    const h = this.h, s = g.state, sim = g.predict.cur, on = g.alive && g.predict.active && !g.drop.onIsland; if (!s) return; const film = !!this.film;
     if (this.lobbyOpen && s.phaseEnd) this.refresh?.();
-    for (const k of ["vital", "cross", "gun", "powers", "streaks"] as const) h[k]!.hidden = !on || film; h.mini!.hidden = film || s.phase === "ended"; h.top!.hidden = film || s.phase === "ended"; h.feed!.hidden = film;
+    for (const k of ["vital", "cross", "gun", "powers", "streaks"] as const) h[k]!.hidden = !on || film || (k !== "vital" && aloft(sim)); h.mini!.hidden = film || s.phase === "ended" || g.drop.onIsland; h.top!.hidden = film || s.phase === "ended"; h.feed!.hidden = film;
     if (on) { const W = WEAPONS[sim.weapon]!; this.drawStreaks(g, sim);
       this.set(h.hp!, String(Math.ceil(g.health))); h.bar!.style.width = `${Math.min(100, g.health)}%`; h.over!.style.width = `${Math.min(100, Math.max(0, ((g.health - HEALTH) / 200) * 100))}%`; h.vital!.classList.toggle("low", g.health <= 35); this.set(h.limp!, sim.leg > 0.2 ? (sim.legFloor > 0 ? "Leg badly hurt" : "Limping") : "");
       this.set(h.ammo!, sim.weapon === WP.knife ? "" : sim.reload > 0 ? "<small>Reloading</small>" : `${sim.ammo}<small> / ${W.magazine}</small>`, true); h.ammo!.classList.toggle("low", sim.weapon !== WP.knife && sim.ammo <= W.magazine * 0.25 && sim.reload <= 0); this.set(h.wn!, W.name);
@@ -261,7 +261,7 @@ export class UI {
         e.classList.toggle("active", act); if (ring.dataset.p !== f) { ring.dataset.p = f; ring.style.setProperty("--p", f); } this.set($("em", e), act ? String(Math.ceil(left)) : n > 1 ? String(n) : ""); });
       const spread = Math.min(W.hipSpreadMax, W.hipSpreadFirst + W.hipSpreadStep * sim.burst) + W.moveSpread * Math.min(1, horizSpeed(sim) / 6) + (sim.grounded ? 0 : W.airSpread), px = (spread / ((g.view.camera.fov * Math.PI) / 360)) * (innerHeight / 2); h.cross!.style.setProperty("--g", `${(3 + px).toFixed(1)}px`); h.cross!.style.opacity = String(sim.weapon === WP.minigun && !sim.sprint ? 1 : sim.sprint || sim.weaponLock > 0.02 ? 0.25 : Math.max(0, 1 - ads * 2.2));
     }
-    this.set(h.prot!, on && g.protectedT > 0 && s.phase !== "countdown" ? "Spawn protection" : "");
+    this.set(h.prot!, on && !aloft(sim) && g.protectedT > 0 && s.phase !== "countdown" ? "Spawn protection" : "");
     const mine = g.row, kills = mine?.kills ?? 0; this.set(h.a!, `${[...s.players.values()].filter((p) => p.alive && p.connected).length} left`); this.set(h.b!, `${kills} ${kills === 1 ? "kill" : "kills"}`); this.set(h.time!, s.phase === "live" ? time(g.clock) : s.phase === "waiting" ? (g.startsIn ? `Starts in ${time(g.startsIn)}` : "Warm-up") : "");
     const dead = !g.alive && !g.spectating && this.diedAt > 0 && (this.out > 0 || performance.now() - this.diedAt < 3600) && !film && s.phase !== "ended"; h.dead!.hidden = !dead; if (dead) this.set($("b", h.dead), this.out ? `${ordinal(this.out)} place` : `Back in ${Math.max(1, Math.ceil(3 - (performance.now() - this.diedAt) / 1000))}`); if (g.alive || s.phase === "waiting" || s.phase === "countdown") this.diedAt = this.out = 0;
     h.count!.hidden = s.phase !== "countdown"; if (s.phase === "countdown") this.set(h.count!, `Everyone for themselves<b>${Math.max(1, Math.ceil(g.clock))}</b>`, true);

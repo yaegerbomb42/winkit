@@ -1,4 +1,5 @@
 import { MATERIALS, type GameMap, type MapBox } from "./builder";
+import { CANYON } from "./canyon";
 import { HiddenFaces } from "./hidden";
 import { clamp, hash01 } from "../math";
 import type { WorldPhysics } from "../physics";
@@ -95,7 +96,7 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
       const n = nx;
       if (b.fine && n[1]! < -0.99 && b.sy > 0.02) return; // A ceiling is as thin as paint, and is all underside
       if (hidden.has(b, n)) return;
-      const low = b.y - b.sy / 2; if (n[1]! < -0.99 && (Math.abs(low) < 0.01 || low < -0.9)) return; // Resting on the ground or a cellar floor: never seen.
+      const low = b.y - b.sy / 2; if (n[1]! < -0.99 && (Math.abs(low) < 0.01 || (low < -0.9 && !(map.canyon && Math.abs(b.x) < CANYON.half)))) return; // Resting on the ground or a cellar floor: never seen.
       const o = [0, 1, 2].map((k) => [b.x, b.y, b.z][k]! + n[k]! * ln / 2 - ax[k]! * la / 2 - bx[k]! * lb / 2);
       // World-aligned UVs keep texture continuous across split walls.
       let u0 = (id * 0.37) % 1, v0 = (id * 0.71) % 1;

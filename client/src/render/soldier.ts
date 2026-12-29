@@ -25,7 +25,7 @@ export class Soldier {
   private glow: THREE.Mesh; private heavy = false;
   private light: { value: number };
   private j: Joints = { hip: 0.95, hipZ: 0, chest: 1.2, neck: 1.5, head: 1.66, headZ: 0 };
-  private phase = 0; private speed = 0; private dirX = 0; private dirZ = 0; private legYaw = 0; private reload = 0; private kick = 0; private flinch = 0; private air = 0; private run = 0; private aim = 0; private slide = 0;
+  private phase = 0; private speed = 0; private dirX = 0; private dirZ = 0; private legYaw = 0; private reload = 0; private kick = 0; private flinch = 0; private air = 0; private run = 0; private aim = 0; private slide = 0; private dive = 0;
   private ly = NaN; private vy = 0;
   private lx = NaN; private lz = 0;
   /** Seconds since death, or -1. */
@@ -71,6 +71,18 @@ export class Soldier {
     this.bones[bone]!.position.copy(a); this.bones[bone]!.quaternion.setFromRotationMatrix(ma.makeBasis(x, y, z));
   }
 
+  /** Free fall: flat on the air with everything spread, or head first with the arms back. `k` blends it in. */
+  private soar(e: EntitySample, J: Joints, k: number): void {
+    const t = performance.now() / 1000 + e.id, head = clamp(-e.pitch / 1.2, 0, 1), shake = Math.sin(t * 23) * 0.02 + Math.sin(t * 37) * 0.012, cb = this.bones[B.chest]!, hb = this.bones[B.hips]!, gb = this.bones[B.gun]!, tilt = -(Math.PI / 2 - 0.12 + head * PLUNGE) * k;
+    this.root.rotation.set(tilt, e.yaw, Math.sin(t * 1.3) * 0.1 * (1 - head), "YXZ"); this.root.position.add(h1.set(0, -J.hip * e.size, 0).applyEuler(this.root.rotation)); this.root.position.y += J.hip * e.size;
+    this.bones[B.head]!.rotation.set(0.85 * (1 - head * 0.5), 0, 0); cb.rotation.set(0.16, 0, 0); hb.rotation.set(-0.1, 0, 0); gb.position.set(0.02, J.chest + 0.02, 0.24); gb.rotation.set(1.25, Math.PI / 2, 0); // Slung across the back
+    for (const s of [-1, 1]) {
+      const sh = sv.set(s * 0.2, 0.16, 0).applyQuaternion(cb.quaternion).add(cb.position), hand = h1.set(s * lerp(0.62, 0.34, head), J.neck + lerp(0.2, -0.52, head) + shake * s, lerp(0.16, 0.26, head) + shake); this.limb(s < 0 ? B.armUL : B.armUR, s < 0 ? B.armLL : B.armLR, sh, hand, UPPER, FORE, pv.set(s * 0.7, -0.5, 0.5).normalize());
+      const hip = sv.set(s * 0.1, -0.02, 0).applyQuaternion(hb.quaternion).add(hb.position), foot = h1.set(s * lerp(0.4, 0.13, head) + shake, lerp(0.28, 0.1, head), lerp(0.34, 0.08, head) - shake * s), F = this.limb(s < 0 ? B.thighL : B.thighR, s < 0 ? B.shinL : B.shinR, hip, foot, THIGH, SHIN, pv.set(s * 0.3, 0, -1).normalize());
+      const fb = this.bones[s < 0 ? B.footL : B.footR]!; fb.position.copy(F); fb.rotation.set(-0.9, 0, 0);
+    }
+  }
+
   update(e: EntitySample, dt: number) {
     this.setWeapon(e.weapon, (e.flags & FL.juggernaut) !== 0); const H = HOLDS[e.weapon] ?? HOLDS[0]!, big = e.size, f = e.flags, sinY = Math.sin(e.yaw), cosY = Math.cos(e.yaw);
     const seat = f & FL.car ? 2 : f & FL.atv ? 1 : 0, glow = f & FL.shield ? POWER_HEX[3]! : f & FL.mega ? POWER_HEX[2]! : f & FL.flash ? POWER_HEX[1]! : 0;
@@ -79,7 +91,7 @@ export class Soldier {
     const inv = 1 / (Math.max(dt, 1e-3) * big);
     let vx = (e.x - this.lx) * inv, vz = (e.z - this.lz) * inv; this.lx = e.x; this.lz = e.z;
     if (Number.isNaN(this.ly)) this.ly = e.y; this.vy += (clamp((e.y - this.ly) * inv / 5, -1, 1) - this.vy) * (1 - Math.exp(-12 * dt)); this.ly = e.y;
-    const sp = Math.hypot(vx, vz); if (sp > 34 || seat) { vx = vz = 0; }
+    const sp = Math.hypot(vx, vz); const diving = (f & FL.dive) !== 0; if (sp > 34 || seat || diving) { vx = vz = 0; }
     const ease = (r: number) => 1 - Math.exp(-r * dt);
     // Velocity in body space, smoothed
     this.dirX += (vx * cosY - vz * sinY - this.dirX) * ease(14); this.dirZ += (vx * sinY + vz * cosY - this.dirZ) * ease(14);
@@ -87,7 +99,7 @@ export class Soldier {
     this.kick *= Math.exp(-18 * dt); this.flinch *= Math.exp(-9 * dt);
     const toward = (n: number, on: boolean | number, r: number) => n + (Number(on) - n) * ease(r);
     this.reload = toward(this.reload, f & FL.reload ? 1 : 0, 9); this.air = toward(this.air, !(f & (FL.grounded | FL.climb | FL.mantle)), 12);
-    this.run = toward(this.run, f & FL.sprint ? 1 : 0, 10); this.aim = toward(this.aim, f & FL.ads ? 1 : 0, 14); this.slide = toward(this.slide, f & FL.slide ? 1 : 0, 14);
+    this.run = toward(this.run, f & FL.sprint ? 1 : 0, 10); this.aim = toward(this.aim, f & FL.ads ? 1 : 0, 14); this.slide = toward(this.slide, f & FL.slide ? 1 : 0, 14); this.dive = diving ? toward(this.dive, 1, 4) : 0;
 
     const J = bodyJoints(e, this.j), m = Math.min(1, this.speed / 1.2), limp = f & FL.limp ? 1 : 0;
     const stride = clamp(0.32 + this.speed * 0.16, 0.3, this.speed > 12 ? 1.9 : 1.28) * m, cadence = this.speed > 0.15 ? this.speed / (stride * 2 + 0.2 + this.run * 0.45) : 0;
@@ -152,6 +164,7 @@ export class Soldier {
       fb.rotation.set(-Math.max(0, -Math.sin(a)) * 0.7 * m * (1 - this.slide) - this.air * 0.5 + this.slide * 0.9 + (L ? 0 : -crouch * 0.6), yaw - side * 0.12, 0);
     }
 
+    if (this.dive > 0.01) this.soar(e, J, this.dive);
     // ---- Death: topple along the shot, no input can bring it back
     if (this.dead >= 0) {
       this.dead += dt;
@@ -166,6 +179,8 @@ export class Soldier {
     this.muzzle.copy(H.muzzle).applyQuaternion(gb.quaternion).add(gb.position).multiplyScalar(big).applyAxisAngle(Y, e.yaw).add(this.root.position);
   }
 }
+/** How far head first somebody falls when they look straight down, on top of lying flat. */
+const PLUNGE = 1.15;
 const fall = (t: number) => { const k = clamp(t / 0.62, 0, 1); return k * k * (3 - 2 * k); };
 const ax = v(), ay = v(), az = v(), hv = v(), sv = v(), pv = v(), h1 = v(), h2 = v(), h3 = v(), ad = v(), Y = new THREE.Vector3(0, 1, 0), ge = new THREE.Euler(), qb = new THREE.Quaternion();
 let crownShape: THREE.BufferGeometry | null = null;

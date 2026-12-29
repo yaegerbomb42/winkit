@@ -75,7 +75,7 @@ export async function addFoliage(group: THREE.Group, map: GameMap, pbr: boolean,
 /** Boulders sunk into the cliffs, so they read as rock faces and not as walls. They stick out only above head height. */
 function crags(map: GameMap, kinds: number) {
   const R = mulberry(77), lots = new Map<string, Prop[]>();
-  for (const b of map.boxes) { if (b.mat !== "rock" || b.sy < 7) continue; const wide = b.sx > b.sz, side = wide ? Math.sign(b.z) : Math.sign(b.x), top = b.y + b.sy / 2;
+  for (const b of map.boxes) { if (b.mat !== "rock" || !b.vis || b.sy < 7 || b.y + b.sy / 2 < 2) continue; const wide = b.sx > b.sz, side = wide ? Math.sign(b.z) : Math.sign(b.x), top = b.y + b.sy / 2;
     for (let i = 0; i < 7; i++) { const y = i < 3 ? top - R() * 1.4 : 2.9 + R() * (top - 4), size = i < 3 ? 1.6 + R() * 1.7 : 1.3 + R() * 1.4, along = (R() - 0.5) * 9, inward = (i < 3 ? R() * 1.4 - 0.4 : 2.2 - 0.45 * size + R() * 0.3) * -side, x = b.x + (wide ? along : inward), z = b.z + (wide ? inward : along); const k = `rock|${Math.floor(R() * kinds)}|c${Math.floor(x / 80)}|${Math.floor(z / 80)}`; let l = lots.get(k); if (!l) lots.set(k, (l = [])); l.push({ kind: "rock", x, y: y - size * 0.42, z, size, yaw: R() * 6 }); } }
   return lots;
 }

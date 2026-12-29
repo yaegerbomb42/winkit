@@ -1,11 +1,12 @@
 import * as THREE from "three";
-import { DETAIL_RANGE, MATERIALS, buildMapMeshes, mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
+import { CANYON, DETAIL_RANGE, MATERIALS, buildMapMeshes, clamp, lerp, mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
 import type { Quality } from "../settings";
+import { BEYOND as CANYON_BEYOND, addCanyon } from "./canyon";
 import { Turf, addFoliage } from "./foliage";
 import { tuft } from "./scenery";
 import { addSigns } from "./signs";
 import { SKY_LOOKS, SKY_UNIFORMS, SUN, shareSky, skyLook } from "./skies";
-import { loadSurfaces, noiseTexture } from "./textures";
+import { loadSurfaces, loadTexture, noiseTexture } from "./textures";
 
 /** Materials that keep one tone: large stains would look wrong on cloth, planks, mats and paper. */
 const SPOTLESS: ReadonlySet<string> = new Set(["sandbag", "wood", "tatami", "shoji"]);
@@ -101,7 +102,7 @@ export class World {
     }
     let turf: Turf | null = null; const d = this.q.scenery;
     await breathe(); await addFoliage(group, map, this.q.pbr, this.aniso); if (d) turf = new Turf(group, map, phys, d, this.grass);
-    addSigns(group, map, phys, this.aniso); group.add(makeHorizon()); await this.painted; return { map, group, details, turf };
+    addSigns(group, map, phys, this.aniso); addCanyon(group, map, await loadTexture("rock_512", true, this.aniso), this.q.pbr); group.add(makeHorizon(map.canyon ? map.bounds.z : 0)); await this.painted; return { map, group, details, turf };
   }
   /** Shows one map and hides the other. */
   show(cam: THREE.PerspectiveCamera): void {
@@ -112,15 +113,19 @@ export class World {
   private lit = new THREE.Vector3(NaN, 0, 0);
   /** Another match, another day. Costs one shadow map and nothing after that. */
   setSky(n: number): void {
-    const s = skyLook(n), fog = this.scene.fog as THREE.FogExp2; shareSky(s); fog.color.setHex(s.haze); fog.density = s.fog; this.sun.color.setHex(s.light); this.sun.intensity = s.bright;
+    const s = skyLook(n), fog = this.scene.fog as THREE.FogExp2; shareSky(s); fog.color.setHex(s.haze); this.mist = s.fog; fog.density = s.fog; this.sun.color.setHex(s.light); this.sun.intensity = s.bright;
     this.hemi.color.setHex(s.fill); this.hemi.intensity = s.amb * (this.q.pbr ? 1 : PLAIN_FILL); this.scene.environmentIntensity = s.amb * Math.min(1, 0.4 + s.land * 0.6); this.renderer.toneMappingExposure = s.exposure; this.lit.set(NaN, 0, 0);
   }
+  /** Haze at street level. */ private mist: number = SKY_LOOKS[0]!.fog;
   follow(cam: THREE.Vector3) {
+    (this.scene.fog as THREE.FogExp2).density = this.mist * lerp(1, THIN, clamp((cam.y - 30) / 110, 0, 1)); // The air is clearer from above
     this.sky.position.copy(cam); const p = this.place; if (!p) return; p.turf?.update(cam);
     for (const d of p.details) d.mesh.visible = Math.hypot(d.x - cam.x, d.z - cam.z) < d.range;
     if (!(Math.hypot(cam.x - this.lit.x, cam.z - this.lit.z) < 9)) { this.lit.set(Math.round(cam.x / 6) * 6, 0, Math.round(cam.z / 6) * 6); this.sun.target.position.copy(this.lit); this.sun.position.copy(SUN).multiplyScalar(150).add(this.lit); this.sun.target.updateMatrixWorld(); this.renderer.shadowMap.needsUpdate = true; }
   }
 }
+/** What is left of the haze at the height the planes fly at. */
+const THIN = 0.3;
 /** Half the width of the travelling shadow, in metres. */
 const SPAN = 74;
 
@@ -154,7 +159,7 @@ function makeSky() {
   return s;
 }
 /** Open country beyond the wall: scrubland, a treeline and two ranges of hills, all hazed into the sky. */
-function makeHorizon() {
+function makeHorizon(cut: number) {
   const g = new THREE.Group(), noise = `float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
     float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
     float fbm(vec2 p){ return n(p)*.5 + n(p*2.1+3.)*.27 + n(p*4.3+7.)*.15 + n(p*9.1)*.08; }`;
@@ -164,7 +169,7 @@ function makeHorizon() {
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }` });
-  const plane = new THREE.Mesh(new THREE.RingGeometry(60, 800, 64, 1), mat(`float d = length(w.xz), a = fbm(w.xz * .09), b = fbm(w.xz * .6);
+  const plane = new THREE.Mesh(new THREE.RingGeometry(60, 800, 64, 1), mat(`${cut ? `if (abs(w.x) < ${CANYON.half}. && w.z > -${cut.toFixed(1)} && w.z < ${(cut + CANYON_BEYOND).toFixed(1)}) discard; ` : ""}float d = length(w.xz), a = fbm(w.xz * .09), b = fbm(w.xz * .6);
     c = mix(vec3(.30,.235,.15), vec3(.17,.18,.085), smoothstep(.42,.62,a)) * (.72 + .56 * b) * land; c = mix(c, haze, 1. - exp(-pow(max(d - 80.0, 0.) * 0.00310, 1.15)));`));
   plane.rotation.x = -Math.PI / 2; plane.position.y = -0.6; g.add(plane);
   const ring = (r: number, h: number, seed: number, trees: boolean, color: number, fade: number) => {

@@ -1,9 +1,9 @@
 import {
-  ARMOR_MAX, CAUSE, DT, FUEL, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
+  ARMOR_MAX, CAUSE, DIVE, DT, MODE, FUEL, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
   REGION, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
-  createStepOut, createZone, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
+  createFlight, createStepOut, createZone, aloft, board, flightTime, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
   stepPlayer, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
-  type Command, type Drop, type EntitySample, type Flyer, type KillClip, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
+  type Command, type Drop, type EntitySample, type Flight, type Flyer, type KillClip, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type StepOut, type Taker, type WorldPhysics, type Zone,
 } from "@winkit/shared";
 import { awardsOf, emptyTally } from "./awards";
@@ -25,6 +25,8 @@ export interface MatchOptions {
   turn?: number;
   /** Called right before every match starts, to take in or send away bots. With it, one person is enough to start. */
   staff?: () => void;
+  /** Whether a match opens with a jump from the planes. Without it everybody starts where they stand. */
+  drop?: boolean;
 }
 
 const secs = (s: number) => Math.round(s * TICK_RATE);
@@ -37,7 +39,7 @@ const SELF_BLAST = 0.35, BLAST_PUSH = 9;
 /** What one shot did, by victim. */
 type Hits = Map<Player, { amount: number; region: number; distance: number }>;
 /** Lower than anything there is to stand on. */
-const THE_VOID = -15;
+const THE_VOID = -32;
 
 /**
  * One match, start to rematch. Pure simulation: it knows nothing about sockets or rooms, so tests
@@ -55,6 +57,8 @@ export class Match {
   axes: Resting[] = [];
   drops: Drop[] = [];
   zone: Zone | null = null;
+  /** The planes of this match, until the last one is gone. */
+  flight: Flight | null = null;
   /** Rewards for kills in a row: vehicles, dogs, bolts. */
   readonly streaks = new Streaks(this);
   /** Powers coming down from the sky. */
@@ -150,7 +154,7 @@ export class Match {
 
   /** Puts the map back the way it was: items out, nothing in the air. */
   private reset() {
-    this.flyers = []; this.deaths = []; this.zone = null; this.clearAxes(); this.clearDrops(); this.streaks.clear(); this.crates.clear(); this.scenery.clear();
+    this.flyers = []; this.deaths = []; this.zone = this.flight = null; this.clearAxes(); this.clearDrops(); this.streaks.clear(); this.crates.clear(); this.scenery.clear();
     this.taken.forEach((t, i) => { if (t) this.sink.send(null, "item", { i, on: true, by: 0 }); }); this.taken = [];
   }
   private clearAxes(owner = 0) {
@@ -185,7 +189,20 @@ export class Match {
   private goLive() {
     this.phase = "live"; this.phaseEnd = this.tickNo + secs(this.settings.timeLimit);
     this.zone = createZone(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.settings.timeLimit, this.tickNo);
-    this.sink.send(null, "zone", this.zone); this.crates.begin();
+    this.sink.send(null, "zone", this.zone); this.crates.begin(); if (this.opts.drop) this.takeOff();
+  }
+  /** Everybody into the planes, ten to each when it is full. */
+  private takeOff() {
+    const up = [...this.players.values()].filter((p) => p.alive), f = createFlight(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.tickNo, up.map((p) => p.id)); this.flight = f;
+    f.seats.forEach((ids, i) => ids.forEach((id, seat) => {
+      const p = this.players.get(id)!; this.streaks.forget(p); board(p.sim, f.courses[i]!, seat); Object.assign(p.gait, { x: p.sim.x, z: p.sim.z, walked: 0, grounded: false });
+      p.health = HEALTH; p.legHits = 0; p.shield = 0; p.spawnTick = this.tickNo; p.protectedUntil = Infinity; p.queue.length = 0; p.clearUse(); p.clearHistory(); p.record(this.tickNo);
+    }));
+    this.sink.send(null, "flight", f);
+  }
+  /** Down at last. From here on they can be hurt. */
+  private landed(p: Player, speed: number) {
+    const s = p.sim; p.protectedUntil = this.tickNo + secs(SPAWN_PROTECTION); if (speed > DIVE.crash) this.sink.send(null, "crater", { id: p.id, x: s.x, y: s.y, z: s.z, speed });
   }
   private get over() { return this.phase === "ended"; }
   /** Players still standing. */
@@ -251,8 +268,9 @@ export class Match {
     this.stepFlyers(); if (this.over) return;
     this.scenery.step(); if (this.over) return;
     this.streaks.step(); if (this.over) return;
-    for (const p of this.players.values()) if (p.alive) { this.sustain(p); if (this.over) return; if (this.phase === "live" && !p.sim.ride) p.tally.ran += horizSpeed(p.sim) * DT; p.record(this.tickNo); this.noises.step(p); }
+    for (const p of this.players.values()) if (p.alive) { this.sustain(p); if (this.over) return; if (this.phase === "live" && !p.sim.ride && !aloft(p.sim)) p.tally.ran += horizSpeed(p.sim) * DT; p.record(this.tickNo); this.noises.step(p); }
     this.tryPickups();
+    if (this.flight && this.tickNo > this.flight.start + secs(Math.max(...this.flight.courses.map(flightTime)))) this.flight = null;
     if (this.tickNo % 6 === 0) { this.stepItems(); this.crates.step(); this.stepZone(); }
     this.sight.look(this.players.values(), this.tickNo);
     if (this.deaths.length && this.deaths[0]!.tick < this.tickNo - secs(6)) this.deaths.shift();
@@ -273,7 +291,7 @@ export class Match {
       if (++p.starved > NET.starveTicks) { // Silent client: gravity still applies.
         const s = p.sim;
         p.budget = 1;
-        stepPlayer(s, { seq: 0, buttons: 0, mx: 0, my: 0, yaw: s.yaw, pitch: s.pitch, view: this.tickNo }, this.phys, this.env, this.out);
+        this.advance(p, { seq: 0, buttons: 0, mx: 0, my: 0, yaw: s.yaw, pitch: s.pitch, view: this.tickNo });
       }
       return;
     }
@@ -281,7 +299,7 @@ export class Match {
     while (p.queue.length && p.budget >= 1 && p.alive) {
       const c = p.queue.shift()!;
       p.budget--; p.lastSeq = c.seq;
-      stepPlayer(p.sim, c, this.phys, this.env, this.out); p.trackUse();
+      this.advance(p, c); p.trackUse();
       const ev = this.out.ev;
       if (ev & EV.pounce) this.power(p, PW.pounce); if (ev & EV.flash) this.power(p, PW.flash); if (ev & EV.mega) this.power(p, PW.mega);
       if (ev & EV.shield) { p.raiseShield(POWER.shieldHealth); this.power(p, PW.shield); }
@@ -289,6 +307,11 @@ export class Match {
       if (ev & EV.fire) { this.fire(p, c.view); if (this.over) return; }
       p.weapon = p.sim.weapon; // Swaps
     }
+  }
+
+  /** One command of movement, and what follows when it ends a fall from a plane. */
+  private advance(p: Player, c: Command) {
+    const up = aloft(p.sim); stepPlayer(p.sim, c, this.phys, this.env, this.out); if (up && !aloft(p.sim)) this.landed(p, this.out.landSpeed);
   }
 
   private power(p: Player, power: number) { this.reveal(p, POWER_SHOWS); this.sink.send(null, "power", { id: p.id, power }); }
@@ -555,7 +578,7 @@ export class Match {
   private stepZone() {
     const z = this.zone; if (!z || this.phase !== "live") return; const t = (this.tickNo - z.start) / TICK_RATE, dmg = zoneDamage(z, t) * 0.1;
     for (const p of [...this.players.values()]) {
-      if (!p.alive) continue; const lost = p.sim.y < THE_VOID; if (!lost && zoneMargin(z, t, p.sim.x, p.sim.z) >= 0) continue;
+      if (!p.alive || aloft(p.sim)) continue; const lost = p.sim.y < THE_VOID; if (!lost && zoneMargin(z, t, p.sim.x, p.sim.z) >= 0) continue;
       p.hurt(lost ? p.health : dmg); if (this.tickNo % 60 < 6) this.sink.send(p.id, "hurt", { from: 0, x: p.sim.x, z: p.sim.z, damage: Math.round(dmg * 10), region: REGION.chest });
       if (p.health > 0) continue;
       p.health = 0; this.fall(p); this.sink.send(null, "kill", { killer: 0, victim: p.id, region: REGION.chest, distance: 0, weapon: CAUSE.blast, left: this.left });
@@ -575,7 +598,7 @@ export class Match {
     const at = w.n, told = this.told; let n = 0; told.clear();
     w.u8(0);
     for (const q of this.players.values()) {
-      if (q === me || !q.alive) continue;
+      if (q === me || !q.alive || q.sim.mode === MODE.seat) continue;
       if (alive && !this.sight.knows(me!, q, t)) continue;
       told.add(q.id);
       const s = q.sim, e = this.pose;

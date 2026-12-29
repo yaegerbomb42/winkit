@@ -30,7 +30,7 @@ describe("bots in public matches", () => {
     await live(r); expect(count(r)).toEqual({ total: PUBLIC_SIZE, bots: PUBLIC_SIZE - 1, people: 1 }); expect(m.hostId).toBe(a.id);
     const bot = [...m.players.values()].find((p) => p.bot)!, from = { x: bot.sim.x, z: bot.sim.z };
     await until(() => Math.hypot(bot.sim.x - from.x, bot.sim.z - from.z) > 2); // They really play
-    m.players.get(a.id)!.sim.uavT = 5; await until(() => (a.snaps.at(-1)?.entities.length ?? 0) > 20);
+    for (const p of m.players.values()) p.sim.mode = 0; m.players.get(a.id)!.sim.uavT = 5; // Out of the planes await until(() => (a.snaps.at(-1)?.entities.length ?? 0) > 20);
   });
   it("puts two people and bots in one match", async () => {
     const a = await net.quick({ name: "Ada" }), b = await net.quick({ name: "Bea" }), r = roomOf(a);
