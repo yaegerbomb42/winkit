@@ -142,6 +142,11 @@ describe("Meridian", () => {
     expect(build(0.01)).toBe(24); expect(build(0)).toBe(20);
     const b = new MapBuilder("Small", "small", 20, 20); b.box(0, 2, 0, 2, 2, 2, "concrete"); b.box(1.5, 2, 0, 1, 1, 1, "brick"); expect(buildMapMeshes(b.map).reduce((n, m) => n + m.index.length / 3, 0)).toBe(22); // The small one hides only its own back
   });
+  it("furniture hides the faces of other furniture, which comes and goes with it, but never those of a wall", () => {
+    const build = (first: object, second: object): number => { const b = new MapBuilder("Two", "two", 20, 20); b.box(0, 2, 0, 1, 1, 1, "wood", first); b.box(1, 2, 0, 1, 1, 1, "wood", second); return buildMapMeshes(b.map).reduce((n, m) => n + m.index.length / 3, 0); };
+    const fine = { move: false, shot: false, fine: true }; expect(build(fine, fine)).toBe(16); // Without two undersides and the two that touch
+    expect(build({}, fine)).toBe(20); // The wall keeps the face that shows once the furniture is too far away to be drawn
+  });
   it("few enough draws and triangles for a browser, wherever you stand", () => {
     const all = buildMapMeshes(map).map((m) => { let x = 0, z = 0; const n = m.position.length / 3; for (let i = 0; i < n * 3; i += 3) { x += m.position[i]! / n; z += m.position[i + 2]! / n; } let r = 0; for (let i = 0; i < n * 3; i += 3) r = Math.max(r, Math.hypot(m.position[i]! - x, m.position[i + 2]! - z)); return { x, z, range: r + DETAIL_RANGE[m.detail], tris: m.index.length / 3 }; });
     for (const p of map.spawns) { const near = all.filter((m) => Math.hypot(m.x - p.x, m.z - p.z) < m.range); expect(near.length).toBeLessThan(450); expect(near.reduce((n, m) => n + m.tris, 0)).toBeLessThan(330000); }

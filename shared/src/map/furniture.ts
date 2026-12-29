@@ -97,11 +97,13 @@ export const plant: Piece = (b, x, z, yaw, y = 0) => {
 export function rug(b: MapBuilder, x: number, z: number, w: number, d: number, y = 0, v = 0): void {
   const o = { fine: true, move: false, shot: false }; b.box(x, y, z, w, 0.012, d, "sandbag", { ...o, tint: at(CLOTH, v), yaw: Math.PI }); b.box(x, y + 0.012, z, w - 0.3, 0.004, d - 0.3, "plaster", { ...o, tint: at(CLOTH, v + 2) });
 }
+/** Packets and tins: brighter than books, because shelves stand in their own shade. */
+const GOODS = [0xf0c94a, 0xe8654a, 0xf2ead8, 0x5fae7a, 0x6fa4d8, 0xe89a4c, 0xd87a9a] as const;
 /** Shop shelving with goods on both sides, `len` long along the way it faces. */
 export function gondola(b: MapBuilder, x: number, z: number, yaw: number, len: number, y = 0, v = 0): void {
   const { draw, body } = frame(b, x, z, yaw, y); body(0, len / 2, 0.8, 1.4, len); draw(0, 0, len / 2, 0.05, 1.4, len, "metal", STEEL); draw(0, 0, len / 2, 0.8, 0.12, len, "metal", 0x6e7577);
   for (const h of [0.5, 0.92]) draw(0, h, len / 2, 0.72, 0.03, len, "metal", STEEL);
-  for (let i = 0; i < 3; i++) for (const s of [-1, 1]) { const n = Math.max(2, Math.floor(len / 0.62)); for (let q = 0; q < n; q++) { const k = v * 3 + i * 7 + q * 5 + s; if (k % 4 === 0) continue; draw(s * 0.2, [0.12, 0.53, 0.95][i]!, (q + 0.5) * (len / n), 0.26, 0.14 + (k % 3) * 0.06, len / n * 0.78, "plaster", at(COVERS, k)); } }
+  for (let i = 0; i < 3; i++) for (const s of [-1, 1]) { const n = Math.max(2, Math.floor(len / 0.62)); for (let q = 0; q < n; q++) { const k = v * 3 + i * 7 + q * 5 + s; if (k % 4 === 0) continue; draw(s * 0.2, [0.12, 0.53, 0.95][i]!, (q + 0.5) * (len / n), 0.26, 0.14 + (k % 3) * 0.06, len / n * 0.78, "plaster", at(GOODS, k)); } }
 }
 /** A shop till or a reception desk. */
 export const till: Piece = (b, x, z, yaw, y = 0) => {

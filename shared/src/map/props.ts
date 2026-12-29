@@ -34,7 +34,39 @@ export function sandbags(b: MapBuilder, x: number, z: number, len: number, yaw =
 }
 export function hesco(b: MapBuilder, x: number, z: number, nx: number, nz: number) {
   for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++)
-    b.box(x + (i - (nx - 1) / 2) * 1.1, 0, z + (j - (nz - 1) / 2) * 1.1, 1.08, 1.4, 1.08, "sandbag", { tint: 0xc9b899 });
+    b.box(x + (i - (nx - 1) / 2) * 1.1, 0, z + (j - (nz - 1) / 2) * 1.1, 1.08, 1.4, 1.08, "sandbag", { tint: 0xb8ad96 });
+  // Earth heaped on top, and the wire cage that holds the cloth
+  const N = { move: false, shot: false }, W = nx * 1.1, D = nz * 1.1, WIRE = { ...N, tint: 0x6c716c };
+  b.box(x, 1.4, z, W - 0.2, 0.07, D - 0.2, "dirt", { ...N, tint: 0xd8c8ac });
+  for (const y of [0.45, 0.92, 1.37]) { b.box(x, y, z, W + 0.02, 0.025, D + 0.02, "metal", WIRE); }
+  for (let i = 0; i <= nx; i++) for (const s of [-1, 1]) b.box(x + (i - nx / 2) * 1.1, 0, z + s * (D / 2), 0.04, 1.42, 0.03, "metal", WIRE);
+  for (let j = 0; j <= nz; j++) for (const s of [-1, 1]) b.box(x + s * (W / 2), 0, z + (j - nz / 2) * 1.1, 0.03, 1.42, 0.04, "metal", WIRE);
+}
+type CarPart = (lx: number, y: number, lz: number, sx: number, sy: number, sz: number, tint: number, solid?: boolean, pitch?: number) => void;
+const GLASS = 0x46555e, TYRE = 0x1d1d1d, TRIM = 0x2c2f30, WHEEL = 0.31;
+/** Four crossed slats fill an eight-sided tyre. `out` is the side of the car it is on. */
+function wheel(part: CarPart, out: number, z: number): void {
+  const edge = 2 * WHEEL * Math.tan(Math.PI / 8); for (let i = 0; i < 4; i++) part(out * 0.8, WHEEL - edge / 2, z, 0.24, edge, WHEEL * 2, TYRE, false, (i * Math.PI) / 4);
+  const hub = 0.17; for (let i = 0; i < 2; i++) part(out * 0.91, WHEEL - hub, z, 0.04, hub * 2, hub * 2, 0xa9aba6, false, (i * Math.PI) / 4);
+}
+/** A windscreen from the cabin's edge at `z` down to the body, `run` metres on. Its thickness fills the corner, so no gap shows from the side. */
+function screen(part: CarPart, z: number, run: number, dir: number): void {
+  const base = 0.9, rise = 0.53, len = Math.hypot(rise, run), deep = (rise * run) / len, a = Math.atan2(rise, run);
+  part(0, base + rise / 2 - (Math.cos(a) * deep) / 2 - deep / 2, z + dir * (run / 2 - (Math.sin(a) * deep) / 2), 1.46, deep, len, GLASS, false, dir * a);
+}
+/** A saloon left where it stopped. Only the body and the cabin stop anything; the nose points along -z. */
+export function car(b: MapBuilder, x: number, z: number, yaw: number, tint: number): void {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const part: CarPart = (lx, y, lz, sx, sy, sz, t, solid = false, pitch = 0) => b.box(x + lx * c + lz * s, y, z - lx * s + lz * c, sx, sy, sz, "metal", { yaw, tint: t, move: solid, shot: solid, pitch });
+  part(0, 0.35, 0, 1.75, 0.55, 4.2, tint, true); part(0, 0.9, 0.25, 1.55, 0.55, 2.2, GLASS, true); part(0, 1.43, 0.25, 1.57, 0.06, 2.24, tint); part(0, 0.2, 0, 1.6, 0.16, 3.9, TRIM);
+  for (const e of [-1, 1]) {
+    for (const q of [-1.35, 1.35]) { wheel(part, e, q); part(e * 0.88, 0.62, q, 0.03, 0.07, 0.8, TRIM); }
+    for (const q of [-0.8, 0.3, 1.3]) part(e * 0.77, 0.9, q, 0.05, 0.54, 0.09, tint);
+    part(e * 0.885, 0.74, 0.1, 0.02, 0.05, 0.16, TRIM); part(e * 0.62, 0.63, -2.11, 0.34, 0.15, 0.04, 0xf2f0e4); part(e * 0.62, 0.63, 2.11, 0.3, 0.14, 0.04, 0xa51d18);
+  }
+  screen(part, -0.85, 0.6, -1); screen(part, 1.35, 0.5, 1);
+  for (const q of [-2.13, 2.13]) part(0, 0.36, q, 1.7, 0.17, 0.14, TRIM);
+  part(0, 0.62, -2.11, 0.72, 0.14, 0.03, TRIM);
 }
 export function truck(b: MapBuilder, x: number, z: number, yaw: number) {
   const c = Math.cos(yaw), s = Math.sin(yaw);

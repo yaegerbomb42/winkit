@@ -3,6 +3,7 @@ import { FUEL } from "../scenery";
 import { branding } from "./brand";
 import { bridge } from "./bridge";
 import { MapBuilder, type GameMap, type Material, type Opening } from "./builder";
+import { dressHouse, trimRooms, type Shell, type WallOpenings } from "./facade";
 import { bookcase, picture } from "./furniture";
 import { baths } from "./baths";
 import { CANYON, canyon, joined, rift } from "./canyon";
@@ -12,7 +13,7 @@ import { pagoda } from "./pagoda";
 import { diner, glasshouse, graveyard, maze, treewalk } from "./places";
 import { cover, lining, railing, type Rect } from "./shapes";
 import { PLANS, furnish, type Use } from "./rooms";
-import { ammoBoxes, container, crate, hesco, jersey, rifles, sandbags, shelf, tank, truck, waterTower } from "./props";
+import { ammoBoxes, car, container, crate, hesco, jersey, rifles, sandbags, shelf, tank, truck, waterTower } from "./props";
 
 /*
  * MERIDIAN: 470 x 296 m, the battle royale map. North is -Z.
@@ -61,14 +62,15 @@ export function buildMeridian(): GameMap {
   roadX(-190, 190, -50); roadX(-190, 190, 50); roadZ(-46, 46, -70); roadZ(-46, 46, 70); roadX(-66, 66, 0, 7); roadZ(-120, -54, 70, 7); roadZ(54, 130, 70, 7); roadZ(54, 125, -70, 7); roadZ(-104, -54, -70, 7);
 
   // ---- Buildings you can go into, floor by floor, up to the roof
-  const slab = (x0: number, x1: number, z0: number, z1: number, y: number, hole: [number, number, number, number] | null) => {
-    const o = { tint: 0xc4c2b8 }, put = (a: number, c: number, e: number, f: number) => { if (c - a > 0.02 && f - e > 0.02) b.span(a, c, y - 0.22, y, e, f, "concrete", o); };
+  const slab = (x0: number, x1: number, z0: number, z1: number, y: number, hole: [number, number, number, number] | null, tar = false) => {
+    const o = { tint: tar ? 0xd6d2c8 : 0xc4c2b8 }, put = (a: number, c: number, e: number, f: number) => { if (c - a > 0.02 && f - e > 0.02) b.span(a, c, y - 0.22, y, e, f, tar ? "asphalt" : "concrete", o); };
     if (!hole) { put(x0, x1, z0, z1); return; }
     const [a, c, e, f] = hole; put(x0, x1, z0, e); put(x0, x1, f, z1); put(x0, a, e, f); put(c, x1, e, f);
   };
   const house = (h: House) => {
     const { x, z, w, d, floors, mat } = h, T = 0.28, x0 = x - w / 2, x1 = x + w / 2, z0 = z - d / 2, z1 = z + d / 2, doors = h.doors ?? "NS", W = { tint: h.tint }, I = { tint: 0xd8d6cc };
     const a = x0 + 1.7, c = a + 4.7, lane = (k: number): [number, number] => k % 2 ? [z1 - T - 2.85, z1 - T - 1.45] : [z1 - T - 1.4, z1 - T];
+    const use = h.shop ? "shop" : h.use ?? (mat === "concrete" ? "office" : "home"), storeys: WallOpenings[] = [];
     for (let k = 0; k < floors; k++) {
       const y = k * F, H = F - 0.22, win = (n0: number, n1: number, door: number | null, wide = 1.5): Opening[] => {
         const out: Opening[] = [], len = n1 - n0, n = Math.max(1, Math.floor(len / 3.6));
@@ -81,9 +83,9 @@ export function buildMeridian(): GameMap {
         s: win(x0, x1, g && doors.includes("S") ? x1 - 2 : null), w: win(z0 + T, z1 - T, g && doors.includes("W") ? mz : null), e: win(z0 + T, z1 - T, g && doors.includes("E") ? mz : null),
       };
       b.wallX(x0, x1, z0 + T / 2, y, H, T, mat, ops.n, W); b.wallX(x0, x1, z1 - T / 2, y, H, T, mat, ops.s, W); b.wallZ(z0 + T, z1 - T, x0 + T / 2, y, H, T, mat, ops.w, W); b.wallZ(z0 + T, z1 - T, x1 - T / 2, y, H, T, mat, ops.e, W);
-      const use = h.shop ? "shop" : h.use ?? (mat === "concrete" ? "office" : "home"), hues = PAINT[use]; lining(b, inside, y, H, hues[Math.abs(Math.round(x + z + k)) % hues.length]!, ops);
+      storeys.push(ops); const hues = PAINT[use]; lining(b, inside, y, H, hues[Math.abs(Math.round(x + z + k)) % hues.length]!, ops);
       const last = k === floors - 1, up = !last || h.roof !== false, [e, f] = lane(k);
-      slab(x0, x1, z0, z1, y + F, up ? [a - 0.1, c, e, f] : null);
+      slab(x0, x1, z0, z1, y + F, up ? [a - 0.1, c, e, f] : null, last && up);
       const [ea, fa] = lane(k + 1), under: Rect | null = g ? null : [a - 0.1, c, ea, fa]; cover(b, inside, y, under, use === "home" || (use === "shop" && !g) ? "wood" : "concrete", use === "home" ? [0xc79a68, 0xa9794c, 0xd0ab7c][Math.abs(Math.round(x)) % 3]! : 0xcfcabb);
       cover(b, inside, y + H - 0.016, up ? [a - 0.1, c, e, f] : null, "plaster", 0xf1eee6);
       if (up) { const dir = k % 2; b.stairsX(dir ? c : a, dir ? a : c, e, f, y, F, "concrete", 0xb9b6aa); }
@@ -101,7 +103,8 @@ export function buildMeridian(): GameMap {
     b.wallX(x0, x1, z0 + 0.1, top, P, 0.2, mat, [], W); b.wallX(x0, x1, z1 - 0.1, top, P, 0.2, mat, [], W); b.wallZ(z0 + 0.2, z1 - 0.2, x0 + 0.1, top, P, 0.2, mat, [], W); b.wallZ(z0 + 0.2, z1 - 0.2, x1 - 0.1, top, P, 0.2, mat, [], W);
     if (w > 9) { b.box(x + w * 0.25, top, z - d * 0.2, 1.8, 1.1, 1.4, "metal", { tint: GREY }); b.cyl(x - w * 0.3, top + 1.6, z - d * 0.3, 0.04, 3.2, "y", "metal", 0x555555); }
     b.span(x0 - 0.1, x1 + 0.1, 0, 0.35, z0 - 0.1, z0, "concrete", N); b.span(x0 - 0.1, x1 + 0.1, 0, 0.35, z1, z1 + 0.1, "concrete", N);
-    if (floors > 1) for (const s of [z0 - 0.06, z1 + 0.06]) b.span(x0 - 0.06, x1 + 0.06, F - 0.24, F - 0.02, s - 0.06, s + 0.06, "concrete", N);
+    const shell: Shell = { x0, x1, z0, z1, floors, storey: F, mat, use, flatRoof: h.roof !== false, seed: Math.abs(Math.round(x * 3 + z * 7)), ops: storeys };
+    dressHouse(b, shell); for (let k = 0; k < floors; k++) trimRooms(b, shell, k);
   };
   /** A pitched roof over a single storey. */
   const cottage = (x: number, z: number, w: number, d: number, mat: Material, tint: number, roof: number) => {
@@ -124,12 +127,7 @@ export function buildMeridian(): GameMap {
   b.span(8, 34, 0, 0.03, 7, 23, "concrete", { ...M, tint: 0xbdb8aa }); b.box(20, 0, 15, 3.4, 13, 3.4, "brick", { tint: 0xcdb7a4 }); b.box(20, 13, 15, 4.2, 0.5, 4.2, "concrete"); b.box(20, 13.5, 15, 2.6, 2.4, 2.6, "metal", { tint: 0x4c5c58 }); b.span(18.2, 21.8, 0, 0.6, 13.2, 16.8, "concrete");
   for (const s of [0, Math.PI]) b.sign("cross", 20, 10.6, 15 + (s ? -1.72 : 1.72), 1.8, 1.8, s);
   b.item("shotgun", 23.4, 15); b.item("rifle", 18.2, 12.4); b.item("sniper", 22.6, 18.1);
-  const car = (x: number, z: number, yaw: number, tint: number) => {
-    const c = Math.cos(yaw), s = Math.sin(yaw), part = (lx: number, y: number, lz: number, sx: number, sy: number, sz: number, t = tint, solid = true) => b.box(x + lx * c + lz * s, y, z - lx * s + lz * c, sx, sy, sz, "metal", { yaw, tint: t, move: solid, shot: solid });
-    part(0, 0.35, 0, 1.75, 0.55, 4.2); part(0, 0.9, 0.25, 1.55, 0.55, 2.2, 0x22282a); part(0, 1.43, 0.25, 1.5, 0.06, 1.9, tint, false);
-    for (const e of [-0.82, 0.82]) for (const q of [-1.35, 1.35]) part(e, 0, q, 0.22, 0.62, 0.62, 0x191919, false);
-  };
-  for (const [x, z, r] of [[-6, -22, 0.1], [6, 28, -0.2], [-31, 2, 1.5], [33, -2.2, 1.7], [-72, -20, 0], [68.5, 21, 0.15], [-14, -48.6, 1.6], [52, 51.6, 1.45], [-118, 49, 1.7], [120, -51.5, 1.5], [12, 1.8, 1.9]] as const) car(x, z, r, pick([0x6b4a3c, 0x4d5a62, 0x7b7a6c, 0x5b3530, 0x3f4a42]));
+  for (const [x, z, r] of [[-6, -22, 0.1], [6, 28, -0.2], [-31, 2, 1.5], [33, -2.2, 1.7], [-72, -20, 0], [68.5, 21, 0.15], [-14, -48.6, 1.6], [52, 51.6, 1.45], [-118, 49, 1.7], [120, -51.5, 1.5], [12, 1.8, 1.9]] as const) car(b, x, z, r, pick([0x6b4a3c, 0x4d5a62, 0x7b7a6c, 0x5b3530, 0x3f4a42]));
   for (const [x, z, r] of [[-6, 11, 0], [6, -11, 0.2], [10, -3, 1.5], [-10, 3, 1.6], [-65, 3, 0.1], [66, -4, 0]] as const) jersey(b, x, z, r);
   tank(b, -8, 43, 0.7); truck(b, -58, -4.5, 1.6);
 

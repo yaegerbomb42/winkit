@@ -81,6 +81,8 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
   };
 
   const hidden = new HiddenFaces(map.boxes.filter((b) => b.vis && b.mat !== "lamp" && b.mat !== "sandbag" && detailOf(b) === 0));
+  // Small things also hide what they touch of their own kind, since those are shown and left out together.
+  const alike = ([1, 2] as const).map((d) => new HiddenFaces(map.boxes.filter((b) => b.vis && b.mat !== "lamp" && b.mat !== "sandbag" && detailOf(b) === d)));
   map.boxes.forEach((b, id) => {
     if (!b.vis) return;
     detail = detailOf(b);
@@ -91,11 +93,12 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
     if (b.mat === "sandbag" && !b.shot && !b.fine && b.sx > 0.3) { bags(b, id, mat); return; }
     const aligned = b.pitch === 0 && Math.abs(Math.sin(b.yaw)) < 1e-6;
     const flat = b.sy <= 0.35 && b.sx > 5 && b.sz > 5;
-    const cell = b.sx > 60 ? 5 : flat ? 3 : 2.8;
+    const strip = !b.move && !b.shot && [b.sx, b.sy, b.sz].filter((n) => n < 0.5).length > 1; // Light hardly changes along a cornice or a pipe
+    const cell = b.sx > 60 ? 5 : strip ? 6 : flat ? 3 : 2.8;
     const face = (ax: number[], bx: number[], nx: number[], la: number, lb: number, ln: number) => {
       const n = nx;
       if (b.fine && n[1]! < -0.99 && b.sy > 0.02) return; // A ceiling is as thin as paint, and is all underside
-      if (hidden.has(b, n)) return;
+      if (hidden.has(b, n) || (detail > 0 && alike[detail - 1]!.has(b, n))) return;
       const low = b.y - b.sy / 2; if (n[1]! < -0.99 && (Math.abs(low) < 0.01 || (low < -0.9 && !(map.canyon && Math.abs(b.x) < CANYON.half)))) return; // Resting on the ground or a cellar floor: never seen.
       const o = [0, 1, 2].map((k) => [b.x, b.y, b.z][k]! + n[k]! * ln / 2 - ax[k]! * la / 2 - bx[k]! * lb / 2);
       // World-aligned UVs keep texture continuous across split walls.

@@ -10,20 +10,24 @@ import { loadSurfaces, loadTexture, noiseTexture } from "./textures";
 
 /** Materials that keep one tone: large stains would look wrong on cloth, planks, mats and paper. */
 const SPOTLESS: ReadonlySet<string> = new Set(["sandbag", "wood", "tatami", "shoji"]);
+/** Materials of outside walls, which rain and mud have been at. */
+const WEATHERED: ReadonlySet<string> = new Set(["plaster", "concrete", "brick", "wood", "marble"]);
 /** How strongly the sky fills shadows when materials do not reflect it. */
 const PLAIN_FILL = 1.6;
+/** On Low, small trim such as sills and shutters goes this many metres out, which pays for there being more of it. */
+const PLAIN_RANGE = 38;
 
 /**
  * Ambient light is multiplied by baked sky visibility and joined by baked lamp light, so interiors
- * read as interiors without a single extra realtime light.
+ * read as interiors without a single extra realtime light. `rich` adds rain, mud and sound paint, which Low goes without.
  */
-function patch(mat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial, macro: boolean, name: string, size: number, wear: THREE.Texture, grass: THREE.Texture) {
+function patch(mat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial, macro: boolean, name: string, size: number, wear: THREE.Texture, grass: THREE.Texture, rich: boolean) {
   mat.customProgramCacheKey = () => `winkit-${name}`; // The hook's source is the same for all, so three would share one program.
   mat.onBeforeCompile = (s) => {
     s.uniforms.wearMap = { value: wear }; s.uniforms.grassMap = { value: grass };
-    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute vec2 bake; varying vec2 vBake;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvBake = bake;");
-    s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec2 vBake; uniform sampler2D wearMap, grassMap;")
+    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute vec2 bake; varying vec2 vBake; varying vec3 vSpot;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvBake = bake; vSpot = vec3(position.x + position.z, position.y, abs(normal.y));");
+    s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec2 vBake; varying vec3 vSpot; uniform sampler2D wearMap, grassMap;")
       .replace("#include <lights_fragment_maps>", `#include <lights_fragment_maps>
         irradiance = irradiance * (vBake.x * vBake.x * 0.86 + 0.15) + vBake.y * vec3(4.3, 3.8, 3.0);
         #if defined( RE_IndirectSpecular )
@@ -34,7 +38,13 @@ function patch(mat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial, macr
         vec2 wp = vMapUv * ${(size / 4).toFixed(4)}; float n0 = texture2D(wearMap, wp * 0.043 + 0.31).r, n1 = texture2D(wearMap, wp.yx * 0.171 + 0.13).r, n2 = texture2D(wearMap, wp * 0.67 + 0.57).r, n3 = texture2D(wearMap, wp * 5.3).r;
         float wear = n0 * 0.36 + n1 * 0.4 + n2 * 0.24;
         diffuseColor.rgb *= ${macro ? "(0.78 + 0.58 * wear)" : "1."} * (0.92 + 0.2 * n3);
-        ${name === "plaster" ? `float w = wear + (n3 - 0.5) * 0.03;
+        ${rich && WEATHERED.has(name) ? `if (vSpot.z < 0.5) { // Walls: rain draws streaks down from the top, and splashes earth up from the ground
+          float open = smoothstep(0.35, 0.8, vBake.x), run = texture2D(wearMap, vec2(vSpot.x * 0.31, vSpot.y * 0.021)).r;
+          diffuseColor.rgb *= 1. - 0.24 * open * smoothstep(0.5, 0.72, run) * (0.5 + n1);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.13, 0.1, 0.07), open * 0.55 * (1. - smoothstep(0.05, 0.35 + 1.1 * n1, vSpot.y)) * step(-0.1, vSpot.y)); }` : ""}
+        ${name === "plaster" && rich ? `float sound = 1. - smoothstep(0.5, 0.6, wear + 0.05 * vBake.x); // Most of a wall is whole; the cracks of the scan show in patches
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * texture2D(map, vMapUv, 5.).rgb * (0.86 + 0.42 * wear) * (0.95 + 0.1 * n3), sound);` : ""}
+        ${name === "plaster" ? `float w = wear + (n3 - 0.5) * 0.03 - 0.05 * (1. - smoothstep(0.3, 0.8, vBake.x));
         float chip = smoothstep(0.7, 0.706, w), lip = smoothstep(0.687, 0.7, w) * (1. - chip);
         diffuseColor.rgb = mix(diffuseColor.rgb * (1. - lip * 0.22), vec3(0.24, 0.215, 0.18) * (0.6 + 0.8 * n3), chip);` : ""}
         ${name === "metal" ? `float w = wear + (n3 - 0.5) * 0.09;
@@ -73,7 +83,7 @@ export class World {
         ? new THREE.MeshStandardMaterial({ map: s.map, normalMap: s.normal, roughnessMap: s.rough, normalScale: new THREE.Vector2(s.bump, s.bump), roughness: 1, metalness: s.metal, vertexColors: true, envMapIntensity: 0.55 })
         : new THREE.MeshLambertMaterial({ map: s.map, vertexColors: true });
       m.shadowSide = THREE.DoubleSide; // Back faces alone let light through where a wall meets a roof
-      patch(m, !SPOTLESS.has(name), name, s.size, wear, surfaces.grass!.map);
+      patch(m, !SPOTLESS.has(name), name, s.size, wear, surfaces.grass!.map, q.pbr);
       return m;
     });
     if (q.pbr) { // Reflections of the sky only, captured once.
@@ -98,7 +108,7 @@ export class World {
       g.setIndex(m.index); g.computeBoundingSphere();
       const mesh = new THREE.Mesh(g, this.mats[m.material]), name = MATERIALS[m.material];
       mesh.castShadow = name !== "lamp" && name !== "asphalt" && !m.detail; mesh.receiveShadow = true; mesh.matrixAutoUpdate = false;
-      group.add(mesh); if (m.detail) { const s = g.boundingSphere!; details.push({ mesh, x: s.center.x, z: s.center.z, range: s.radius + DETAIL_RANGE[m.detail] }); }
+      group.add(mesh); if (m.detail) { const s = g.boundingSphere!; details.push({ mesh, x: s.center.x, z: s.center.z, range: s.radius + Math.min(DETAIL_RANGE[m.detail], this.q.pbr ? Infinity : PLAIN_RANGE) }); }
     }
     let turf: Turf | null = null; const d = this.q.scenery;
     await breathe(); await addFoliage(group, map, this.q.pbr, this.aniso); if (d) turf = new Turf(group, map, phys, d, this.grass);

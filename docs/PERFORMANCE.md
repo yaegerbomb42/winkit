@@ -103,6 +103,18 @@ Before and after the canyon, bridge, planes and lettering, 29 December 2026, sam
 | Across the middle, now the bridge | 3.9 and 3.9 ms | 3.9 and 3.9 ms |
 | Whole build, gzipped, same method for both | 13.00 MB | 13.03 MB |
 
+Before and after dressed buildings (sills, shutters, awnings, cornices, pipes, skirting), rounder cars and weathered walls, 29 December 2026, same machine, 1280 x 720, 22 camera spots. Both versions were open at once and took turns at each spot, ten rounds, because separate runs differed by more than the change itself:
+
+| | Before | After |
+|---|---:|---:|
+| High, change per frame, paired (mean, standard error) | | +0.08 ms, 0.03 |
+| Low, change per frame, paired (mean, standard error) | | +0.03 ms, 0.03 |
+| Map triangles in range, worst spawn (limit 330,000) | 302,634 | 317,562 |
+| Map meshes in range, worst spawn (limit 450) | 321 | 331 |
+| Map triangles in all (limit 600,000) | 474,464 | 500,126 |
+
+Low leaves out rain streaks, mud and whole plaster, and shows small trim to 38 m instead of 62.
+
 New places: looking down the canyon 4.2 to 4.3 ms, from a plane's height 4.8 to 4.9 ms. Not measured: phones, Low and Medium, and a frame with all fifty people falling at once.
 
 ## Netcode, measured
