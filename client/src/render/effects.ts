@@ -102,6 +102,17 @@ export class Effects {
   }
   /** Something left the ground hard, or came down hard. */
   slam(p: Vec3, size: number) { this.dust(p.x, p.y, p.z, Math.round(8 * size), 0.3 * size); this.ring(p, 0, 1, 0, 2.4 * size, 0.4, 0xcfc4a8); }
+  /** Somebody came down without a parachute: a skirt of dust racing outward, a column of smoke that stands for seconds, and earth thrown up. `k` is 0 to 1, for how much of it is worth drawing. */
+  crash(p: Vec3, speed: number, k = 1): void {
+    const R = Math.random, s = Math.min(1.4, 0.5 + speed / 50); this.ring({ x: p.x, y: p.y + 0.06, z: p.z }, 0, 1, 0, 5.5 * s, 0.55, 0xd8c49c);
+    for (let i = 0; i < 26 * k; i++) { const a = (i / (26 * k)) * 6.283 + R() * 0.3, v = (5 + R() * 5) * s; this.emit({ x: p.x + Math.cos(a) * 0.5, y: p.y + 0.25, z: p.z + Math.sin(a) * 0.5, vx: Math.cos(a) * v, vy: 0.4 + R() * 0.9, vz: Math.sin(a) * v, life: 0.9 + R() * 0.7, max: 1.6, size: 0.45 * s, grow: 1.5, r: 0.52, g: 0.43, b: 0.31, a: 0.42, drag: 3.4, spin: R() - 0.5 }); }
+    for (let i = 0; i < 15 * k; i++) this.emit({ x: p.x + (R() - 0.5) * 1.2, y: p.y + 0.3 + R() * 0.8, z: p.z + (R() - 0.5) * 1.2, vx: (R() - 0.5) * 1.2, vy: 1.6 + R() * 4.2 * s, vz: (R() - 0.5) * 1.2, life: 2.2 + R() * 2.4, max: 4.6, size: 0.6 * s, grow: 0.75, r: 0.3, g: 0.26, b: 0.21, a: 0.46, drag: 1.3, gravity: -0.25, spin: (R() - 0.5) * 0.6 });
+    for (let i = 0; i < 30 * k; i++) { const a = R() * 6.283, v = 1.5 + R() * 6 * s; this.emit({ x: p.x, y: p.y + 0.1, z: p.z, vx: Math.cos(a) * v, vy: 4 + R() * 8 * s, vz: Math.sin(a) * v, life: 1.1 + R() * 0.9, max: 2, size: 0.03 + R() * 0.075, r: 0.27, g: 0.2, b: 0.13, a: 1, tile: 7, gravity: 14, floor: p.y + 0.02 }); }
+  }
+  /** Air torn off somebody falling fast. */
+  vapour(p: Vec3, vy: number): void { const R = Math.random; this.emit({ x: p.x + (R() - 0.5) * 0.9, y: p.y + 1.1, z: p.z + (R() - 0.5) * 0.9, vy: vy * 0.25, life: 0.75, max: 0.75, size: 0.16, grow: 0.7, r: 0.9, g: 0.92, b: 0.95, a: 0.2, drag: 1.5 }); }
+  /** Dust blown back by propellers. */
+  wash(p: Vec3): void { const R = Math.random; this.emit({ ...p, vx: (R() - 0.5) * 2, vy: 0.4 + R(), vz: 7 + R() * 6, life: 1.4, max: 1.4, size: 0.5, grow: 1.5, r: 0.66, g: 0.58, b: 0.44, a: 0.26, drag: 1.2, spin: R() - 0.5 }); }
   /** Something went off: a ball of fire, a ring along the ground, sparks, clods and slow dark smoke. */
   blast(p: Vec3, radius: number): void {
     const R = Math.random, k = radius / 5.5; this.emit({ ...p, life: 0.11, max: 0.11, size: 3.2 * k, r: 6, g: 4, b: 1.8, tile: 6 }); this.ring({ x: p.x, y: p.y + 0.05, z: p.z }, 0, 1, 0, radius, 0.38, 0xffb060);

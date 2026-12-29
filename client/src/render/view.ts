@@ -6,17 +6,20 @@ import { AdaptiveScale } from "./adaptive";
 import { Effects } from "./effects";
 import { Birds } from "./birds";
 import { Blasts } from "./blasts";
+import { Craters } from "./craters";
 import { Drums } from "./drums";
 import { loadGuns } from "./gun";
 import { Loose } from "./loose";
 import { setCloth } from "./kit";
 import { Machines } from "./machines";
+import { Planes } from "./planes";
 import { portraits } from "./portraits";
 import { SkyCrates } from "./skycrates";
 import { Soldier, warmSoldiers } from "./soldier";
 import { buildSpriteAtlas, loadTexture } from "./textures";
 import { ViewModel } from "./viewmodel";
 import { SUN, skyLook } from "./skies";
+import { FLOW } from "./water";
 import { World } from "./world";
 
 /** Degrees seen from top to bottom without a scope. */
@@ -29,7 +32,7 @@ export class View {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(82, 1, 0.05, 600);
   readonly quality: Quality;
-  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; crates!: SkyCrates; drums!: Drums; birds!: Birds; private world!: World;
+  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; crates!: SkyCrates; drums!: Drums; birds!: Birds; planes!: Planes; craters!: Craters; private world!: World;
   /** Pictures of the weapons, for menus. */ portraits: string[] = [];
   readonly actors = new Map<number, Actor>();
   private corpses: { soldier: Soldier; pose: EntitySample; t: number }[] = [];
@@ -52,7 +55,7 @@ export class View {
     const q = this.quality, atlas = buildSpriteAtlas();
     [this.world] = await Promise.all([World.create(this.scene, this.renderer, q, progress), loadGuns(q.pbr, q.anisotropy), loadTexture("cloth", false, 2).then(setCloth)]);
     warmSoldiers(q.pbr); await this.world.load(phys.map, phys);
-    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows);
+    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.planes = new Planes(this.scene, q); this.craters = new Craters(this.scene); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows);
     this.world.show(this.camera); this.portraits = portraits(this.renderer, this.scene.environment, q.pbr); this.resize();
     // Compile everything now so the first firefight does not stutter.
     const s = new Soldier(q.pbr); this.scene.add(s.root); this.renderer.shadowMap.needsUpdate = true;
@@ -130,7 +133,7 @@ export class View {
       if (c.soldier.dead < 1.2) c.soldier.update(c.pose, dt);
       if (c.t > 9) { c.soldier.root.position.y -= dt * 0.35; if (c.t > 10.5) { this.dispose(c.soldier); this.corpses.splice(i, 1); } }
     }
-    this.effects.update(dt); this.machines.update(dt); this.birds.update(now); this.world.follow(cam.position);
+    this.effects.update(dt); this.machines.update(dt); this.birds.update(now); FLOW.value = (now / 1000) % 1000; this.world.follow(cam.position);
     r.info.reset(); r.clear(); r.toneMappingExposure = skyLook(this.sky).exposure * this.gain;
     if (this.quality.playerShadows && this.frameNo++ % 3 === 0) r.shadowMap.needsUpdate = true;
     r.render(this.scene, cam);

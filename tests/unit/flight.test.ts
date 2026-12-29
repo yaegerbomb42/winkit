@@ -5,8 +5,8 @@ import { Match } from "../../server/src/game/match";
 import { Nav } from "../../server/src/game/nav";
 import { cmd, run } from "./helpers";
 
-const map = meridian(), ids = (n: number) => Array.from({ length: n }, (_, i) => i + 1); let w: WorldPhysics;
-beforeAll(async () => { await initPhysics(); w = new WorldPhysics(map); });
+const map = meridian(), ids = (n: number) => Array.from({ length: n }, (_, i) => i + 1); let w: WorldPhysics, bare: WorldPhysics;
+beforeAll(async () => { await initPhysics(); w = new WorldPhysics(map); bare = new WorldPhysics({ ...map, items: [] }); });
 const aboard = (seed = 3, seat = 0) => { const f = createFlight(map, seed, 0, ids(50)), s = createSim(); board(s, f.courses[0]!, seat); return { f, s, c: f.courses[0]! }; };
 
 describe("the planes", () => {
@@ -61,13 +61,13 @@ describe("bots and the canyon", () => {
   it("go round by the bridge", () => {
     expect(viaBridge(map, { x: -80, z: 60 }, { x: 90, z: 60 })).toEqual({ x: -CANYON.half - 4, z: 0 }); expect(viaBridge(map, { x: -34, z: 0 }, { x: 90, z: 60 })).toEqual({ x: CANYON.half + 4, z: 0 }); expect(viaBridge(map, { x: 0, z: 1 }, { x: 90, z: 60 })).toEqual({ x: CANYON.half + 4, z: 0 }); const near = { x: -90, z: 20 }; expect(viaBridge(map, { x: -80, z: 60 }, near)).toBe(near);
   });
-  /** One bot, put somewhere, with the fallout driving it east. Gives the seconds until `done`. */
+  /** One bot, put somewhere, with the fallout driving it east and nothing lying about to pick up on the way. Gives the seconds until `done`. */
   const until = (x: number, y: number, z: number, done: (s: { x: number; y: number }) => boolean): number => {
-    const m = new Match({ isPrivate: true, seed: 3 }, w, { send: () => {} }), crew = new Crew(m, 3, new Nav(w)); m.join(1, "Ada"); crew.fill([2]); m.requestStart(1); for (let i = 0; i < 60 * RULES.countdown + 3; i++) m.tick();
+    const m = new Match({ isPrivate: true, seed: 3 }, bare, { send: () => {} }), crew = new Crew(m, 3, new Nav(bare)); m.join(1, "Ada"); crew.fill([2]); m.requestStart(1); for (let i = 0; i < 60 * RULES.countdown + 3; i++) m.tick();
     m.zone = { start: m.tickNo, x: 90, z: 30, pocketAt: 900, closeAt: 999, blasts: [{ x: -150, z: 0, at: 0, near: 230, full: 240 }] }; Object.assign(m.players.get(1)!.sim, { x: 225, y: 0, z: 140 });
     const p = m.players.get(2)!; Object.assign(p.sim, { x, y: y + 0.05, z, vx: 0, vy: 0, vz: 0 });
     for (let i = 0; i < 60 * 120; i++) { for (const q of m.players.values()) q.health = 100; if (done(p.sim)) return i / 60; crew.drive(); m.tick(); } return Infinity;
   };
-  it("walk over to the other half when they have to", () => { const west = map.spawns.filter((p) => p.x < -30 && p.x > -110 && p.y < 0.1).filter((_, i) => i % 4 === 0); expect(west.length).toBeGreaterThan(4); for (const { x, z } of west) { let fell = false; expect(until(x, 0, z, (s) => { fell ||= s.y < -3; return s.x > 31; }), `from ${x},${z}`).toBeLessThan(120); expect(fell).toBe(false); } });
+  it("walk over to the other half when they have to", () => { const west = map.spawns.filter((p) => p.x < -30 && p.x > -110 && p.y < 0.1); expect(west.length).toBeGreaterThan(16); for (const { x, z } of west) { let fell = false; expect(until(x, 0, z, (s) => { fell ||= s.y < -3; return s.x > 31; }), `from ${x},${z}`).toBeLessThan(120); expect(fell).toBe(false); } });
   it("climb out when they fall in", () => { for (const [x, z] of [[0, 60], [-5, -70], [8, 120], [-6, -5], [3, -130]] as const) expect(until(x, CANYON.floor, z, (s) => s.y > -0.4), `from ${x},${z}`).toBeLessThan(80); });
 });

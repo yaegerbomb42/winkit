@@ -6,7 +6,8 @@ import { mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
  * map is one quad of a single mesh, so all of them together cost two draw calls (paint, and lit screens).
  */
 type Art = [x: number, y: number, w: number, h: number, lit: boolean, draw: (c: CanvasRenderingContext2D, w: number, h: number) => void];
-const SIZE = 1024, PAINT = "#e4dfcf", FONT = "Barlow, 'Arial Narrow', sans-serif";
+/** The sheet the pictures are drawn on. */
+const SIZE = 1024, TALL = 2048, PAINT = "#e4dfcf", FONT = "Barlow, 'Arial Narrow', sans-serif";
 const rnd = mulberry(5);
 const plate = (bg: string, text: string, fg = PAINT) => (c: CanvasRenderingContext2D, w: number, h: number) => {
   c.fillStyle = bg; c.fillRect(0, 0, w, h); c.strokeStyle = fg; c.lineWidth = 4; c.strokeRect(8, 8, w - 16, h - 16); word(c, text, w / 2, h / 2 + 2, h * 0.56, w * 0.86, fg);
@@ -38,7 +39,20 @@ const poster = (sky: string, ground: string, top: string, bottom: string, figure
   c.fillStyle = "rgba(255,240,200,.16)"; for (let i = 0; i < 12; i++) { const a = (i / 12) * 6.283; c.beginPath(); c.moveTo(w / 2, h * 0.5); c.arc(w / 2, h * 0.5, h, a, a + 0.26); c.fill(); }
   c.fillStyle = "#d9cdb0"; c.fillRect(0, 0, 8, h); c.fillRect(w - 8, 0, 8, h); c.fillStyle = ground; c.fillRect(8, h * 0.76, w - 16, h * 0.24 - 8); figure(c, w, h); word(c, top, w / 2, h * 0.12, h * 0.12, w * 0.84, "#efe4c6"); word(c, bottom, w / 2, h * 0.87, h * 0.1, w * 0.84, "#efe4c6");
 };
+/** The sun over the canyon: the mark that goes with the name. */
+function crest(c: CanvasRenderingContext2D, x: number, y: number, r: number, sun: string, rock: string): void {
+  c.fillStyle = sun; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); c.fillStyle = rock; c.beginPath(); c.moveTo(x - r * 1.25, y + r); c.lineTo(x - r * 1.25, y + r * 0.1); c.lineTo(x - r * 0.42, y + r * 0.1); c.lineTo(x - r * 0.2, y + r); c.closePath(); c.moveTo(x + r * 1.25, y + r); c.lineTo(x + r * 1.25, y + r * 0.1); c.lineTo(x + r * 0.42, y + r * 0.1); c.lineTo(x + r * 0.2, y + r); c.closePath(); c.fill(); c.lineWidth = r * 0.13; c.strokeStyle = rock; c.beginPath(); c.moveTo(x - r * 0.5, y + r * 0.2); c.quadraticCurveTo(x, y + r * 0.42, x + r * 0.5, y + r * 0.2); c.stroke();
+}
+/** Billboards and banners with the name on them. */
+const BRAND: Record<string, Art> = {
+  bridge: [0, 1040, 720, 180, false, (c, w, h) => { c.fillStyle = "#7d2f1e"; c.fillRect(0, 0, w, h); c.strokeStyle = PAINT; c.lineWidth = 7; c.strokeRect(12, 12, w - 24, h - 24); word(c, "WINKIT", w / 2, h * 0.4, 100, w * 0.8, PAINT); word(c, "CANYON BRIDGE", w / 2, h * 0.79, 34, w * 0.8, "#e9b04a"); for (const x of [92, w - 92]) crest(c, x, h * 0.45, 34, "#e9b04a", "#4e1c11"); wear(c, w, h, 150); c.globalCompositeOperation = "destination-over"; c.fillStyle = "#6a2a1b"; c.fillRect(0, 0, w, h); c.globalCompositeOperation = "source-over"; }],
+  billboard: [0, 1230, 720, 340, false, (c, w, h) => { const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, "#c8502c"); g.addColorStop(0.62, "#eeb25c"); c.fillStyle = g; c.fillRect(0, 0, w, h); crest(c, w / 2, h * 0.58, 92, "#f8e3b4", "#6e2c1c"); c.fillStyle = "#6e2c1c"; c.fillRect(0, h * 0.84, w, h * 0.16); word(c, "WINKIT", w / 2, h * 0.27, 150, w * 0.9, "#fff4d8"); word(c, "FIFTY JUMP. ONE WALKS AWAY", w / 2, h * 0.925, 32, w * 0.9, "#f8e3b4"); wear(c, w, h, 60); c.globalCompositeOperation = "destination-over"; c.fillStyle = "#8d5a3c"; c.fillRect(0, 0, w, h); c.globalCompositeOperation = "source-over"; }],
+  banner: [740, 1040, 190, 530, false, (c, w, h) => { c.fillStyle = "#1f2b2a"; c.fillRect(0, 0, w, h); c.fillStyle = "#b4482c"; c.fillRect(0, h - 74, w, 40); c.save(); c.translate(w / 2, h * 0.55); c.rotate(-Math.PI / 2); word(c, "WINKIT", 0, 8, 128, h * 0.66, PAINT); c.restore(); crest(c, w / 2, 62, 36, "#e9b04a", "#b4482c"); }],
+  neon: [0, 1580, 600, 170, true, (c, w, h) => { c.fillStyle = "#11181c"; c.fillRect(0, 0, w, h); c.shadowColor = "#ff7a3a"; c.shadowBlur = 24; c.strokeStyle = "#ff7a3a"; c.lineWidth = 6; c.strokeRect(16, 16, w - 32, h - 32); word(c, "WINKIT", w / 2, h * 0.54, 124, w * 0.82, "#ffe0b8"); c.shadowBlur = 0; }],
+  ground: [0, 1760, 720, 190, false, (c, w, h) => { word(c, "WINKIT", w / 2, h * 0.54, 190, w * 0.98, PAINT); wear(c, w, h, 520); }],
+};
 const ART: Record<string, Art> = {
+  ...BRAND,
   mural: [0, 0, 640, 270, false, (c, w, h) => { // Unit emblem sprayed across a wall
     c.strokeStyle = PAINT; c.lineWidth = 14; c.beginPath(); c.moveTo(w / 2, 14); c.lineTo(w / 2 + 104, 52); c.lineTo(w / 2 + 88, 176); c.lineTo(w / 2, 254); c.lineTo(w / 2 - 88, 176); c.lineTo(w / 2 - 104, 52); c.closePath(); c.fillStyle = "rgba(150,52,34,.92)"; c.fill(); c.stroke();
     c.lineWidth = 24; c.lineJoin = "miter"; c.beginPath(); c.moveTo(w / 2 + 44, 70); c.lineTo(w / 2 - 40, 70); c.lineTo(w / 2 - 40, 122); c.lineTo(w / 2 + 40, 122); c.lineTo(w / 2 + 40, 176); c.lineTo(w / 2 - 44, 176); c.stroke();
@@ -59,7 +73,7 @@ const ART: Record<string, Art> = {
 };
 
 export function addSigns(group: THREE.Group, map: GameMap, phys: WorldPhysics, aniso: number) {
-  const cv = document.createElement("canvas"); cv.width = cv.height = SIZE; const c = cv.getContext("2d")!;
+  const cv = document.createElement("canvas"); cv.width = SIZE; cv.height = TALL; const c = cv.getContext("2d")!;
   for (const [x, y, w, h, , draw] of Object.values(ART)) { const t = document.createElement("canvas"); t.width = w; t.height = h; draw(t.getContext("2d")!, w, h); c.drawImage(t, x, y); }
   const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = Math.max(2, aniso);
   for (const lit of [false, true]) {
@@ -72,7 +86,7 @@ export function addSigns(group: THREE.Group, map: GameMap, phys: WorldPhysics, a
       const b = lit ? 1 : 0.42 + 0.58 * (sky / 16);
       for (const [u, v] of [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] as const) {
         pos.push(s.x + right[0]! * u * s.w + up[0]! * v * s.h + n[0]! * 0.006, s.y + up[1]! * v * s.h + n[1]! * 0.006, s.z + right[2]! * u * s.w + up[2]! * v * s.h + n[2]! * 0.006); nor.push(...n); col.push(b, b, b);
-        uv.push((a[0] + 1 + (u + 0.5) * (a[2] - 2)) / SIZE, 1 - (a[1] + 1 + (0.5 - v) * (a[3] - 2)) / SIZE);
+        uv.push((a[0] + 1 + (u + 0.5) * (a[2] - 2)) / SIZE, 1 - (a[1] + 1 + (0.5 - v) * (a[3] - 2)) / TALL);
       }
       idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
     }

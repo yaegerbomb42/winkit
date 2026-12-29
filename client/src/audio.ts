@@ -98,6 +98,12 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
     bell: [5, () => (t) => { let s = 0; for (const [q, g, d] of [[0.5, 0.5, 2.4], [1, 0.8, 1.7], [1.19, 0.5, 1.2], [1.5, 0.35, 0.9], [2, 0.5, 0.7], [2.74, 0.25, 0.4], [4.1, 0.16, 0.2]] as const) s += Math.sin(6.283 * 311 * q * t) * g * env(t, 0.0015, d); return Math.tanh(s * 0.6); }],
     boom: [1.1, () => { const l = lp(); return (t) => Math.tanh(Math.sin(6.283 * (36 * t + 4.2 * (1 - Math.exp(-t * 26)))) * env(t, 0.001, 0.22) * 2.4 + l(rnd(), 0.12) * env(t, 0.001, 0.05) * 3) * 0.9; }],
     bounce: [0.12, () => click(1300, 12, 0.006, 0.9)],
+    // A body into the ground: the crack of it, a boom that rolls, and earth coming down again
+    crash: [2.4, () => { const a = lp(), b = lp(), c = lp(); return (t) => { const n = rnd(); return Math.tanh(((n - a(n, 0.4)) * env(t, 0.0004, 0.012) * 2.2 + b(n, 0.16 * Math.exp(-t * 7) + 0.02) * env(t, 0.002, 0.2) * 4.6 + Math.sin(6.283 * (31 * t + 4.6 * (1 - Math.exp(-t * 17)))) * env(t, 0.002, 0.34) * 2.4) * 1.2) * 0.9 + (Math.random() < 0.004 * Math.exp(-(t - 0.5) * 2) && t > 0.35 ? rnd() : c(n, 0.3) * 0.02) * env(Math.max(0, t - 0.35), 0.05, 0.6) * 0.8; }; }],
+    hatch: [1.1, () => { const a = lp(), z = reso(410, 14, sr), y = reso(935, 18, sr), w = lp(); return (t) => { const n = rnd(), hit = env(t, 0.0008, 0.03); return a(n * hit, 0.3) * 2 + z(n * hit) * 5 + y(n * hit) * 3 + w(n, 0.12 + 0.2 * Math.min(1, t * 2)) * env(t, 0.22, 0.32) * 1.7; }; }],
+    // Loops: four radials a little out of tune with one another, and air going past the ears
+    drone: [4.8, () => { const l = lp(), m = lp(); return (t) => { let s = 0; for (const [f, g] of [[54, 1], [54.75, 0.8], [81.25, 0.5], [108.5, 0.45], [162.5, 0.22], [217, 0.14]] as const) { const p = (t * f) % 1; s += (Math.sin(6.283 * p) + 0.5 * Math.sin(12.566 * p + 0.7)) * g; } return Math.tanh(s * 0.5) * (0.62 + 0.14 * Math.sin(6.283 * 13.5 * t)) + m(l(rnd(), 0.2), 0.3) * 0.5; }; }],
+    rush: [4.8, () => { const a = lp(), b = lp(), h = lp(); return (t) => { const n = rnd(), g = 0.7 + 0.2 * Math.sin((t / 4) * 6.283 * 3) + 0.1 * Math.sin((t / 4) * 6.283 * 7 + 1); return (a(n, 0.09) * 2.4 + (b(n, 0.42) - h(n, 0.12)) * 0.55) * g; }; }],
     beep: [0.12, () => (t) => Math.sin(6.283 * 760 * t) * Math.min(1, t / 0.004) * clamp((0.11 - t) / 0.02, 0, 1) * 0.35], go: [0.4, () => (t) => Math.sin(6.283 * 1140 * t) * Math.min(1, t / 0.004) * clamp((0.38 - t) / 0.1, 0, 1) * 0.35],
     ui: [0.04, () => click(1900, 12, 0.003, 0.5)],
     wind: [9, () => { const a = lp(), b = lp(); return (t) => { const g = 0.5 + 0.28 * Math.sin((t / 9) * 6.283 * 2) + 0.18 * Math.sin((t / 9) * 6.283 * 5 + 1); return b(a(rnd(), 0.035 + 0.03 * g), 0.12) * g * 2.6; }; }],
@@ -107,10 +113,12 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
 export const SPEED_OF_SOUND = 343;
 const NEAR_ENOUGH = 17;
 export const soundDelay = (metres: number): number => (metres < NEAR_ENOUGH ? 0 : metres / SPEED_OF_SOUND);
+/** Baked with their ends overlapping by `SEAM` seconds, so that they can go round for ever. */
+const LOOPS: ReadonlySet<string> = new Set(["wind", "drone", "rush"]), SEAM = 0.8;
 /** Sounds loud enough to come back off the walls, and sounds that must never be ducked. */
 /** Cut-off (Hz) of ears that nothing has happened to. */
 const OPEN_EAR = 20000;
-const ECHO = new Set(["bell", "falling", "casing", "shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "blast", "thunk", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
+const ECHO = new Set(["bell", "falling", "casing", "shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "blast", "crash", "thunk", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
 const FEEDBACK = new Set(["mark", "markHead", "killThump", "killBell", "medal", "medalBig", "victory", "defeat", "xp", "levelUp", "heart", "hurt", "ui", "beep", "go", "med", "armor", "crate", "boom", "riser", "pulse", "siren", "geiger", "streakReady"]);
 /** The rock around the valley answers a loud noise: seconds later, and how strongly. */
 const CLIFFS = [[0.46, 0.2], [0.83, 0.11]] as const;
@@ -146,7 +154,7 @@ export class AudioSystem {
     this.master.connect(this.muffle).connect(comp).connect(c.destination); this.setVolume(this.volume);
     const r = recipes(c.sampleRate), names = Object.keys(r).sort((a, b) => Number(FEEDBACK.has(b)) - Number(FEEDBACK.has(a)));
     const make = () => { // A few per frame keeps the menu smooth
-      for (let k = 0; k < 3 && names.length; k++) { const n = names.shift()!, [len, gen] = r[n]!; if (!this.recorded.has(n)) this.bufs.set(n, Array.from({ length: VARIANTS[n] ?? 1 }, () => this.bake(len, gen(), n === "wind"))); if (n === "wind" && !this.recorded.has(n)) this.ambience(); }
+      for (let k = 0; k < 3 && names.length; k++) { const n = names.shift()!, [len, gen] = r[n]!; if (!this.recorded.has(n)) this.bufs.set(n, Array.from({ length: VARIANTS[n] ?? 1 }, () => this.bake(len, gen(), LOOPS.has(n)))); if (n === "wind" && !this.recorded.has(n)) this.ambience(); }
       if (names.length) setTimeout(make, 4);
     };
     make(); void this.recordings("sounds.bin").then(() => this.recordings("voices.bin"));
@@ -186,9 +194,17 @@ export class AudioSystem {
     const sr = this.ctx!.sampleRate, n = Math.floor(len * sr), b = this.ctx!.createBuffer(1, n, sr), d = b.getChannelData(0);
     for (let i = 0; i < n; i++) d[i] = g(i / sr, i);
     let peak = 0; for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(d[i]!)); if (peak > 1) for (let i = 0; i < n; i++) d[i]! /= peak; // Resonators overshoot by luck; level them
-    if (loop) { const f = Math.floor(sr * 0.8); for (let i = 0; i < f; i++) { const k = i / f; d[i] = d[i]! * k + d[n - f + i]! * (1 - k); } for (let i = 0; i < f; i++) d[n - f + i]! *= 1; }
+    if (loop) { const f = Math.floor(sr * SEAM); for (let i = 0; i < f; i++) { const k = i / f; d[i] = d[i]! * k + d[n - f + i]! * (1 - k); } for (let i = 0; i < f; i++) d[n - f + i]! *= 1; }
     else { const f = Math.min(n, Math.floor(sr * 0.01)); for (let i = 0; i < f; i++) d[n - 1 - i]! *= i / f; }
     return b;
+  }
+  private loops = new Map<string, { gain: GainNode; source: AudioBufferSourceNode }>();
+  /** How loud a loop is right now, 0 to 1, and how high. It starts when first heard and is let go once silent. */
+  loop(name: "drone" | "rush", gain: number, rate = 1): void {
+    const c = this.ctx, b = this.bufs.get(name)?.[0]; if (!c || !b) return; let l = this.loops.get(name);
+    if (!l) { if (gain < 0.004) return; const source = c.createBufferSource(), g = c.createGain(); source.buffer = b; source.loop = true; source.loopEnd = b.duration - SEAM; g.gain.value = 0; source.connect(g).connect(this.world); source.start(); this.loops.set(name, (l = { gain: g, source })); }
+    if (gain < 0.004 && l.gain.gain.value < 0.004) { l.source.stop(); l.gain.disconnect(); this.loops.delete(name); return; }
+    l.gain.gain.setTargetAtTime(gain, c.currentTime, 0.12); l.source.playbackRate.setTargetAtTime(rate, c.currentTime, 0.2);
   }
   private windSource: AudioBufferSourceNode | null = null;
   private ambience() { this.windSource?.stop(); const s = this.ctx!.createBufferSource(), g = this.ctx!.createGain(); s.buffer = this.bufs.get("wind")![0]!; s.loop = true; s.loopEnd = this.recorded.has("wind") ? s.buffer.duration : 8.2; g.gain.value = this.inside === 1 ? 0.05 : 0.16; this.windSource = s; s.connect(g).connect(this.world); this.windGain = g; s.start(); }

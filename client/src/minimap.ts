@@ -1,12 +1,18 @@
-import { POWER_COLOR, ZONE, clamp, type GameMap, type Material } from "@winkit/shared";
+import { POWER_COLOR, RIVER, ZONE, clamp, rimAt, riverAt, type GameMap, type Material } from "@winkit/shared";
 import type { Game } from "./game";
 
 const GROUND: Record<Material, string> = { concrete: "#5b5d5a", plaster: "#6b655a", asphalt: "#3b3f41", dirt: "#544a39", wood: "#5d4a33", metal: "#4d5557", sandbag: "#665c44", lamp: "#777", brick: "#5c463c", grass: "#3d4a2c", rock: "#5a5850", marble: "#77736a", tile: "#4f7472", shingle: "#44544f", tatami: "#6d6444", shoji: "#74694f" };
 const drawn = new Map<string, { img: HTMLCanvasElement; k: number }>();
+/** The canyon, darker toward the middle, and the river in it. */
+function gorge(c: CanvasRenderingContext2D, Z: number): void {
+  const band = (half: (side: -1 | 1, z: number) => number, fill: string): void => { c.fillStyle = fill; c.beginPath(); for (let z = -Z; z <= Z; z += 3) c.lineTo(-half(-1, z), z); for (let z = Z; z >= -Z; z -= 3) c.lineTo(half(1, z), z); c.fill(); };
+  band(rimAt, "#7a4a30"); band((s, z) => rimAt(s, z) - 4.5, "#64402c"); band((s, z) => rimAt(s, z) - 8.6, "#4e3527"); band((s, z) => rimAt(s, z) - 12.8, "#3f2f25"); band((s, z) => s * riverAt(z) + RIVER.half, "#3f7f86");
+}
 /** The whole map from above, drawn once: walls bright, roofs lighter the higher they are. */
 function plan(m: GameMap) {
   const old = drawn.get(m.id); if (old) return old;
   const k = 3.5, img = document.createElement("canvas"); img.width = m.bounds.x * 2 * k; img.height = m.bounds.z * 2 * k; const c = img.getContext("2d")!; c.fillStyle = GROUND.grass; c.fillRect(0, 0, img.width, img.height); c.setTransform(k, 0, 0, k, img.width / 2, img.height / 2);
+  if (m.canyon) gorge(c, m.bounds.z);
   const boxes = m.boxes.filter((b) => b.vis && b.sx * b.sz > 0.05 && b.y - b.sy / 2 < 26).sort((a, b) => a.y + a.sy / 2 - b.y - b.sy / 2);
   for (const b of boxes) {
     const top = b.y + b.sy / 2; c.save(); c.translate(b.x, b.z); c.rotate(-b.yaw);
@@ -41,6 +47,8 @@ export class Minimap {
     m.items.forEach((it, i) => { if (g.view.loose.taken(i) || (!full && Math.hypot(it.x - x0, it.z - z0) > 60)) return; c.fillStyle = it.kind === "med" ? "#7fe0a0" : it.kind === "armor" ? "#7fb8ff" : "#ffb347"; c.fillRect(it.x - 1.6 * u, it.z - 1.6 * u, 3.2 * u, 3.2 * u); });
     c.strokeStyle = "#fff"; c.lineWidth = 1.6 * u; for (const r of g.view.loose.mine()) { c.beginPath(); c.moveTo(r.x - 3 * u, r.z - 3 * u); c.lineTo(r.x + 3 * u, r.z + 3 * u); c.moveTo(r.x + 3 * u, r.z - 3 * u); c.lineTo(r.x - 3 * u, r.z + 3 * u); c.stroke(); }
     const arrow = (x: number, q: number, a: number, s: number, fill: string) => { c.save(); c.translate(x, q); c.rotate(-a); c.beginPath(); c.moveTo(0, -s * 1.25); c.lineTo(s * 0.85, s); c.lineTo(0, s * 0.5); c.lineTo(-s * 0.85, s); c.closePath(); c.fillStyle = fill; c.strokeStyle = "rgba(0,0,0,.7)"; c.lineWidth = u; c.fill(); c.stroke(); c.restore(); };
+    const course = g.drop.course; if (course) { c.strokeStyle = "#ffd08a"; c.lineWidth = 1.6 * u; c.setLineDash([6 * u, 5 * u]); c.beginPath(); c.moveTo(course.x, course.z); c.lineTo(course.x + course.dx * course.length, course.z + course.dz * course.length); c.stroke(); c.setLineDash([]); }
+    for (const p of g.drop.planes) arrow(p.x, p.z, p.yaw, 8 * u, "#ffd08a");
     for (const q of g.contacts()) { c.globalAlpha = q.fade; c.fillStyle = "#ff5b3a"; c.strokeStyle = "rgba(0,0,0,.7)"; c.lineWidth = u; c.beginPath(); c.arc(q.x, q.z, 4 * u, 0, 7); c.fill(); c.stroke(); } c.globalAlpha = 1;
     arrow(eye.x, eye.z, g.view.camera.rotation.y, 6 * u, "#fff"); c.restore();
   }

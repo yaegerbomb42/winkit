@@ -24,6 +24,8 @@ const OPENING = 9 * TICK_RATE;
 const GOAL_TIME = 60 * 14;
 /** How far one goes for a crate from the sky, in metres. */
 const CRATE_RANGE = 75;
+/** Metres a hop and a slide can carry. With the canyon nearer than that ahead, neither is tried. */
+const RUN_OUT = 18;
 /** Moving less than this between checks counts as stuck. */
 const STUCK_EVERY = 40, STUCK_DISTANCE = 1.1;
 const FEELER = 5, TURNS = [0, 0.45, -0.45, 0.95, -0.95, 1.5, -1.5, 2.2, -2.2, Math.PI];
@@ -220,8 +222,8 @@ export class Bot {
     else if (s.ammo < g.magazine * 0.5 && s.reload <= 0) b |= this.pulse(m, BTN.reload);
     if (away < GOAL_REACHED) b |= this.pulse(m, BTN.use);
     if (this.fleeing && s.hasFlash > 0) b |= BTN.flash;
-    const dash = this.fleeing ? 90 : 420; if (b & BTN.sprint && !this.climbing && away > 6 && this.skill > 0.2 && (m.tickNo + this.id * 13) % dash < 20) b |= BTN.crouch; // Slides now and then, more often under fire
-    if (b & BTN.sprint && !this.path.length && s.grounded && this.rnd() < 0.002) this.jump = true;
+    const brink = edgeAhead(m.phys.map, s, -Math.sin(this.heading), -Math.cos(this.heading), RUN_OUT) < RUN_OUT, dash = this.fleeing ? 90 : 420; if (b & BTN.sprint && !brink && !this.climbing && away > 6 && this.skill > 0.2 && (m.tickNo + this.id * 13) % dash < 20) b |= BTN.crouch; // Slides now and then, more often under fire
+    if (b & BTN.sprint && !brink && !this.path.length && s.grounded && this.rnd() < 0.002) this.jump = true;
     if (m.tickNo > this.glanceUntil) { this.glanceUntil = m.tickNo + between(this.rnd(), GLANCE_MIN, GLANCE_MAX); this.glance = this.rnd() < 0.55 ? 0 : (this.rnd() * 2 - 1) * GLANCE; }
     this.turn(this.heading + (this.fleeing || away < GOAL_REACHED || this.stuck ? 0 : this.glance), 0, 0.11); return this.command(m, b, 0, away < AT_ITEM && !this.climbing ? 0.3 : 1, this.heading);
   }

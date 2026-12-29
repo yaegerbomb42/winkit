@@ -1,4 +1,4 @@
-import { BTN, CANYON, DIVE, MODE, PLANES, aloft, overGap, viaBridge, wrapAngle, type GameMap, type SimState, type SpawnPoint, type Trail, type Vec3 } from "@winkit/shared";
+import { BRIDGE, BTN, CANYON, DIVE, MODE, PLANES, aloft, overGap, viaBridge, wrapAngle, type GameMap, type SimState, type SpawnPoint, type Trail, type Vec3 } from "@winkit/shared";
 import type { Spot } from "./nav";
 
 /* What a computer opponent knows about the big things on the map: the jump from the plane, the canyon and its bridge. */
@@ -26,6 +26,8 @@ export class Jump {
   }
 }
 
+/** Past the rim, or up on the bridge. Level with the rim is not enough: the last flight ends beside it, and turning round there leads down again. */
+const out = (s: SimState): boolean => s.y > -0.4 && (Math.abs(s.x) > CANYON.rim + 1 || Math.abs(s.z - BRIDGE.z) < BRIDGE.half);
 /** The way out of the canyon, one corner after another. */
 export class ClimbOut {
   private path: readonly Vec3[] = [];
@@ -33,7 +35,7 @@ export class ClimbOut {
   private from = 0;
   /** The next corner, or null for somebody who is not down there. */
   next(map: GameMap, s: SimState, lost: boolean): Vec3 | null {
-    if (!map.canyon || s.y > DEEP || Math.abs(s.x) > CANYON.half + 2 || aloft(s)) { if (s.y > -0.4 || !this.path.length) { this.path = []; return null; } }
+    if (!map.canyon || s.y > DEEP || Math.abs(s.x) > CANYON.half + 2 || aloft(s)) { if (!this.path.length || out(s)) { this.path = []; return null; } }
     if (!this.path.length || lost || s.y < this.from - 1.5) { this.path = this.start(map.canyon!.trails, s); this.from = Math.min(s.y, this.path[0]!.y); }
     while (this.path.length > 1 && Math.hypot(this.path[0]!.x - s.x, this.path[0]!.z - s.z) < AT_BEND && Math.abs(this.path[0]!.y - s.y) < 1.2) { this.from = this.path[0]!.y; this.path = this.path.slice(1); }
     return this.path[0]!;

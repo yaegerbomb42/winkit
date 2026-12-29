@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import {
-  BELL, BTN, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, viewDir, zoneMargin,
+  BELL, BTN, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, viewDir, zoneMargin,
   type Crate, type EntitySample, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
+import { CHASE, DropShow, rushFov, seated } from "./drop";
 import { Energy } from "./energy";
 import { Input } from "./input";
 import { KillCam } from "./killcam";
@@ -15,7 +16,7 @@ import { RemoteWorld } from "./remote";
 import { LobbyStage } from "./render/lobby";
 import { View } from "./render/view";
 import { Rewards } from "./rewards";
-import { settings } from "./settings";
+import { isTouch, settings } from "./settings";
 import { StreakBoard } from "./streaks";
 import type { UI } from "./ui";
 import { Voice } from "./voice";
@@ -28,8 +29,8 @@ const WHISTLE = { before: 6, range: 620, height: 60 } as const;
 const stepLength = (s: { crouched: number; sprint: number; size: number; flashT: number }) => (s.crouched ? 1.5 : s.flashT > 0 ? 2.8 : s.sprint ? 2.5 : 1.85) * s.size ** 0.8;
 /** Sideways speed (m/s) at which tyres throw up dust. */
 const SKID = 2;
-/** Seen from outside: sitting on something. */
-const outside = (s: SimState) => s.ride > 0;
+/** Seen from outside: sitting on something, or not yet on the ground. */
+const outside = (s: SimState) => s.ride > 0 || aloft(s);
 /** Size of other people's muzzle flashes, next to the rifle's. */
 const FLASH: Readonly<Record<number, number>> = { [WP.sniper]: 1.7, [WP.minigun]: 0.6, [WP.shotgun]: 1.6, [WP.smg]: 0.8, [WP.revolver]: 1.3 };
 /** Seconds after a shot at which the hands work the action. */
@@ -40,11 +41,11 @@ export class Game {
   readonly phys = new WorldPhysics(meridian());
   get map() { return this.phys.map; }
   readonly audio = new AudioSystem(() => this.phys);
-  readonly input: Input; readonly view: View; readonly net: Net; readonly predict: Predictor; readonly remote = new RemoteWorld(); readonly killcam: KillCam; readonly voice: Voice; readonly streaks: StreakBoard;
+  readonly input: Input; readonly view: View; readonly net: Net; readonly predict: Predictor; readonly remote = new RemoteWorld(); readonly killcam: KillCam; readonly voice: Voice; readonly streaks: StreakBoard; readonly drop: DropShow;
   readonly rewards = new Rewards(); readonly energy = new Energy(this.audio, this.rewards); readonly lobby: LobbyStage; private punch = 0;
   state: MatchState | null = null;
   me = 0; health = 100; alive = false; protectedT = 0;
-  private acc = 0; private last = performance.now(); private menuT = 0; private stepOff = 0; private landDip = 0; private landV = 0; private stride = 0; private strides = new Map<number, { d: number; x: number; z: number; g: boolean }>();
+  private acc = 0; private last = performance.now(); private menuT = 0; private stepOff = 0; private landDip = 0; private landV = 0; private stride = 0; private strides = new Map<number, { d: number; x: number; z: number; g: boolean; fell?: boolean }>();
   private shake = 0; private flashK = 0; zone: Zone | null = null; private warned = new Set<string>(); private geigerAt = 0; private pings = new Map<number, number>(); private early: { id: number; power: number; at: number }[] = []; private voices = new Map<number, Vec3 & { at: number }>(); private deathAt = 0; private deathPos = new THREE.Vector3(); private killer = 0;
   private queued: (() => void) | null = null; private lastSnapshot = 0; private snaps = 0; private countdownBeep = -1; spectating = false; private watch = 0; private ended = false; private seenPhase = "";
   fps = 0; /** Milliseconds from the last press to the simulation answering it. */ answered = 0;
@@ -52,7 +53,7 @@ export class Game {
   constructor(canvas: HTMLCanvasElement, private ui: UI) {
     this.view = new View(canvas); this.lobby = new LobbyStage(this.view.scene, this.view.quality); this.input = new Input(canvas); this.predict = new Predictor(this.phys); this.killcam = new KillCam(this.view, this.phys, this.audio); this.audio.volume = settings.volume;
     this.input.onGesture = () => this.audio.unlock(); this.input.onLook = (dx, dy) => this.view.vm?.look(dx, dy);
-    this.streaks = new StreakBoard(this.view, this.audio, ui); this.input.onStreak = () => { if (this.alive && this.streaks.list.length) this.net.send("streak", {}); };
+    this.drop = new DropShow(this.view, this.audio); this.streaks = new StreakBoard(this.view, this.audio, ui); this.input.onStreak = () => { if (this.alive && this.streaks.list.length) this.net.send("streak", {}); };
     this.input.onWatch = (dir) => this.cycleWatch(dir);
     this.net = new Net(this.handlers());
     this.voice = new Voice(() => this.audio.context, () => this.audio.voices, { voice: (on) => this.net.send("voice", { on }), rtc: (to, data) => this.net.send("rtc", { to, data }) });
@@ -76,7 +77,7 @@ export class Game {
 
   begin(spectating = false) { this.resetSession(); this.spectating = spectating; this.input.active = true; this.ui.enterMatch(); }
   private resetSession() {
-    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
+    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
   leave() { this.net.leave(); this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.showMenu(); }
 
@@ -84,7 +85,7 @@ export class Game {
     const h: Handlers = {
       snapshot: (b) => this.onSnapshot(readSnapshot(b)),
       state: (s) => { this.state = s; this.onState(s); this.ui.roster(); },
-      welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : "The game has been updated. Reload this page."); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = m.id; void this.voice.apply(); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.ui.roster(); },
+      welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : "The game has been updated. Reload this page."); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = this.drop.me = m.id; this.drop.set(m.flight, m.id); void this.voice.apply(); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.ui.roster(); },
       spawn: (m) => { this.predict.reset(); this.input.yaw = m.yaw; this.input.pitch = 0; this.input.reset(); this.view.vm.spawned(); this.stepOff = 0; this.killer = 0; },
       hit: (m) => { if (this.phase === "live") this.energy.hit(m, performance.now()); this.ui.hitmarker(m.region === 0, m.kill); this.audio.play(m.region === 0 ? "markHead" : "mark", m.region === 0 ? 0.75 : 0.6, 0.98 + Math.random() * 0.04 + Math.min(0.25, m.damage / 500)); this.view.actors.get(m.victim)?.soldier.hit(); const t = this.remote.tracks.get(m.victim)?.out, p = t && this.view.project(t.x, t.y + t.eye * t.size * (m.region === 0 ? 1.05 : 0.8), t.z); if (p) this.ui.damage(m.victim, p.x, p.y, m.damage, m.region === 0, m.kill); },
       hurt: (m) => { if (!m.from) { this.audio.play("hurt", 0.35); this.ui.scorch(m.damage); return; } this.ui.damageFrom(Math.atan2(-(m.x - this.predict.cur.x), -(m.z - this.predict.cur.z)), m.damage, () => this.input.yaw); this.audio.play("hurt", clamp(m.damage / 40, 0.4, 1)); },
@@ -113,6 +114,8 @@ export class Game {
       bolt: (m) => this.streaks.bolt(m, performance.now()),
       park: (m) => this.streaks.park(m),
       board: (m) => { this.streaks.board(m.id); if (m.by === this.me) this.audio.play("bolt", 0.6, 0.7); },
+      flight: (m) => this.drop.set(m, this.me),
+      crater: (m) => { this.shake = Math.max(this.shake, this.drop.crater(m, this.me)); },
       dropped: () => this.ui.connection("Connection lost. Reconnecting…"),
       restored: () => { this.ui.connection(""); this.voice.reset(); this.voice.me = this.me; this.predict.reset(); this.remote.reset(); },
       left: (reason) => { this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.connection(""); this.ui.showMenu(reason); },
@@ -123,9 +126,9 @@ export class Game {
     this.view.setSky(s.sky);
     if (s.phase === this.seenPhase) return;
     const was = this.seenPhase; this.seenPhase = s.phase;
-    if (s.phase === "countdown" || (s.phase === "waiting" && was === "ended")) { this.killcam.stop(); this.queued = null; this.ended = false; this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.countdownBeep = -1; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.streaks.reset(); this.pings.clear(); this.deathAt = 0; this.ui.hideEnd(); }
+    if (s.phase === "countdown" || (s.phase === "waiting" && was === "ended")) { this.killcam.stop(); this.queued = null; this.ended = false; this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.countdownBeep = -1; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.streaks.reset(); this.drop.reset(); this.pings.clear(); this.deathAt = 0; this.ui.hideEnd(); }
     if (s.phase === "countdown") { this.rewards.reset(); this.energy.reset(); if (s.champion && s.champion === this.me) this.ui.notice("You won the last one, so you wear the crown. Everybody can see it."); }
-    if (s.phase === "live") { this.audio.play("go", 0.8); this.audio.say("fight"); this.ui.banner("One life. Stay ahead of the fallout", "Fight", 1.8); }
+    if (s.phase === "live") { this.audio.play("go", 0.8); this.audio.say("fight"); this.ui.banner("Jump whenever you like. No parachute", "Winkit", 2.2); }
     this.ui.phase(s.phase);
   }
   private onSnapshot(s: Snapshot) {
@@ -264,6 +267,7 @@ export class Game {
     if (ev & EV.empty) this.audio.play("dry", 0.7);
     if (ev & EV.reload) { const d = s.reloadDur, empty = d > WEAPONS[s.weapon]!.reload + 0.01; this.reloadCue = s.weapon === WP.bow || s.weapon === WP.tomahawk ? [[d * 0.3, "pickup"], [d * 0.8, "pickup"]] : [[d * 0.2, "magOut"], [d * 0.58, "magIn"], ...(empty ? [[d * 0.72, "bolt"] as [number, string]] : [])]; }
     if (ev & EV.jump) { this.landV -= 0.16; this.view.vm.land(3); this.audio.play("jump", 0.4); }
+    if (ev & (EV.bail | EV.crash)) { const hit = this.drop.events(ev, s, this.predict.out.landSpeed); this.shake = Math.max(this.shake, hit); if (ev & EV.crash) { this.landV -= 0.9; this.view.vm.land(16); this.punch = 1.2; return; } }
     if (ev & EV.land) { const v = this.predict.out.landSpeed; if (v > 13) { this.shake = Math.max(this.shake, 0.4); this.view.effects.slam(s, 1); } this.landV -= clamp(v * 0.05, 0, 0.5); this.view.vm.land(v); this.audio.play("land", clamp(v / 12, 0.15, 0.8)); if (v > 7) this.view.effects.dust(s.x, s.y, s.z, 4); }
     if (ev & EV.slide) { this.audio.play("slide", 0.6); this.view.effects.dust(s.x, s.y, s.z, 8, 0.28); this.fovKick += 4; const under = this.phys.castShot(s.x, s.y + 0.3, s.z, 0, -1, 0, 0.8); if (under && footSurface(under.material) !== "step_dirt") this.view.effects.sparks(s, s.vx, s.vz, 14); }
     if (ev & EV.mantle) this.audio.play("mantle", 0.6);
@@ -297,7 +301,9 @@ export class Game {
     this.talk(now); this.audio.chatter(now);
     if (this.lobbyShowing()) { this.dim(dt); this.drawLobby(dt, now); return; }
     if (this.lobby.active) this.lobby.clear();
+    if (this.drop.boarding(this.state, this.me, this.clock, dt)) { this.drawBoarding(dt, now); return; }
     this.ui.lobbyHud(false);
+    const self = this.alive && this.predict.active; this.drop.update(dt, this.remote.viewTick, self ? this.predict.cur : null, self ? this.drawnAt(a) : null);
     this.people(dt, now, a); this.streaks.update(now, dt, this.view.camera.position); this.shake = Math.max(this.shake, this.streaks.takeShake()); this.camera(dt, a, b, now); this.doomsday(now, dt);
     this.view.crates.update(this.remote.serverTick(now), now, (c) => { this.audio.at("land", c, 1, 70, 0.7); this.view.effects.slam(c, 1.4); }); const hint = this.useHint();
     this.view.loose.update(dt, now, this.view.camera.position, this.phys, (f, len, dx, dy, dz) => { if (f.owner !== this.me) return false; for (const t of this.remote.tracks.values()) if (t.shown && rayBody(t.out, f.x, f.y, f.z, dx, dy, dz, len, WEAPONS[f.weapon]!.flight!.radius + (f.mega ? POWER.megaRadius : 0))) return true; return false; });
@@ -305,8 +311,16 @@ export class Game {
     this.lens.update(dt, show && !outside(s) ? this.view.lightHere() : null); this.view.gain = this.lens.gain;
     this.view.render(dt, this.phys, show && !outside(s) ? s : null, ads * ads * (3 - 2 * ads), 0);
     this.ui.overlay(Math.max(this.flashK, this.streaks.flash), this.fallout, show ? s : null); this.ui.scope(show && s.weapon === WP.sniper && ads > 0.8); this.ui.prompt(hint); this.energy.update(now, dt, this.alive && this.phase === "live"); this.ui.hud(this, ads);
-    if (this.phase === "countdown") { const c = Math.ceil(this.clock); if (c !== this.countdownBeep && c <= 3 && c > 0) this.audio.play("beep", 0.8); this.countdownBeep = c; }
+    this.beep();
   }
+  private beep(): void { if (this.phase !== "countdown") return; const c = Math.ceil(this.clock); if (c !== this.countdownBeep && c <= 3 && c > 0) this.audio.play("beep", 0.8); this.countdownBeep = c; }
+  /** The countdown of a real match: everybody runs for the planes. */
+  private drawBoarding(dt: number, now: number): void {
+    const c = this.view.camera; this.dim(dt); this.audio.listener(c.position, c.rotation.y, c.rotation.x); this.audio.surroundings(0, 100, now);
+    this.view.render(dt, this.phys, null, 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(false); this.ui.lobbyHud(false); this.ui.prompt(""); this.ui.hud(this, 0); this.beep();
+  }
+  /** Where I am drawn: between two ticks, with what a correction left over. */
+  private drawnAt(a: number): Vec3 { const s = this.predict.cur, p = this.predict.prev, e = this.predict.error; return { x: lerp(p.x, s.x, a) + e.x, y: lerp(p.y, s.y, a) + e.y, z: lerp(p.z, s.z, a) + e.z }; }
   private tick(now: number) {
     const pressed = this.input.urgent, i = this.input.sample(DT); if (pressed) this.answered = performance.now() - pressed; if (!this.me || this.ended) return;
     this.net.command(this.predict.step(i, this.input.yaw, this.input.pitch, this.remote.viewTick, now));
@@ -333,20 +347,21 @@ export class Game {
   }
   private people(dt: number, now: number, a01: number) {
     for (const id of [...this.view.actors.keys()]) if (id !== this.me && !this.remote.tracks.has(id)) { this.view.removeActor(id); this.strides.delete(id); }
-    if (this.alive && this.predict.active && outside(this.predict.cur)) {
-      const s = this.predict.cur, p = this.predict.prev, e = this.predict.error, a = this.view.actor(this.me, s.weapon), x = lerp(p.x, s.x, a01) + e.x, y = lerp(p.y, s.y, a01) + e.y, z = lerp(p.z, s.z, a01) + e.z;
+    if (this.alive && this.predict.active && outside(this.predict.cur) && this.predict.cur.mode !== MODE.seat) {
+      const s = this.predict.cur, p = this.predict.prev, a = this.view.actor(this.me, s.weapon), { x, y, z } = this.drawnAt(a01); if (s.mode === MODE.dive && Math.random() < -s.vy * dt * 0.5) this.view.effects.vapour(s, s.vy);
       if (s.ride) { const v = this.view.machines.ride(this.me, s.ride, x, y, z, s.yaw, dt, p.ride === s.ride ? lerpAngle(p.rideYaw, s.rideYaw, a01) : s.rideYaw); this.streaks.engine(this.me, s.ride, s, v, true, now); if (s.grounded && Math.abs(s.vx * Math.cos(s.rideYaw) - s.vz * Math.sin(s.rideYaw)) > SKID && Math.random() < dt * 40) this.view.effects.dust(s.x + Math.sin(s.rideYaw), s.y, s.z + Math.cos(s.rideYaw), 2, 0.45); }
-      a.soldier.root.visible = true; a.soldier.setCrown(this.me === this.state?.champion); a.soldier.update({ id: this.me, flags: (s.grounded ? FL.grounded : 0) | (s.shieldT > 0 ? FL.shield : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0) | (s.crouched ? FL.crouch : 0) | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0), x, y, z, yaw: this.input.yaw, pitch: this.input.pitch, eye: s.eye, size: s.size, weapon: s.weapon }, dt);
+      a.soldier.root.visible = true; a.soldier.setCrown(this.me === this.state?.champion); a.soldier.update({ id: this.me, flags: (s.grounded ? FL.grounded : 0) | (s.shieldT > 0 ? FL.shield : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0) | (s.crouched ? FL.crouch : 0) | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0), x, y, z, yaw: this.input.yaw, pitch: this.input.pitch, eye: s.eye, size: s.size, weapon: s.weapon }, dt);
     } else if (this.view.actors.has(this.me)) this.view.removeActor(this.me);
     for (const [id, t] of this.remote.tracks) {
       if (!t.shown || id === this.me) continue;
-      const a = this.view.actor(id, t.out.weapon), e = t.out, s = a.soldier, visible = this.view.cull(a, e, this.phys, now);
+      const a = this.view.actor(id, t.out.weapon), e = t.out, s = a.soldier, visible = !seated(e, FL.dive) && this.view.cull(a, e, this.phys, now);
       s.root.visible = visible; if (visible) { s.setCrown(id === this.state?.champion); s.update(e, dt); this.tells(e, dt); } const kind = e.flags & FL.car ? RIDE.car : e.flags & FL.atv ? RIDE.atv : RIDE.none;
       if (kind) { this.streaks.engine(id, kind, e, this.view.machines.ride(id, kind, e.x, e.y, e.z, e.yaw, dt, null), false, now); continue; }
+      if (e.y > SKY) { this.strides.delete(id); if (visible && e.flags & FL.dive && Math.random() < dt * 5) this.view.effects.vapour(e, -30); continue; }
       let k = this.strides.get(id); if (!k) this.strides.set(id, (k = { d: 0, x: e.x, z: e.z, g: true }));
       if (e.flags & FL.flash && visible) this.view.effects.streak(e, 0, 0);
       const g = (e.flags & FL.grounded) !== 0, crouch = e.eye < 1.3, sprint = (e.flags & FL.sprint) !== 0; k.d += Math.min(1, Math.hypot(e.x - k.x, e.z - k.z)); k.x = e.x; k.z = e.z;
-      if (g && !k.g) { this.audio.at("land", e, 0.6, 20); } k.g = g;
+      if (g && !k.g && !k.fell) { this.audio.at("land", e, 0.6, 20); } k.g = g; k.fell = (e.flags & FL.dive) !== 0;
       if (g && !(e.flags & FL.slide) && k.d > strideLength({ crouched: crouch, sprint, size: e.size })) { k.d = 0; this.footstep({ x: e.x, y: e.y, z: e.z }, sprint ? LOUD.sprint : LOUD.walk, crouch ? SOUND.crouchStep : sprint ? SOUND.sprintStep : SOUND.footstep); }
     }
   }
@@ -372,9 +387,9 @@ export class Game {
     this.heading = heading;
     if (this.alive && this.predict.active && outside(s)) {
       const d = viewDir(this.input.yaw, this.input.pitch), e = this.predict.error; eyePosition(p, this.eyeA); eyePosition(s, this.eyeB); this.eyeB.lerpVectors(this.eyeA, this.eyeB, a); this.eyeB.x += e.x; this.eyeB.y += e.y; this.eyeB.z += e.z;
-      const far = 5.4, r = this.phys.rayDistance(this.eyeB.x, this.eyeB.y, this.eyeB.z, -d.x, -d.y, -d.z, far + 0.2), l = r < 0 ? far : Math.max(0.4, r - 0.25);
+      const far = s.mode === MODE.seat ? CHASE.plane : s.mode === MODE.dive ? CHASE.dive : 5.4, r = s.mode === MODE.seat ? -1 : this.phys.rayDistance(this.eyeB.x, this.eyeB.y, this.eyeB.z, -d.x, -d.y, -d.z, far + 0.2), l = r < 0 ? far : Math.max(0.4, r - 0.25);
       cam.position.set(this.eyeB.x - d.x * l, this.eyeB.y - d.y * l + 0.55, this.eyeB.z - d.z * l);
-      cam.rotation.set(this.input.pitch, this.input.yaw, 0); this.view.setFov(settings.fov + 6 + Math.hypot(s.vx, s.vz) * 0.5); this.input.zoom = 1;
+      cam.rotation.set(this.input.pitch, this.input.yaw, 0); this.view.setFov(settings.fov + (aloft(s) ? rushFov(s) : 6 + Math.hypot(s.vx, s.vz) * 0.5)); this.input.zoom = 1;
     } else if (this.alive && this.predict.active) {
       eyePosition(p, this.eyeA); eyePosition(s, this.eyeB); cam.position.lerpVectors(this.eyeA, this.eyeB, a);
       const e = this.predict.error; cam.position.x += e.x; cam.position.y += e.y; cam.position.z += e.z;
@@ -392,7 +407,7 @@ export class Game {
     } else {
       const watching = this.watchingOthers, target = watching || this.phase !== "live" && !this.killer ? this.watchTarget() : this.remote.tracks.get(this.killer)?.out ?? null; this.input.zoom = 1;
       if (watching && target) {
-        const d = viewDir(this.input.yaw, this.input.pitch), h = this.eyeA.set(target.x, target.y + target.eye * target.size + 0.15, target.z), far = 2.8 * target.size, r = this.phys.rayDistance(h.x, h.y, h.z, -d.x, -d.y, -d.z, far + 0.2), l = r < 0 ? far : Math.max(0.3, r - 0.2);
+        const d = viewDir(this.input.yaw, this.input.pitch), h = this.eyeA.set(target.x, target.y + target.eye * target.size + 0.15, target.z), far = seated(target, FL.dive) ? CHASE.plane : (target.flags & FL.dive ? 5 : 2.8) * target.size, r = this.phys.rayDistance(h.x, h.y, h.z, -d.x, -d.y, -d.z, far + 0.2), l = r < 0 ? far : Math.max(0.3, r - 0.2);
         cam.position.set(h.x - d.x * l, h.y - d.y * l, h.z - d.z * l); cam.rotation.set(this.input.pitch, this.input.yaw, 0); this.view.setFov(56);
       } else if (this.deathAt) {
         const t = clamp((now - this.deathAt) / 700, 0, 1), k = t * t * (3 - 2 * t), up = this.phys.rayDistance(this.deathPos.x, this.deathPos.y, this.deathPos.z, 0, 1, 0, 1.4); cam.position.copy(this.deathPos); cam.position.y += (up < 0 ? 0.9 : Math.max(0, up - 0.3)) * k;
@@ -414,10 +429,10 @@ export class Game {
   /** Name of the person being watched, if there is one. */
   get watching() { return this.canSwitchWatch && this.canWatch(this.watch) ? this.nameOf(this.watch, "") : ""; }
 
-  /** Slow pass over the base behind the menus. */
+  /** Slow pass round the canyon and its bridge behind the menus. */
   private menuCamera(dt: number, draw = true) {
     this.menuT += dt; const t = this.menuT * 0.035 + 0.55, cam = this.view.camera;
-    cam.position.set(20 + Math.cos(t) * 62, 27 + Math.sin(t * 1.7) * 3, 15 + Math.sin(t) * 52); cam.up.set(0, 1, 0); cam.lookAt(20, 8, 15); cam.updateMatrixWorld(); this.view.setFov(66);
+    cam.position.set(Math.cos(t) * 66, 27 + Math.sin(t * 1.7) * 3, Math.sin(t) * 74); cam.up.set(0, 1, 0); cam.lookAt(0, 3, 0); cam.updateMatrixWorld(); this.view.setFov(66);
     this.view.loose.update(dt, performance.now(), cam.position, this.phys, () => false); if (draw) { this.view.render(dt, this.phys, null, 0, 0); this.ui.scope(false); }
   }
   /** Markers over people: bots in sight, whoever is talking, and everyone when watching. */
@@ -441,6 +456,7 @@ export class Game {
   }
   useHint(): string {
     if (!this.alive || !this.predict.active) return "";
+    const aloftHint = this.drop.hint(this.predict.cur, isTouch ? "Jump" : this.input.usingPad ? "A" : "Space", this.predict.cur.mode === MODE.dive ? this.heightAbove(this.predict.cur) : 0); if (aloftHint) return aloftHint;
     const me: Taker = { id: this.me, health: this.health, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : "E", drive = this.streaks.hint(this.predict.cur, key); if (drive) return drive;
     const tick = this.remote.serverTick(performance.now()); for (const c of this.view.crates.list()) if (canOpenCrate(me, c, tick)) return `[${key}] Open crate: ${crateName(c)}`;
     for (const r of this.view.loose.mine()) if (canTakeAxe(me, r)) return `[${key}] Pick up Tomahawk`;
@@ -452,11 +468,14 @@ export class Game {
     for (const d of this.view.loose.drops()) if (canTakeDrop(me, d)) return `[${key}] Pick up ${WEAPONS[d.weapon]?.name ?? "weapon"}`;
     return "";
   }
+  private heightAbove(p: Vec3): number { const d = this.phys.rayDistance(p.x, p.y, p.z, 0, -1, 0, 260); return d < 0 ? p.y : d; }
   radiusOf(i: number) { return this.zone ? blastRadius(this.zone, this.zone.blasts[i]!, this.zoneTime) : 0; }
   debug() { const n = performance.now(); return { fps: Math.round(this.fps), rtt: Math.round(this.predict.rtt), corrections: this.predict.corrections, answered: +this.answered.toFixed(1), snaps: this.snaps, stale: Math.round(n - this.lastSnapshot), draws: this.view.renderer.info.render.calls, tris: this.view.renderer.info.render.triangles, scale: this.view.renderScale, preset: this.view.quality.preset, lobby: this.lobby.active ? this.lobby.count : 0, map: this.map.id, voice: this.voice.links }; }
   static readonly buttons = BTN;
 }
 
+/** Metres above which nobody is standing on anything. */
+const SKY = 34;
 /** A scope shines only from this far off, and only when pointed this nearly at you. */
 const GLINT = { from: 28, aim: 0.992 } as const;
 const compass = (dx: number, dz: number) => ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][Math.round((Math.atan2(dx, -dz) / Math.PI) * 4 + 8) % 8]!;

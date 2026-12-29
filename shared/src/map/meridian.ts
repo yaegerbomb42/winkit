@@ -1,5 +1,6 @@
 import { mulberry } from "../math";
 import { FUEL } from "../scenery";
+import { branding } from "./brand";
 import { bridge } from "./bridge";
 import { MapBuilder, type GameMap, type Material, type Opening } from "./builder";
 import { bookcase, picture } from "./furniture";
@@ -242,6 +243,8 @@ export function buildMeridian(): GameMap {
   // ---- One of a kind
   cinema(b, -22, -66); observatory(b, -176, -67); terminal(b, -130, -68); lodge(b, -53, -100); lighthouse(b, 168, 133); windmill(b, -89, 78); fireStation(b, 85, 27);
   diner(b, 84, -103); glasshouse(b, -178, 61.5); graveyard(b, -97, 17); maze(b, -124, 138.6); treewalk(b, -38, -139); museum(b, -90, -30); baths(b, 84, -26); pagoda(b, -92, 36.5);
+
+  branding(b);
 
   // ---- Whatever is still open: trees, boulders, bushes, stray cover; then spawns and field kits
   const solid = b.map.boxes.filter((q) => q.move && q.y + q.sy / 2 > 0.25 && q.y - q.sy / 2 < 2.4 && Math.max(q.sx, q.sz) < 120).map((q) => ({ x: q.x, z: q.z, c: Math.cos(q.yaw), s: Math.sin(q.yaw), hx: q.sx / 2, hz: (q.sz / 2) * Math.cos(q.pitch) + Math.abs(q.sy * Math.sin(q.pitch)) }));

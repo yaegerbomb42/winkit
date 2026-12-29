@@ -13,7 +13,7 @@ export type Handlers = { [K in keyof ServerMessages]: (m: ServerMessages[K]) => 
 };
 
 /** Every message the server sends. Written as a record so that leaving one out does not compile. */
-const HEARD: Record<keyof ServerMessages, true> = { welcome: true, spawn: true, hit: true, hurt: true, kill: true, power: true, fly: true, land: true, axe: true, item: true, drop: true, take: true, crate: true, crateOpen: true, fuel: true, bell: true, zone: true, rtc: true, end: true, notice: true, earned: true, streak: true, dogs: true, bolt: true, park: true, board: true };
+const HEARD: Record<keyof ServerMessages, true> = { welcome: true, spawn: true, hit: true, hurt: true, kill: true, power: true, fly: true, land: true, axe: true, item: true, drop: true, take: true, crate: true, crateOpen: true, fuel: true, bell: true, zone: true, rtc: true, end: true, notice: true, earned: true, streak: true, dogs: true, bolt: true, park: true, board: true, flight: true, crater: true };
 
 export class Net {
   private client = new Client(SERVER_URL);
