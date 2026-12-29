@@ -140,6 +140,14 @@ describe("Meridian", () => {
 });
 
 describe("nobody gets out", () => {
+  it("pressed a little into the ground, a body comes up where it is, not out at the far side", async () => {
+    const w = await flatWorld(() => {});
+    for (const deep of [0.05, 0.12, 0.19, 0.4]) for (const vy of [0, 3, -6]) { const s = at(5, 5); s.y = -deep; s.vy = vy; run(s, w, 30, {}); expect(Math.hypot(s.x - 5, s.z - 5), `${deep} m deep, vy ${vy}`).toBeLessThan(0.5); expect(s.y).toBeCloseTo(0, 2); }
+  });
+  it("jumping under a low beam leaves you where you are", async () => {
+    const w = await flatWorld((b) => b.box(0, 1.9, 0, 6, 0.3, 6, "concrete"));
+    for (let k = 0; k < 40; k++) { const s = at(-3.6 + k * 0.18, 0.4); run(s, w, 90, { my: k % 2, buttons: k % 3 ? BTN.jump : BTN.pounce }); run(s, w, 40, { buttons: BTN.jump }); expect(Math.hypot(s.x, s.z), `start ${k}`).toBeLessThan(25); expect(s.y).toBeGreaterThan(-0.1); }
+  });
   it("Meridian holds players who use every power against its edges", () => {
     const map = meridian(), w = new WorldPhysics(map); let seed = 10; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     for (let p = 0; p < 36; p++) {

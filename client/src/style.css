@@ -13,7 +13,7 @@ html, body { height: 100%; overflow: hidden; background: var(--ink); color: var(
 #power { background: radial-gradient(ellipse at center, transparent 50%, rgb(255 190 90 / .7)); } #power.pounce { background: radial-gradient(ellipse at center, transparent 45%, rgb(90 208 255 / .8)); } #power.flash { background: radial-gradient(ellipse at center, transparent 45%, rgb(255 225 74 / .8)); } #power.mega { background: radial-gradient(ellipse at center, transparent 45%, rgb(255 122 46 / .8)); } #power.giant { background: radial-gradient(ellipse at center, transparent 45%, rgb(125 255 106 / .75)); } #power.hot { background: radial-gradient(ellipse at center, transparent 40%, rgb(255 90 30 / .85)); }
 #scope { position: fixed; inset: 0; z-index: 9; pointer-events: none; background: radial-gradient(circle at center, transparent 0 42.6vmin, rgb(0 0 0 / .85) 43.4vmin, #050505 45vmin); } #scope i { position: absolute; background: rgb(0 0 0 / .9); } #scope i:nth-child(1) { left: 0; right: 0; top: calc(50% - .75px); height: 1.5px; } #scope i:nth-child(2) { top: 0; bottom: 0; left: calc(50% - .75px); width: 1.5px; } #scope b { position: absolute; left: calc(50% - 2px); top: calc(50% - 2px); width: 4px; height: 4px; border-radius: 50%; background: #ff3b2a; }
 .confetti { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 40; } .confetti i { position: absolute; top: 0; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; background: none; }
 :focus-visible { outline: 2px solid var(--bone); outline-offset: 2px; }
 h1, h2, h3 { font-family: var(--cond); font-weight: 600; line-height: 1; text-wrap: balance; }
@@ -27,8 +27,8 @@ h1, h2, h3 { font-family: var(--cond); font-weight: 600; line-height: 1; text-wr
 .word { font-size: clamp(76px, 11vw, 148px); font-weight: 700; letter-spacing: .035em; margin-left: -.04em; line-height: .84; }
 .menu .lede { margin: 16px 0 34px; color: var(--dim); font-size: 17px; }
 .field { display: block; margin-bottom: 16px; } .field span { display: block; font-size: 14px; color: var(--dim); margin-bottom: 5px; }
-input[type=text] { width: 100%; padding: 10px 12px; background: rgb(0 0 0 / .35); border: 1px solid var(--line); border-radius: 3px; user-select: text; -webkit-user-select: text; }
-input[type=text]:focus { border-color: var(--bone); outline: 0; } .code { font: 600 24px var(--cond); letter-spacing: .22em; text-transform: uppercase; }
+input[type=text], textarea { width: 100%; padding: 10px 12px; background: rgb(0 0 0 / .35); border: 1px solid var(--line); border-radius: 3px; user-select: text; -webkit-user-select: text; }
+input[type=text]:focus, textarea:focus { border-color: var(--bone); outline: 0; } .code { font: 600 24px var(--cond); letter-spacing: .22em; text-transform: uppercase; }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 3px; margin-bottom: 16px; } .seg button { flex: 1; padding: 9px 6px; color: var(--dim); } .seg button + button { border-left: 1px solid var(--line); }
 .seg button[aria-pressed=true] { background: rgb(232 227 214 / .14); color: var(--bone); } .seg small { display: block; font-size: 13px; opacity: .8; }
 .btn { display: block; width: 100%; padding: 12px 16px; border: 1px solid var(--line); border-radius: 3px; background: rgb(0 0 0 / .28); font: 600 19px/1.1 var(--cond); letter-spacing: .02em; text-align: left; transition: background .12s; }
@@ -56,6 +56,7 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: rou
 .bot { margin-left: 4px; padding: 0 6px; border: 1px solid var(--line); border-radius: 3px; color: #f0c987; font-size: 13px; } .mix { margin-top: 10px; color: var(--dim); font-size: 15px; }
 .live { padding-top: 14px; border-top: 1px solid var(--line); font-size: 15px; } .live ul { margin: 6px 0 0; padding: 0; list-style: none; color: var(--dim); } .live li { padding: 2px 0; } .live b { display: inline-block; width: 76px; font-weight: 500; color: #f0c987; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; } th { text-align: left; font-weight: 500; font-size: 14px; color: var(--dim); padding: 3px 6px; } td { padding: 5px 6px; border-top: 1px solid var(--line); } td.n, th.n { text-align: right; width: 52px; } tr.me td { background: rgb(232 227 214 / .1); } tr.off td { opacity: .45; }
+.report textarea { display: block; min-height: 130px; resize: vertical; margin-bottom: 6px; } .report .count { font-size: 14px; color: var(--dim); text-align: right; margin: 0 0 12px; font-variant-numeric: tabular-nums; }
 .opt { display: grid; grid-template-columns: 1fr minmax(160px, 240px) 52px; gap: 14px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); } .opt output { text-align: right; font-variant-numeric: tabular-nums; color: var(--dim); } input[type=range] { width: 100%; accent-color: var(--bone); } input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--bone); } select { padding: 7px 8px; background: #1d2124; border: 1px solid var(--line); border-radius: 3px; width: 100%; }
 .keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 5px 20px; margin: 16px 0; color: var(--dim); font-size: 15px; } .keys b { color: var(--bone); font-weight: 500; }
 

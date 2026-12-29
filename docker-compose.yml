@@ -10,6 +10,7 @@ services:
       MAX_ROOMS: ${MAX_ROOMS:-15}
       WORKERS: ${WORKERS:-1}
       METRICS: ${METRICS:-0}
+      NTFY_URL: ${NTFY_URL-https://ntfy.sh/winkit}
     logging: { options: { max-size: 10m, max-file: "3" } }
   caddy:
     image: caddy:2-alpine

@@ -7,6 +7,7 @@ import { Minimap } from "./minimap";
 import { SERVER_URL, type PlayerRow } from "./net";
 import { Rewards, levelOf, type Medal } from "./rewards";
 import { isTouch, saveSettings, settings, type Settings } from "./settings";
+import { openReport } from "./report-box";
 import { StreakBoard } from "./streaks";
 
 /** Pounce, Flash Run, Mega Rounds, Giant. */
@@ -83,7 +84,7 @@ export class UI {
       <label class="field"><span>Name</span><input type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
       <div class="stack"><button class="btn go play">Play</button><button class="btn create">Create private match</button><button class="btn joinb">Join match</button>
       <form class="row joinf" hidden><input type="text" class="code" maxlength="6" autocomplete="off" aria-label="Match code" placeholder="CODE"><button class="btn fit">Join</button><button type="button" class="btn fit watch">Watch</button></form>
-      <button class="btn set">Settings</button></div><p class="error" role="alert"></p><div class="live" hidden></div></section></main>`);
+      <div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button></div></div><p class="error" role="alert"></p><div class="live" hidden></div></section></main>`);
     n.append(el(`<section class="pick"><h2>${RULES.name}</h2><p>Everyone starts with a pistol and a knife. Find rifles, plates and cores on the ground and inside buildings. Press E to pick them up.</p>${POWER_LIST}${STREAK_LIST}</section>`));
     const name = $<HTMLInputElement>("input", n), code = $<HTMLInputElement>(".code", n), err = $(".error", n), form = $<HTMLFormElement>(".joinf", n); name.value = settings.name; err.textContent = error;
     name.oninput = () => { settings.name = name.value; saveSettings(); };
@@ -95,7 +96,7 @@ export class UI {
     $(".play", n).onclick = () => void go((o) => this.game.net.quick(o)); $(".create", n).onclick = () => void go((o) => this.game.net.create(o));
     const openJoin = () => { form.hidden = false; $(".joinb", n).hidden = true; code.focus(); }; $(".joinb", n).onclick = openJoin;
     const join = (spec: boolean) => { const c = code.value.trim().toUpperCase(); if (c.length < 6) { err.textContent = "Codes are six characters"; return; } void go((o) => this.game.net.join(c, o), spec); };
-    form.onsubmit = (e) => { e.preventDefault(); join(false); }; $(".watch", n).onclick = () => join(true); $(".set", n).onclick = () => this.settings(() => this.showMenu());
+    form.onsubmit = (e) => { e.preventDefault(); join(false); }; $(".watch", n).onclick = () => join(true); $(".set", n).onclick = () => this.settings(() => this.showMenu()); $(".bug", n).onclick = () => this.report(() => this.showMenu());
     if (invite) { code.value = invite; openJoin(); err.textContent = error || "You have been invited. Join when you are ready."; }
     this.screens.replaceChildren(n); showLobbies($(".live", n), SERVER_URL);
   }
@@ -105,10 +106,10 @@ export class UI {
   enterMatch() { this.hudEl.hidden = false; this.h.feed!.replaceChildren(); this.lobby(); }
   lobby() {
     this.lobbyOpen = true; const g = this.game;
-    const n = el(`<div class="screen dimmed"><div class="labels"></div><div class="panel"><h2></h2><p class="sub"></p><div class="invite" hidden><strong></strong><button class="btn fit copy">Copy invite link</button></div><div class="matchset" hidden></div><div class="v"></div><div class="teams"></div><div class="stack"><div class="row main"></div><div class="row"><button class="btn set">Settings</button><button class="btn quit">Leave</button></div></div></div></div>`);
+    const n = el(`<div class="screen dimmed"><div class="labels"></div><div class="panel"><h2></h2><p class="sub"></p><div class="invite" hidden><strong></strong><button class="btn fit copy">Copy invite link</button></div><div class="matchset" hidden></div><div class="v"></div><div class="teams"></div><div class="stack"><div class="row main"></div><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button><button class="btn quit">Leave</button></div></div></div></div>`);
     this.show(n); $(".v", n).replaceWith(this.voiceSwitch());
     $(".copy", n).onclick = async (e) => { const url = `${location.origin}${location.pathname}#${g.state?.code}`; try { await navigator.clipboard.writeText(url); (e.target as HTMLElement).textContent = "Copied"; } catch { prompt("Invite link", url); } };
-    $(".quit", n).onclick = () => { history.replaceState(null, "", location.pathname); g.leave(); }; $(".set", n).onclick = () => this.settings(() => this.lobby());
+    $(".quit", n).onclick = () => { history.replaceState(null, "", location.pathname); g.leave(); }; $(".set", n).onclick = () => this.settings(() => this.lobby()); $(".bug", n).onclick = () => this.report(() => this.lobby());
     const main = $(".main", n); let shape = "";
     this.refresh = () => {
       const s = g.state; if (!s) { $("h2", n).textContent = "Joining"; return; }
@@ -156,6 +157,9 @@ export class UI {
     const bots = all.filter((p) => p.bot).length; let spare = most - (all.length - bots); const shown = all.filter((p) => !p.bot || spare-- > 0); // Every person is listed; bots fill what is left
     return `<table><tr><th>Player</th><th>Weapon</th><th class="n">Kills</th><th class="n">${br ? "Place" : "Deaths"}</th></tr>${shown.map((p) => `<tr class="${p.id === this.game.me ? "me" : ""} ${p.connected ? "" : "off"}"><td>${esc(p.name)}${p.bot ? ` <small class="bot">Bot</small>` : ""}${p.vote && s.phase === "ended" ? " ✓" : ""}${p.voice ? (p.id === this.game.me ? " <small>voice on</small>" : ` <button class="mute" data-mute="${p.id}">${this.game.voice.muted.has(p.id) ? "Unmute" : "Mute"}</button>`) : ""}</td><td>${WEAPONS[p.weapon]?.name ?? ""}</td><td class="n">${p.kills}</td><td class="n">${br ? p.place || "" : p.deaths}</td></tr>`).join("")}</table>${bots ? `<p class="mix">${all.length - bots} ${all.length - bots === 1 ? "person" : "people"} and ${bots} ${bots === 1 ? "bot" : "bots"}${shown.length < all.length ? `. ${all.length - shown.length} more bots not listed` : ""}</p>` : ""}`;
   }
+  /** Where the player is and what they play on, for a report. */
+  about(): string { const g = this.game as Game | undefined; return `${g?.state ? `${g.phase}, ${g.state.players.size} players` : "menu"}, ${settings.preset} graphics, ${innerWidth}x${innerHeight}, ${navigator.userAgent}`; }
+  private report(back: () => void): void { this.show(openReport(settings.name, this.about(), back)); }
   settings(back: () => void) {
     const n = el(`<div class="screen dimmed"><div class="panel"><h2>Settings</h2><p class="sub">Changes apply right away unless noted</p><div class="opts"></div><div class="keys">${CONTROLS.map(([k, v]) => `<span><b>${k}</b> ${v}</span>`).join("")}</div><button class="btn go">Done</button></div></div>`), o = $(".opts", n);
     const range = (label: string, k: "sensitivity" | "adsSensitivity" | "fov" | "volume" | "voiceVolume" | "motion", min: number, max: number, step: number, f: (v: number) => string) => { const r = el(`<label class="opt"><span>${label}</span><input type="range" min="${min}" max="${max}" step="${step}" value="${settings[k]}"><output>${f(settings[k])}</output></label>`); const i = $<HTMLInputElement>("input", r); i.oninput = () => { settings[k] = Number(i.value); $("output", r).textContent = f(settings[k]); if (k === "volume") this.game.audio.setVolume(settings.volume); saveSettings(); }; o.append(r); };

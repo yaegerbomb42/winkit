@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client, type Room } from "@colyseus/sdk";
 import type { ServerStatus } from "@winkit/shared";
 import { startFront, type Front } from "../../server/src/front";
@@ -43,6 +43,10 @@ describe("several game processes behind one address", () => {
     await create(); await create(); const m = (await (await fetch(`${url}/metrics`)).json()) as { rooms: number; clients: number; workers: unknown[] };
     expect(m).toMatchObject({ rooms: 2, clients: 2 }); expect(m.workers).toHaveLength(WORKERS);
     expect((await fetch(`${url}/worker`)).status).toBe(404); expect((await (await fetch(`${url}/health`)).json())).toEqual({ ok: true });
+  });
+  it("takes bug reports itself", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {}); const r = await fetch(`${url}/report`, { method: "POST", body: JSON.stringify({ text: "Stuck in a wall" }) });
+    expect(r.status).toBe(200); expect(log.mock.calls.join()).toContain("Stuck in a wall"); log.mockRestore();
   });
   it("replaces a process that dies and leaves the matches of the others alone", async () => {
     const a = await create(), b = await create(); let dropped = false; a.reconnection.enabled = false; a.onLeave(() => { dropped = true; }); let alive = true; b.onLeave(() => { alive = false; });

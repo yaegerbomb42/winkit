@@ -4,6 +4,7 @@
 #   git clone https://github.com/yaegerbomb42/winkit.git && cd winkit && ./deploy/vps.sh
 #
 # Optional: WINKIT_HOST=play.example.com   use your own name (its DNS must point here)
+#           NTFY_URL=https://ntfy.sh/name bug reports go there; empty keeps them in the log
 #           MAX_ROOMS=15                  matches allowed at once
 #           WORKERS=3                     game processes; one core each, by default all but one
 # It never edits the firewall and never stops anything it did not start.
@@ -22,7 +23,7 @@ if [ -z "${WINKIT_HOST:-}" ]; then
   IP="$(curl -4fsS --max-time 10 https://api.ipify.org)"
   WINKIT_HOST="${IP//./-}.sslip.io"   # A public name that always resolves to that address.
 fi
-printf 'WINKIT_HOST=%s\nMAX_ROOMS=%s\nWORKERS=%s\nMETRICS=%s\nWINKIT_PORT=%s\n' "$WINKIT_HOST" "${MAX_ROOMS:-15}" "${WORKERS:-$((CORES > 1 ? CORES - 1 : 1))}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" > .env
+printf 'WINKIT_HOST=%s\nMAX_ROOMS=%s\nWORKERS=%s\nMETRICS=%s\nWINKIT_PORT=%s\nNTFY_URL=%s\n' "$WINKIT_HOST" "${MAX_ROOMS:-15}" "${WORKERS:-$((CORES > 1 ? CORES - 1 : 1))}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" "${NTFY_URL-https://ntfy.sh/winkit}" > .env
 
 OURS="$($DOCKER compose --profile tls ps -q caddy 2>/dev/null || true)"
 if [ -z "$OURS" ] && ss -ltnH '( sport = :80 or sport = :443 )' | grep -q .; then
@@ -42,6 +43,7 @@ nginx (inside a server block that already has a certificate for the name):
     proxy_set_header Upgrade \$http_upgrade;
     proxy_set_header Connection \"upgrade\";
     proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$remote_addr;
     proxy_read_timeout 3600s;
   }"
   exit 2

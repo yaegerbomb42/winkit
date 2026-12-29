@@ -1,12 +1,14 @@
 import { initPhysics } from "@winkit/shared";
 import { Game } from "./game";
+import { reportError, watchErrors } from "./reports";
 import { UI } from "./ui";
 
 const ui = new UI();
+watchErrors(() => ui.about());
 async function boot() {
   await initPhysics(); ui.loading(0.1);
   let game: Game;
-  try { game = new Game(document.getElementById("view") as HTMLCanvasElement, ui); } catch (e) { console.error(e); ui.fatal("Winkit needs WebGL 2. Turn on hardware acceleration or try another browser."); return; }
+  try { game = new Game(document.getElementById("view") as HTMLCanvasElement, ui); } catch (e) { console.error(e); reportError(e); ui.fatal("Winkit needs WebGL 2. Turn on hardware acceleration or try another browser."); return; }
   ui.bind(game);
   await game.view.load((f) => ui.loading(0.1 + f * 0.8), game.phys); ui.loading(1);
   // Test hook, only present when asked for.
@@ -15,4 +17,4 @@ async function boot() {
   if (sessionStorage.getItem("winkit.session")) { game.begin(); if (await game.net.resume()) return; game.leave(); }
   else ui.showMenu();
 }
-boot().catch((e) => { console.error(e); ui.fatal("Winkit could not start. Reload the page to try again."); });
+boot().catch((e) => { console.error(e); reportError(e); ui.fatal("Winkit could not start. Reload the page to try again."); });

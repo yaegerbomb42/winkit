@@ -151,6 +151,8 @@ export class WorldPhysics {
     if (d2 > 1e-12) { const d = Math.sqrt(d2); ex /= d; ez /= d; c.depth = r - d; }
     else {
       const fx = s.hx - Math.abs(lx), fz = s.hz - Math.abs(lz);
+      // Pressed into a floor, by a beam overhead say: come up. Sideways would be the far end of the map
+      if (up < h / 2 && up < r + Math.min(fx, fz)) { c.ny = 1; c.depth = up; return true; }
       if (fx < fz) { ex = lx < 0 ? -1 : 1; ez = 0; c.depth = r + fx; } else { ex = 0; ez = lz < 0 ? -1 : 1; c.depth = r + fz; }
     }
     c.nx = m[0]! * ex + m[6]! * ez; c.nz = m[2]! * ex + m[8]! * ez;

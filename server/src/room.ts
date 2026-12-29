@@ -5,6 +5,7 @@ import {
   MAX_PLAYERS, PUBLIC_SIZE, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, meridian, readCommand,
   type JoinOptions, type LobbyInfo, type ServerMessages,
 } from "@winkit/shared";
+import { logFault } from "./faults";
 import { Crew } from "./game/crew";
 import { Match } from "./game/match";
 import { Nav } from "./game/nav";
@@ -96,7 +97,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
       if (id && this.match.applySettings(id, msg)) this.sync();
     });
 
-    this.stop = ticker.add(() => this.update());
+    this.stop = ticker.add(() => this.guarded());
     this.sync();
   }
 
@@ -125,7 +126,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   /** Connection lost without leaving: hold the seat for a while. */
   onDrop(client: Client) {
     this.match.setConnected(this.ids.get(client.sessionId) ?? 0, false);
-    this.allowReconnection(client, NET.reconnectSeconds);
+    this.allowReconnection(client, NET.reconnectSeconds).catch(() => {}); // Nobody came back in time, or the room is closing: onLeave tidies up
   }
   onReconnect(client: Client) {
     const id = this.ids.get(client.sessionId);
@@ -138,6 +139,13 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   }
   onDispose() { this.stop?.(); lobbies.delete(this); }
 
+  /** A match that fails ends alone: the others in this process play on. */
+  private guarded(): void {
+    try { this.update(); } catch (e) {
+      logFault(`Match ${this.roomId} failed and is closed`, e); this.stop?.(); lobbies.delete(this);
+      this.disconnect().catch((x: unknown) => logFault("Closing a failed match", x));
+    }
+  }
   private update() {
     const m = this.match;
     this.crew?.drive();

@@ -27,6 +27,8 @@ export interface MatchOptions {
 const secs = (s: number) => Math.round(s * TICK_RATE);
 const CLIP_TICKS = 150, CLIP_STEP = 3, CLIP_PEOPLE = 10;
 const sample = (): EntitySample => ({ id: 0, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 0, lean: 0, weapon: 0, size: 1 });
+/** Lower than anything there is to stand on. */
+const THE_VOID = -15;
 
 /**
  * One match, start to rematch. Pure simulation: it knows nothing about sockets or rooms, so tests
@@ -487,8 +489,8 @@ export class Match {
   private stepZone() {
     const z = this.zone; if (!z || this.phase !== "live") return; const t = (this.tickNo - z.start) / TICK_RATE, dmg = zoneDamage(z, t) * 0.1;
     for (const p of [...this.players.values()]) {
-      if (!p.alive || zoneMargin(z, t, p.sim.x, p.sim.z) >= 0) continue;
-      p.health -= dmg; if (this.tickNo % 60 < 6) this.sink.send(p.id, "hurt", { from: 0, x: p.sim.x, z: p.sim.z, damage: Math.round(dmg * 10), region: REGION.chest });
+      if (!p.alive) continue; const lost = p.sim.y < THE_VOID; if (!lost && zoneMargin(z, t, p.sim.x, p.sim.z) >= 0) continue;
+      p.health -= lost ? p.health : dmg; if (this.tickNo % 60 < 6) this.sink.send(p.id, "hurt", { from: 0, x: p.sim.x, z: p.sim.z, damage: Math.round(dmg * 10), region: REGION.chest });
       if (p.health > 0) continue;
       p.health = 0; this.fall(p); this.sink.send(null, "kill", { killer: 0, victim: p.id, region: REGION.chest, distance: 0, weapon: CAUSE.blast, left: this.left });
       if (this.left <= 1) { this.finish("last"); return; }

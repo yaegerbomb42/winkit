@@ -88,6 +88,16 @@ const scenarios = {
     clean(a, b); await close(a, b);
   },
 
+  async reports(ok) {
+    const a = await player("Rae", { w: 1100, h: 700 }), log = [], real = console.error; console.error = (...x) => { log.push(x.join(" ")); };
+    try {
+      await a.click(".bug"); check(await a.page.isDisabled(".send"), "nothing to send yet"); await a.page.fill("textarea", "The door is stuck"); await a.shot("report"); await a.click(".report .back"); await a.click(".create"); await until(() => a.g((g) => g.me), "joined");
+      await a.click(".bug"); check(await a.page.inputValue("textarea") === "The door is stuck", "the draft is kept"); await a.page.focus("textarea"); await a.page.keyboard.press("End"); await a.page.keyboard.type(" m WASD"); check(!(await a.g((g) => g.input.map)), "typing does not open the map");
+      await a.click(".send"); await a.page.waitForSelector("text=Thank you"); const l = await until(() => log.find((x) => x.includes("[bug report]")), "report in the log"); check(/The door is stuck m WASD \| from Rae \| waiting/.test(l), "what the report says", l); await a.click(".report .back"); await a.page.waitForSelector(".resume"); ok("a typed report reaches the server with the name and the state of the match, and typing moves nobody");
+      await a.page.evaluate(() => { for (let i = 0; i < 3; i++) setTimeout(() => { throw new Error("made up by the test"); }); }); await until(() => log.some((x) => x.includes("made up by the test")), "browser error in the log"); await sleep(500);
+      check(log.filter((x) => x.includes("[browser error]")).length === 1, "a repeated error is told once", log); ok("an error in the browser reaches the server's log, once");
+    } finally { console.error = real; }
+  },
   async matchmaking(ok) {
     const ps = await Promise.all(["Cy", "Dot", "Eli"].map((n) => player(n))); for (const p of ps) { await p.click(".play"); await until(() => p.g((g) => g.state?.code && g.me), `${p.name} matched`); }
     const codes = await Promise.all(ps.map((p) => p.g((g) => g.state.code))); check(new Set(codes).size === 1, "public matchmaking put everyone together", codes); const m = matchOf(codes[0]); ok("Play finds the same public match for three browsers");

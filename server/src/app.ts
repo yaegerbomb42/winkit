@@ -5,9 +5,12 @@ import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { initPhysics, type LobbyInfo, type ServerStatus } from "@winkit/shared";
 import { MatchRoom, prepareWorld, publicMatches } from "./room";
+import { reports } from "./reports";
 import { ticker, traffic } from "./ticker";
 
 export interface AppOptions { port: number; host?: string; staticDir?: string; metrics?: boolean;
+  /** Where bug reports are sent besides the log. */
+  ntfyUrl?: string | null;
   /** One of several processes behind a front, which asks it what it has open. */
   worker?: boolean;
 }
@@ -48,6 +51,7 @@ export async function startServer(o: AppOptions) {
         } satisfies Metrics);
         last = { cpu: process.cpuUsage(), at: performance.now(), t };
       });
+      if (!o.worker) app.use(reports({ ntfyUrl: o.ntfyUrl ?? null }));
       if (o.staticDir) serveStatic(app, o.staticDir);
     },
   });

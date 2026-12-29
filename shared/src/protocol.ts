@@ -7,6 +7,8 @@ import type { Zone } from "./zone";
 export type Phase = "waiting" | "countdown" | "live" | "ended";
 /** One public match, as the start menu shows it. */
 export interface LobbyInfo { phase: Phase; people: number; bots: number }
+/** The most characters of each part of a bug report or a browser error. */
+export const REPORT_LIMITS = { text: 500, name: 16, about: 300, message: 300, stack: 1500 };
 /** Answer of the server's /status address. */
 export interface ServerStatus { players: number; matches: LobbyInfo[] }
 /** A name as everybody sees it, so no bot passes for a person. */
