@@ -15,6 +15,8 @@ export function warmSoldiers(pbr: boolean): void { if (near) return; far = build
 function outfit(weapon: number, heavy: boolean, plain: boolean): THREE.BufferGeometry { const key = weapon + (heavy ? HEAVY : 0) + (plain ? FAR : 0); let g = joined.get(key); if (!g) joined.set(key, (g = mergeGeometries([plain ? far : near!, arms[weapon] ?? arms[0]!, ...(heavy ? [(plates ??= buildPlates())] : [])]))); return g; }
 /** Metres at which the plain body takes over, and at which the detailed one comes back: apart, so that nobody flickers between them. */
 const PLAIN_AT = 34, SHARP_AT = 28;
+/** Middle and reach of a body, standing. Only for sorting; without it three.js walks through every point of the body on the very frame somebody appears. */
+const MIDDLE = new THREE.Vector3(0, 0.95, 0), REACH = 1.2;
 
 /** A remote player's body. All motion is procedural and derived from replicated state. */
 export class Soldier {
@@ -38,7 +40,7 @@ export class Soldier {
     for (let i = 0; i < BONES; i++) { const b = new THREE.Bone(); this.bones.push(b); this.root.add(b); }
     this.root.add(this.mesh);
     this.mesh.bind(new THREE.Skeleton(this.bones, this.bones.map(() => new THREE.Matrix4())), new THREE.Matrix4());
-    this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.frustumCulled = false; this.mesh.matrixAutoUpdate = false;
+    this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.frustumCulled = false; this.mesh.matrixAutoUpdate = false; this.mesh.boundingSphere = new THREE.Sphere(MIDDLE.clone(), REACH);
     this.glow = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.7, 1.9, 16, 1, true), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
     this.glow.position.y = 0.95; this.root.add(this.glow);
   }

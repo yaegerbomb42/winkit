@@ -24,6 +24,8 @@ export interface ServerMessages {
   hit: { region: number; damage: number; kill: boolean; victim: number };
   hurt: { from: number; x: number; z: number; damage: number; region: number };
   kill: { killer: number; victim: number; region: number; distance: number; weapon: number; /** Players still standing. */ left: number };
+  /** How you died, to you alone and only while the others fight on. */
+  replay: KillClip;
   power: { id: number; power: number };
   fly: Flyer;
   /** A flight ended: in a wall, or in somebody. A tomahawk stays where it stuck. */
@@ -72,7 +74,7 @@ export interface ClientMessages {
   rtc: { to: number; data: unknown };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 13;
+export const PROTOCOL_VERSION = 15;
 export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 export const cleanName = (v: unknown): string => {
   const s = typeof v === "string" ? v.replace(/[^\p{L}\p{N} _.\-]/gu, "").trim().slice(0, 16) : "";

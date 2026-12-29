@@ -14,7 +14,7 @@ A multiplayer first-person shooter that runs in the browser. Twelve weapons, fou
 - Public matchmaking, and private matches without bots with a six-character code or link
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
 - Practice room: any weapon, vehicle or reward at a click, and targets to shoot at
-- Killcam of the winning kill, rematch vote, spectating in private matches
+- Killcam of your own death, told from changing angles, and of the winning kill, rematch vote, spectating in private matches
 
 ## Run it
 
@@ -49,7 +49,7 @@ See [docs/DEPLOY.md](docs/DEPLOY.md). In short: run `./deploy/vps.sh` on the ser
 | Move, look | W A S D, mouse | sticks |
 | Fire, aim | left, right mouse | RT, LT |
 | Sprint, tactical sprint | Shift, Shift twice | L3, L3 twice |
-| Crouch, or slide while sprinting | C or Ctrl | B |
+| Crouch, or slide while sprinting; press again to get up from a slide at once | C or Ctrl | B |
 | Jump, vault, climb | Space | A |
 | Pick up, get in or out | E | D-pad down |
 | Call in a kill streak | B | Start |

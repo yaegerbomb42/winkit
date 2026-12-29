@@ -117,6 +117,18 @@ Low leaves out rain streaks, mud and whole plaster, and shows small trim to 38 m
 
 New places: looking down the canyon 4.2 to 4.3 ms, from a plane's height 4.8 to 4.9 ms. Not measured: phones, Low and Medium, and a frame with all fifty people falling at once.
 
+### Somebody coming into view
+
+Measured on 29 December 2026 in Chrome with Metal on an M4 Max at 1920x1080, with the script slowed six times to resemble a weak laptop. Script time of a frame, median:
+
+| | Usual frame, before | after | Frame somebody appears on, before | after |
+|---|---:|---:|---:|---:|
+| Low | 8.7 ms | 7.5 ms | 16.9 ms | 9.1 ms |
+| Medium | 8.5 ms | 7.6 ms | 28.1 ms | 8.6 ms |
+| High | 8.5 ms | 7.2 ms | 28.6 ms | 9.3 ms |
+
+three.js used to walk through every point of a new body to find its middle; it is now given one. The map no longer has its places worked out again every frame (`client/src/render/still.ts`). What remains is mostly the number of separate meshes the map is drawn from.
+
 ## Netcode, measured
 
 The browser's predictor against the real match in `tests/unit/netplay.test.ts`: nine 40-second runs of random movement, jumping, sliding, shooting and powers at 20, 60 and 120 ms each way. The only differences are pickups, which the server alone decides, and they never move the player.

@@ -19,6 +19,14 @@ describe("ground movement", () => {
   it("responds on the very first tick", () => {
     const s = at(0, 0); run(s, flat, 1, { my: 1 }); expect(speed(s)).toBeGreaterThan(0.8);
   });
+  it("starts, stops and turns within a few ticks", () => {
+    const until = (s: ReturnType<typeof at>, c: Parameters<typeof run>[3], done: () => boolean): number => { for (let i = 1; i < 60; i++) { run(s, flat, 1, c); if (done()) return i; } return 60; };
+    const walk = at(0, 20); expect(until(walk, { my: 1 }, () => speed(walk) > MOVE.walk * 0.97), "to a walk").toBeLessThanOrEqual(3);
+    const strafe = at(0, 20); run(strafe, flat, 30, { mx: 1 }); expect(until(strafe, { mx: -1 }, () => strafe.vx < -MOVE.walk * 0.97), "from one side to the other").toBeLessThanOrEqual(5);
+    const s = at(0, 20), sprint = { my: 1, buttons: BTN.sprint }; expect(until(s, sprint, () => speed(s) > MOVE.sprint * 0.97), "to a sprint").toBeLessThanOrEqual(5);
+    expect(until(s, { ...sprint, yaw: -Math.PI / 2 }, () => s.vx > MOVE.sprint * 0.97), "round a corner").toBeLessThanOrEqual(7);
+    expect(until(s, {}, () => speed(s) < 0.1), "to a stop").toBeLessThanOrEqual(5);
+  });
   it("tactical sprint runs out", () => {
     const s = at(0, 30); run(s, flat, 60 * MOVE.tacTime + 30, { my: 1, buttons: BTN.sprint | BTN.tac });
     expect(speed(s)).toBeCloseTo(MOVE.sprint, 1);
@@ -60,6 +68,27 @@ describe("transitions", () => {
     const w = await flatWorld((b) => b.box(0, 1.35, 0, 4, 0.3, 4, "concrete"));
     const s = at(0, 0); s.crouched = 1; run(s, w, 10, {}); expect(s.crouched).toBe(1);
     run(s, w, 200, { my: 1 }); expect(s.crouched).toBe(0);
+  });
+});
+
+describe("getting up from a slide", () => {
+  const RUN = { my: 1, buttons: BTN.sprint }, DUCK = { my: 1, buttons: BTN.sprint | BTN.crouch };
+  /** Sprinting, then a tap of crouch and a moment of sliding. */
+  const sliding = (w = flat, z = 30): ReturnType<typeof at> => { const s = at(0, z); run(s, w, 40, RUN); run(s, w, 4, DUCK); run(s, w, 8, RUN); expect(s.mode).toBe(MODE.slide); return s; };
+  it("happens at once on a second press of crouch, back at a sprint", () => {
+    const s = sliding(); run(s, flat, 1, DUCK); expect(s.mode).toBe(MODE.walk); expect(s.crouched).toBe(0);
+    run(s, flat, 5, DUCK); expect(s.crouched, "while the press lasts").toBe(0); run(s, flat, 12, RUN); expect(speed(s)).toBeGreaterThanOrEqual(MOVE.sprint * 0.97); expect(s.eye).toBeGreaterThan(BODY.standEye - 0.1);
+  });
+  it("still ends in a crouch for somebody who keeps the key down", () => { const s = sliding(); run(s, flat, 60, { buttons: BTN.crouch }); expect(s.crouched).toBe(1); });
+  it("is never quicker than a tactical sprint, nor a way into the next slide at once", () => {
+    const s = sliding(); run(s, flat, 1, DUCK); expect(speed(s)).toBeLessThanOrEqual(MOVE.tacSprint + 0.01); run(s, flat, 3, RUN); expect(run(s, flat, 1, DUCK) & EV.slide).toBe(0);
+  });
+  it("over and over is no way to outrun somebody who slides and jumps", () => {
+    const far = (every: number, cut: number, then: number): number => { const s = at(0, 0); let sum = 0; for (let i = 0; i < 1200; i++) { const k = i % every, z = s.z; run(s, flat, 1, { my: 1, buttons: BTN.sprint | BTN.tac | (k < 3 ? BTN.crouch : 0) | (k >= cut && k < cut + 3 ? then : 0) }); sum += z - s.z; s.z = 0; } return sum; }, jumps = far(44, 5, BTN.jump);
+    for (const cut of [6, 14, 27, 40]) expect(far(56, cut, BTN.crouch), `after ${cut} ticks`).toBeLessThan(jumps * 0.95);
+  });
+  it("waits where there is no room to stand", async () => {
+    const w = await flatWorld((b) => b.box(0, 1.35, 20, 4, 0.3, 14, "concrete")), s = sliding(w, 33); run(s, w, 1, DUCK); expect(s.mode).toBe(MODE.slide); expect(s.crouched).toBe(1);
   });
 });
 
