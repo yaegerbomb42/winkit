@@ -1,4 +1,4 @@
-import type { WorldPhysics } from "@winkit/shared";
+import { crossesGap, type WorldPhysics } from "@winkit/shared";
 
 /*
  * Finds ways around the ground floor, through doors, for computer opponents. The world is felt out with rays the
@@ -40,7 +40,7 @@ export class Nav {
 
   /** Whether a body fits all the way along a straight line. */
   walkable(a: Spot, b: Spot): boolean {
-    const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz); if (d < 0.01) return true;
+    const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz); if (d < 0.01) return true; if (crossesGap(this.phys.map, a, b)) return false;
     const ux = dx / d, uz = dz / d;
     return [0, SHOULDER, -SHOULDER].every((o) => [SHIN, CHEST].every((h) => this.phys.rayDistance(a.x - uz * o, h, a.z + ux * o, ux, 0, uz, d, true) < 0));
   }

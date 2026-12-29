@@ -66,20 +66,21 @@ export function readCommand(b: Uint8Array): Command | null {
 export const FL = {
   grounded: 1, slide: 2, mantle: 4, climb: 8, ads: 16, reload: 32, sprint: 64, limp: 128,
   flash: 256, mega: 512, protected: 1024, shield: 2048, crouch: 4096, atv: 8192, car: 16384, juggernaut: 32768,
+  /** Falling from a plane. */ dive: 65536,
 } as const;
 export interface EntitySample extends Pose { id: number; flags: number; weapon: number }
-export const ENTITY_BYTES = 16;
-/** Steps per metre: 7 mm, and room for a map 460 m across. */
-const POS = 140, ANG = 32768 / Math.PI;
+export const ENTITY_BYTES = 17;
+/** Steps per metre: 8 mm, and room for a map 500 m across. */
+const POS = 130, ANG = 32768 / Math.PI;
 
 export function writeEntity(w: Writer, e: EntitySample) {
-  w.u8(e.id); w.u16(e.flags);
+  w.u8(e.id); w.u16(e.flags & 0xffff); w.u8(e.flags >>> 16);
   w.i16(e.x * POS); w.i16(e.y * POS); w.i16(e.z * POS);
   w.i16(Math.atan2(Math.sin(e.yaw), Math.cos(e.yaw)) * ANG); w.i16(e.pitch * ANG);
   w.u8(clamp(Math.round(e.eye * 120), 0, 255)); w.u8(e.weapon); w.u8(clamp(Math.round((e.size - 1) * 60), 0, 255));
 }
 export function readEntity(r: Reader): EntitySample {
-  const id = r.u8(), flags = r.u16(), x = r.i16() / POS, y = r.i16() / POS, z = r.i16() / POS;
+  const id = r.u8(), flags = r.u16() | (r.u8() << 16), x = r.i16() / POS, y = r.i16() / POS, z = r.i16() / POS;
   const yaw = r.i16() / ANG, pitch = r.i16() / ANG, eye = r.u8() / 120, weapon = r.u8(), size = 1 + r.u8() / 60;
   return { id, flags, x, y, z, yaw, pitch, eye, weapon, size };
 }

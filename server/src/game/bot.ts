@@ -1,10 +1,11 @@
 import {
-  BTN, HEALTH, ST, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE,
+  BTN, HEALTH, ST, aloft, crossesGap, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE,
   type Command, type ItemKind, type Vec3,
 } from "@winkit/shared";
 import type { Match } from "./match";
 import type { Nav, Plan, Spot } from "./nav";
 import type { Player } from "./player";
+import { ClimbOut, Jump, detour, edgeAhead, onLand, stepsOff } from "./ways";
 
 /*
  * A computer opponent. It plays through the same commands a person sends and gets no other help: it sees only
@@ -65,10 +66,11 @@ export class Bot {
   /** The power crate it is running for, and the last one it gave up on. */
   private crate = 0; private skipped = 0;
   private fleeing = false; private planned = 0; private huntUntil = 0; private slide = 0;
+  private readonly jumper: Jump; private readonly climber = new ClimbOut(); private climbing = false;
   private spawned = -1; private health = HEALTH;
 
   /** `skill` runs from 0 (slow and wild) to 1 (quick and steady). */
-  constructor(readonly id: number, private readonly skill: number, seed: number, private readonly nav: Nav, private readonly crowd: (target: number, by: number) => number = () => 0) { this.rnd = mulberry(seed); this.nerve = between(this.rnd(), 0.6, 1.4); }
+  constructor(readonly id: number, private readonly skill: number, seed: number, private readonly nav: Nav, private readonly crowd: (target: number, by: number) => number = () => 0) { this.rnd = mulberry(seed); this.nerve = between(this.rnd(), 0.6, 1.4); this.jumper = new Jump(this.rnd); }
   get targeting(): number { return this.target; }
   get headedFor(): Spot | null { return this.goal; }
 
@@ -77,6 +79,7 @@ export class Bot {
     const p = m.players.get(this.id);
     if (!p || !p.alive || m.phase === "ended") return null;
     if (p.spawnTick !== this.spawned) this.reborn(p);
+    if (aloft(p.sim)) return this.fall(m, p);
     if (m.phase === "live") this.liveSince = Math.min(this.liveSince, m.tickNo); else this.liveSince = Infinity;
     this.seq = Math.max(this.seq, p.lastSeq); this.jump = this.leap = false;
     if (m.phase !== "countdown" && (m.tickNo + this.id) % STUCK_EVERY === 0) this.checkStuck(p); // Nobody can move before the start
@@ -86,6 +89,12 @@ export class Bot {
     const enemy = this.enemy(m);
     if (this.fleeing && (this.item < 0 || p.health > HURT * 1.5)) this.fleeing = false;
     return enemy && !this.fleeing ? this.fight(m, p, enemy) : this.travel(m, p);
+  }
+
+  /** In the plane, and on the way down. The quiet opening begins on the ground. */
+  private fall(m: Match, p: Player): Command {
+    this.liveSince = Infinity; this.seq = Math.max(this.seq, p.lastSeq); this.jump = this.leap = false; const j = this.jumper.steer(m.phys.map, p.sim);
+    this.turn(j.yaw, j.pitch, 0.08); this.heading = this.yaw; this.markX = p.sim.x; this.markZ = p.sim.z; return this.command(m, j.buttons, 0, j.go, this.yaw);
   }
 
   private reborn(p: Player) {
@@ -143,8 +152,8 @@ export class Bot {
     if (item >= 0) { const it = m.phys.map.items[item]!; this.goTo(m, it.x, it.z); this.ask(s, it); this.item = item; return; }
     if (this.crate && (m.crates.list.every((c) => c.id !== this.crate) || m.tickNo - this.goalSince > GOAL_TIME)) { this.skipped = this.crate; this.crate = 0; this.goal = null; }
     if (this.crate) return;
-    const drop = m.crates.list.filter((c) => c.id !== this.skipped && Math.abs(c.y - s.y) < 1).sort((a, b) => flat(a, s) - flat(b, s))[0];
-    if (drop && flat(drop, s) < CRATE_RANGE) { this.goTo(m, drop.x, drop.z); this.ask(s, drop); this.crate = drop.id; return; }
+    const drop = m.crates.list.filter((c) => c.id !== this.skipped && Math.abs(c.y - s.y) < 1 && flat(c, s) < CRATE_RANGE && !crossesGap(m.phys.map, s, c)).sort((a, b) => flat(a, s) - flat(b, s))[0];
+    if (drop) { this.goTo(m, drop.x, drop.z); this.ask(s, drop); this.crate = drop.id; return; }
     if (this.goal && flat(this.goal, s) > GOAL_REACHED && m.tickNo - this.goalSince < GOAL_TIME) return;
     const others = [...m.players.values()].filter((q) => q !== p && q.alive), loud = others.filter((q) => this.hears(p, q)), from = loud.length ? loud : others;
     if (from.length && this.rnd() < (loud.length ? 0.85 : others.length < 4 ? 0.8 : 0.45)) { // Heads for the nearest gunfire; without any, now and then has a feeling. Roughly, never exactly
@@ -153,7 +162,7 @@ export class Bot {
     const b = m.phys.map.bounds, c = z ?? { x: 0, z: 0 }; this.goTo(m, lerp((this.rnd() * 2 - 1) * b.x * 0.8, c.x, 0.4), lerp((this.rnd() * 2 - 1) * b.z * 0.8, c.z, 0.4));
   }
   private hears(p: Player, q: Player): boolean { return q.sim.sinceShot < HEARD && flat(q.sim, p.sim) < WEAPONS[q.sim.weapon]!.sound; }
-  private goTo(m: Match, x: number, z: number) { this.goal = { x, z }; this.goalSince = m.tickNo; this.item = -1; this.crate = 0; this.stay(); }
+  private goTo(m: Match, x: number, z: number) { const p = m.players.get(this.id); this.goal = p ? onLand(m.phys.map, p.sim, { x, z }) : { x, z }; this.goalSince = m.tickNo; this.item = -1; this.crate = 0; this.stay(); }
   /** Forgets the planned way, also one still being worked out. */
   private stay() { this.path = []; if (this.plan) this.plan.wanted = false; this.plan = null; }
   /** Asks for the way there. Goes by feel until it is known, a moment later. */
@@ -162,7 +171,7 @@ export class Bot {
     const gone = new Set(m.gone()), s = p.sim; let best = -1, far = range;
     if (Math.abs(s.y) > 1) return best;
     m.phys.map.items.forEach((it, i) => {
-      if (gone.has(i) || this.given.has(i) || Math.abs(it.y) > 0.5 || !only(it.kind)) return;
+      if (gone.has(i) || this.given.has(i) || Math.abs(it.y) > 0.5 || !only(it.kind) || flat(it, s) >= far || crossesGap(m.phys.map, s, it)) return;
       const wanted = isWeaponItem(it.kind) ? this.better(p, weaponOfItem(it.kind)) : usefulItem({ id: p.id, health: p.health, sim: s }, it.kind);
       const d = flat(it, s); if (wanted && d < far) { far = d; best = i; }
     });
@@ -172,8 +181,9 @@ export class Bot {
 
   /** Along the planned way while there is one; by feel otherwise. */
   private route(m: Match, p: Player): number {
-    const s = p.sim;
-    if (this.goal && this.stuck > 1 && this.stuck !== this.planned && Math.abs(s.y) < 0.6) { this.planned = this.stuck; this.ask(s, this.goal); } // Boxed in, most likely indoors
+    const s = p.sim, up = this.climber.next(m.phys.map, s, this.stuck > 2); this.climbing = up !== null;
+    if (up) { this.stay(); this.goal ??= { x: up.x, z: up.z }; return Math.atan2(-(up.x - s.x), -(up.z - s.z)) + (this.stuck > 1 ? this.side * 1.3 : 0); }
+    if (this.goal && this.stuck > 1 && this.stuck !== this.planned && Math.abs(s.y) < 0.6) { this.planned = this.stuck; this.ask(s, detour(m.phys.map, s, this.goal)); } // Boxed in, most likely indoors
     if (!this.stuck) this.planned = 0;
     while (this.path.length && flat(this.path[0]!, s) < (this.path.length > 1 ? AT_CORNER : 0.3)) this.path = this.path.slice(1);
     const next = this.path[0]; if (!next || this.stuck > 3) return this.steer(m, p);
@@ -181,11 +191,11 @@ export class Bot {
   }
   /** Feels ahead at shin and chest height and takes the way nearest the goal that is open. */
   private steer(m: Match, p: Player): number {
-    const s = p.sim, want = this.goal ? Math.atan2(-(this.goal.x - s.x), -(this.goal.z - s.z)) + (this.stuck > 1 ? this.side * 1.4 : 0) : this.heading;
+    const s = p.sim, to = this.goal && detour(m.phys.map, s, this.goal), want = to ? Math.atan2(-(to.x - s.x), -(to.z - s.z)) + (this.stuck > 1 ? this.side * 1.4 : 0) : this.heading;
     let best = want, open = -1;
     for (const t of TURNS) {
       const a = want + t * this.side, dx = -Math.sin(a), dz = -Math.cos(a);
-      const free = Math.min(...[0.6, 1.4].map((h) => { const d = m.phys.rayDistance(s.x, s.y + h, s.z, dx, 0, dz, FEELER, true); return d < 0 ? FEELER : d; }));
+      const free = Math.min(...[0.6, 1.4].map((h) => { const d = m.phys.rayDistance(s.x, s.y + h, s.z, dx, 0, dz, FEELER, true); return d < 0 ? FEELER : d; }), edgeAhead(m.phys.map, s, dx, dz, FEELER));
       if (free >= FEELER * 0.7) return a;
       if (free > open) { open = free; best = a; }
     }
@@ -205,15 +215,15 @@ export class Bot {
   private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && this.rnd() < 0.03) m.streaks.callIn(p.id); }
 
   private travel(m: Match, p: Player): Command {
-    const s = p.sim, g = WEAPONS[s.weapon]!; const fetching = (this.item >= 0 || this.crate > 0) && this.goal !== null, away = fetching ? flat(this.goal!, s) : Infinity; let b: number = away > 3 && (fetching || m.tickNo < this.huntUntil || this.pace(m)) ? BTN.sprint : 0;
+    const s = p.sim, g = WEAPONS[s.weapon]!; const fetching = (this.item >= 0 || this.crate > 0) && this.goal !== null, away = fetching ? flat(this.goal!, s) : Infinity; let b: number = away > 3 && !this.climbing && (fetching || m.tickNo < this.huntUntil || this.pace(m)) ? BTN.sprint : 0;
     if (s.weapon === WP.knife && s.holster >= 0 && s.holster !== WP.knife) b |= this.pulse(m, BTN.swap);
     else if (s.ammo < g.magazine * 0.5 && s.reload <= 0) b |= this.pulse(m, BTN.reload);
     if (away < GOAL_REACHED) b |= this.pulse(m, BTN.use);
     if (this.fleeing && s.hasFlash > 0) b |= BTN.flash;
-    const dash = this.fleeing ? 90 : 420; if (b & BTN.sprint && away > 6 && this.skill > 0.2 && (m.tickNo + this.id * 13) % dash < 20) b |= BTN.crouch; // Slides now and then, more often under fire
+    const dash = this.fleeing ? 90 : 420; if (b & BTN.sprint && !this.climbing && away > 6 && this.skill > 0.2 && (m.tickNo + this.id * 13) % dash < 20) b |= BTN.crouch; // Slides now and then, more often under fire
     if (b & BTN.sprint && !this.path.length && s.grounded && this.rnd() < 0.002) this.jump = true;
     if (m.tickNo > this.glanceUntil) { this.glanceUntil = m.tickNo + between(this.rnd(), GLANCE_MIN, GLANCE_MAX); this.glance = this.rnd() < 0.55 ? 0 : (this.rnd() * 2 - 1) * GLANCE; }
-    this.turn(this.heading + (this.fleeing || away < GOAL_REACHED || this.stuck ? 0 : this.glance), 0, 0.11); return this.command(m, b, 0, away < AT_ITEM ? 0.3 : 1, this.heading);
+    this.turn(this.heading + (this.fleeing || away < GOAL_REACHED || this.stuck ? 0 : this.glance), 0, 0.11); return this.command(m, b, 0, away < AT_ITEM && !this.climbing ? 0.3 : 1, this.heading);
   }
 
   /** Runs most of the time, walks and listens for the rest. */
@@ -263,6 +273,7 @@ export class Bot {
   }
   /** Walks along `along` whichever way it is facing. */
   private command(m: Match, buttons: number, mx: number, my: number, along: number): Command {
+    const s = m.players.get(this.id)?.sim; if (s && (mx || my) && !aloft(s) && stepsOff(m.phys.map, s, along - Math.atan2(mx, my))) mx = my = 0; // Not one step further
     const a = wrapAngle(along - this.yaw), c = Math.cos(a), n = Math.sin(a);
     return {
       seq: ++this.seq, buttons: buttons | (this.jump ? BTN.jump : 0) | (this.leap ? BTN.pounce : 0),

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, BTN, DETAIL_RANGE, EV, MODE, MOVE, MapBuilder, POWERS, grantPower, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, initPhysics, meridian, zoneMargin } from "@winkit/shared";
+import { BODY, BTN, CANYON, DETAIL_RANGE, EV, MODE, MOVE, MapBuilder, POWERS, grantPower, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, initPhysics, meridian, zoneMargin } from "@winkit/shared";
 import { at, flatWorld, run, speed } from "./helpers";
 
 let flat: WorldPhysics;
@@ -162,7 +162,7 @@ describe("nobody gets out", () => {
     const map = meridian(), w = new WorldPhysics(map); let seed = 10; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     for (let p = 0; p < 36; p++) {
       const sp = map.spawns[Math.floor(rnd() * map.spawns.length)]!, s = at(sp.x, sp.z, sp.y), side = p % 4, out = [0, Math.PI / 2, Math.PI, -Math.PI / 2][side]!;
-      for (let k = 0; k < 45; k++) { s.hasPounce = s.hasFlash = s.hasShield = 1; const b = [BTN.pounce, BTN.flash, BTN.jump, k % 9 === 8 ? BTN.shield : 0][Math.floor(rnd() * 4)]!; run(s, w, 1, { my: 1, yaw: out + rnd() - 0.5, buttons: b | BTN.sprint }); run(s, w, 24, { my: 1, mx: rnd() - 0.5, yaw: out + (rnd() - 0.5) * 1.2, buttons: BTN.sprint | (rnd() < 0.4 ? BTN.jump : 0) }); expect(Math.abs(s.x), `x after ${k}`).toBeLessThan(map.bounds.x + 3); expect(Math.abs(s.z), `z after ${k}`).toBeLessThan(map.bounds.z + 3); expect(s.y).toBeGreaterThan(-4); expect(s.y).toBeLessThan(60); }
+      for (let k = 0; k < 45; k++) { s.hasPounce = s.hasFlash = s.hasShield = 1; const b = [BTN.pounce, BTN.flash, BTN.jump, k % 9 === 8 ? BTN.shield : 0][Math.floor(rnd() * 4)]!; run(s, w, 1, { my: 1, yaw: out + rnd() - 0.5, buttons: b | BTN.sprint }); run(s, w, 24, { my: 1, mx: rnd() - 0.5, yaw: out + (rnd() - 0.5) * 1.2, buttons: BTN.sprint | (rnd() < 0.4 ? BTN.jump : 0) }); expect(Math.abs(s.x), `x after ${k}`).toBeLessThan(map.bounds.x + 3); expect(Math.abs(s.z), `z after ${k}`).toBeLessThan(map.bounds.z + 3); expect(s.y).toBeGreaterThan(CANYON.floor - 1); expect(s.y).toBeLessThan(60); }
     }
   }, 30000);
 });

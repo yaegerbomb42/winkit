@@ -1,6 +1,7 @@
 import type { MatchSettings } from "./constants";
 import type { Crate } from "./crates";
 import type { KillClip } from "./killcam";
+import type { Flight } from "./planes";
 import type { Flyer, Resting } from "./projectile";
 import type { Bolt, DogRow, Parked } from "./streaks";
 import type { Zone } from "./zone";
@@ -18,7 +19,7 @@ export interface JoinOptions { name?: string; private?: boolean; spectate?: bool
 
 /** Low-rate messages, server -> client. */
 export interface ServerMessages {
-  welcome: { id: number; tick: number; build: number; axes: Resting[]; /** Items that are taken right now. */ gone: number[]; zone: Zone | null; drops: Drop[]; parked: Parked[]; earned: number[]; crates: Crate[]; /** Fuel drums that are gone. */ burnt: number[] };
+  welcome: { id: number; tick: number; build: number; axes: Resting[]; /** Items that are taken right now. */ gone: number[]; zone: Zone | null; drops: Drop[]; parked: Parked[]; earned: number[]; crates: Crate[]; /** Fuel drums that are gone. */ burnt: number[]; /** The planes, while they are in the air. */ flight: Flight | null };
   spawn: { x: number; y: number; z: number; yaw: number };
   hit: { region: number; damage: number; kill: boolean; victim: number };
   hurt: { from: number; x: number; z: number; damage: number; region: number };
@@ -33,6 +34,10 @@ export interface ServerMessages {
   drop: Drop;
   take: { id: number; by: number };
   zone: Zone;
+  /** The planes set off, with everybody aboard. */
+  flight: Flight;
+  /** Somebody hit the ground after the jump, and left a hole. */
+  crater: { id: number; x: number; y: number; z: number; speed: number };
   /** A power crate let go over the map, and one opened (by 0: it was cleared away). */
   crate: Crate;
   crateOpen: { id: number; by: number };
@@ -67,7 +72,7 @@ export interface ClientMessages {
   rtc: { to: number; data: unknown };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number }
 export const cleanName = (v: unknown): string => {
   const s = typeof v === "string" ? v.replace(/[^\p{L}\p{N} _.\-]/gu, "").trim().slice(0, 16) : "";

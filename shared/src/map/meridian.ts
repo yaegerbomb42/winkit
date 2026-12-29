@@ -1,24 +1,29 @@
 import { mulberry } from "../math";
 import { FUEL } from "../scenery";
+import { bridge } from "./bridge";
 import { MapBuilder, type GameMap, type Material, type Opening } from "./builder";
 import { bookcase, picture } from "./furniture";
 import { baths } from "./baths";
+import { CANYON, canyon, joined, rift } from "./canyon";
 import { cinema, fireStation, lighthouse, lodge, observatory, terminal, windmill } from "./landmarks";
 import { museum } from "./museum";
 import { pagoda } from "./pagoda";
 import { diner, glasshouse, graveyard, maze, treewalk } from "./places";
-import { cover, lining, type Rect } from "./shapes";
+import { cover, lining, railing, type Rect } from "./shapes";
 import { PLANS, furnish, type Use } from "./rooms";
 import { ammoBoxes, container, crate, hesco, jersey, rifles, sandbags, shelf, tank, truck, waterTower } from "./props";
 
 /*
- * MERIDIAN: 410 x 296 m, the battle royale map. North is -Z.
+ * MERIDIAN: 470 x 296 m, the battle royale map. North is -Z.
  *
- *   Airfield        | Pinewood hill    | Power station
- *   ----------------+------ road ------+----------------
- *   Village         | Downtown         | Rail yard
- *   ----------------+------ road ------+----------------
- *   Farm            | Army camp        | Container port
+ *   Airfield        | Pinewood  |      |   hill   | Power station
+ *   ----------------+--- road --|      |-- road --+----------------
+ *   Village         | Downtown  ==bridge==  town  | Rail yard
+ *   ----------------+--- road --|      |-- road --+----------------
+ *   Farm            | Army camp |canyon|   camp   | Container port
+ *
+ * All of it is laid out here as one piece, 410 m wide. At the end the halves either side of x = 0 are pulled
+ * apart and the canyon goes in between: add CANYON.half to these coordinates, away from the middle, to get the map's.
  */
 const X = 205, Z = 148, F = 3.25;
 const OLIVE = 0x6f7357, TAN = 0xb09a76, RUST = 0x8b5a44, BLUE = 0x4f6f86, GREY = 0x8c9296, RED = 0x96503c, SAND = 0xc9b48a, WOOD = 0x9b7950;
@@ -30,7 +35,7 @@ const PAINT = { home: [0xf0e6d0, 0xd5dfd8, 0xe9d3c0, 0xd9dde6], shop: [0xefe9da,
 interface House { x: number; z: number; w: number; d: number; floors: number; mat: Material; tint: number; doors?: string; roof?: boolean; shop?: boolean; use?: Use }
 
 /** Ground kept clear round the landmarks, for their doors, porches and overhangs: middle and half sizes. */
-const LANDMARK_PLOTS = [[0, -65, 15.5, 11.5], [-176, -66, 8, 10], [-130, -67, 20.5, 11.5], [-52, -99, 12, 8], [168, 133, 6, 6.5], [-89, 79, 7, 7.5], [83, 27, 9.5, 13.5], [83, -103, 8.5, 10], [-178, 61.5, 13, 6.5], [-97, 17, 11, 9], [-124, 138.6, 19, 7], [-4, -139, 34, 3], [-90, -32.2, 14.2, 12.6], [84, -25.3, 9, 16.6], [-88.4, 37, 12.2, 8.6]] as const;
+const LANDMARK_PLOTS = [[-22, -65, 15.5, 11.5], [-176, -66, 8, 10], [-130, -67, 20.5, 11.5], [-52, -99, 12, 8], [168, 133, 6, 6.5], [-89, 79, 7, 7.5], [83, 27, 9.5, 13.5], [83, -103, 8.5, 10], [-178, 61.5, 13, 6.5], [-97, 17, 11, 9], [-124, 138.6, 19, 7], [-42, -139, 34, 3], [-90, -32.2, 14.2, 12.6], [84, -25.3, 9, 16.6], [-88.4, 37, 12.2, 8.6]] as const;
 
 /** What grows outside the pinewood. */
 /** Around which places drums of fuel stand. */
@@ -48,12 +53,11 @@ export function buildMeridian(): GameMap {
     for (let x = -X; x < X; x += 9) { const h = 7 + R() * 6; b.box(x + 4.5, 0, s * (Z + 1.6 + R() * 0.8), 9.6, h, 4.4, "rock", { yaw: (R() - 0.5) * 0.12, tint: 0xd8cfc0 }); }
     for (let z = -Z; z < Z; z += 9) { const h = 7 + R() * 6; b.box(s * (X + 1.6 + R() * 0.8), 0, z + 4.5, 4.4, h, 9.6, "rock", { yaw: (R() - 0.5) * 0.12, tint: 0xd8cfc0 }); }
   }
-  b.enclose(-3, 60);
 
   // ---- Roads: a ring road, two streets through it, markings
   const roadX = (x0: number, x1: number, z: number, w = 8) => { b.span(x0, x1, 0, 0.02, z - w / 2, z + w / 2, "asphalt", M); for (let x = x0 + 3; x < x1 - 3; x += 8) b.span(x, x + 3, 0.02, 0.026, z - 0.08, z + 0.08, "plaster", { ...N, tint: 0xd9d2bd }); };
   const roadZ = (z0: number, z1: number, x: number, w = 8) => { b.span(x - w / 2, x + w / 2, 0, 0.022, z0, z1, "asphalt", M); for (let z = z0 + 3; z < z1 - 3; z += 8) b.span(x - 0.08, x + 0.08, 0.022, 0.028, z, z + 3, "plaster", { ...N, tint: 0xd9d2bd }); };
-  roadX(-190, 190, -50); roadX(-190, 190, 50); roadZ(-46, 46, -70); roadZ(-46, 46, 70); roadZ(-46, 46, 0, 7); roadX(-66, 66, 0, 7); roadZ(-120, -54, 70, 7); roadZ(54, 130, 70, 7); roadZ(54, 125, -70, 7); roadZ(-104, -54, -70, 7);
+  roadX(-190, 190, -50); roadX(-190, 190, 50); roadZ(-46, 46, -70); roadZ(-46, 46, 70); roadX(-66, 66, 0, 7); roadZ(-120, -54, 70, 7); roadZ(54, 130, 70, 7); roadZ(54, 125, -70, 7); roadZ(-104, -54, -70, 7);
 
   // ---- Buildings you can go into, floor by floor, up to the roof
   const slab = (x0: number, x1: number, z0: number, z1: number, y: number, hole: [number, number, number, number] | null) => {
@@ -124,9 +128,15 @@ export function buildMeridian(): GameMap {
     part(0, 0.35, 0, 1.75, 0.55, 4.2); part(0, 0.9, 0.25, 1.55, 0.55, 2.2, 0x22282a); part(0, 1.43, 0.25, 1.5, 0.06, 1.9, tint, false);
     for (const e of [-0.82, 0.82]) for (const q of [-1.35, 1.35]) part(e, 0, q, 0.22, 0.62, 0.62, 0x191919, false);
   };
-  for (const [x, z, r] of [[-3, -22, 0.1], [2.2, 28, -0.2], [-31, 2, 1.5], [33, -2.2, 1.7], [-72, -20, 0], [68.5, 21, 0.15], [-14, -48.6, 1.6], [52, 51.6, 1.45], [-118, 49, 1.7], [120, -51.5, 1.5], [12, 1.8, 1.9]] as const) car(x, z, r, pick([0x6b4a3c, 0x4d5a62, 0x7b7a6c, 0x5b3530, 0x3f4a42]));
-  for (const [x, z, r] of [[-3.4, 9, 0], [3.1, -7, 0.2], [10, -3, 1.5], [-10, 3, 1.6], [-65, 3, 0.1], [66, -4, 0]] as const) jersey(b, x, z, r);
-  tank(b, -1, 47, 0.7); truck(b, -58, -4.5, 1.6);
+  for (const [x, z, r] of [[-6, -22, 0.1], [6, 28, -0.2], [-31, 2, 1.5], [33, -2.2, 1.7], [-72, -20, 0], [68.5, 21, 0.15], [-14, -48.6, 1.6], [52, 51.6, 1.45], [-118, 49, 1.7], [120, -51.5, 1.5], [12, 1.8, 1.9]] as const) car(x, z, r, pick([0x6b4a3c, 0x4d5a62, 0x7b7a6c, 0x5b3530, 0x3f4a42]));
+  for (const [x, z, r] of [[-6, 11, 0], [6, -11, 0.2], [10, -3, 1.5], [-10, 3, 1.6], [-65, 3, 0.1], [66, -4, 0]] as const) jersey(b, x, z, r);
+  tank(b, -8, 43, 0.7); truck(b, -58, -4.5, 1.6);
+
+  // The edge of the canyon: a paved promenade, a rail, and barriers where the ring road used to go on
+  for (const s of [-1, 1]) {
+    for (const [z0, z1] of [[-46, -7.8], [7.8, 46]] as const) { b.span(Math.min(s * 0.4, s * 10.5), Math.max(s * 0.4, s * 10.5), 0, 0.025, z0, z1, "concrete", { ...M, tint: 0xb3ada0 }); railing(b, s * 0.6, z0, s * 0.6, z1, 0, 0x7d3a2a); }
+    for (const z of [-50, 50]) for (const o of [-2.4, 0, 2.4]) jersey(b, s * 2.2, z + o, Math.PI / 2 + (o ? 0.12 : -0.08));
+  }
 
   // ---- Airfield: runway, three hangars, a control tower, a cargo plane that never left
   b.span(-198, -84, 0, 0.02, -134, -118, "asphalt", M); for (let x = -194; x < -90; x += 12) b.span(x, x + 6, 0.02, 0.027, -126.3, -125.7, "plaster", { ...N, tint: 0xe6dfcb }); b.span(-196, -86, 0, 0.015, -118, -84, "concrete", { ...M, tint: 0xb3b0a4 });
@@ -154,15 +164,17 @@ export function buildMeridian(): GameMap {
   for (const [x, z, a] of [[-108, -121, "x"], [-172, -112, "z"], [-100, -113, "z"]] as const) container(b, x, z, a, pick(CARGO)); sandbags(b, -160, -112, 4, 0.2); sandbags(b, -140, -106, 3.6, -0.3); hesco(b, -120, -110, 3, 1);
 
   // ---- Pinewood: a hill with a radio mast and a lodge under it
-  const hill = (x: number, z: number, w: number, d: number, h: number, slope = 2) => {
-    const n = Math.ceil(h / 0.34), run = h * slope;
-    for (let i = 1; i <= n; i++) { const o = run * (1 - i / n) - 0.12; b.span(x - w / 2 - o, x + w / 2 + o, 0, (h * i) / n - (i === n ? 0 : 0.03), z - d / 2 - o, z + d / 2 + o, "grass", { tint: 0xf2eee0 }); }
+  /** `cut` leaves the east side as a sheer face. */
+  const hill = (x: number, z: number, w: number, d: number, h: number, cut = false) => {
+    const n = Math.ceil(h / 0.34), run = h * 2;
+    for (let i = 1; i <= n; i++) { const o = run * (1 - i / n) - 0.12; b.span(x - w / 2 - o, x + w / 2 + (cut ? 0 : o), 0, (h * i) / n - (i === n ? 0 : 0.03), z - d / 2 - o, z + d / 2 + o, "grass", { tint: 0xf2eee0 }); }
     const len = Math.hypot(run, h), ang = Math.atan2(h, run), th = 0.5, off = run / 2 - Math.sin(ang) * th / 2, y = h / 2 - Math.cos(ang) * th / 2 - th / 2;
-    for (const [dx, dz, yaw, wide] of [[0, 1, 0, w], [0, -1, Math.PI, w], [1, 0, Math.PI / 2, d], [-1, 0, -Math.PI / 2, d]] as const) b.box(x + dx * (w / 2 + off), y, z + dz * (d / 2 + off), wide, th, len, "grass", { yaw, pitch: ang });
+    for (const [dx, dz, yaw, wide] of [[0, 1, 0, w], [0, -1, Math.PI, w], [1, 0, Math.PI / 2, d], [-1, 0, -Math.PI / 2, d]] as const) if (!cut || dx < 1) b.box(x + dx * (w / 2 + off), y, z + dz * (d / 2 + off), wide, th, len, "grass", { yaw, pitch: ang });
   };
-  hill(-8, -104, 34, 26, 7); hill(40, -84, 12, 10, 3.4); hill(-46, -76, 10, 12, 3);
+  hill(-13.5, -104, 23, 26, 7, true); hill(40, -84, 12, 10, 3.4); hill(-51, -76, 10, 12, 3);
+  for (let i = 0; i < 9; i++) b.box(-1.9 + 0.35 * Math.sin(i * 2.3), 0, -120 + i * 4, 1.1, 5.6 + 1.3 * Math.abs(Math.sin(i * 1.7)) - (i % 8 ? 0 : 2.6), 4.4, "rock", { yaw: 0.12 * Math.sin(i * 1.9), tint: 0xc9a184 }); // Bare rock where the hill breaks off
   for (const [mx, mz] of [[-0.7, -0.4], [0.7, -0.4], [0, 0.8]] as const) b.box(-8 + mx, 7, -106 + mz, 0.12, 26, 0.12, "metal", { tint: 0xa8483a }); for (let y = 8; y < 33; y += 2) b.box(-8, y, -106.1, 1.5, 0.08, 1.2, "metal", { tint: y % 4 ? 0xd8d4c8 : 0xa8483a, ...N });
-  b.cyl(-8, 30, -105.3, 0.9, 0.24, "z", "metal", 0xc9c8c0); sandbags(b, -14, -97, 4, 0); sandbags(b, 2, -112, 4, 1.2); b.box(-2, 7, -100, 2.6, 2.4, 2, "metal", { tint: 0x7d8468 }); b.item("marksman", -8, -102, 7);
+  b.cyl(-8, 30, -105.3, 0.9, 0.24, "z", "metal", 0xc9c8c0); sandbags(b, -14, -97, 4, 0); sandbags(b, -5, -112, 4, 1.2); b.box(-5, 7, -100, 2.6, 2.4, 2, "metal", { tint: 0x7d8468 }); b.item("marksman", -8, -102, 7);
   cottage(32, -122, 12, 10, "wood", 0xb08d62, 0x6d4f36); cottage(-50, -122, 11, 9, "wood", 0xa98a64, 0x5c4a38); cottage(50, -104, 10, 9, "wood", 0xb79a72, 0x6d4f36);
 
   // ---- Power station: two cooling towers, a turbine hall, tanks and a pipe bridge
@@ -214,7 +226,7 @@ export function buildMeridian(): GameMap {
   const tent = (x: number, z: number) => { for (const s of [-1, 1]) b.box(x + s * 1.7, 1.05, z, 9, 0.1, 4, "sandbag", { tint: OLIVE, yaw: Math.PI / 2, pitch: -s * 0.72 }); for (const s of [-1, 1]) for (const e of [-2.4, 0.6]) b.box(x + s * 1.9, 0, z + e, 0.9, 0.45, 2, "sandbag", { tint: 0x7a7a5a }); b.item("med", x, z); };
   for (const x of [-44, -32, -20]) for (const z of [82, 98]) tent(x, z);
   for (const [x, z, n, m] of [[-40, 66, 9, 1], [-14, 66, 6, 1], [30, 66, 14, 1], [-55, 84, 1, 12], [-55, 116, 1, 10], [55, 90, 1, 14], [55, 122, 1, 10]] as const) hesco(b, x, z, n, m);
-  house({ x: 4, z: 90, w: 15, d: 12, floors: 2, mat: "concrete", tint: 0xa9a48f, doors: "NSEW", use: "army" }); hangar(34, 112, 22, 18, 0x6f7a62); truck(b, 30, 112, 0.2); truck(b, 38, 111, 3); tank(b, 14, 128, 1.2); tank(b, -22, 126, 0.3); rifles(b, 1, 9, 84.6); container(b, -40, 124, "x", OLIVE); container(b, -40, 128, "x", TAN); container(b, -30, 131, "z", OLIVE); ammoBoxes(b, 40, 84, 0, 0.4); ammoBoxes(b, -8, 112, 0, 1.4); sandbags(b, 0, 72, 5, 0); sandbags(b, 22, 82, 4, 1.2); sandbags(b, -10, 134, 5, 0.2);
+  house({ x: 16, z: 90, w: 15, d: 12, floors: 2, mat: "concrete", tint: 0xa9a48f, doors: "NSEW", use: "army" }); hangar(34, 112, 22, 18, 0x6f7a62); truck(b, 30, 112, 0.2); truck(b, 38, 111, 3); tank(b, 14, 128, 1.2); tank(b, -22, 126, 0.3); rifles(b, 13, 9, 84.6); container(b, -40, 124, "x", OLIVE); container(b, -40, 128, "x", TAN); container(b, -30, 131, "z", OLIVE); ammoBoxes(b, 40, 84, 0, 0.4); ammoBoxes(b, -8, 112, 0, 1.4); sandbags(b, 8, 72, 5, 0); sandbags(b, 28, 80, 4, 1.2); sandbags(b, -10, 134, 5, 0.2);
   for (const [tx, tz] of [[-50, 70], [50, 134]] as const) { for (const sx of [-1.8, 1.8]) for (const sz of [-1.8, 1.8]) b.box(tx + sx, 0, tz + sz, 0.24, 8, 0.24, "wood", { tint: 0x7d6446 }); slab(tx - 2, tx + 2, tz - 2, tz + 2, 5.6, null); for (const s of [-1, 1]) { b.wallX(tx - 2, tx + 2, tz + s * 1.95, 5.6, 1, 0.1, "wood", [], { tint: 0x8d7150 }); b.wallZ(tz - 1.9, tz + 1.9, tx + s * 1.95, 5.6, 1, 0.1, "wood", s < 0 ? [{ at: tz, w: 1.3, h: 1 }] : [], { tint: 0x8d7150 }); } b.span(tx - 2.3, tx + 2.3, 8, 8.15, tz - 2.3, tz + 2.3, "metal", { tint: 0x6b706a });
     for (const s of [-0.28, 0.28]) b.box(tx - 2.06, 0, tz + s, 0.06, 6.6, 0.06, "metal", { ...M, tint: GREY }); for (let y = 0.3; y < 6.5; y += 0.36) b.box(tx - 2.06, y, tz, 0.05, 0.04, 0.56, "metal", { ...N, tint: GREY }); b.ladder(tx - 2.85, tx - 2, tz - 0.55, tz + 0.55, 0, 5.7, -1, 0); b.item("armor", tx + 1, tz + 1, 5.6); }
 
@@ -228,14 +240,14 @@ export function buildMeridian(): GameMap {
   hangar(186, 84, 22, 24, 0x6d7f8a); crate(b, 184, 86, 1.4, 0.3); crate(b, 186, 87, 1.2); shelf(b, 190, 194, 80, 81, 0, 3); house({ x: 184, z: 120, w: 15, d: 12, floors: 3, mat: "concrete", tint: 0xb3b8b6, doors: "NSW" }); jersey(b, 92, 66, 0.4); jersey(b, 92, 96, 1.5); jersey(b, 176, 100, 0.2); b.item("launcher", 130.4, 93.6); b.item("bow", 188, 90); b.item("tomahawk", 176, 86); truck(b, 92, 128, 2.7);
 
   // ---- One of a kind
-cinema(b, 0, -66); observatory(b, -176, -67); terminal(b, -130, -68); lodge(b, -53, -100); lighthouse(b, 168, 133); windmill(b, -89, 78); fireStation(b, 85, 27);
-  diner(b, 84, -103); glasshouse(b, -178, 61.5); graveyard(b, -97, 17); maze(b, -124, 138.6); treewalk(b, 0, -139); museum(b, -90, -30); baths(b, 84, -26); pagoda(b, -92, 36.5);
+  cinema(b, -22, -66); observatory(b, -176, -67); terminal(b, -130, -68); lodge(b, -53, -100); lighthouse(b, 168, 133); windmill(b, -89, 78); fireStation(b, 85, 27);
+  diner(b, 84, -103); glasshouse(b, -178, 61.5); graveyard(b, -97, 17); maze(b, -124, 138.6); treewalk(b, -38, -139); museum(b, -90, -30); baths(b, 84, -26); pagoda(b, -92, 36.5);
 
   // ---- Whatever is still open: trees, boulders, bushes, stray cover; then spawns and field kits
   const solid = b.map.boxes.filter((q) => q.move && q.y + q.sy / 2 > 0.25 && q.y - q.sy / 2 < 2.4 && Math.max(q.sx, q.sz) < 120).map((q) => ({ x: q.x, z: q.z, c: Math.cos(q.yaw), s: Math.sin(q.yaw), hx: q.sx / 2, hz: (q.sz / 2) * Math.cos(q.pitch) + Math.abs(q.sy * Math.sin(q.pitch)) }));
   const flat = b.map.boxes.filter((q) => q.mat === "asphalt" || (q.mat === "concrete" && q.sy < 0.05) || (q.mat === "dirt" && q.sy < 0.05) || (q.fine && q.y < 0.05 && q.sx > 3)); // Floors too: nothing grows indoors
   for (const [x, z, hx, hz] of LANDMARK_PLOTS) solid.push({ x, z, c: 1, s: 0, hx, hz });
-  const open = (x: number, z: number, r: number) => Math.abs(x) < X - r && Math.abs(z) < Z - r && !solid.some((q) => { const dx = x - q.x, dz = z - q.z; return Math.abs(dx * q.c - dz * q.s) < q.hx + r && Math.abs(dx * q.s + dz * q.c) < q.hz + r; });
+  const open = (x: number, z: number, r: number) => Math.abs(x) > 1.6 + r && Math.abs(x) < X - r && Math.abs(z) < Z - r && !solid.some((q) => { const dx = x - q.x, dz = z - q.z; return Math.abs(dx * q.c - dz * q.s) < q.hx + r && Math.abs(dx * q.s + dz * q.c) < q.hz + r; });
   const paved = (x: number, z: number, r: number) => flat.some((q) => Math.abs(x - q.x) < q.sx / 2 + r && Math.abs(z - q.z) < q.sz / 2 + r);
   const block = (x: number, z: number, r: number) => solid.push({ x, z, c: 1, s: 0, hx: r, hz: r });
   const tree = (x: number, z: number, kind: "tree" | "oak" | "birch" = "tree") => { const size = 0.8 + R() * 0.6; b.map.props.push({ kind, x, y: 0, z, size, yaw: R() * 6.283 }); b.box(x, 0, z, 0.44, 7 * size, 0.44, "wood", { vis: false, yaw: R() }); block(x, z, 1); };
@@ -253,7 +265,14 @@ cinema(b, 0, -66); observatory(b, -176, -67); terminal(b, -130, -68); lodge(b, -
     const x = cx + Math.sin(a * 0.785) * r, z = cz + Math.cos(a * 0.785) * r; if (!clear(x, z) || !clear(x + 0.7, z + 0.3)) continue;
     b.fuel(x, z); b.fuel(x + 0.7, z + 0.3); block(x + 0.35, z + 0.15, 1); break search;
   }
-  return b.map;
+  return split(b.map);
+}
+/** Highest point of the sky anybody can be at, and the bottom of everything. */
+const SKY = 230, DEEP = CANYON.floor - 14;
+/** Pulls the halves apart, puts the canyon and its bridge between them, and closes the whole thing in. */
+function split(whole: GameMap): GameMap {
+  const map = rift(whole, CANYON.half), c = new MapBuilder(map.name, map.id, map.bounds.x, map.bounds.z);
+  canyon(c, mulberry(911)); bridge(c); c.enclose(DEEP, SKY, DEEP); return joined(map, c.map);
 }
 let built: GameMap | null = null;
 /** Built on first use: most pages and most matches never need it. */

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, MapBuilder, WorldPhysics, initPhysics, meridian } from "@winkit/shared";
+import { BODY, CANYON, MapBuilder, WorldPhysics, initPhysics, meridian } from "@winkit/shared";
 
 const map = meridian(); let w: WorldPhysics; beforeAll(async () => { await initPhysics(); w = new WorldPhysics(map); });
 interface Area { name: string; x0: number; x1: number; z0: number; z1: number; from: [number, number] }
@@ -15,18 +15,20 @@ function walk(a: Area): { x: number; y: number; z: number }[] {
   }
   return found;
 }
-const AREAS: (Area & { ladder?: number; few?: boolean })[] = [
-  { name: "cinema", x0: -18, x1: 18, z0: -77, z1: -53, from: [0, -53.6] }, { name: "observatory", x0: -185, x1: -167, z0: -76, z1: -56, from: [-176, -57] },
+/** Where things stand once the canyon has pushed the halves of the map apart. */
+const apart = (x: number) => x + Math.sign(x) * CANYON.half;
+const AREAS: (Area & { ladder?: number; few?: boolean })[] = ([
+  { name: "cinema", x0: -40, x1: -4, z0: -77, z1: -53, from: [-22, -53.6] }, { name: "observatory", x0: -185, x1: -167, z0: -76, z1: -56, from: [-176, -57] },
   { name: "terminal", x0: -152, x1: -108, z0: -79, z1: -55, from: [-130, -55.6] }, { name: "lodge", x0: -66, x1: -40, z0: -107, z1: -91, from: [-51.4, -92] },
   { name: "lighthouse", x0: 161, x1: 175, z0: 126, z1: 141, from: [168, 140] }, { name: "windmill", x0: -96, x1: -82, z0: 71, z1: 86, from: [-89, 85] },
   { name: "fire station", x0: 75, x1: 94, z0: 12, z1: 42, from: [76, 20], ladder: 6 },
   { name: "diner", x0: 76, x1: 91, z0: -114, z1: -92, from: [77, -103], ladder: 3 }, { name: "glasshouse", x0: -193, x1: -163, z0: 54, z1: 69, from: [-191, 61.5] },
   { name: "graveyard", x0: -109, x1: -86, z0: 7.5, z1: 27, from: [-99, 26.5] }, { name: "hedge maze", x0: -144, x1: -104, z0: 131, z1: 146.5, from: [-143, 138.6] },
-  { name: "treetop walk", x0: -40, x1: 32, z0: -143, z1: -136, from: [-39, -139] },
+  { name: "treetop walk", x0: -78, x1: -6, z0: -143, z1: -136, from: [-77, -139] },
   { name: "museum", x0: -104, x1: -76, z0: -45, z1: -19, from: [-90, -44.5] }, { name: "baths", x0: 74, x1: 92, z0: -42, z1: -8, from: [75, -36.6] },
   { name: "pagoda", x0: -99.5, x1: -76.5, z0: 29, z1: 45.5, from: [-92, 45.2] },
   { name: "church", x0: -132, x1: -112, z0: -7, z1: 22, from: [-122, -6], few: true },
-];
+] as (Area & { ladder?: number; few?: boolean })[]).map((a) => ({ ...a, x0: apart(a.x0), x1: apart(a.x1), from: [apart(a.from[0]), a.from[1]] }));
 
 describe("landmarks", () => {
   for (const a of AREAS) it(`every room of the ${a.name} can be walked to from the street`, () => {
@@ -38,8 +40,8 @@ describe("landmarks", () => {
     expect([solid(0, 1), solid(0, 3), solid(0, 4), solid(0, 5.5), solid(2, 1), solid(1, 4), solid(1, 1)]).toEqual([false, true, false, true, true, false, true]);
   });
   it("ordinary houses keep every floor and both rooms reachable once furnished", () => {
-    for (const [x, z, floors, gap] of [[-20, -14, 3, 9], [20, 35, 3, 9], [-94, 106, 2, 9], [184, 120, 3, 9], [-160, -32, 1, 8], [4, 90, 2, 9]] as const) {
-      const places = walk({ name: `house ${x},${z}`, x0: x - 11, x1: x + 11, z0: z - gap, z1: z + gap, from: [x - 5, z + (z > 0 && x > 100 ? 8 : gap - 1)] });
+    for (const [at, z, floors, gap] of [[-20, -14, 3, 9], [20, 35, 3, 9], [-94, 106, 2, 9], [184, 120, 3, 9], [-160, -32, 1, 8], [16, 90, 2, 9]] as const) {
+      const x = apart(at), places = walk({ name: `house ${x},${z}`, x0: x - 11, x1: x + 11, z0: z - gap, z1: z + gap, from: [x - 5, z + (z > 0 && x > 100 ? 8 : gap - 1)] });
       for (let k = 0; k < floors; k++) for (const side of [-2.4, 2.4]) expect(places.some((p) => Math.abs(p.y - k * 3.25) < 0.3 && Math.hypot(p.x - x - side, p.z - z + 0.6) < 0.8), `house ${x},${z} floor ${k} side ${side}`).toBe(true);
     }
   });

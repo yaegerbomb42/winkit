@@ -1,4 +1,4 @@
-import { TICK_RATE, viewDir, type Solid, type WorldPhysics } from "@winkit/shared";
+import { MODE, TICK_RATE, viewDir, type Solid, type WorldPhysics } from "@winkit/shared";
 import type { Player } from "./player";
 
 /*
@@ -42,7 +42,7 @@ export class Sight {
 
   /** Once a tick, after everybody moved. Pairs take turns, so no tick pays for all of them. */
   look(players: Iterable<Player>, t: number): void {
-    const all: Player[] = [], people: Player[] = []; for (const p of players) if (p.alive) { all.push(p); if (!p.bot) people.push(p); }
+    const all: Player[] = [], people: Player[] = []; for (const p of players) if (p.alive && p.sim.mode !== MODE.seat) { all.push(p); if (!p.bot) people.push(p); }
     for (const p of all) this.measure(p, (p.id + t) % LOOK === 0);
     for (const me of people) for (const other of all) {
       const turn = me.id * 7 + other.id + t; if (turn % LOOK || me === other || (!other.bot && other.id < me.id)) continue; // Two people: once
@@ -52,6 +52,7 @@ export class Sight {
 
   /** Whether `me` is told where `q` is. */
   knows(me: Player, q: Player, t: number): boolean {
+    if (q.sim.mode === MODE.seat) return false; if (q.sim.mode === MODE.dive) return true; // Behind the hull; and then against the open sky
     return me.sim.uavT > 0 || this.given(q, t) || (me.visible.get(q.id)?.until ?? -1) >= t || (q.sim.ride > 0 && away(me, q) < ENGINE);
   }
   /** The map marks these for everybody. */
