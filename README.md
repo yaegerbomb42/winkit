@@ -8,6 +8,7 @@ A multiplayer first-person shooter that runs in the browser. Seven weapons, four
 - Public matches start for one person too: bots fill them to 50, are marked everywhere as bots, and give up their place when a person joins. Whoever arrives after the start gets a new match The start menu shows how many people and bots are in each match
 - Public matchmaking, and private matches without bots with a six-character code or link
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
+- Practice room: any weapon, vehicle or reward at a click, and targets to shoot at
 - Killcam of the winning kill, rematch vote, spectating in private matches
 
 ## Run it
@@ -92,7 +93,9 @@ Steer with A and D; the view turns with the vehicle and the mouse looks around. 
 
 ```sh
 npm test                 # simulation, match rules, matchmaking, isolation, netcode
-npm run build && npm run test:e2e      # plays the game in real browsers (needs Playwright; E2E_CHANNEL=chrome uses your installed Chrome)
+npm run test:quick       # builds the page and plays the most important parts in a real browser, in a minute or two
+npm run test:e2e         # the same for everything, about ten minutes (needs Playwright; E2E_CHANNEL=chrome uses your installed Chrome)
+npm run simulate         # whole matches between bots: which weapons win, how long matches last, whether anybody falls out of the map
 npm run build && npm run loadtest      # measures one server under simulated players
 ```
 

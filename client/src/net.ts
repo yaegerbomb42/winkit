@@ -2,7 +2,7 @@ import { Client, type Room } from "@colyseus/sdk";
 import { MSG, type ClientMessages, type JoinOptions, type Phase, type ServerMessages } from "@winkit/shared";
 
 export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean; bot: boolean }
-export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; timeLimit: number; players: Map<string, PlayerRow> }
+export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; practice: boolean; timeLimit: number; players: Map<string, PlayerRow> }
 
 const TOKEN = "winkit.session";
 /** Where the match server lives. Pages builds set VITE_SERVER_URL; a self-hosted build uses its own origin. */
@@ -20,6 +20,7 @@ export class Net {
 
   quick(o: JoinOptions) { return this.enter(() => this.client.joinOrCreate("match", { ...o })); }
   create(o: JoinOptions) { return this.enter(() => this.client.create("match", { ...o, private: true })); }
+  practice(o: JoinOptions) { return this.enter(() => this.client.create("match", { ...o, private: true, practice: true })); }
   join(code: string, o: JoinOptions) { return this.enter(() => this.client.joinById(code, o)); }
   /** After a page reload: take the seat back if the server still holds it. */
   async resume(): Promise<boolean> {

@@ -13,7 +13,7 @@ export const REPORT_LIMITS = { text: 500, name: 16, about: 300, message: 300, st
 export interface ServerStatus { players: number; matches: LobbyInfo[] }
 /** A name as everybody sees it, so no bot passes for a person. */
 export const shownName = (p: { name: string; bot: boolean }): string => (p.bot ? `${p.name} (bot)` : p.name);
-export interface JoinOptions { name?: string; private?: boolean; spectate?: boolean }
+export interface JoinOptions { name?: string; private?: boolean; spectate?: boolean; /** A private room for trying everything out, whose match never starts. */ practice?: boolean }
 
 /** Low-rate messages, server -> client. */
 export interface ServerMessages {
@@ -53,6 +53,8 @@ export interface ClientMessages {
   settings: Partial<MatchSettings>;
   /** Call in the next streak reward. */
   streak: Record<string, never>;
+  /** Practice rooms only: a weapon or reward by its number, health and powers, or somebody to shoot at. */
+  practice: { give: "weapon" | "streak" | "supplies" | "target"; i: number };
   voice: { on: boolean };
   rtc: { to: number; data: unknown };
 }

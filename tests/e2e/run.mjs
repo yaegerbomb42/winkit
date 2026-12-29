@@ -98,6 +98,13 @@ const scenarios = {
       check(log.filter((x) => x.includes("[browser error]")).length === 1, "a repeated error is told once", log); ok("an error in the browser reaches the server's log, once");
     } finally { console.error = real; }
   },
+  async practice(ok) {
+    const a = await player("Pia", { w: 1100, h: 800 }); await a.click(".practice"); const code = await until(() => a.g((g) => g.me && g.state?.code), "practice room"), m = matchOf(code), me = () => m.players.get(1);
+    check(!(await a.page.isVisible(".btn.go:not(.resume)")), "nothing to start"); check(await a.page.$eval(".resume", (e) => e.getBoundingClientRect().bottom <= innerHeight), "Resume is in view without scrolling"); await a.shot("practice");
+    await a.click("[data-give=weapon][data-i='1']"); await until(() => a.g((g) => g.row?.weapon === 1), "weapon in hand"); await a.click("[data-give=target]"); const t = await until(() => [...m.players.values()].find((p) => p.bot), "target");
+    await a.enter(); await a.shot("practice-target"); await a.aim(t.sim.x, t.sim.y + 1.2, t.sim.z); await a.shoot(300); await until(() => t.health < 100 || !t.alive, "target hit"); ok("practice: a chosen weapon and a target, hit within seconds");
+    await a.page.evaluate(() => document.exitPointerLock()); await a.click("[data-give=streak][data-i='5']"); await until(() => me().sim.ride > 0, "in the car"); ok("practice: a car on request");
+  },
   async matchmaking(ok) {
     const ps = await Promise.all(["Cy", "Dot", "Eli"].map((n) => player(n))); for (const p of ps) { await p.click(".play"); await until(() => p.g((g) => g.state?.code && g.me), `${p.name} matched`); }
     const codes = await Promise.all(ps.map((p) => p.g((g) => g.state.code))); check(new Set(codes).size === 1, "public matchmaking put everyone together", codes); const m = matchOf(codes[0]); ok("Play finds the same public match for three browsers");

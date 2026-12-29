@@ -50,6 +50,7 @@ svg.i { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: rou
 .tag small { display: block; font-weight: 500; font-size: 12px; color: var(--dim); } .tag.host small { color: #f0c987; } .tag.me b { text-decoration: underline; text-underline-offset: 3px; }
 .matchset { margin: 0 0 16px; } .matchset .rules { color: var(--dim); } .matchset .seg { margin-bottom: 8px; } .lobbying .matchset { margin-bottom: 8px; } .lobbying .picks { display: inline-flex; margin-right: 22px; } .lobbying .vox { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; } .lobbying .vox .seg { flex: 0 0 340px; margin: 0; } .lobbying .vox button { padding: 6px; }
 .picks { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; } .picks button { padding: 6px 10px; border: 1px solid var(--line); border-radius: 3px; color: var(--dim); font: 600 16px/1 var(--cond); }
+.practising .matchset { display: none; } .lobbying.practising .panel { max-height: 86vh; } .kit { margin-bottom: 14px; } .kit h3 { font: 600 16px/1 var(--cond); color: var(--dim); margin: 0 0 6px; }
 .picks button[aria-pressed=true] { background: rgb(232 227 214 / .14); color: var(--bone); }
 .invite { display: flex; gap: 14px; align-items: center; padding: 12px 14px; border: 1px solid var(--line); border-radius: 3px; margin-bottom: 18px; } .invite strong { font: 600 32px/1 var(--cond); letter-spacing: .16em; flex: 1; user-select: text; -webkit-user-select: text; }
 .teams { margin-bottom: 18px; }

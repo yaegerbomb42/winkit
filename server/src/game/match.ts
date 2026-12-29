@@ -177,6 +177,10 @@ export class Match {
 
   // ---- Spawning
 
+  /** Somebody to practise on: at this spot, and fair game at once. */
+  placeTarget(p: Player, at: { x: number; y: number; z: number }, yaw: number): void {
+    this.spawn(p); Object.assign(p.sim, at, { yaw }); Object.assign(p.gait, { x: at.x, z: at.z }); p.protectedUntil = 0; p.clearHistory(); p.record(this.tickNo);
+  }
   private spawn(p: Player) {
     this.streaks.forget(p);
     const s = pickSpawn(this.phys.map, this.phys, p, this.players.values(), this.deaths, this.rnd);

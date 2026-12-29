@@ -3,9 +3,10 @@ import { Room, ServerError, matchMaker, type Client } from "@colyseus/core";
 import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
 import {
   MAX_PLAYERS, PUBLIC_SIZE, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, meridian, readCommand,
-  type JoinOptions, type LobbyInfo, type ServerMessages,
+  type ClientMessages, type JoinOptions, type LobbyInfo, type ServerMessages,
 } from "@winkit/shared";
 import { logFault } from "./faults";
+import { practice } from "./game/practice";
 import { Crew } from "./game/crew";
 import { Match } from "./game/match";
 import { Nav } from "./game/nav";
@@ -18,7 +19,7 @@ export const PlayerInfo = schema({
 export type PlayerInfo = SchemaType<typeof PlayerInfo>;
 export const RoomState = schema({
   phase: t.string(), phaseEnd: t.uint32(),
-  host: t.uint8(), code: t.string(), isPrivate: t.boolean(), timeLimit: t.uint16(), players: t.map(PlayerInfo),
+  host: t.uint8(), code: t.string(), isPrivate: t.boolean(), timeLimit: t.uint16(), players: t.map(PlayerInfo), practice: t.boolean(),
 }, "RoomState");
 export type RoomState = SchemaType<typeof RoomState>;
 
@@ -56,7 +57,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
 
   async onCreate(o: JoinOptions) {
     if (matchMaker.stats.local.roomCount >= MAX_ROOMS) throw new ServerError(4110, "The server is busy");
-    const isPrivate = o?.private === true;
+    const practising = o?.practice === true, isPrivate = practising || o?.private === true;
     this.maxClients = isPrivate ? MAX_PLAYERS + SPECTATOR_SLOTS : MAX_PLAYERS;
     this.maxMessagesPerSecond = 300;
     this.patchRate = 100;
@@ -67,7 +68,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     });
     if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav()); lobbies.add(this); }
     const s = new RoomState();
-    s.code = this.roomId; s.isPrivate = isPrivate; s.timeLimit = this.match.settings.timeLimit; s.players = new MapSchema<PlayerInfo>();
+    s.code = this.roomId; s.isPrivate = isPrivate; s.practice = practising; s.timeLimit = this.match.settings.timeLimit; s.players = new MapSchema<PlayerInfo>();
     this.state = s;
     if (isPrivate) await this.setPrivate(true);
 
@@ -86,7 +87,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
       const welcome: ServerMessages["welcome"] = { id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
       client.send("welcome", welcome);
     });
-    on("start", (id) => this.match.requestStart(id));
+    if (practising) on<ClientMessages["practice"]>("practice", (id, msg) => { practice(this.match, id, msg); }); else on("start", (id) => this.match.requestStart(id));
     on("streak", (id) => { this.match.streaks.callIn(id); });
     on<{ yes: boolean }>("rematch", (id, m) => this.match.vote(id, m.yes === true));
     on<{ on: boolean }>("voice", (id, m) => { const p = this.match.players.get(id); if (p) { p.voice = m.on === true; this.sync(); } });

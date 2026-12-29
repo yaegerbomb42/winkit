@@ -7,6 +7,7 @@ import { Minimap } from "./minimap";
 import { SERVER_URL, type PlayerRow } from "./net";
 import { Rewards, levelOf, type Medal } from "./rewards";
 import { isTouch, saveSettings, settings, type Settings } from "./settings";
+import { practiceKit } from "./practice";
 import { openReport } from "./report-box";
 import { StreakBoard } from "./streaks";
 
@@ -82,7 +83,7 @@ export class UI {
     const invite = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
     const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1><p class="lede">Seven weapons. Four powers. No excuses.</p>${this.careerLine()}
       <label class="field"><span>Name</span><input type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
-      <div class="stack"><button class="btn go play">Play</button><button class="btn create">Create private match</button><button class="btn joinb">Join match</button>
+      <div class="stack"><button class="btn go play">Play</button><div class="row"><button class="btn create">Create private match</button><button class="btn practice">Practice</button></div><button class="btn joinb">Join match</button>
       <form class="row joinf" hidden><input type="text" class="code" maxlength="6" autocomplete="off" aria-label="Match code" placeholder="CODE"><button class="btn fit">Join</button><button type="button" class="btn fit watch">Watch</button></form>
       <div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button></div></div><p class="error" role="alert"></p><div class="live" hidden></div></section></main>`);
     n.append(el(`<section class="pick"><h2>${RULES.name}</h2><p>Everyone starts with a pistol and a knife. Find rifles, plates and cores on the ground and inside buildings. Press E to pick them up.</p>${POWER_LIST}${STREAK_LIST}</section>`));
@@ -93,7 +94,7 @@ export class UI {
       try { this.game.begin(spectate); await fn({ name: settings.name, spectate }); }
       catch (e) { this.game.leave(); this.screens.querySelector(".error")!.textContent = e instanceof Error ? e.message : String(e); }
     };
-    $(".play", n).onclick = () => void go((o) => this.game.net.quick(o)); $(".create", n).onclick = () => void go((o) => this.game.net.create(o));
+    $(".play", n).onclick = () => void go((o) => this.game.net.quick(o)); $(".create", n).onclick = () => void go((o) => this.game.net.create(o)); $(".practice", n).onclick = () => void go((o) => this.game.net.practice(o));
     const openJoin = () => { form.hidden = false; $(".joinb", n).hidden = true; code.focus(); }; $(".joinb", n).onclick = openJoin;
     const join = (spec: boolean) => { const c = code.value.trim().toUpperCase(); if (c.length < 6) { err.textContent = "Codes are six characters"; return; } void go((o) => this.game.net.join(c, o), spec); };
     form.onsubmit = (e) => { e.preventDefault(); join(false); }; $(".watch", n).onclick = () => join(true); $(".set", n).onclick = () => this.settings(() => this.showMenu()); $(".bug", n).onclick = () => this.report(() => this.showMenu());
@@ -106,22 +107,23 @@ export class UI {
   enterMatch() { this.hudEl.hidden = false; this.h.feed!.replaceChildren(); this.lobby(); }
   lobby() {
     this.lobbyOpen = true; const g = this.game;
-    const n = el(`<div class="screen dimmed"><div class="labels"></div><div class="panel"><h2></h2><p class="sub"></p><div class="invite" hidden><strong></strong><button class="btn fit copy">Copy invite link</button></div><div class="matchset" hidden></div><div class="v"></div><div class="teams"></div><div class="stack"><div class="row main"></div><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button><button class="btn quit">Leave</button></div></div></div></div>`);
+    const n = el(`<div class="screen dimmed"><div class="labels"></div><div class="panel"><h2></h2><p class="sub"></p><div class="invite" hidden><strong></strong><button class="btn fit copy">Copy invite link</button></div><div class="matchset" hidden></div><div class="kit" hidden></div><div class="v"></div><div class="teams"></div><div class="stack"><div class="row main"></div><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button><button class="btn quit">Leave</button></div></div></div></div>`);
     this.show(n); $(".v", n).replaceWith(this.voiceSwitch());
     $(".copy", n).onclick = async (e) => { const url = `${location.origin}${location.pathname}#${g.state?.code}`; try { await navigator.clipboard.writeText(url); (e.target as HTMLElement).textContent = "Copied"; } catch { prompt("Invite link", url); } };
     $(".quit", n).onclick = () => { history.replaceState(null, "", location.pathname); g.leave(); }; $(".set", n).onclick = () => this.settings(() => this.lobby()); $(".bug", n).onclick = () => this.report(() => this.lobby());
     const main = $(".main", n); let shape = "";
     this.refresh = () => {
       const s = g.state; if (!s) { $("h2", n).textContent = "Joining"; return; }
-      const host = s.host === g.me && s.isPrivate, waiting = s.phase === "waiting";
-      $("h2", n).textContent = waiting ? RULES.name : "Paused"; $(".invite", n).hidden = !s.isPrivate; $(".invite strong", n).textContent = s.code; if (s.isPrivate) history.replaceState(null, "", `#${s.code}`);
+      const host = s.host === g.me && s.isPrivate && !s.practice, waiting = s.phase === "waiting";
+      const kit = $(".kit", n); if (s.practice && kit.hidden) { kit.hidden = false; kit.append(practiceKit((give, i) => { g.net.send("practice", { give, i }); g.audio.unlock(); g.audio.play("ui", 0.5); })); }
+      $("h2", n).textContent = s.practice ? "Practice" : waiting ? RULES.name : "Paused"; $(".invite", n).hidden = !s.isPrivate; $(".invite strong", n).textContent = s.code; if (s.isPrivate) history.replaceState(null, "", `#${s.code}`);
       const starter = s.players.get(String(s.host))?.name ?? "the host";
-      $(".sub", n).textContent = g.spectating ? "You are watching this match" : !waiting ? "The match is still running" : s.phaseEnd ? `Match starts in ${Math.ceil(g.clock)} s. More players can still join` : s.isPrivate ? (host ? "Share the code, then start when everyone is in" : `Waiting for ${starter} to start`) : "Waiting for more players";
+      $(".sub", n).textContent = g.spectating ? "You are watching this match" : s.practice ? "Take anything, then press Resume. Press Escape to come back here" : !waiting ? "The match is still running" : s.phaseEnd ? `Match starts in ${Math.ceil(g.clock)} s. More players can still join` : s.isPrivate ? (host ? "Share the code, then start when everyone is in" : `Waiting for ${starter} to start`) : "Waiting for more players";
       this.set($(".teams", n), this.tables(), true);
-      n.classList.toggle("lobbying", waiting); this.drawSettings($(".matchset", n), s, host && waiting);
+      n.classList.toggle("lobbying", waiting); n.classList.toggle("practising", s.practice); this.drawSettings($(".matchset", n), s, host && waiting);
       const key = `${waiting && host}|${waiting}|${g.spectating}`; if (key !== shape) {
         shape = key; main.replaceChildren(); if (waiting && host) { const b = el(`<button class="btn go">Start match</button>`); b.onclick = () => g.net.send("start", {}); main.append(b); }
-        const r = el(`<button class="btn ${waiting && host ? "" : "go"} resume">${g.spectating ? "Watch" : waiting ? "Warm up" : "Resume"}</button>`); r.onclick = () => { g.audio.unlock(); g.input.lock(); }; main.append(r);
+        const r = el(`<button class="btn ${waiting && host ? "" : "go"} resume">${g.spectating ? "Watch" : s.practice ? "Resume" : waiting ? "Warm up" : "Resume"}</button>`); r.onclick = () => { g.audio.unlock(); g.input.lock(); }; main.append(r);
       }
     };
     this.refresh();
