@@ -11,7 +11,8 @@ import { KillCam } from "./killcam";
 import { Lens } from "./lens";
 import { tagFor, type Tag } from "./nametag";
 import { Net, type Handlers, type MatchState, type PlayerRow } from "./net";
-import { Predictor, stepHeight } from "./predict";
+import { Predictor } from "./predict";
+import { LEVEL, climb, viewDrop } from "./steps";
 import { RemoteWorld } from "./remote";
 import { LobbyStage } from "./render/lobby";
 import { View } from "./render/view";
@@ -45,7 +46,7 @@ export class Game {
   readonly rewards = new Rewards(); readonly energy = new Energy(this.audio, this.rewards); readonly lobby: LobbyStage; private punch = 0;
   state: MatchState | null = null;
   me = 0; health = 100; /** What of it is a Shield. */ shield = 0; alive = false; protectedT = 0;
-  private acc = 0; private last = performance.now(); private menuT = 0; private stepOff = 0; private landDip = 0; private landV = 0; private stride = 0; private strides = new Map<number, { d: number; x: number; z: number; g: boolean; fell?: boolean }>();
+  private acc = 0; private last = performance.now(); private menuT = 0; private climb = LEVEL; private landDip = 0; private landV = 0; private stride = 0; private strides = new Map<number, { d: number; x: number; z: number; g: boolean; fell?: boolean }>();
   private shake = 0; private flashK = 0; zone: Zone | null = null; private warned = new Set<string>(); private geigerAt = 0; private pings = new Map<number, number>(); private early: { id: number; power: number; at: number }[] = []; private voices = new Map<number, Vec3 & { at: number }>(); private deathAt = 0; private deathPos = new THREE.Vector3(); private killer = 0;
   private queued: (() => void) | null = null; private lastSnapshot = 0; private snaps = 0; private countdownBeep = -1; spectating = false; private watch = 0; private ended = false; private seenPhase = "";
   fps = 0; /** Milliseconds from the last press to the simulation answering it. */ answered = 0;
@@ -86,7 +87,7 @@ export class Game {
       snapshot: (b) => this.onSnapshot(readSnapshot(b)),
       state: (s) => { this.state = s; this.onState(s); this.ui.roster(); },
       welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : "The game has been updated. Reload this page."); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = this.drop.me = m.id; this.drop.set(m.flight, m.id); void this.voice.apply(); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.ui.roster(); },
-      spawn: (m) => { this.predict.reset(); this.input.yaw = m.yaw; this.input.pitch = 0; this.input.reset(); this.view.vm.spawned(); this.stepOff = 0; this.killer = 0; },
+      spawn: (m) => { this.predict.reset(); this.input.yaw = m.yaw; this.input.pitch = 0; this.input.reset(); this.view.vm.spawned(); this.climb = LEVEL; this.killer = 0; },
       hit: (m) => { if (this.phase === "live") this.energy.hit(m, performance.now()); this.ui.hitmarker(m.region === 0, m.kill); this.audio.play(m.region === 0 ? "markHead" : "mark", m.region === 0 ? 0.75 : 0.6, 0.98 + Math.random() * 0.04 + Math.min(0.25, m.damage / 500)); this.view.actors.get(m.victim)?.soldier.hit(); const t = this.remote.tracks.get(m.victim)?.out, p = t && this.view.project(t.x, t.y + t.eye * t.size * (m.region === 0 ? 1.05 : 0.8), t.z); if (p) this.ui.damage(m.victim, p.x, p.y, m.damage, m.region === 0, m.kill); },
       hurt: (m) => { if (!m.from) { this.audio.play("hurt", 0.35); this.ui.scorch(m.damage); return; } this.ui.damageFrom(Math.atan2(-(m.x - this.predict.cur.x), -(m.z - this.predict.cur.z)), m.damage, () => this.input.yaw); this.audio.play("hurt", clamp(m.damage / 40, 0.4, 1)); },
       kill: (m) => this.onKill(m),
@@ -326,7 +327,7 @@ export class Game {
     this.net.command(this.predict.step(i, this.input.yaw, this.input.pitch, this.remote.viewTick, now));
     if (!this.predict.active) return;
     this.ownEvents(); const s = this.predict.cur, p = this.predict.prev;
-    this.stepOff += stepHeight(p, s);
+    this.climb = climb(this.climb, p, s);
     for (let k = this.reloadCue.length - 1; k >= 0; k--) { const c = this.reloadCue[k]!; if (c[0] < 0 ? s.sinceShot >= -c[0] : s.reload <= 0) { if (c[0] < 0) { this.audio.play(c[1], c[1] === "pump" ? 0.6 : 0.7, c[1] === "pump" ? 1 : 0.8); this.reloadCue.splice(k, 1); continue; } this.reloadCue = []; break; } if (c[0] >= 0 && s.reloadDur - s.reload >= c[0]) { this.audio.play(c[1], 0.8); this.reloadCue.splice(k, 1); } }
     if (s.grounded && s.mode === MODE.walk && !s.ride) { this.stride += Math.hypot(s.x - p.x, s.z - p.z); if (this.stride > stepLength(s)) { this.stride = 0; this.steps++; this.footstep(s, s.crouched ? LOUD.ownCrouch : s.sprint ? LOUD.ownSprint : LOUD.ownWalk, null); } }
     if (s.flashT > 0) this.view.effects.streak(s, s.vx, s.vz); if (s.spin > 0 && p.spin <= 0) this.audio.play("spin", 0.4);
@@ -393,7 +394,7 @@ export class Game {
     } else if (this.alive && this.predict.active) {
       eyePosition(p, this.eyeA); eyePosition(s, this.eyeB); cam.position.lerpVectors(this.eyeA, this.eyeB, a);
       const e = this.predict.error; cam.position.x += e.x; cam.position.y += e.y; cam.position.z += e.z;
-      this.stepOff *= Math.exp(-15 * dt); const dip = spring(this.landDip, this.landV, 220, 20, dt); this.landDip = dip.at; this.landV = dip.v; cam.position.y += -this.stepOff + this.landDip * 0.22;
+      const dip = spring(this.landDip, this.landV, 220, 20, dt); this.landDip = dip.at; this.landV = dip.v; cam.position.y += this.landDip * 0.22 - viewDrop(this.climb, a);
       const ads = lerp(p.ads, s.ads, b), limp = s.leg > 0.2 && s.grounded ? Math.sin(this.stride * 3.4) * 0.012 * s.leg * Math.min(1, Math.hypot(s.vx, s.vz)) : 0;
       // Exactly the direction the simulation fires along: view plus recoil plus sway
       cam.rotation.set(clamp(this.input.pitch + lerp(p.recP + p.swP, s.recP + s.swP, b), -1.56, 1.56), this.input.yaw + lerp(p.recY + p.swY, s.recY + s.swY, b), limp);

@@ -1,4 +1,4 @@
-import { DIVE, EV, MODE, MOVE, aloft, copySim, createSim, createStepOut, quantizeCommand, simDiffers, stepPlayer, writeCommand, Writer, type Command, type SimState, type Snapshot, type StepOut, type WorldPhysics } from "@winkit/shared";
+import { DIVE, EV, MODE, aloft, copySim, createSim, createStepOut, quantizeCommand, simDiffers, stepPlayer, writeCommand, Writer, type Command, type SimState, type Snapshot, type StepOut, type WorldPhysics } from "@winkit/shared";
 
 interface Pending { cmd: Command; after: SimState; sent: number }
 
@@ -60,5 +60,3 @@ export class Predictor {
   private replay() { for (const p of this.pending) { stepPlayer(this.cur, p.cmd, this.phys, this.env, this.scratch); copySim(this.cur, p.after); } }
   relax(dt: number) { const k = Math.exp(-13 * dt), e = this.error; e.x *= k; e.y *= k; e.z *= k; }
 }
-/** Vertical change in one tick that came from a step or kerb, for camera smoothing. */
-export const stepHeight = (a: SimState, b: SimState) => (a.grounded && b.grounded && Math.abs(b.y - a.y) > 0.1 && Math.abs(b.y - a.y) <= MOVE.stepHeight + 0.01 ? b.y - a.y : 0);
