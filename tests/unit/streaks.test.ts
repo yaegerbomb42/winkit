@@ -39,8 +39,8 @@ describe("Double Punch and Juggernaut", () => {
     expect(g.a.sim.juggT).toBeCloseTo(179, 0); g.a.sim.juggT = 0.02; idle(g, 5); expect(g.a.health).toBe(HEALTH);
   });
   it("works together with a Shield", () => {
-    const g = duel(); open(g); give(g, g.a, ST.juggernaut); g.input(g.a, { buttons: BTN.shield }); g.ticks(1); idle(g, 30); expect(g.a.health).toBe(HEALTH * 2 + POWER.shieldHealth);
-    idle(g, 60 * 8); expect(g.a.sim.shieldT).toBe(0); expect(g.a.health).toBe(HEALTH * 2);
+    const g = duel(); open(g); give(g, g.a, ST.juggernaut); g.a.sim.hasShield = 1; g.input(g.a, { buttons: BTN.shield }); g.ticks(1); idle(g, 30); expect(g.a.health).toBe(HEALTH * 2 + POWER.shieldHealth);
+    idle(g, 60 * 22); expect(g.a.sim.shieldT).toBe(0); expect(g.a.health).toBe(HEALTH * 2);
   });
 });
 

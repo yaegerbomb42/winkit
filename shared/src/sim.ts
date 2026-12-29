@@ -23,10 +23,10 @@ export interface Command {
 /** All numeric, so it can be copied, compared and serialised generically. */
 export const SIM_FIELDS = [
   "x", "y", "z", "vx", "vy", "vz", "yaw", "pitch", "eye", "crouched", "grounded", "mode", "modeT",
-  "slideCd", "air", "jumpBuf", "prev", "lean", "tac", "sprint", "leg", "legFloor",
+  "slideCd", "air", "jumpBuf", "prev", "tac", "sprint", "leg", "legFloor",
   "fx", "fy", "fz", "tx", "ty", "tz", "mdur", "mout",
   "ads", "ammo", "reload", "reloadDur", "fireCd", "burst", "sinceShot", "shots", "recP", "recY", "swP", "swY", "weaponLock", "time",
-  "weapon", "spin", "size", "cdPounce", "cdFlash", "cdMega", "cdShield", "flashT", "megaT", "shieldT",
+  "weapon", "spin", "size", "pounceCd", "hasPounce", "hasFlash", "hasMega", "hasShield", "flashT", "megaT", "shieldT",
   "holster", "holsterAmmo",
   "ride", "rideYaw", "wheel", "doubleT", "juggT", "uavT",
 ] as const;
@@ -55,20 +55,29 @@ export interface StepEnv { /** Countdown: look but do not move or act. */ frozen
 /** Counts a timer down. Ends exactly at zero, so a rounding leftover never makes client and server act a tick apart. */
 const down = (t: number) => (t - DT < 1e-5 ? 0 : t - DT);
 
-/** The four clocks, in the order of POWERS. */
-export const POWER_CD = ["cdPounce", "cdFlash", "cdMega", "cdShield"] as const satisfies readonly SimField[];
+/** Uses left of each power, in the order of POWERS. Everyone starts with none. */
+export const POWER_USES = ["hasPounce", "hasFlash", "hasMega", "hasShield"] as const satisfies readonly SimField[];
 export const powerTime = (s: SimState, i: number) => (i === PW.flash ? s.flashT : i === PW.mega ? s.megaT : i === PW.shield ? s.shieldT : 0);
+/** What opening a crate does. */
+export function grantPower(s: SimState, i: number): void { const k = POWER_USES[i]; if (k) s[k] = Math.min(POWER.maxUses, s[k] + POWERS[i]!.uses); }
 const bodyHeight = (s: SimState) => (s.crouched ? BODY.crouchHeight : BODY.standHeight);
 export const horizSpeed = (s: SimState) => Math.hypot(s.vx, s.vz);
 
 /** Camera and muzzle origin. Shots start exactly here, so what you see is what you can hit. */
-export function eyePosition(s: { x: number; y: number; z: number; yaw: number; eye: number; lean: number; size: number }, out: Vec3 = v3()): Vec3 {
-  const o = s.lean * BODY.leanOffset * s.size;
-  out.x = s.x + Math.cos(s.yaw) * o;
-  out.y = s.y + (s.eye - Math.abs(s.lean) * 0.07) * s.size;
-  out.z = s.z - Math.sin(s.yaw) * o;
+export function eyePosition(s: { x: number; y: number; z: number; eye: number; size: number }, out: Vec3 = v3()): Vec3 {
+  out.x = s.x; out.y = s.y + s.eye * s.size; out.z = s.z;
   return out;
 }
+
+/** Which way one pellet of a blast goes. A shot always spreads the same way, so the shooter and the server see one pattern. */
+export function pelletDirection(d: { dx: number; dy: number; dz: number }, shot: number, pellet: number, load: { count: number; cone: number }, out: Vec3): Vec3 {
+  const ang = (pellet + hash01(shot * 31 + pellet) * 0.6) * GOLDEN_ANGLE, r = Math.sqrt((pellet + hash01(shot * 17 + pellet + 9)) / load.count) * load.cone;
+  const flat = Math.hypot(d.dx, d.dz) || 1e-6, rx = -d.dz / flat, rz = d.dx / flat, a = Math.cos(ang) * r, b = Math.sin(ang) * r;
+  const x = d.dx + rx * a - rz * d.dy * b, y = d.dy + (rz * d.dx - rx * d.dz) * b, z = d.dz + rz * a + rx * d.dy * b, l = Math.hypot(x, y, z);
+  out.x = x / l; out.y = y / l; out.z = z / l; return out;
+}
+/** Turning by this each time spreads points evenly over a circle. */
+const GOLDEN_ANGLE = 2.39996;
 
 const tmp = v3(), eye = v3();
 
@@ -108,18 +117,10 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   if (ride) { s.mode = MODE.walk; s.crouched = 0; steer(s, ride, mx, my, (btn & BTN.jump) !== 0); integrate(s, w, out, ride.height, ride.radius); if (w.wallX || w.wallZ) scrape(s, w.wallX, w.wallZ); }
   else move(s, btn, pressed, mx, my, w, out, gun.speed);
 
-  // ---- Stance, eye height and lean
+  // ---- Stance and eye height
   const targetEye = ride ? ride.eye : s.mode === MODE.slide ? BODY.slideEye : s.crouched ? BODY.crouchEye : BODY.standEye;
   s.eye += (targetEye - s.eye) * Math.min(1, 15 * DT);
   if (Math.abs(targetEye - s.eye) < 0.002) s.eye = targetEye;
-  let lean = 0;
-  if (!s.sprint && (s.mode === MODE.walk)) lean = (btn & BTN.leanR ? 1 : 0) - (btn & BTN.leanL ? 1 : 0);
-  if (lean) {
-    const rx = Math.cos(s.yaw) * lean, rz = -Math.sin(s.yaw) * lean;
-    const d = w.rayDistance(s.x, s.y + (s.eye - 0.05) * s.size, s.z, rx, 0, rz, BODY.leanOffset * s.size + 0.22, true);
-    if (d >= 0) lean *= clamp((d - 0.22) / (BODY.leanOffset * s.size), 0, 1);
-  }
-  s.lean += (lean - s.lean) * Math.min(1, 15 * DT); if (Math.abs(lean - s.lean) < 0.004) s.lean = lean; // Quick to start, soft to arrive
 
   if (pressed & BTN.swap && s.holster >= 0) {
     const w = s.weapon, a = s.ammo;
@@ -135,24 +136,21 @@ const DRIVER_BUTTONS = BTN.fire | BTN.ads | BTN.reload | BTN.mega | BTN.use | BT
 
 /** The four powers. All of them are movement or state of one body, so the client predicts them outright. */
 function powers(s: SimState, pressed: number, mx: number, my: number, out: StepOut) {
-  for (const k of POWER_CD) s[k] = down(s[k]);
-  s.megaT = down(s.megaT); s.shieldT = down(s.shieldT);
+  s.pounceCd = down(s.pounceCd); s.megaT = down(s.megaT); s.shieldT = down(s.shieldT);
   if (s.flashT > 0) {
     s.flashT = down(s.flashT);
     if (!s.flashT) { const v = horizSpeed(s); if (v > POWER.flashExit) { s.vx *= POWER.flashExit / v; s.vz *= POWER.flashExit / v; } }
   }
-  if (pressed & BTN.pounce && s.cdPounce <= 0 && s.mode !== MODE.mantle) {
+  if (pressed & BTN.pounce && s.hasPounce > 0 && s.pounceCd <= 0 && s.mode !== MODE.mantle) {
     // Along the stick if it is pushed, otherwise where the camera looks.
     const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw), l = Math.hypot(mx, my), f = l > 0.2 ? my / l : 1, r = l > 0.2 ? mx / l : 0;
     const x = cos * r - sin * f, z = -sin * r - cos * f, v = Math.max(POWER.pounceForward, horizSpeed(s));
     s.vx = x * v; s.vz = z * v; s.vy = POWER.pounceUp; s.mode = MODE.walk; s.grounded = 0; s.air = MOVE.coyote; s.jumpBuf = 0;
-    s.cdPounce = POWERS[PW.pounce]!.cooldown; out.ev |= EV.pounce;
+    s.hasPounce--; s.pounceCd = POWER.pounceGap; out.ev |= EV.pounce;
   }
-  if (pressed & BTN.flash && s.cdFlash <= 0) { s.flashT = POWERS[PW.flash]!.duration; s.cdFlash = POWERS[PW.flash]!.cooldown; s.tac = MOVE.tacTime; out.ev |= EV.flash; }
-  if (pressed & BTN.mega && s.cdMega <= 0) { s.megaT = POWERS[PW.mega]!.duration; s.cdMega = POWERS[PW.mega]!.cooldown; out.ev |= EV.mega; }
-  if (pressed & BTN.shield && s.cdShield <= 0 && s.shieldT <= 0) { // A power core can reset the cooldown while it lasts
-    s.shieldT = POWERS[PW.shield]!.duration; s.cdShield = POWERS[PW.shield]!.cooldown; out.ev |= EV.shield;
-  }
+  if (pressed & BTN.flash && s.hasFlash > 0 && s.flashT <= 0) { s.flashT = POWERS[PW.flash]!.duration; s.hasFlash--; s.tac = MOVE.tacTime; out.ev |= EV.flash; }
+  if (pressed & BTN.mega && s.hasMega > 0 && s.megaT <= 0) { s.megaT = POWERS[PW.mega]!.duration; s.hasMega--; out.ev |= EV.mega; }
+  if (pressed & BTN.shield && s.hasShield > 0 && s.shieldT <= 0) { s.shieldT = POWERS[PW.shield]!.duration; s.hasShield--; out.ev |= EV.shield; }
 }
 
 function move(s: SimState, btn: number, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut, carry: number) {
@@ -208,7 +206,7 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
   if (s.grounded) s.air = 0;
   if (s.mode === MODE.slide) {
     s.modeT += DT;
-    if (!(btn & BTN.crouch) || s.modeT > MOVE.slideTime || speed < MOVE.slideEnd) { s.mode = MODE.walk; s.slideCd = MOVE.slideCooldown; }
+    if (s.modeT > MOVE.slideTime || speed < MOVE.slideEnd) { s.mode = MODE.walk; s.slideCd = MOVE.slideCooldown; }
   }
 
   // ---- Stance: standing up needs headroom

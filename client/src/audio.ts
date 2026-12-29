@@ -35,6 +35,7 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
     magIn: [0.25, seq([0, () => { const l = lp(); return (t) => l(rnd(), 0.25) * env(t, 0.02, 0.02) * 0.8; }], [0.055, () => click(900, 9, 0.009, 1.5)], [0.06, () => click(2100, 14, 0.004, 0.8)])],
     bolt: [0.3, seq([0, () => click(1700, 11, 0.007)], [0.085, () => click(1150, 9, 0.01, 1.5)], [0.09, () => click(2900, 16, 0.004, 0.7)])],
     step_concrete: step(0.14, 0.5, 0.42), step_dirt: step(0.07, 0.55, 0.3), step_wood: step(0.1, 0.9, 0.2, 210), step_metal: step(0.12, 0.6, 0.25, 460),
+    wings: [1.3, () => { const l = lp(), h = lp(); return (t) => { const n = l(rnd(), 0.34); return (n - h(n, 0.05)) * (0.3 + 0.7 * Math.max(0, Math.sin(6.283 * 13 * t + Math.sin(t * 31))) ** 2) * env(t, 0.05, 0.42) * 2.4; }; }],
     jump: [0.2, () => { const l = lp(); return (t) => l(rnd(), 0.09) * env(t, 0.02, 0.05) * 1.8; }],
     land: [0.3, () => { const l = lp(); return (t) => l(rnd(), 0.08) * env(t, 0.002, 0.05) * 3 + Math.sin(6.283 * 58 * t) * env(t, 0.002, 0.05) * 0.8; }],
     slide: [0.75, () => { const l = lp(), h = lp(); return (t) => { const n = l(rnd(), 0.22); return (n - h(n, 0.02)) * env(t, 0.04, 0.26) * 1.6; }; }],
@@ -71,7 +72,7 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
     flash: [1.1, () => { const h = lp(); let w = 0; return (t) => { const f = 180 + 1500 * Math.min(1, t * 5) - 700 * Math.max(0, t - 0.75); w += (6.283 * f) / sr; const n = rnd(); return (Math.sin(w) * 0.2 + Math.sin(w * 1.503) * 0.12 + (n - h(n, 0.5)) * 0.34 * (0.5 + 0.5 * Math.sin(t * 210))) * env(t, 0.015, 0.45) * 2.1 + (Math.random() < 0.004 ? 0.5 * Math.exp(-t * 3) : 0); }; }],
     mega: [1.2, () => { const l = lp(); return (t) => { let q = 0; for (const [i, f] of [98, 146.8, 196, 293.7].entries()) q += Math.tanh(Math.sin(6.283 * f * t + Math.sin(6.283 * f * 0.501 * t)) * 2) * env(Math.max(0, t - i * 0.045), 0.01, 0.35) * 0.3; return q + l(rnd(), 0.2) * env(t, 0.001, 0.03) * 2.3; }; }],
     shield: [0.9, bell(330, [[0, 1], [0.06, 1.5], [0.12, 2]], 0.26)],
-    med: [0.7, bell(523.25, [[0, 1], [0.09, 1.335], [0.18, 1.5]], 0.2)], armor: [0.4, seq([0, () => click(620, 8, 0.012, 2.1)], [0.08, () => click(980, 10, 0.012, 1.9)], [0.14, () => click(1320, 12, 0.01, 1.4)])], core: [1.1, bell(392, [[0, 1], [0.05, 1.5], [0.1, 2], [0.15, 3], [0.22, 4]], 0.28)],
+    med: [0.7, bell(523.25, [[0, 1], [0.09, 1.335], [0.18, 1.5]], 0.2)], armor: [0.4, seq([0, () => click(620, 8, 0.012, 2.1)], [0.08, () => click(980, 10, 0.012, 1.9)], [0.14, () => click(1320, 12, 0.01, 1.4)])], crate: [1.1, bell(392, [[0, 1], [0.05, 1.5], [0.1, 2], [0.15, 3], [0.22, 4]], 0.28)],
     // Kill streaks: thunder, the crackle before it, a dog, an engine turning over
     thunder: [4.2, () => { const a = lp(), b = lp(), c = lp(); return (t) => { const n = rnd(), tear = t < 0.22 ? (Math.random() < 0.35 ? n : 0) * env(t, 0.0005, 0.09) * 1.9 : 0; return Math.tanh(tear + a(n, 0.4 * Math.exp(-t * 9) + 0.02) * env(t, 0.002, 0.2) * 3.4 + b(n, 0.014) * env(t, 0.08, 1.1) * 6 * (1 + 0.6 * Math.sin(t * 13) * Math.sin(t * 5.1)) + c(n, 0.005) * env(t, 0.3, 1.3) * 7); }; }],
     crackle: [0.95, () => { const h = lp(); let q = 0; return (t) => { if (Math.random() < 0.004 + t * 0.02) q = 1; q *= 0.9; const n = rnd(); return (n - h(n, 0.5)) * q * (0.3 + t) + Math.sin(6.283 * 118 * t) * 0.09 * t; }; }],
@@ -84,6 +85,11 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
     knife: [0.22, () => { const l = lp(), h = lp(); return (t) => { const n = l(rnd(), 0.18 + 0.4 * t); return (n - h(n, 0.04)) * env(t, 0.012, 0.07) * 2.2 + Math.sin(6.283 * 180 * t) * env(t, 0.001, 0.03) * 0.25; }; }],
     geiger: [0.5, () => { let q = 0; return (t) => { if (Math.random() < 0.0011) q = 1; q *= 0.94; return q * (Math.random() > 0.5 ? 0.8 : -0.8) * clamp((0.5 - t) / 0.05, 0, 1); }; }],
     riser: [0.7, () => { let w = 0; const h = lp(); return (t) => { w += (6.283 * (300 + 1500 * t * t)) / sr; const n = rnd(); return (Math.sin(w) * 0.2 + (n - h(n, 0.4)) * 0.2) * clamp(t / 0.6, 0, 1) ** 2 * clamp((0.7 - t) / 0.05, 0, 1); }; }],
+    // A grenade leaving the tube, and any charge going off: a slap, a short roar, then debris coming down
+    thunk: [0.35, () => { const l = lp(); return (t) => Math.tanh(Math.sin(6.283 * (118 * t + 3 * (1 - Math.exp(-t * 40)))) * env(t, 0.001, 0.045) * 1.8 + l(rnd(), 0.3) * env(t, 0.0008, 0.02) * 2.2) * 0.85; }],
+    blast: [2.2, () => { const a = lp(), b = lp(), c = lp(); return (t) => { const n = rnd(), patter = Math.random() < 0.02 * Math.exp(-t * 1.6) && t > 0.25 ? n * 0.35 : 0; return Math.tanh((n - a(n, 0.4)) * env(t, 0.0004, 0.008) * 1.6 + b(n, 0.26 * Math.exp(-t * 7) + 0.02) * env(t, 0.001, 0.16) * 4 + c(n, 0.014) * env(t, 0.03, 0.55) * 4.5 + Math.sin(6.283 * (38 * t + 5 * (1 - Math.exp(-t * 22)))) * env(t, 0.001, 0.2) * 1.7) * 0.9 + patter; }; }],
+    pump: [0.36, seq([0, () => click(1050, 9, 0.011, 1.5)], [0.02, () => { const l = lp(); return (t) => l(rnd(), 0.24) * env(t, 0.02, 0.05) * 0.8; }], [0.19, () => click(1350, 10, 0.01, 1.7)], [0.2, () => click(2700, 15, 0.004, 0.7)])],
+    bell: [5, () => (t) => { let s = 0; for (const [q, g, d] of [[0.5, 0.5, 2.4], [1, 0.8, 1.7], [1.19, 0.5, 1.2], [1.5, 0.35, 0.9], [2, 0.5, 0.7], [2.74, 0.25, 0.4], [4.1, 0.16, 0.2]] as const) s += Math.sin(6.283 * 311 * q * t) * g * env(t, 0.0015, d); return Math.tanh(s * 0.6); }],
     boom: [1.1, () => { const l = lp(); return (t) => Math.tanh(Math.sin(6.283 * (36 * t + 4.2 * (1 - Math.exp(-t * 26)))) * env(t, 0.001, 0.22) * 2.4 + l(rnd(), 0.12) * env(t, 0.001, 0.05) * 3) * 0.9; }],
     bounce: [0.12, () => click(1300, 12, 0.006, 0.9)],
     beep: [0.12, () => (t) => Math.sin(6.283 * 760 * t) * Math.min(1, t / 0.004) * clamp((0.11 - t) / 0.02, 0, 1) * 0.35], go: [0.4, () => (t) => Math.sin(6.283 * 1140 * t) * Math.min(1, t / 0.004) * clamp((0.38 - t) / 0.1, 0, 1) * 0.35],
@@ -91,9 +97,19 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
     wind: [9, () => { const a = lp(), b = lp(); return (t) => { const g = 0.5 + 0.28 * Math.sin((t / 9) * 6.283 * 2) + 0.18 * Math.sin((t / 9) * 6.283 * 5 + 1); return b(a(rnd(), 0.035 + 0.03 * g), 0.12) * g * 2.6; }; }],
   };
 }
+/** Metres a second. Anything nearer than the second number is heard at once: the ear would not tell. */
+const SPEED_OF_SOUND = 343, NEAR_ENOUGH = 17;
+export const soundDelay = (metres: number): number => (metres < NEAR_ENOUGH ? 0 : metres / SPEED_OF_SOUND);
 /** Sounds loud enough to come back off the walls, and sounds that must never be ducked. */
-const ECHO = new Set(["shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
-const FEEDBACK = new Set(["mark", "markHead", "killThump", "killBell", "medal", "medalBig", "victory", "defeat", "xp", "levelUp", "heart", "hurt", "ui", "beep", "go", "med", "armor", "core", "boom", "riser", "siren", "geiger", "streakReady"]);
+const ECHO = new Set(["bell", "shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "blast", "thunk", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
+const FEEDBACK = new Set(["mark", "markHead", "killThump", "killBell", "medal", "medalBig", "victory", "defeat", "xp", "levelUp", "heart", "hurt", "ui", "beep", "go", "med", "armor", "crate", "boom", "riser", "siren", "geiger", "streakReady"]);
+/** What a gun sounds like next to the rifle: which recording, how high, and how loud to others and to whoever fires it. */
+interface GunVoice { id: "shot" | "sniper" | "mini"; rate: number; near: number; own: number; /** A push of bass under it. */ thump?: number }
+const RIFLE_VOICE: GunVoice = { id: "shot", rate: 1, near: 1, own: 0.72 };
+const GUN_VOICE: Readonly<Record<number, GunVoice>> = {
+  [WP.sniper]: { id: "sniper", rate: 1, near: 1, own: 0.95 }, [WP.minigun]: { id: "mini", rate: 1, near: 0.55, own: 0.42 }, [WP.pistol]: { id: "shot", rate: 1.17, near: 0.7, own: 0.62 },
+  [WP.shotgun]: { id: "shot", rate: 0.66, near: 1, own: 0.8, thump: 0.34 }, [WP.smg]: { id: "shot", rate: 1.32, near: 0.6, own: 0.46 }, [WP.marksman]: { id: "sniper", rate: 1.18, near: 0.85, own: 0.72 }, [WP.revolver]: { id: "shot", rate: 0.82, near: 0.95, own: 0.78, thump: 0.24 },
+};
 const VARIANTS: Record<string, number> = { shot: 5, step_concrete: 4, step_dirt: 4, step_wood: 3, step_metal: 3, hit_metal: 2, ricochet: 3, crack: 2, arrowHit: 2, axeHit: 2 };
 export const footSurface = (m: number) => { const n = MATERIALS[m]; return n === "metal" ? "step_metal" : n === "wood" ? "step_wood" : n === "dirt" || n === "sandbag" ? "step_dirt" : "step_concrete"; };
 export const impactSound = (m: number) => { const n = MATERIALS[m]; return n === "metal" ? "hit_metal" : n === "wood" ? "hit_wood" : n === "dirt" || n === "sandbag" ? "hit_dirt" : "hit_concrete"; };
@@ -195,13 +211,14 @@ export class AudioSystem {
     if (blocked || d > 30) { const f = c.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = blocked ? 1100 : clamp(14000 - d * 130, 2500, 14000); n = n.connect(f); }
     n.connect(g).connect(pan).connect(this.world); if (ECHO.has(name)) { const e = c.createGain(); e.gain.value = 0.9; pan.connect(e); e.connect(this.yard); e.connect(this.room); }
     this.playing++; s.onended = () => { this.playing--; pan.disconnect(); };
-    s.start();
+    s.start(c.currentTime + soundDelay(d));
   }
   /** One shot by somebody else, with whatever they carry. */
   gunshot(p: Vec3, weapon: number, mega: boolean) {
     if (weapon === WP.knife) { this.at("knife", p, 0.7, 10); return; }
-    const w = WEAPONS[weapon] ?? WEAPONS[0]!, id = weapon === WP.sniper ? "sniper" : weapon === WP.minigun ? "mini" : "shot", near = this.bufs.has(id) ? id : "shot", dist = this.bufs.has(`${id}Far`) ? `${id}Far` : "shotFar";
-    const d = Math.hypot(p.x - this.pos.x, p.y - this.pos.y, p.z - this.pos.z), rate = (0.96 + Math.random() * 0.08) * (mega ? 0.72 : 1) * (weapon === WP.pistol ? 1.16 : 1), loud = weapon === WP.minigun ? 0.55 : weapon === WP.pistol ? 0.7 : 1;
+    if (weapon === WP.launcher) { this.at("thunk", p, 0.9, 90); return; }
+    const w = WEAPONS[weapon] ?? WEAPONS[0]!, g = GUN_VOICE[weapon] ?? RIFLE_VOICE, id = g.id, near = this.bufs.has(id) ? id : "shot", dist = this.bufs.has(`${id}Far`) ? `${id}Far` : "shotFar";
+    const d = Math.hypot(p.x - this.pos.x, p.y - this.pos.y, p.z - this.pos.z), rate = (0.96 + Math.random() * 0.08) * (mega ? 0.72 : 1) * g.rate, loud = g.near;
     const far = clamp((d - 22) / 18, 0, 1); // One hands over to the other: both at full at once sounds like an echo
     if (far < 1) this.at(near, p, 1.05 * (1 - far) * loud, 75, rate);
     if (far > 0) this.at(dist, p, 0.9 * far * loud, w.sound, rate);
@@ -210,7 +227,8 @@ export class AudioSystem {
   ownShot(weapon: number, mega: boolean) {
     const v = 0.97 + Math.random() * 0.06, low = mega ? 0.7 : 1;
     if (weapon === WP.bow) this.play("bowShot", 0.9, v * low); else if (weapon === WP.tomahawk) this.play("axeThrow", 0.9, v * low); else if (weapon === WP.knife) this.play("knife", 0.85, v);
-    else { const id = weapon === WP.sniper ? "sniper" : weapon === WP.minigun ? "mini" : "shot"; this.play(this.bufs.has(id) ? id : "shot", weapon === WP.minigun ? 0.42 : weapon === WP.sniper ? 0.95 : weapon === WP.pistol ? 0.62 : 0.72, v * low * (weapon === WP.pistol ? 1.18 : 1)); }
+    else if (weapon === WP.launcher) this.play("thunk", 0.7, v * low);
+    else { const g = GUN_VOICE[weapon] ?? RIFLE_VOICE; this.play(this.bufs.has(g.id) ? g.id : "shot", g.own, v * low * g.rate); if (g.thump) this.play("boom", g.thump, 1.5); }
     if (mega) this.play("boom", weapon === WP.minigun ? 0.12 : 0.4, 1.3);
   }
 
@@ -220,13 +238,13 @@ export class AudioSystem {
   say(line: string, delay = 0) {
     const c = this.ctx, b = this.bufs.get(`a_${line}`)?.[0]; if (!c || !b || !settings.announcer) return;
     const at = Math.max(c.currentTime + delay, this.speakingUntil); if (at > c.currentTime + 1.6) return; // Old news
-    this.speakingUntil = at + b.duration * 0.8; const s = c.createBufferSource(), g = c.createGain(); s.buffer = b; g.gain.value = 0.62; s.connect(g).connect(this.master); s.start(at);
+    this.speakingUntil = at + b.duration * 0.8; const s = c.createBufferSource(), g = c.createGain(); s.buffer = b; g.gain.value = 0.42; s.connect(g).connect(this.master); s.start(at);
   }
   /** Somebody on the net every so often. */
   chatter(now: number) {
     if (!this.ctx || !settings.radio || !this.bufs.has("radio")) return; if (!this.nextRadio) this.nextRadio = now + 6000; if (now < this.nextRadio) return;
-    this.nextRadio = now + 16000 + Math.random() * 24000; const s = this.source("radio", 1, this.lastLine); if (!s) return; this.lastLine = s.buffer;
-    const g = this.ctx.createGain(); g.gain.value = 0.09; s.connect(g).connect(this.world); s.start();
+    this.nextRadio = now + 30000 + Math.random() * 40000; const s = this.source("radio", 1, this.lastLine); if (!s) return; this.lastLine = s.buffer;
+    const g = this.ctx.createGain(); g.gain.value = 0.035; s.connect(g).connect(this.world); s.start();
   }
   private lastLine: AudioBuffer | null = null;
 }

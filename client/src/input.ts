@@ -2,9 +2,9 @@ import { BTN, clamp } from "@winkit/shared";
 import { isTouch, settings } from "./settings";
 
 const KEYS: Record<string, number> = {
-  Space: BTN.jump, KeyC: BTN.crouch, ControlLeft: BTN.crouch, KeyR: BTN.reload, KeyF: BTN.pounce, KeyX: BTN.flash, KeyZ: BTN.mega, KeyG: BTN.shield, Digit1: BTN.pounce, Digit2: BTN.flash, Digit3: BTN.mega, Digit4: BTN.shield, KeyQ: BTN.leanL, KeyT: BTN.swap,
+  Space: BTN.jump, KeyC: BTN.crouch, ControlLeft: BTN.crouch, KeyR: BTN.reload, KeyF: BTN.pounce, KeyX: BTN.flash, KeyZ: BTN.mega, KeyG: BTN.shield, Digit1: BTN.pounce, Digit2: BTN.flash, Digit3: BTN.mega, Digit4: BTN.shield, KeyE: BTN.use, KeyT: BTN.swap,
 };
-const PAD: [number, number][] = [[7, BTN.fire], [6, BTN.ads], [0, BTN.jump], [1, BTN.crouch], [2, BTN.reload], [5, BTN.pounce], [4, BTN.flash], [3, BTN.mega], [11, BTN.shield], [10, BTN.sprint], [14, BTN.leanL], [15, BTN.leanR], [13, BTN.use], [12, BTN.swap]];
+const PAD: [number, number][] = [[7, BTN.fire], [6, BTN.ads], [0, BTN.jump], [1, BTN.crouch], [2, BTN.reload], [5, BTN.pounce], [4, BTN.flash], [3, BTN.mega], [11, BTN.shield], [10, BTN.sprint], [13, BTN.use], [12, BTN.swap]];
 const DOUBLE_TAP = 280;
 /** Menu directions on the stick, in the bits above the pad's own buttons. */
 const NAV = { up: 1 << 20, down: 1 << 21, left: 1 << 22, right: 1 << 23 };
@@ -18,12 +18,12 @@ export class Input {
   /** Extra look multiplier while zoomed. */
   zoom = 1;
   locked = false; scoreboard = false; /** Full map, held open or toggled. */ map = false; /** Push to talk is down. */ talk = false; touching = false;
-  /** True when E / D-pad down should pick up rather than lean. */ nearUse = false; usingPad = false;
+  usingPad = false;
   onMenu: (act: "up" | "down" | "left" | "right" | "ok" | "back") => void = () => {};
   /** Call in the next streak reward. */ onStreak: () => void = () => {};
   /** Previous or next player, asked for while watching. */ onWatch: (dir: -1 | 1) => void = () => {};
   onLock: (on: boolean) => void = () => {}; onLook: (dx: number, dy: number) => void = () => {}; onGesture: () => void = () => {}; onEscape: () => void = () => {};
-  private held = 0; private tapped = 0; /** What the last tap of E meant. */ private tappedE = 0; private keys = new Set<string>(); private tac = false; private lastShift = 0; private adsOn = false; private crouchOn = false;
+  private held = 0; private tapped = 0; private keys = new Set<string>(); private tac = false; private lastShift = 0; private adsOn = false; private crouchOn = false;
   private stick = { x: 0, y: 0 }; private touchBtn = 0; private padPrev = 0; private padTac = false;
   /** Whether game input is wanted at all (a match is on screen). */
   active = false;
@@ -58,7 +58,7 @@ export class Input {
   get captured() { return this.locked || this.touching; }
   /** Looking over someone's shoulder: presses choose whom to watch and never reach the game. Nothing pressed carries over, either way. */
   get watching() { return this.spectate; }
-  set watching(on: boolean) { if (on === this.spectate) return; this.spectate = on; this.held = this.tapped = this.tappedE = this.touchBtn = this.urgent = 0; this.tac = this.adsOn = this.crouchOn = false; }
+  set watching(on: boolean) { if (on === this.spectate) return; this.spectate = on; this.held = this.tapped = this.touchBtn = this.urgent = 0; this.tac = this.adsOn = this.crouchOn = false; }
   private spectate = false;
   private look(dx: number, dy: number) {
     dx *= this.zoom; dy *= this.zoom * (settings.invertY ? -1 : 1);
@@ -71,12 +71,10 @@ export class Input {
   private press(b: number, at = performance.now()) { this.held |= b; this.tap(b, at); }
   /** For things that have no release, like the wheel: down for one tick only. */
   private tap(b: number, at: number) { this.tapped |= b; if (!this.urgent) this.urgent = at; }
-  /** E picks up when there is something to pick up, and leans otherwise. Never both. */
-  private get actionE() { return this.nearUse ? BTN.use : BTN.leanR; }
   private pressAds() { if (settings.toggleAds) this.adsOn = !this.adsOn; else this.press(BTN.ads); }
-  private release() { this.held = this.tapped = this.tappedE = this.urgent = 0; this.keys.clear(); this.tac = false; this.scoreboard = this.talk = false; this.adsOn = false; }
+  private release() { this.held = this.tapped = this.urgent = 0; this.keys.clear(); this.tac = false; this.scoreboard = this.talk = false; this.adsOn = false; }
   /** Drops toggles, e.g. on respawn. */
-  reset() { this.adsOn = this.crouchOn = false; this.tapped = this.tappedE = 0; this.map = false; }
+  reset() { this.adsOn = this.crouchOn = false; this.tapped = 0; this.map = false; }
   private key(e: KeyboardEvent, down: boolean) {
     if (!this.active || e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
     if (e.code === "Tab") { e.preventDefault(); this.scoreboard = down; return; }
@@ -89,7 +87,6 @@ export class Input {
     if (down && this.watching) { const dir = WATCH_KEYS[e.code]; if (dir) { this.onWatch(dir); return; } }
     if (down) this.keys.add(e.code); else this.keys.delete(e.code);
     if (down && this.watching) return;
-    if (e.code === "KeyE") { if (down) { this.tappedE = this.actionE; this.tap(0, e.timeStamp); } return; } // Held state lives in `keys`, so letting go clears it wherever the player is
     if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
       if (down) { const t = performance.now(); if (t - this.lastShift < DOUBLE_TAP) this.tac = true; this.lastShift = t; } else this.tac = false;
       return;
@@ -106,14 +103,12 @@ export class Input {
     let mx = k("KeyD") + k("ArrowRight") - k("KeyA") - k("ArrowLeft"), my = k("KeyW") + k("ArrowUp") - k("KeyS") - k("ArrowDown");
     let b = this.held | this.tapped | this.touchBtn;
     if (k("ShiftLeft") || k("ShiftRight")) b |= BTN.sprint | (this.tac ? BTN.tac : 0);
-    b |= k("KeyE") ? this.actionE : this.tappedE;
     if (this.adsOn) b |= BTN.ads;
     if (this.crouchOn) { b |= BTN.crouch; if (b & (BTN.sprint | BTN.jump)) this.crouchOn = false; }
-    this.tapped = this.tappedE = this.urgent = 0;
+    this.tapped = this.urgent = 0;
     if (this.stick.x || this.stick.y) { mx += this.stick.x; my += this.stick.y; if (this.stick.y > 0.92) b |= BTN.sprint; }
     const pad = this.readPad(dt, playing); if (!playing || this.watching) return { buttons: 0, mx: 0, my: 0 };
     if (pad) { mx += pad.mx; my += pad.my; b |= pad.b; this.usingPad = true; }
-    if (this.nearUse && (b & BTN.leanR) && this.usingPad) { b = (b & ~BTN.leanR) | BTN.use; }
     return { buttons: b, mx: clamp(mx, -1, 1), my: clamp(my, -1, 1) };
   }
   private readPad(dt: number, playing: boolean) {
@@ -131,7 +126,6 @@ export class Input {
     if (fresh & (1 << 9)) this.onStreak(); // Start
     const live = down & ~this.padSpent;
     let b = 0; for (const [i, bit] of PAD) if (live & (1 << i)) b |= bit;
-    if (this.nearUse && live & (1 << 15 | 1 << 13)) b |= BTN.use;
     if (b & BTN.sprint && !(this.padPrev & BTN.sprint)) { const t = performance.now(); this.padTac = t - this.lastShift < 400; this.lastShift = t; }
     if ((b & BTN.use) && !(this.padPrev & BTN.use)) this.urgent ||= performance.now();
     if ((b & BTN.swap) && !(this.padPrev & BTN.swap)) this.urgent ||= performance.now();

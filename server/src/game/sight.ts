@@ -8,7 +8,7 @@ import type { Player } from "./player";
 
 /** Seconds of movement looked ahead: a round trip, the delay others are drawn with, and the time between two looks. */
 const LEAD = 0.35;
-/** How far to the side of a viewer it is also looked from: a quick step or a lean. */
+/** How far to the side of a viewer it is also looked from: a quick step. */
 const ASIDE = 0.9;
 /** Ticks somebody stays known after the last clear line, and how long a clear line is trusted before the next look. */
 const GRACE = 30, TRUST = 15;
@@ -85,7 +85,7 @@ export class Sight {
   /** Works out the places around a player: the free ones always, the others when `all`. One behind a wall does not count: nobody can look from there. */
   private measure(p: Player, all: boolean): void {
     const s = p.sim; let b = this.bodies.get(p.id); if (!b) all = true; if (!b) this.bodies.set(p.id, (b = { at: new Float64Array(PLACES * 3), ok: new Array<boolean>(PLACES).fill(false), sides: false, moving: false }));
-    const { at, ok } = b, side = Math.cos(s.yaw) * s.lean * 0.4 * s.size, back = -Math.sin(s.yaw) * s.lean * 0.4 * s.size, x = s.x + side, y = s.y + s.eye * s.size, z = s.z + back;
+    const { at, ok } = b, x = s.x, y = s.y + s.eye * s.size, z = s.z;
     const put = (i: number, px: number, py: number, pz: number, check: boolean) => { at[i * 3] = px; at[i * 3 + 1] = py; at[i * 3 + 2] = pz; ok[i] = !check || this.phys.clear(x, y, z, px, py, pz); };
     put(EYE, x, y, z, false); put(FEET, s.x, s.y + 0.3, s.z, false); if (!all) return;
     const moving = (b.moving = Math.hypot(s.vx, s.vy, s.vz) > 0.2); put(SOON, x + s.vx * LEAD, y + Math.max(0, s.vy) * LEAD, z + s.vz * LEAD, moving); if (!ok[SOON]) put(SOON, x, y, z, false);

@@ -2,7 +2,7 @@ import { Client, type Room } from "@colyseus/sdk";
 import { MSG, type ClientMessages, type JoinOptions, type Phase, type ServerMessages } from "@winkit/shared";
 
 export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean; bot: boolean }
-export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; practice: boolean; timeLimit: number; players: Map<string, PlayerRow> }
+export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; practice: boolean; timeLimit: number; /** The weather, and who won the match before; 0 is nobody. */ sky: number; champion: number; players: Map<string, PlayerRow> }
 
 const TOKEN = "winkit.session";
 /** Where the match server lives. Pages builds set VITE_SERVER_URL; a self-hosted build uses its own origin. */
@@ -11,6 +11,9 @@ export const SERVER_URL: string = import.meta.env.VITE_SERVER_URL || (import.met
 export type Handlers = { [K in keyof ServerMessages]: (m: ServerMessages[K]) => void } & {
   snapshot: (b: Uint8Array) => void; state: (s: MatchState) => void; dropped: () => void; restored: () => void; left: (reason: string) => void;
 };
+
+/** Every message the server sends. Written as a record so that leaving one out does not compile. */
+const HEARD: Record<keyof ServerMessages, true> = { welcome: true, spawn: true, hit: true, hurt: true, kill: true, power: true, fly: true, land: true, axe: true, item: true, drop: true, take: true, crate: true, crateOpen: true, fuel: true, bell: true, zone: true, rtc: true, end: true, notice: true, earned: true, streak: true, dogs: true, bolt: true, park: true, board: true };
 
 export class Net {
   private client = new Client(SERVER_URL);
@@ -35,7 +38,7 @@ export class Net {
     room.reconnection.maxEnqueuedMessages = 0; room.reconnection.maxRetries = 12; room.reconnection.minUptime = 0;
     sessionStorage.setItem(TOKEN, room.reconnectionToken);
     room.onMessage(MSG.snapshot, (b: Uint8Array) => { if (this.room === room) this.h.snapshot(b); });
-    for (const k of ["welcome", "spawn", "hit", "hurt", "kill", "power", "fly", "land", "axe", "item", "drop", "take", "zone", "rtc", "end", "notice", "earned", "streak", "dogs", "bolt", "park", "board"] as const)
+    for (const k of Object.keys(HEARD) as (keyof ServerMessages)[])
       room.onMessage(k, (m: never) => { if (this.room === room) (this.h[k] as (m: never) => void)(m); });
     room.onStateChange((s) => { if (this.room === room) this.h.state(s); });
     room.onDrop(() => { if (this.room === room) this.h.dropped(); });

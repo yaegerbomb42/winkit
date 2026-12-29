@@ -20,6 +20,8 @@ export type PlayerInfo = SchemaType<typeof PlayerInfo>;
 export const RoomState = schema({
   phase: t.string(), phaseEnd: t.uint32(),
   host: t.uint8(), code: t.string(), isPrivate: t.boolean(), timeLimit: t.uint16(), players: t.map(PlayerInfo), practice: t.boolean(),
+  /** The weather, and who won the match before. */
+  sky: t.uint8(), champion: t.uint8(),
 }, "RoomState");
 export type RoomState = SchemaType<typeof RoomState>;
 
@@ -68,7 +70,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     });
     if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav()); lobbies.add(this); }
     const s = new RoomState();
-    s.code = this.roomId; s.isPrivate = isPrivate; s.practice = practising; s.timeLimit = this.match.settings.timeLimit; s.players = new MapSchema<PlayerInfo>();
+    s.code = this.roomId; s.isPrivate = isPrivate; s.practice = practising; s.timeLimit = this.match.settings.timeLimit; s.sky = s.champion = 0; s.players = new MapSchema<PlayerInfo>();
     this.state = s;
     if (isPrivate) await this.setPrivate(true);
 
@@ -84,7 +86,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
         if (id) fn(id, (msg && typeof msg === "object" ? msg : {}) as Partial<T>);
       });
     this.onMessage("hello", (client: Client) => {
-      const welcome: ServerMessages["welcome"] = { id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
+      const welcome: ServerMessages["welcome"] = { id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, crates: this.match.crates.list, burnt: this.match.scenery.spent(), earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
       client.send("welcome", welcome);
     });
     if (practising) on<ClientMessages["practice"]>("practice", (id, msg) => { practice(this.match, id, msg); }); else on("start", (id) => this.match.requestStart(id));
@@ -118,7 +120,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     let id = 1; while (m.players.has(id)) id++;
     return id;
   }
-  info(): LobbyInfo { const people = this.match.people.length; return { phase: this.match.phase, people, bots: this.match.players.size - people }; }
+  info(): LobbyInfo { const people = this.match.people.length; return { phase: this.match.phase, people, bots: this.match.players.size - people, startsIn: this.match.startsIn }; }
   private uniqueName(name: string) {
     const taken = new Set([...this.match.players.values()].map((p) => p.name));
     for (let i = 2, base = name; taken.has(name); i++) name = `${base.slice(0, 13)} ${i}`;
@@ -170,7 +172,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   /** Mirrors scoreboard facts into Colyseus state, which only transmits what changed. */
   private sync() {
     const m = this.match, s = this.state;
-    s.phase = m.phase; s.phaseEnd = m.phaseEnd; s.host = m.hostId;
+    s.phase = m.phase; s.phaseEnd = m.phaseEnd; s.host = m.hostId; s.sky = m.sky; s.champion = m.champion;
     s.timeLimit = m.settings.timeLimit;
     for (const p of m.players.values()) {
       const key = String(p.id);

@@ -25,7 +25,7 @@ interface Slot { soldier: Soldier; pose: EntitySample }
 export class LobbyStage {
   readonly marks: LobbyMark[] = [];
   private people = new Map<number, Slot>();
-  private pose: EntitySample = { id: 0, flags: FL.grounded, x: 0, y: 0, z: 0, yaw: Math.PI, pitch: 0, eye: 1.64, lean: 0, weapon: 0, size: 1 };
+  private pose: EntitySample = { id: 0, flags: FL.grounded, x: 0, y: 0, z: 0, yaw: Math.PI, pitch: 0, eye: 1.64, weapon: 0, size: 1 };
   active = false;
 
   /** Middle of the line and which way it faces; set from the map. */

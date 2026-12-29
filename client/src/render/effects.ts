@@ -102,6 +102,19 @@ export class Effects {
   }
   /** Something left the ground hard, or came down hard. */
   slam(p: Vec3, size: number) { this.dust(p.x, p.y, p.z, Math.round(8 * size), 0.3 * size); this.ring(p, 0, 1, 0, 2.4 * size, 0.4, 0xcfc4a8); }
+  /** Something went off: a ball of fire, a ring along the ground, sparks, clods and slow dark smoke. */
+  blast(p: Vec3, radius: number): void {
+    const R = Math.random, k = radius / 5.5; this.emit({ ...p, life: 0.11, max: 0.11, size: 3.2 * k, r: 6, g: 4, b: 1.8, tile: 6 }); this.ring({ x: p.x, y: p.y + 0.05, z: p.z }, 0, 1, 0, radius, 0.38, 0xffb060);
+    if (this.light) { this.light.position.set(p.x, p.y + 0.6, p.z); this.light.intensity = 60 * k; this.lightT = 0.14; }
+    for (let i = 0; i < 12; i++) { const a = R() * 6.283, v = 2 + R() * 4; this.emit({ x: p.x, y: p.y + 0.3, z: p.z, vx: Math.cos(a) * v, vy: 1 + R() * 3.5, vz: Math.sin(a) * v, life: 0.22 + R() * 0.2, max: 0.42, size: 0.5 * k, grow: 2.6, r: 3.4, g: 1.5, b: 0.4, a: 0.85, drag: 5 }); }
+    for (let i = 0; i < 16; i++) { const a = R() * 6.283, v = 1 + R() * 3.5; this.emit({ x: p.x, y: p.y + 0.4, z: p.z, vx: Math.cos(a) * v, vy: 1.4 + R() * 2.6, vz: Math.sin(a) * v, life: 1.3 + R() * 1.4, max: 2.7, size: 0.55 * k, grow: 1.1, r: 0.13, g: 0.12, b: 0.11, a: 0.5, drag: 2.2, gravity: -0.35, spin: R() - 0.5 }); }
+    for (let i = 0; i < 26; i++) { const a = R() * 6.283, v = 4 + R() * 9; this.emit({ x: p.x, y: p.y + 0.2, z: p.z, vx: Math.cos(a) * v, vy: 2 + R() * 8, vz: Math.sin(a) * v, life: 0.35 + R() * 0.7, max: 1, size: 0.016, r: 4, g: 2, b: 0.6, a: 1, tile: 5, gravity: 11, streak: 0.026, floor: p.y - 0.1 }); }
+    for (let i = 0; i < 14; i++) { const a = R() * 6.283, v = 2 + R() * 6; this.emit({ x: p.x, y: p.y + 0.1, z: p.z, vx: Math.cos(a) * v, vy: 3 + R() * 6, vz: Math.sin(a) * v, life: 1 + R() * 0.6, max: 1.6, size: 0.03 + R() * 0.05, r: 0.2, g: 0.17, b: 0.12, a: 1, tile: 7, gravity: 12, floor: p.y + 0.02 }); }
+  }
+  /** Sun on glass: held for a frame or two, the same size on screen at any distance. */
+  glint(p: Vec3, distance: number, dt: number): void { const life = Math.max(0.03, dt * 2.4); this.emit({ ...p, life, max: life, size: distance * (0.03 + Math.random() * 0.014), r: 9, g: 8.6, b: 7.5, a: 2.4, tile: 6, rot: 0.6 }); }
+  /** Metal on stone under somebody sliding. */
+  sparks(p: Vec3, vx: number, vz: number, n: number): void { const R = Math.random; for (let i = 0; i < n; i++) this.emit({ x: p.x + (R() - 0.5) * 0.4, y: p.y + 0.05, z: p.z + (R() - 0.5) * 0.4, vx: vx * (0.3 + R() * 0.4) + (R() - 0.5) * 2.5, vy: 0.6 + R() * 2.2, vz: vz * (0.3 + R() * 0.4) + (R() - 0.5) * 2.5, life: 0.15 + R() * 0.25, max: 0.4, size: 0.01, r: 3.4, g: 2, b: 0.8, a: 1, tile: 5, gravity: 9, streak: 0.02 }); }
   /** A coloured pop when a power or pickup lands. */
   burst(p: Vec3, color: number) {
     const r = ((color >> 16) & 255) / 80, g = ((color >> 8) & 255) / 80, b = (color & 255) / 80, R = Math.random;

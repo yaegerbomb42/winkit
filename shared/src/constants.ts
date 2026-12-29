@@ -27,8 +27,8 @@ export const NET = {
 /** The one game there is: one life each, last one standing wins, and the blast waves close in. */
 export const RULES = {
   name: "Battle Royale", timeLimit: 480, minPlayers: 2,
-  /** Public rooms wait this long after the second player, so a match rarely starts 1v1. */
-  wait: 30, countdown: 10,
+  /** Seconds a public match gathers people, then the seconds everybody stands ready: a minute in all, which is what menus count down. */
+  wait: 50, countdown: 10,
 } as const;
 /** Someone joining a public battle royale late in the wait pushes the start back to at least this. */
 export const LATE_JOIN_WAIT = 12;
@@ -50,7 +50,6 @@ export const BODY = {
   radius: 0.35,
   standHeight: 1.8, crouchHeight: 1.2,
   standEye: 1.64, crouchEye: 1.06, slideEye: 0.86,
-  leanOffset: 0.42, leanRoll: 0.22,
 } as const;
 
 export const MOVE = {
@@ -60,8 +59,9 @@ export const MOVE = {
   stepHeight: 0.38, snap: 0.24, walkableNormalY: 0.64,
   /** Tactical sprint reserve in seconds, and how fast it refills. */
   tacTime: 4, tacRefill: 0.6,
-  slideMinSpeed: 6.2, slideBoost: 2.6, slideMax: 12, slideFriction: 7.4, slideEnd: 3,
-  slideTime: 1.05, slideCooldown: 0.45,
+  /** Crouch at a sprint and you are committed to a slide: letting go does not cut it short, a jump does. */
+  slideMinSpeed: 6.2, slideBoost: 3.4, slideMax: 12.6, slideFriction: 7.4, slideEnd: 3,
+  slideTime: 1.2, slideCooldown: 0.45,
   /** Ledges between step height and mantleMax can be climbed; low thin ones are vaulted. */
   mantleMin: 0.45, vaultMax: 1.3, mantleMax: 2.15, mantleReach: 0.75,
   jumpBuffer: 0.12, coyote: 0.09,
@@ -69,7 +69,8 @@ export const MOVE = {
 
 // ---- Weapons
 
-export type WeaponId = "rifle" | "sniper" | "bow" | "tomahawk" | "minigun" | "knife" | "pistol";
+export type WeaponId = "rifle" | "sniper" | "bow" | "tomahawk" | "minigun" | "knife" | "pistol"
+  | "shotgun" | "smg" | "marksman" | "revolver" | "launcher";
 export interface WeaponDef {
   id: WeaponId; name: string; summary: string;
   /** What finished someone, for the kill feed. */
@@ -98,6 +99,10 @@ export interface WeaponDef {
   flight: { speed: number; gravity: number; radius: number } | null;
   /** How far it is heard, in metres. */
   sound: number;
+  /** Set for guns that throw a handful of shot: how many, and the cone they fill in radians. Damage is per pellet. */
+  pellets?: { count: number; cone: number };
+  /** Set for things that go off where they land: damage at the centre, falling to nothing at the radius. */
+  blast?: { radius: number; damage: number };
 }
 const RIFLE_RECOIL: WeaponDef["recoil"] = [
   [0.0075, 0], [0.0085, 0.0008], [0.0092, -0.0012], [0.0092, 0.0016], [0.0088, 0.0024], [0.008, 0.0032],
@@ -162,22 +167,62 @@ export const WEAPONS: readonly WeaponDef[] = [
     hipSpreadFirst: 0.008, hipSpreadStep: 0.004, hipSpreadMax: 0.028, moveSpread: 0.014, airSpread: 0.03, adsSpread: 0.002, sway: 0.0012,
     speed: 1.08, spin: 0, flight: null, sound: 90,
   },
+  {
+    id: "shotgun", name: "Pump Shotgun", verb: "blew away", summary: "Ten pellets at once. One good hit up close ends it; past a dozen metres it only stings.",
+    magazine: 6, interval: 0.86, reload: 2.4, reloadEmpty: 2.8, adsTime: 0.16, sprintOut: 0.1, zoom: 0.86,
+    range: 60, falloffStart: 7, falloffEnd: 24, falloffMin: 0.25, damage: { head: 15, chest: 11, stomach: 10, arms: 8, legs: 8 },
+    recoil: [[0.03, 0.004], [0.03, -0.005]], recoilHip: 1.15, recoilCrouch: 0.8, recoilRecover: 8,
+    hipSpreadFirst: 0.006, hipSpreadStep: 0, hipSpreadMax: 0.006, moveSpread: 0.008, airSpread: 0.02, adsSpread: 0, sway: 0.0012,
+    speed: 1.02, spin: 0, flight: null, sound: 170, pellets: { count: 10, cone: 0.05 },
+  },
+  {
+    id: "smg", name: "Submachine Gun", verb: "sprayed", summary: "Fires on the move without drifting much. Rules a room, loses a field.",
+    magazine: 32, interval: 60 / 900, reload: 1.5, reloadEmpty: 1.85, adsTime: 0.13, sprintOut: 0.05, zoom: 0.84,
+    range: 140, falloffStart: 15, falloffEnd: 42, falloffMin: 0.5, damage: { head: 32, chest: 18, stomach: 17, arms: 14, legs: 13 },
+    recoil: [[0.0052, 0.001], [0.0055, -0.0016], [0.005, 0.0022], [0.0046, 0.0012], [0.0042, -0.0024], [0.004, 0.002], [0.004, -0.0018]], recoilHip: 1.05, recoilCrouch: 0.82, recoilRecover: 11,
+    hipSpreadFirst: 0.007, hipSpreadStep: 0.0016, hipSpreadMax: 0.022, moveSpread: 0.004, airSpread: 0.018, adsSpread: 0.0035, sway: 0.0011,
+    speed: 1.1, spin: 0, flight: null, sound: 120,
+  },
+  {
+    id: "marksman", name: "Marksman Rifle", verb: "picked off", summary: "A short scope and heavy rounds, one after another. Two to the head or three to the body.",
+    magazine: 12, interval: 0.27, reload: 2, reloadEmpty: 2.4, adsTime: 0.2, sprintOut: 0.14, zoom: 0.42,
+    range: 450, falloffStart: 130, falloffEnd: 260, falloffMin: 0.8, damage: { head: 96, chest: 42, stomach: 39, arms: 31, legs: 28 },
+    recoil: [[0.017, 0.002], [0.018, -0.0026], [0.017, 0.003], [0.016, -0.002]], recoilHip: 1.4, recoilCrouch: 0.75, recoilRecover: 8,
+    hipSpreadFirst: 0.026, hipSpreadStep: 0.008, hipSpreadMax: 0.05, moveSpread: 0.02, airSpread: 0.045, adsSpread: 0.0004, sway: 0.0015,
+    speed: 0.97, spin: 0, flight: null, sound: 220,
+  },
+  {
+    id: "revolver", name: "Hand Cannon", verb: "gunned down", summary: "Six heavy rounds and a kick like a mule. Two to the body if you can hold it still.",
+    magazine: 6, interval: 0.42, reload: 2.1, reloadEmpty: 2.3, adsTime: 0.16, sprintOut: 0.08, zoom: 0.76,
+    range: 160, falloffStart: 30, falloffEnd: 70, falloffMin: 0.6, damage: { head: 98, chest: 54, stomach: 50, arms: 38, legs: 34 },
+    recoil: [[0.034, 0.005], [0.036, -0.006]], recoilHip: 1.2, recoilCrouch: 0.8, recoilRecover: 7,
+    hipSpreadFirst: 0.012, hipSpreadStep: 0.01, hipSpreadMax: 0.04, moveSpread: 0.016, airSpread: 0.035, adsSpread: 0.0008, sway: 0.0014,
+    speed: 1.06, spin: 0, flight: null, sound: 190,
+  },
+  {
+    id: "launcher", name: "Grenade Launcher", verb: "blew up", summary: "Lobs a grenade that goes off on whatever it touches. Mind your own feet.",
+    magazine: 3, interval: 1.05, reload: 3.4, reloadEmpty: 3.6, adsTime: 0.2, sprintOut: 0.16, zoom: 0.85,
+    range: 160, falloffStart: 159, falloffEnd: 160, falloffMin: 1, damage: { head: 40, chest: 40, stomach: 40, arms: 30, legs: 30 },
+    recoil: [[0.024, 0.003], [0.024, -0.003]], recoilHip: 1.1, recoilCrouch: 0.8, recoilRecover: 7,
+    hipSpreadFirst: 0.008, hipSpreadStep: 0, hipSpreadMax: 0.008, moveSpread: 0.008, airSpread: 0.015, adsSpread: 0.001, sway: 0.0012,
+    speed: 0.95, spin: 0, flight: { speed: 40, gravity: 14, radius: 0.12 }, sound: 90, blast: { radius: 5.5, damage: 78 },
+  },
 ];
-export const WP = { rifle: 0, sniper: 1, bow: 2, tomahawk: 3, minigun: 4, knife: 5, pistol: 6 } as const satisfies Record<WeaponId, number>;
+export const WP = { rifle: 0, sniper: 1, bow: 2, tomahawk: 3, minigun: 4, knife: 5, pistol: 6, shotgun: 7, smg: 8, marksman: 9, revolver: 10, launcher: 11 } as const satisfies Record<WeaponId, number>;
 /** Kills that no weapon made. Sent where a weapon index would be. */
-export const CAUSE = { blast: 101, bolt: 102, dog: 103, roadkill: 104 } as const;
+export const CAUSE = { blast: 101, bolt: 102, dog: 103, roadkill: 104, fuel: 105 } as const;
 export const RECOIL_DELAY = 0.11;
 export const clampWeapon = (a: unknown) => (Number.isInteger(a) && (a as number) >= 0 && (a as number) < WEAPONS.length ? (a as number) : 0);
 
-// ---- Powers: everyone has all four, each on its own key and its own clock
+// ---- Powers: rare, found only in crates that fall out of the sky. Each has its own key
 
 export type PowerId = "pounce" | "flash" | "mega" | "shield";
-export interface PowerDef { id: PowerId; name: string; key: string; cooldown: number; duration: number; summary: string }
+export interface PowerDef { id: PowerId; name: string; key: string; /** Uses in one crate. */ uses: number; duration: number; summary: string }
 export const POWERS: readonly PowerDef[] = [
-  { id: "pounce", name: "Boost Jump", key: "F", cooldown: 10, duration: 0, summary: "Jump high enough for a low roof, the way you are heading." },
-  { id: "flash", name: "Adrenaline", key: "X", cooldown: 15, duration: 3, summary: "Three seconds of running half again as fast as a sprint." },
-  { id: "mega", name: "Heavy Rounds", key: "Z", cooldown: 24, duration: 6, summary: "Six seconds of bullets that hit a quarter harder and glance off a wall once." },
-  { id: "shield", name: "Shield", key: "G", cooldown: 30, duration: 7, summary: "75 extra health for seven seconds. What is left of it fades." },
+  { id: "pounce", name: "Boost Jump", key: "F", uses: 3, duration: 0, summary: "Three jumps high enough for a low roof, the way you are heading." },
+  { id: "flash", name: "Adrenaline", key: "X", uses: 1, duration: 9, summary: "Nine seconds of running half again as fast as a sprint." },
+  { id: "mega", name: "Heavy Rounds", key: "Z", uses: 1, duration: 18, summary: "Eighteen seconds of bullets that hit a quarter harder and glance off a wall once." },
+  { id: "shield", name: "Shield", key: "G", uses: 1, duration: 21, summary: "75 extra health for twenty-one seconds. What is left of it fades." },
 ];
 /** Distinct colours for HUD icons and the glow around a player using that power. */
 export const POWER_COLOR = ["#5ad0ff", "#ffe14a", "#ff7a2e", "#7dff6a"] as const;
@@ -187,15 +232,18 @@ export const POWER = {
   pounceUp: 10.8, pounceForward: 9.5, flashSpeed: 12, flashAccel: 110, flashExit: 9.6,
   megaRadius: 0.03, megaDamage: 1.25, bounces: 1,
   shieldHealth: 75,
+  /** Seconds between two boost jumps, and the most uses of one power anybody can carry. */
+  pounceGap: 1.2, maxUses: 6,
 } as const;
 
 // ---- Items lying around the map
 
-export type ItemKind = "med" | "armor" | "core" | WeaponId;
+export type ItemKind = "med" | "armor" | WeaponId;
 export const ITEMS: Record<ItemKind, { name: string; respawn: number }> = {
-  med: { name: "Field kit", respawn: 180 }, armor: { name: "Armour plate", respawn: 180 }, core: { name: "Power core", respawn: 180 },
+  med: { name: "Field kit", respawn: 180 }, armor: { name: "Armour plate", respawn: 180 },
   rifle: { name: "Assault Rifle", respawn: 180 }, sniper: { name: "Bolt-Action Sniper", respawn: 180 }, bow: { name: "Hunting Bow", respawn: 180 },
   tomahawk: { name: "Tomahawks", respawn: 180 }, minigun: { name: "Pocket Minigun", respawn: 180 }, knife: { name: "Knife", respawn: 180 }, pistol: { name: "Pistol", respawn: 180 },
+  shotgun: { name: "Pump Shotgun", respawn: 180 }, smg: { name: "Submachine Gun", respawn: 180 }, marksman: { name: "Marksman Rifle", respawn: 180 }, revolver: { name: "Hand Cannon", respawn: 180 }, launcher: { name: "Grenade Launcher", respawn: 180 },
 };
 export const ITEM_REACH = 1.7, ARMOR_MAX = 175;
 export const isWeaponItem = (k: ItemKind): k is WeaponId => k in WP;
@@ -212,6 +260,6 @@ export const DECAL = { max: 256, life: 40 } as const;
 
 /** Button bits in a command. */
 export const BTN = {
-  fire: 1, ads: 2, jump: 4, crouch: 8, sprint: 16, tac: 32, reload: 64, pounce: 128, leanL: 256, leanR: 512,
+  fire: 1, ads: 2, jump: 4, crouch: 8, sprint: 16, tac: 32, reload: 64, pounce: 128,
   flash: 1024, mega: 2048, shield: 4096, use: 8192, swap: 16384,
 } as const;

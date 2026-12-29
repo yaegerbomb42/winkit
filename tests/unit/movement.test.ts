@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, BTN, DETAIL_RANGE, EV, MODE, MOVE, POWERS, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, initPhysics, meridian, zoneMargin } from "@winkit/shared";
+import { BODY, BTN, DETAIL_RANGE, EV, MODE, MOVE, POWERS, grantPower, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, initPhysics, meridian, zoneMargin } from "@winkit/shared";
 import { at, flatWorld, run, speed } from "./helpers";
 
 let flat: WorldPhysics;
@@ -23,6 +23,11 @@ describe("ground movement", () => {
     const s = at(0, 30); run(s, flat, 60 * MOVE.tacTime + 30, { my: 1, buttons: BTN.sprint | BTN.tac });
     expect(speed(s)).toBeCloseTo(MOVE.sprint, 1);
   });
+  it("a tap of crouch while sprinting is a whole slide, and holding it after ends in a crouch", () => {
+    const s = at(0, 30); run(s, flat, 40, { my: 1, buttons: BTN.sprint }); const from = s.z; expect(run(s, flat, 1, { my: 1, buttons: BTN.sprint | BTN.crouch }) & EV.slide).toBeTruthy();
+    run(s, flat, 20, { my: 1, buttons: BTN.sprint }); expect(s.mode).toBe(MODE.slide); run(s, flat, 70, { my: 1 }); expect(s.mode).not.toBe(MODE.slide); expect(from - s.z).toBeGreaterThan(6);
+  });
+  it("crouching while walking does not slide", () => { const s = at(0, 30); run(s, flat, 40, { my: 1 }); expect(run(s, flat, 5, { my: 1, buttons: BTN.crouch }) & EV.slide).toBe(0); });
   it("chained slide-jumps cannot build speed beyond the slide cap", () => {
     const s = at(0, 38); let top = 0;
     for (let i = 0; i < 40; i++) {
@@ -95,20 +100,24 @@ describe("leg injury", () => {
 
 describe("powers", () => {
   it("Boost Jump reaches a low roof but not over a house", () => {
-    const s = at(0, 30); run(s, flat, 30, { my: 1, buttons: BTN.sprint }); let top = 0; const z = s.z, ev = run(s, flat, 1, { my: 1, buttons: BTN.sprint | BTN.pounce }); expect(ev & EV.pounce).toBeTruthy();
+    const s = at(0, 30); s.hasPounce = 1; run(s, flat, 30, { my: 1, buttons: BTN.sprint }); let top = 0; const z = s.z, ev = run(s, flat, 1, { my: 1, buttons: BTN.sprint | BTN.pounce }); expect(ev & EV.pounce).toBeTruthy();
     run(s, flat, 90, { my: 1, buttons: BTN.sprint }, () => { top = Math.max(top, s.y); }); expect(top).toBeGreaterThan(3); expect(top).toBeLessThan(4); expect(z - s.z).toBeGreaterThan(9);
   });
-  it("Adrenaline is faster than a tactical sprint for three seconds", () => {
-    const s = at(0, 38); run(s, flat, 1, { my: 1, buttons: BTN.flash }); let fast = 0; run(s, flat, 260, { my: 1, buttons: BTN.sprint }, () => { if (speed(s) > MOVE.tacSprint * 1.2) fast++; s.z = 20; }); expect(fast).toBeGreaterThan(160); expect(fast).toBeLessThan(185);
+  it("Adrenaline is faster than a tactical sprint for nine seconds", () => {
+    const s = at(0, 38); s.hasFlash = 1; run(s, flat, 1, { my: 1, buttons: BTN.flash }); let fast = 0; run(s, flat, 640, { my: 1, buttons: BTN.sprint }, () => { if (speed(s) > MOVE.tacSprint * 1.2) fast++; s.z = 20; }); expect(fast).toBeGreaterThan(515); expect(fast).toBeLessThan(550);
   });
-  it("a Shield cannot be renewed while it lasts, even with the cooldown reset", () => {
-    const s = at(0, 0); run(s, flat, 1, { buttons: BTN.shield }); run(s, flat, 10, {}); s.cdShield = 0; const left = s.shieldT;
-    expect(run(s, flat, 1, { buttons: BTN.shield }) & EV.shield).toBe(0); expect(s.shieldT).toBeLessThan(left); expect(s.cdShield).toBe(0);
-    run(s, flat, 60 * 8, {}); expect(s.shieldT).toBe(0); expect(run(s, flat, 1, { buttons: BTN.shield }) & EV.shield).toBeTruthy();
+  it("a Shield cannot be renewed while it lasts, even with another in hand", () => {
+    const s = at(0, 0); s.hasShield = 2; run(s, flat, 1, { buttons: BTN.shield }); run(s, flat, 10, {}); const left = s.shieldT;
+    expect(run(s, flat, 1, { buttons: BTN.shield }) & EV.shield).toBe(0); expect(s.shieldT).toBeLessThan(left); expect(s.hasShield).toBe(1);
+    run(s, flat, 60 * 21, {}); expect(s.shieldT).toBe(0); expect(run(s, flat, 1, { buttons: BTN.shield }) & EV.shield).toBeTruthy(); expect(s.hasShield).toBe(0);
   });
-  it("every power has its own cooldown", () => {
-    for (const [i, b] of [BTN.pounce, BTN.flash, BTN.mega, BTN.shield].entries()) { const s = at(0, 0), e = [EV.pounce, EV.flash, EV.mega, EV.shield][i]!; let n = 0; const ticks = Math.round(60 * (POWERS[i]!.cooldown * 1.5)); for (let k = 0; k < ticks; k++) if (run(s, flat, 1, { buttons: k % 10 < 5 ? b : 0 }) & e) n++; expect(n, POWERS[i]!.name).toBe(2); }
+  it("nobody is born with a power, and a crate holds only so many uses", () => {
+    for (const [i, b] of [BTN.pounce, BTN.flash, BTN.mega, BTN.shield].entries()) {
+      const s = at(0, 0), e = [EV.pounce, EV.flash, EV.mega, EV.shield][i]!, press = () => { let n = 0; for (let k = 0; k < 60 * 100; k++) if (run(s, flat, 1, { buttons: k % 10 < 5 ? b : 0 }) & e) n++; return n; };
+      expect(press(), POWERS[i]!.name).toBe(0); grantPower(s, i); expect(press(), POWERS[i]!.name).toBe(POWERS[i]!.uses);
+    }
   });
+  it("lasts three times as long as it used to", () => { expect(POWERS.map((p) => p.duration)).toEqual([0, 9, 18, 21]); });
 });
 
 describe("weapons in the hand", () => {
@@ -148,7 +157,7 @@ describe("nobody gets out", () => {
     const map = meridian(), w = new WorldPhysics(map); let seed = 10; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     for (let p = 0; p < 36; p++) {
       const sp = map.spawns[Math.floor(rnd() * map.spawns.length)]!, s = at(sp.x, sp.z, sp.y), side = p % 4, out = [0, Math.PI / 2, Math.PI, -Math.PI / 2][side]!;
-      for (let k = 0; k < 45; k++) { s.cdPounce = s.cdFlash = 0; if (k % 9 === 8) s.cdShield = 0; const b = [BTN.pounce, BTN.flash, BTN.jump, k % 9 === 8 ? BTN.shield : 0][Math.floor(rnd() * 4)]!; run(s, w, 1, { my: 1, yaw: out + rnd() - 0.5, buttons: b | BTN.sprint }); run(s, w, 24, { my: 1, mx: rnd() - 0.5, yaw: out + (rnd() - 0.5) * 1.2, buttons: BTN.sprint | (rnd() < 0.4 ? BTN.jump : 0) }); expect(Math.abs(s.x), `x after ${k}`).toBeLessThan(map.bounds.x + 3); expect(Math.abs(s.z), `z after ${k}`).toBeLessThan(map.bounds.z + 3); expect(s.y).toBeGreaterThan(-4); expect(s.y).toBeLessThan(60); }
+      for (let k = 0; k < 45; k++) { s.hasPounce = s.hasFlash = s.hasShield = 1; const b = [BTN.pounce, BTN.flash, BTN.jump, k % 9 === 8 ? BTN.shield : 0][Math.floor(rnd() * 4)]!; run(s, w, 1, { my: 1, yaw: out + rnd() - 0.5, buttons: b | BTN.sprint }); run(s, w, 24, { my: 1, mx: rnd() - 0.5, yaw: out + (rnd() - 0.5) * 1.2, buttons: BTN.sprint | (rnd() < 0.4 ? BTN.jump : 0) }); expect(Math.abs(s.x), `x after ${k}`).toBeLessThan(map.bounds.x + 3); expect(Math.abs(s.z), `z after ${k}`).toBeLessThan(map.bounds.z + 3); expect(s.y).toBeGreaterThan(-4); expect(s.y).toBeLessThan(60); }
     }
   }, 30000);
 });

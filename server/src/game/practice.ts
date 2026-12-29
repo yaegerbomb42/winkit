@@ -1,4 +1,4 @@
-import { ARMOR_MAX, BODY, MOVE, STREAKS, WEAPONS, WP, type ClientMessages } from "@winkit/shared";
+import { ARMOR_MAX, BODY, CRATE, MOVE, POWERS, POWER_USES, STREAKS, WEAPONS, WP, type ClientMessages } from "@winkit/shared";
 import type { Match } from "./match";
 import type { Player } from "./player";
 
@@ -12,6 +12,7 @@ export function practice(m: Match, id: number, ask: Partial<ClientMessages["prac
   if (ask.give === "weapon") return arm(p, i);
   if (ask.give === "streak") return reward(m, p, i);
   if (ask.give === "supplies") { supply(p); return true; }
+  if (ask.give === "crate") return crate(m, p);
   if (ask.give === "target") { target(m, p); return true; }
   return false;
 }
@@ -24,7 +25,13 @@ function reward(m: Match, p: Player, i: number): boolean {
   if (!STREAKS[i]) return false; const before = p.earned; p.earned = [i];
   const done = m.streaks.callIn(p.id); p.earned = before; return done;
 }
-function supply(p: Player): void { p.body = ARMOR_MAX; Object.assign(p.sim, { cdPounce: 0, cdFlash: 0, cdMega: 0, cdShield: 0, leg: 0, ammo: WEAPONS[p.sim.weapon]!.magazine }); }
+function supply(p: Player): void { p.body = ARMOR_MAX; Object.assign(p.sim, { ...Object.fromEntries(POWERS.map((q, i) => [POWER_USES[i]!, q.uses])), pounceCd: 0, leg: 0, ammo: WEAPONS[p.sim.weapon]!.magazine }); }
+/** Comes down a few steps ahead, most of its fall already done. */
+function crate(m: Match, p: Player): boolean {
+  if (m.crates.list.length >= CRATE.most) return false;
+  const s = p.sim, at = [AHEAD, 4, -4].map((d) => m.crates.ground(s.x - Math.sin(s.yaw) * d, s.z - Math.cos(s.yaw) * d)).find((q) => q !== null); if (!at) return false;
+  m.crates.drop(m.tickNo % POWERS.length, at, CRATE.height / CRATE.fall - 4); return true;
+}
 
 /** Somebody who only stands there, a few steps ahead or as far as the way is free. The oldest moves when there are enough. */
 function target(m: Match, p: Player): void {

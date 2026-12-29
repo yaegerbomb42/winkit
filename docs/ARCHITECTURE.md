@@ -20,6 +20,12 @@
 
 **Kill streaks.** `server/src/game/streaks.ts` hands out rewards and runs dogs, lightning and parked vehicles. Anything that changes how a body moves or shoots (what it rides, Double Punch, Juggernaut) lives in the simulation state, so driving is predicted like walking. `steer` turns a wheel gradually, limits the turn by tyre grip and works off sideways speed; the handbrake loosens that grip. Dogs are few and are sent as short lists of positions; bolts are announced ahead of time, which is also the warning players see.
 
+**Power crates.** `server/src/game/crates.ts` lets one go now and then. Its height follows from the tick it was let go (`shared/src/crates.ts`), so a falling crate costs one message.
+
+**Scenery that reacts.** Fuel drums and the church bell are part of the map; the server only keeps which drums are spent (`server/src/game/scenery.ts`) and tells newcomers. Drums set each other off a moment apart. Crows (`render/birds.ts`) are drawn by each browser for itself.
+
+**Skies.** The server picks one of six per match (`render/skies.ts`). They change colours, fog and light in the shaders that are there anyway, so none costs more to draw than another. The baked lighting is the same for all.
+
 **Several processes.** With `WORKERS` above 1, `front.ts` starts that many game processes and stands in front of them. It serves the page, sends people who want a public match to one that is still open, gives new matches to the process with the fewest, and finds private ones by their code. A connection's address already starts with its process, so the browser is not involved. If a process dies, its matches are lost, the others go on, and it is started again.
 
 **Bots.** `bot.ts` plays through the same commands a person sends, and sees only what a clear line shows. It hears gunfire within the range of the gun and goes to look, watches the place where it lost somebody, and gives ground while it cannot shoot back. `nav.ts` finds ways through doors. It surveys the map once at startup and works on each way in slices, a fixed amount per match and tick, so a bot goes by feel for a moment until its way is known. A `Crew` holds the bots of one public match. The room fills it to `PUBLIC_SIZE` (50) right before each start, and in between only ever sends a bot away, when a person needs its place. At most `MAX_PLAYERS` (20) people fit. A public match takes people only until it starts. Bots never host, vote or keep a room open, and private matches have none. `shownName` and the `bot` flag mark them everywhere a name appears.

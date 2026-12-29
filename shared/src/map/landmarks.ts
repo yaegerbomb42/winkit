@@ -34,7 +34,7 @@ export function cinema(b: MapBuilder, x: number, z: number): void {
   b.wallZ(Z0 + T, FZ - 0.12, x - 8.3, 0, F - 0.22, 0.2, "plaster", [], P); b.item("armor", x - 6.9, z - 2.7, 2);
   // Balcony over the store room, with the projector at the back
   floor(b, [X0 + T, x - 8.2, Z0 + T, FZ - 0.12], F, null, "concrete", 0x8a8276); b.span(x - 8.4, x - 8.2, F, F + 0.85, Z0 + T, FZ - 0.12, "wood", { tint: OAK }); for (const o of [-6.2, -2.7]) bench(b, x - 10.2, z + o, E, 5, F, VELVET);
-  b.box(x - 12.9, F, z - 4.4, 0.7, 1.1, 0.7, "metal", { tint: DARK }); b.box(x - 12.8, F + 1.1, z - 4.4, 1.1, 0.5, 0.42, "metal", { tint: 0x596064 }); b.cyl(x - 12.1, F + 1.35, z - 4.4, 0.12, 0.4, "x", "metal", STEEL); for (const s of [-0.35, 0.35]) b.cyl(x - 12.9 + s, F + 1.85, z - 4.4, 0.3, 0.06, "z", "metal", STEEL); shelf(b, X0 + 0.4, X0 + 1, z - 1.6, z + 1, F, 2); b.item("core", x - 12.6, z - 6.6, F);
+  b.box(x - 12.9, F, z - 4.4, 0.7, 1.1, 0.7, "metal", { tint: DARK }); b.box(x - 12.8, F + 1.1, z - 4.4, 1.1, 0.5, 0.42, "metal", { tint: 0x596064 }); b.cyl(x - 12.1, F + 1.35, z - 4.4, 0.12, 0.4, "x", "metal", STEEL); for (const s of [-0.35, 0.35]) b.cyl(x - 12.9 + s, F + 1.85, z - 4.4, 0.3, 0.06, "z", "metal", STEEL); shelf(b, X0 + 0.4, X0 + 1, z - 1.6, z + 1, F, 2); b.item("revolver", x - 12.6, z - 6.6, F);
   shelf(b, X0 + 0.4, X0 + 1, z - 7, z - 3, 0, 2.2); crate(b, x - 9.6, z - 7.4, 1.2, 0.2); crate(b, x - 9.8, z - 5.8, 1, 0.5); lockers(b, x - 8.4, z - 1.6, W, 5); workplace(b, x - 12.2, Z0 + T, S, 0, 2); b.lamp(x - 11.4, F - 0.22, z - 3); b.item("armor", x - 11.6, z - 0.4);
   // Screen, curtains, and the stage behind them
   b.span(x + 7, X1 - T, 0, 1, Z0 + T, FZ - 0.12, "wood", { tint: 0x4f3a2e }); b.stairsX(x + 5.6, x + 7, z + 1.6, FZ - 0.12, 0, 1, "wood", 0x5a4336); b.stairsX(x + 5.6, x + 7, Z0 + T, Z0 + 2.2, 0, 1, "wood", 0x5a4336);
@@ -56,7 +56,7 @@ export function observatory(b: MapBuilder, x: number, z: number): void {
   // Telescope on its pier
   b.drum(x - 0.6, Y, z - 0.4, 0.75, 1.3, "concrete", 0x8f8d84); b.box(x - 0.6, Y + 1.3, z - 0.4, 1.5, 0.5, 0.7, "metal", { tint: DARK }); for (const s of [-0.75, 0.75]) b.box(x - 0.6 + s, Y + 1.5, z - 0.4, 0.16, 1.1, 0.5, "metal", { tint: DARK });
   for (const [w, h] of [[1.06, 0.62], [0.62, 1.06], [0.9, 0.9]] as const) b.box(x - 0.6, Y + 2.6 - h / 2, z + 0.6, w, h, 5.2, "metal", { tint: 0xe6e4dc, pitch: -0.62 }); b.box(x - 0.6, Y + 0.75, z - 2.05, 0.34, 0.34, 0.9, "metal", { tint: DARK, pitch: -0.62, move: false });
-  workplace(b, x - 5, z - 2.6, E, Y, 1); workplace(b, x - 5, z - 0.6, E, Y, 2); lockers(b, x - 1, z - R + 0.4, S, 4, Y); bookcase(b, x + 1.4, z - R + 0.36, S, 1.2, Y, 2); sofa(b, x - 4.3, z + 2.6, E, Y, 1, 1.9); b.item("core", x + 1.8, z + 1.6, Y); b.item("sniper", x - 2.6, z - 3.4, Y); for (const [o, e] of [[-3.6, -3.6], [3, -4.4], [-5, 2], [5.4, 0]] as const) b.lamp(x + o, Y + 2.7, z + e);
+  workplace(b, x - 5, z - 2.6, E, Y, 1); workplace(b, x - 5, z - 0.6, E, Y, 2); lockers(b, x - 1, z - R + 0.4, S, 4, Y); bookcase(b, x + 1.4, z - R + 0.36, S, 1.2, Y, 2); sofa(b, x - 4.3, z + 2.6, E, Y, 1, 1.9); b.item("marksman", x + 1.8, z + 1.6, Y); b.item("sniper", x - 2.6, z - 3.4, Y); for (const [o, e] of [[-3.6, -3.6], [3, -4.4], [-5, 2], [5.4, 0]] as const) b.lamp(x + o, Y + 2.7, z + e);
   // Display hall: a model of the planets, cases along the walls, a ticket desk and shop
   b.drum(x - 0.8, 0, z - 0.6, 1.5, 0.35, "concrete", 0x77766e); b.cyl(x - 0.8, 1.1, z - 0.6, 0.04, 1.6, "y", "metal", 0xb08a3e); b.drum(x - 0.8, 1.5, z - 0.6, 0.3, 0.5, "metal", 0xe0a83c);
   for (const [i, t] of [0x9a8f84, 0xc9a26a, 0x4f7fa8, 0xa8553f, 0xc7a883].entries()) { const a = i * 1.35, l = 0.65 + i * 0.2; b.box(x - 0.8 + Math.sin(a) * l / 2, 1.72, z - 0.6 + Math.cos(a) * l / 2, 0.025, 0.025, l, "metal", { ...FINE, yaw: a, tint: 0xb08a3e }); b.cyl(x - 0.8 + Math.sin(a) * l, 1.74, z - 0.6 + Math.cos(a) * l, 0.07 + (i % 3) * 0.03, 0.16, "y", "metal", t); }
@@ -119,7 +119,7 @@ export function lodge(b: MapBuilder, x: number, z: number): void {
   counter(b, x + 0.9, uz0 + T, S, 4.2, F, 2); fridge(b, x + 3.6, uz0 + T, S, F); dining(b, x - 0.2, z + 3.2, S, F); railing(b, x + 0.1, z - 1.3, x + 4.7, z - 1.3, F); railing(b, x + 0.1, z + 0.3, x + 3.4, z + 0.3, F); railing(b, x + 0.05, z - 1.3, x + 0.05, z + 0.3, F);
   b.lamp(x - 6, top - 0.22, z + 1); b.lamp(x - 6, top - 0.22, z - 3); b.lamp(x + 1, top - 0.22, z - 3); b.lamp(x + 1, top - 0.22, z + 2.8); b.lamp(x + 3.6, F - 0.22, z - 2.6); b.lamp(x + 7, top - 0.22, z + 1); b.lamp(x + 7, top - 0.22, z - 3.6); b.item("sniper", x - 4.4, z - 3.4, F); b.item("armor", x + 6.2, z + 1.6, F);
   // Terrace
-  for (const o of [-6, -3]) { b.box(x + o, top, z + 2, 0.75, 0.35, 1.9, "wood", { tint: OAK }); b.box(x + o, top + 0.35, z + 2.1, 0.68, 0.1, 1.7, "sandbag", { ...FINE, tint: 0xd9d2bd }); } dining(b, x + 3, z + 1, S, top); for (const o of [-8, 8]) plant(b, x + o, uz0 + 0.4, S, top); b.item("core", x - 1, z - 2, top);
+  for (const o of [-6, -3]) { b.box(x + o, top, z + 2, 0.75, 0.35, 1.9, "wood", { tint: OAK }); b.box(x + o, top + 0.35, z + 2.1, 0.68, 0.1, 1.7, "sandbag", { ...FINE, tint: 0xd9d2bd }); } dining(b, x + 3, z + 1, S, top); for (const o of [-8, 8]) plant(b, x + o, uz0 + 0.4, S, top); b.item("shotgun", x - 1, z - 2, top);
 }
 
 /** The harbour light: three rooms, a gallery and the lamp. Eight-sided, striped, 17 m tall. */
@@ -132,14 +132,14 @@ export function lighthouse(b: MapBuilder, x: number, z: number): void {
   }
   octCover(b, x, z, R - T, 0, "concrete", 0xc2bcae); for (const [k, m, t] of [[1, "wood", 0xb98a5a], [2, "wood", 0xa9794c]] as const) octCover(b, x, z, R - T, k * F, m, t, hole(k - 1)); for (let k = 0; k < 3; k++) b.lamp(x - 0.4, (k + 1) * F - 0.22, z + 2.7);
   // Ground: the workshop and oil store. First: kitchen and table. Second: the keeper's bed and log
-  shelf(b, x - 0.9, x + 0.9, z - R + T + 0.05, z - R + T + 0.55, 0, 2); barrels(b, x - 3.2, z - 0.6, 3, RED); workplace(b, x - 3.95, z + 1.3, E, 0, 1); lockers(b, x + 3.95, z, W, 3, 0, 0x54707c); b.item("med", x - 0.4, z + 1.2);
+  shelf(b, x - 0.9, x + 0.9, z - R + T + 0.05, z - R + T + 0.55, 0, 2); b.fuel(x - 3.2, z - 0.6); b.fuel(x - 2.56, z - 0.6); b.fuel(x - 3.2, z + 0.04); workplace(b, x - 3.95, z + 1.3, E, 0, 1); lockers(b, x + 3.95, z, W, 3, 0, 0x54707c); b.item("med", x - 0.4, z + 1.2);
   counter(b, x - 0.2, z - R + T, S, 2.4, F, 3); fridge(b, x + 3.75, z - 0.4, W, F); dining(b, x + 0.3, z + 3.1, S, F, 1); bookcase(b, x + 3.9, z + 0.8, W, 0.9, F, 2); b.item("bow", x + 0.4, z - 1.6, F);
   bed(b, x - 0.2, z - R + T, S, 2 * F, 1); workplace(b, x - 3.95, z, E, 2 * F, 0); bookcase(b, x - 0.9, z + R - T, N, 1, 2 * F, 3); dresser(b, x + 0.6, z + R - T, N, 2 * F); rug(b, x - 0.6, z + 1.4, 1.8, 1.8, 2 * F, 1); b.item("armor", x - 0.4, z + 1.4, 2 * F);
   // Gallery and lantern
   for (let i = 0; i < 8; i++) { const a = (i * Math.PI) / 4, r = R + 1, w = 2 * r * Math.tan(Math.PI / 8); b.box(x + Math.sin(a) * r, G, z + Math.cos(a) * r, w, 1, 0.06, "metal", { yaw: a, vis: false, shot: false }); for (const h of [0.5, 0.96]) b.box(x + Math.sin(a) * r, G + h, z + Math.cos(a) * r, w, 0.05, 0.05, "metal", { ...DECO, yaw: a, tint: DARK }); b.box(x + Math.sin(a + Math.PI / 8) * r * 1.082, G, z + Math.cos(a + Math.PI / 8) * r * 1.082, 0.06, 1, 0.06, "metal", { ...DECO, tint: DARK }); }
   const L = 3.5; octWall(b, x, z, L, G, 0.9, 0.25, "metal", 0xd8d6ce, { 0: { at: 0, w: 1.3, h: 0.9 } }); for (let i = 0; i < 8; i++) { const a = ((i + 0.5) * Math.PI) / 4, r = L * 1.06; b.box(x + Math.sin(a) * r, G + 0.9, z + Math.cos(a) * r, 0.16, 2, 0.16, "metal", { yaw: a, tint: DARK }); }
   octRoof(b, x, z, L + 0.7, G + 2.9, 0.5, G + 4.7, "metal", RED); b.cyl(x, G + 5.1, z, 0.35, 0.9, "y", "metal", DARK); b.cyl(x, G + 6, z, 0.04, 1.4, "y", "metal", DARK);
-  b.drum(x - 0.4, G, z, 0.6, 0.8, "metal", DARK); b.cyl(x - 0.4, G + 1.5, z, 0.5, 1.3, "y", "lamp"); for (const h of [0.85, 1.15, 1.5, 1.85, 2.12]) b.cyl(x - 0.4, G + h, z, 0.56, 0.05, "y", "metal", 0xb08a3e); b.box(x - 0.4, G + 0.8, z, 0.9, 1.4, 0.9, "metal", { vis: false }); b.map.lamps.push({ x: x - 0.4, y: G + 2.6, z }); b.item("core", x - 0.2, z + 2.2, G);
+  b.drum(x - 0.4, G, z, 0.6, 0.8, "metal", DARK); b.cyl(x - 0.4, G + 1.5, z, 0.5, 1.3, "y", "lamp"); for (const h of [0.85, 1.15, 1.5, 1.85, 2.12]) b.cyl(x - 0.4, G + h, z, 0.56, 0.05, "y", "metal", 0xb08a3e); b.box(x - 0.4, G + 0.8, z, 0.9, 1.4, 0.9, "metal", { vis: false }); b.map.lamps.push({ x: x - 0.4, y: G + 2.6, z }); b.item("marksman", x - 0.2, z + 2.2, G);
 }
 
 /** A smock mill: millstones, sacks, a loft under the cap, and four sails to the south. */
@@ -179,7 +179,7 @@ export function fireStation(b: MapBuilder, x: number, z: number): void {
   floor(b, [x + 1.6, X1 - T, QZ - 3, QZ - 0.12], F, [x + 4.2, x + 5.4, QZ - 2.2, QZ - 1], "metal", 0x767c78); railing(b, x + 1.6, QZ - 3, X1 - T, QZ - 3, F); railing(b, x + 1.6, QZ - 3, x + 1.6, QZ - 0.12, F); b.cyl(x + 4.8, H / 2, QZ - 1.6, 0.05, H, "y", "metal", 0xc9a24a);
   // Drill tower on the roof line, climbed from the roof; a ladder on the east wall reaches the roof
   rungs(b, X1 + 0.05, z - 10, 0, H + 0.92, 1, 0); const tx = x + 4.4, tz = z + 10.4, ty = H + 0.22; b.wallX(tx - 2, tx + 2, tz - 1.9, ty, 5.6, 0.2, "brick", [{ at: tx, w: 1.4, h: 2.3 }, { at: tx, w: 1.8, y: 4, h: 1.2 }], B); b.wallX(tx - 2, tx + 2, tz + 1.9, ty, 5.6, 0.2, "brick", [{ at: tx, w: 1.8, y: 4, h: 1.2 }], B); for (const s of [-1, 1]) b.wallZ(tz - 1.8, tz + 1.8, tx + s * 1.9, ty, 5.6, 0.2, "brick", [{ at: tz, w: 1.8, y: 4, h: 1.2 }], B);
-  floor(b, [tx - 1.8, tx + 1.8, tz - 1.8, tz + 1.8], ty + 3, [tx + 0.8, tx + 1.8, tz - 0.6, tz + 0.6], "wood", 0x9b7950); rungs(b, tx + 1.74, tz, ty, ty + 3, -1, 0); floor(b, [tx - 2.4, tx + 2.4, tz - 2.4, tz + 2.4], ty + 5.82, null, "metal", RED); b.cyl(tx - 1, ty + 4.9, tz, 0.3, 0.5, "y", "metal", 0xb08a3e); b.item("core", tx - 0.8, tz - 0.8, ty + 3); b.item("med", x - 3, z - 4, ty);
+  floor(b, [tx - 1.8, tx + 1.8, tz - 1.8, tz + 1.8], ty + 3, [tx + 0.8, tx + 1.8, tz - 0.6, tz + 0.6], "wood", 0x9b7950); rungs(b, tx + 1.74, tz, ty, ty + 3, -1, 0); floor(b, [tx - 2.4, tx + 2.4, tz - 2.4, tz + 2.4], ty + 5.82, null, "metal", RED); b.cyl(tx - 1, ty + 4.9, tz, 0.3, 0.5, "y", "metal", 0xb08a3e); b.item("smg", tx - 0.8, tz - 0.8, ty + 3); b.item("med", x - 3, z - 4, ty);
 }
 function fireEngine(b: MapBuilder, x: number, z: number): void {
   const P = { tint: RED }, Q = { tint: STEEL }, G = { ...DECO, tint: 0x1c2326 };

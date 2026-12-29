@@ -37,8 +37,13 @@ describe("computer opponents", () => {
     g.place(g.b, ...hidden!); let yaw = 0; g.ticks(40, () => { const c = bot.think(g.m)!; yaw = c.yaw; }); expect(Math.abs(yaw - seen)).toBeLessThan(0.3);
   });
   it("aims with a steady hand: no jumps from one tick to the next", () => {
-    const g = duel(), bot = new Bot(g.a.id, 0.3, 5, new Nav(g.m.phys)); drive(g, bot, 700); g.b.protectedUntil = Infinity; let flips = 0, last = 0, before = 0, n = 0;
-    g.ticks(240, () => { g.place(g.a, -30, -30.5, -Math.PI / 2); const c = bot.think(g.m)!, d = c.yaw - last; if (n++ > 60 && d * before < 0 && Math.abs(d - before) > 0.01) flips++; before = d; last = c.yaw; }); expect(flips).toBeLessThan(4);
+    const flips = (seed: number): number => {
+      const g = duel(), bot = new Bot(g.a.id, 0.3, seed, new Nav(g.m.phys)); drive(g, bot, 700); g.b.protectedUntil = Infinity; let count = 0, last = 0, before = 0, n = 0;
+      g.ticks(240, () => { g.place(g.a, -30, -30.5, -Math.PI / 2); const c = bot.think(g.m)!, d = c.yaw - last; if (n++ > 60 && d * before < 0 && Math.abs(d - before) > 0.01) count++; before = d; last = c.yaw; });
+      return count;
+    };
+    // One that walks round a corner turns its head for good reason, so this looks at several.
+    const all = [1, 2, 3, 4, 5, 6, 7, 8].map(flips); expect(all.reduce((x, y) => x + y) / all.length).toBeLessThan(2);
   });
   it("gives ground while the magazine is empty", () => {
     const g = duel(), bot = new Bot(g.a.id, 1, 5, new Nav(g.m.phys)); drive(g, bot, 545); g.b.health = 1e6; g.place(g.a, -30, -30.5, -Math.PI / 2); g.place(g.b, -20, -30.5); drive(g, bot, 60); expect(bot.targeting).toBe(g.b.id);

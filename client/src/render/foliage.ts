@@ -28,6 +28,22 @@ function spruce(seed: number) {
   }
   return m.build();
 }
+interface Leafy { bark: P; pale: P; deep: P; low: number; wide: number; cards: number; trunk: number }
+const OAK: Leafy = { bark: [0.085, 0.065, 0.045], pale: [0.21, 0.26, 0.07], deep: [0.035, 0.06, 0.02], low: 0.36, wide: 0.4, cards: 120, trunk: 0.034 };
+const BIRCH: Leafy = { bark: [0.5, 0.48, 0.42], pale: [0.34, 0.36, 0.1], deep: [0.09, 0.12, 0.035], low: 0.34, wide: 0.24, cards: 84, trunk: 0.019 };
+/** A leafy tree one metre tall: trunk, boughs, and a crown of ragged cards lit as if it were round. Half the triangles of a spruce. */
+function broadleaf(seed: number, o: Leafy) {
+  const R = mulberry(seed), m = new Mesh(), mid = (1 + o.low) / 2, tall = (1 - o.low) / 2;
+  const limb = (a: P, b: P, r: number, end: number) => { for (let i = 0; i < 5; i++) { const p = (k: number, at: P, w: number): P => [at[0] + Math.cos((k / 5) * 6.283) * w, at[1], at[2] + Math.sin((k / 5) * 6.283) * w]; m.tri(p(i, a, r), p(i, b, end), p(i + 1, a, r), o.bark, o.bark, o.bark); m.tri(p(i + 1, a, r), p(i, b, end), p(i + 1, b, end), o.bark, o.bark, o.bark); } };
+  limb([0, -0.02, 0], [0, mid, 0], o.trunk, o.trunk * 0.5); for (let i = 0; i < 4; i++) { const a = i * 1.7 + R(); limb([0, o.low * (0.75 + i * 0.12), 0], [Math.cos(a) * o.wide * 0.6, mid + R() * 0.1, Math.sin(a) * o.wide * 0.6], o.trunk * 0.5, 0.004); }
+  for (let i = 0; i < o.cards; i++) {
+    const h = 1 - (2 * (i + 0.5)) / o.cards, a = i * 2.39996, r = 0.72 + R() * 0.3, flat = Math.sqrt(1 - h * h), n: P = [Math.cos(a) * flat, h, Math.sin(a) * flat], c: P = [n[0] * o.wide * r, mid + h * tall * r, n[2] * o.wide * r], s = 0.085 + R() * 0.05, t = R() * 6.283, k = 0.75 + R() * 0.45, light = Math.max(0, Math.min(1, 0.45 + h * 0.5 + (r - 0.8))) * k;
+    const u: P = [Math.cos(t) * s, (R() - 0.5) * s, Math.sin(t) * s], w: P = [-Math.sin(t) * s * 0.5 - n[0] * s * 0.4, s * 0.75, Math.cos(t) * s * 0.5 - n[2] * s * 0.4], hue = (q: number): P => [o.deep[0] + (o.pale[0] - o.deep[0]) * q, o.deep[1] + (o.pale[1] - o.deep[1]) * q, o.deep[2] + (o.pale[2] - o.deep[2]) * q], at = (e: number, f: number): P => [c[0] + u[0] * e + w[0] * f, c[1] + u[1] * e + w[1] * f, c[2] + u[2] * e + w[2] * f], lo = hue(light * 0.55), hi = hue(light);
+    const from = m.nor.length; m.tri(at(-1, 0), at(0, -1), at(0, 1), lo, lo, hi, 0, [-1, 0.5, 0, 0, 0, 1]); m.tri(at(1, 0), at(0, 1), at(0, -1), lo, hi, lo, 0, [1, 0.5, 0, 1, 0, 0]);
+    for (let q = from; q < m.nor.length; q += 3) { m.nor[q] = n[0]; m.nor[q + 1] = Math.max(0.15, n[1] + 0.35); m.nor[q + 2] = n[2]; }
+  }
+  return m.build();
+}
 /** Dense knee-to-chest scrub, one metre across. */
 function scrub(seed: number) {
   const R = mulberry(seed), m = new Mesh();
@@ -43,7 +59,7 @@ function boulder(seed: number) {
 export async function addFoliage(group: THREE.Group, map: GameMap, pbr: boolean, aniso: number): Promise<void> {
   if (!map.props.length) return;
   const rockMap = await loadTexture("rock_512", true, aniso), leaf = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), stone = pbr ? new THREE.MeshStandardMaterial({ map: rockMap, roughness: 0.95, envMapIntensity: 0.4 }) : new THREE.MeshLambertMaterial({ map: rockMap });
-  const shapes: Record<Prop["kind"], [THREE.BufferGeometry[], THREE.Material]> = { tree: [[spruce(3), spruce(8), spruce(21)], leaf], bush: [[scrub(4), scrub(9)], leaf], rock: [[boulder(2), boulder(7), boulder(12)], stone] };
+  const shapes: Record<Prop["kind"], [THREE.BufferGeometry[], THREE.Material]> = { tree: [[spruce(3), spruce(8), spruce(21)], leaf], oak: [[broadleaf(5, OAK), broadleaf(12, OAK)], leaf], birch: [[broadleaf(7, BIRCH)], leaf], bush: [[scrub(4), scrub(9)], leaf], rock: [[boulder(2), boulder(7), boulder(12)], stone] };
   // Boughs are cut into slanting twigs in the shader, which costs far less than modelling them
   leaf.onBeforeCompile = (s) => { s.vertexShader = s.vertexShader.replace("void main() {", "attribute vec2 twig; varying vec2 vTwig;\nvoid main() { vTwig = twig;"); s.fragmentShader = s.fragmentShader.replace("void main() {", "varying vec2 vTwig;\nvoid main() { float e = abs(vTwig.x), k = fract(vTwig.y * 17. - e * 5.), n = fract(vTwig.y * 47. + e * 31.); if (e > .05 && k > .74 - e * .3 + n * .16) discard;"); };
   leaf.customProgramCacheKey = () => "leaf";
@@ -51,7 +67,7 @@ export async function addFoliage(group: THREE.Group, map: GameMap, pbr: boolean,
   for (const [i, o] of map.props.entries()) { const key = `${o.kind}|${i % shapes[o.kind][0].length}|${Math.floor(o.x / 60)}|${Math.floor(o.z / 60)}`; let l = lots.get(key); if (!l) lots.set(key, (l = [])); l.push(o); }
   for (const [key, l] of [...lots, ...crags(map, shapes.rock[0].length)]) {
     const [kind, k] = key.split("|") as [Prop["kind"], string], [geo, mat] = shapes[kind], i = new THREE.InstancedMesh(geo[Number(k)]!, mat, l.length); i.castShadow = i.receiveShadow = true;
-    l.forEach((o, n) => { q.setFromAxisAngle(up, o.yaw); let w = o.size; p.set(o.x, o.y, o.z); if (kind === "rock") { s.set(w * 2.1, w * (key.includes("|c") ? 2.4 : 1.7), w * 1.9); p.y += w * 0.42; } else if (kind === "tree") { w *= 9.6; s.set(w * 1.25, w, w * 1.25); } else s.setScalar(w * 1.5); i.setMatrixAt(n, m.compose(p, q, s)); const crag = key.includes("|c"), t = (0.8 + R() * 0.4) * (kind !== "rock" ? 1 : crag ? 0.42 : 0.7), warm = kind === "rock" ? 0.82 : 0.95; i.setColorAt(n, c.setRGB(t * (0.95 + R() * 0.15), t * (warm + 1) / 2, t * warm)); });
+    l.forEach((o, n) => { q.setFromAxisAngle(up, o.yaw); let w = o.size; p.set(o.x, o.y, o.z); if (kind === "rock") { s.set(w * 2.1, w * (key.includes("|c") ? 2.4 : 1.7), w * 1.9); p.y += w * 0.42; } else if (kind === "tree") { w *= 9.6; s.set(w * 1.25, w, w * 1.25); } else if (kind === "oak" || kind === "birch") s.setScalar(w * (kind === "oak" ? 7.6 : 8.6)); else s.setScalar(w * 1.5); i.setMatrixAt(n, m.compose(p, q, s)); const crag = key.includes("|c"), t = (0.8 + R() * 0.4) * (kind !== "rock" ? 1 : crag ? 0.42 : 0.7), warm = kind === "rock" ? 0.82 : 0.95; i.setColorAt(n, c.setRGB(t * (0.95 + R() * 0.15), t * (warm + 1) / 2, t * warm)); });
     i.computeBoundingSphere(); i.matrixAutoUpdate = false; group.add(i);
   }
 }

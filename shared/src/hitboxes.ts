@@ -2,7 +2,7 @@ import { BODY } from "./constants";
 import { clamp } from "./math";
 
 /** What the server remembers about a player each tick, and all it needs to rebuild their hitboxes. */
-export interface Pose { x: number; y: number; z: number; yaw: number; pitch: number; eye: number; lean: number;
+export interface Pose { x: number; y: number; z: number; yaw: number; pitch: number; eye: number;
   /** 1 for a person. Everything scales about the feet. */
   size: number }
 
@@ -11,7 +11,7 @@ export const REGION_NAMES = ["head", "chest", "stomach", "arms", "legs"] as cons
 export type RegionName = (typeof REGION_NAMES)[number];
 
 /** Joints in body space (x right, y up, z back). The soldier model is posed from the same numbers. */
-export interface Joints { hip: number; hipZ: number; chest: number; neck: number; head: number; headZ: number; shift: number }
+export interface Joints { hip: number; hipZ: number; chest: number; neck: number; head: number; headZ: number }
 export function bodyJoints(p: Pose, out: Joints): Joints {
   const k = clamp((p.eye - BODY.crouchEye) / (BODY.standEye - BODY.crouchEye), 0, 1); // 1 standing, 0 crouched
   const low = clamp((BODY.crouchEye - p.eye) / (BODY.crouchEye - BODY.slideEye), 0, 1); // 1 in a slide
@@ -21,11 +21,10 @@ export function bodyJoints(p: Pose, out: Joints): Joints {
   out.hipZ = (1 - k) * 0.14 - low * 0.28;
   out.chest = (out.neck + out.hip) / 2 + 0.06;
   out.headZ = -0.04 + low * 0.1;
-  out.shift = p.lean * BODY.leanOffset;
   return out;
 }
 
-const J: Joints = { hip: 0, hipZ: 0, chest: 0, neck: 0, head: 0, headZ: 0, shift: 0 };
+const J: Joints = { hip: 0, hipZ: 0, chest: 0, neck: 0, head: 0, headZ: 0 };
 // Capsules in body space: ax ay az bx by bz radius region. Highest-value region first.
 const caps = new Float64Array(8 * 8);
 let count = 0;
@@ -36,15 +35,14 @@ const add = (ax: number, ay: number, az: number, bx: number, by: number, bz: num
 function build(p: Pose) {
   count = 0;
   bodyJoints(p, J);
-  const s = J.shift;
-  add(s, J.head - 0.02, J.headZ, s, J.head + 0.03, J.headZ, 0.125, REGION.head);
-  add(s * 0.85 - 0.08, J.neck - 0.14, 0, s * 0.7 + 0.08, J.chest - 0.02, J.hipZ * 0.4, 0.17, REGION.chest);
-  add(s * 0.85 + 0.08, J.neck - 0.14, 0, s * 0.7 - 0.08, J.chest - 0.02, J.hipZ * 0.4, 0.17, REGION.chest);
-  add(s * 0.35 - 0.05, J.hip + 0.05, J.hipZ, s * 0.4 + 0.05, J.hip + 0.12, J.hipZ * 0.8, 0.165, REGION.stomach);
-  add(s * 0.85 - 0.24, J.neck - 0.12, 0, s * 0.8 - 0.14, J.neck - 0.24, -0.36, 0.06, REGION.arms);
-  add(s * 0.85 + 0.24, J.neck - 0.12, 0, s * 0.8 + 0.12, J.neck - 0.28, -0.2, 0.06, REGION.arms);
-  add(s * 0.2 - 0.1, J.hip - 0.02, J.hipZ, -0.12, 0.08, J.hipZ * -0.3, 0.095, REGION.legs);
-  add(s * 0.2 + 0.1, J.hip - 0.02, J.hipZ, 0.12, 0.08, J.hipZ * -0.3, 0.095, REGION.legs);
+  add(0, J.head - 0.02, J.headZ, 0, J.head + 0.03, J.headZ, 0.125, REGION.head);
+  add(-0.08, J.neck - 0.14, 0, 0.08, J.chest - 0.02, J.hipZ * 0.4, 0.17, REGION.chest);
+  add(0.08, J.neck - 0.14, 0, -0.08, J.chest - 0.02, J.hipZ * 0.4, 0.17, REGION.chest);
+  add(-0.05, J.hip + 0.05, J.hipZ, 0.05, J.hip + 0.12, J.hipZ * 0.8, 0.165, REGION.stomach);
+  add(-0.24, J.neck - 0.12, 0, -0.14, J.neck - 0.24, -0.36, 0.06, REGION.arms);
+  add(0.24, J.neck - 0.12, 0, 0.12, J.neck - 0.28, -0.2, 0.06, REGION.arms);
+  add(-0.1, J.hip - 0.02, J.hipZ, -0.12, 0.08, J.hipZ * -0.3, 0.095, REGION.legs);
+  add(0.1, J.hip - 0.02, J.hipZ, 0.12, 0.08, J.hipZ * -0.3, 0.095, REGION.legs);
 }
 
 export interface BodyHit { distance: number; region: number }

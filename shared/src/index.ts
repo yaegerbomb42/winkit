@@ -16,4 +16,6 @@ export * from "./projectile";
 export * from "./zone";
 export * from "./protocol";
 export * from "./pickups";
+export * from "./crates";
+export * from "./scenery";
 export * from "./noise";

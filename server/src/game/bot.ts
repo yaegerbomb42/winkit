@@ -21,11 +21,13 @@ const AT_ITEM = 0.9, AT_CORNER = 0.4;
 const OPENING = 9 * TICK_RATE;
 /** A goal nobody reaches is dropped after this many ticks. */
 const GOAL_TIME = 60 * 14;
+/** How far one goes for a crate from the sky, in metres. */
+const CRATE_RANGE = 75;
 /** Moving less than this between checks counts as stuck. */
 const STUCK_EVERY = 40, STUCK_DISTANCE = 1.1;
 const FEELER = 5, TURNS = [0, 0.45, -0.45, 0.95, -0.95, 1.5, -1.5, 2.2, -2.2, Math.PI];
 /** The distance each weapon likes to fight at, and the furthest it bothers to shoot. By weapon index. */
-const LIKES = [22, 60, 28, 12, 12, 1.2, 14], REACH = [80, 95, 65, 24, 38, 2.4, 40];
+const LIKES = [22, 60, 28, 12, 12, 1.2, 14, 6, 11, 45, 20, 24], REACH = [80, 95, 65, 24, 38, 2.4, 40, 16, 40, 95, 55, 45];
 /** The first shots at somebody go wide and close in, so a fight announces itself before it hurts. */
 const WARNING = 5, SETTLE = 1.1 * TICK_RATE;
 /** Never more than this many after the same person, unless that person is on top of them. */
@@ -41,7 +43,7 @@ const DRIFT = 0.07, WIDER = 1.4;
 /** Ticks a look to the side lasts while on the move, and how far it goes. */
 const GLANCE_MIN = 25, GLANCE_MAX = 95, GLANCE = 0.75;
 /** Better first. */
-const RANK = [6, 4, 4, 2, 5, 0, 1];
+const RANK = [6, 4, 4, 2, 5, 0, 1, 5, 5, 6, 3, 3];
 /** Rewards that ask for no driving. */
 const ON_FOOT = new Set<number>([ST.uav, ST.double, ST.dog, ST.lightning, ST.juggernaut, ST.pack, ST.storm]);
 
@@ -60,6 +62,8 @@ export class Bot {
   private markX = 0; private markZ = 0; private stuck = 0; private jump = false; private leap = false;
   /** How this one likes to fight: 0.6 gets in your face, 1.4 keeps away. */
   private readonly nerve: number;
+  /** The power crate it is running for, and the last one it gave up on. */
+  private crate = 0; private skipped = 0;
   private fleeing = false; private planned = 0; private huntUntil = 0; private slide = 0;
   private spawned = -1; private health = HEALTH;
 
@@ -85,7 +89,7 @@ export class Bot {
   }
 
   private reborn(p: Player) {
-    this.spawned = p.spawnTick; this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.stay(); this.given.clear(); this.stuck = 0; this.health = p.health;
+    this.spawned = p.spawnTick; this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.crate = this.skipped = 0; this.stay(); this.given.clear(); this.stuck = 0; this.health = p.health;
     this.yaw = this.heading = p.sim.yaw; this.pitch = 0; this.markX = p.sim.x; this.markZ = p.sim.z; this.lastSeen = -999;
   }
   private enemy(m: Match): Player | null { const q = this.target ? m.players.get(this.target) : undefined; return q?.alive ? q : null; }
@@ -137,6 +141,10 @@ export class Bot {
     if (this.goal && m.tickNo < this.huntUntil && flat(this.goal, s) > AT_ITEM) return;
     const item = this.nearestItem(m, p);
     if (item >= 0) { const it = m.phys.map.items[item]!; this.goTo(m, it.x, it.z); this.ask(s, it); this.item = item; return; }
+    if (this.crate && (m.crates.list.every((c) => c.id !== this.crate) || m.tickNo - this.goalSince > GOAL_TIME)) { this.skipped = this.crate; this.crate = 0; this.goal = null; }
+    if (this.crate) return;
+    const drop = m.crates.list.filter((c) => c.id !== this.skipped && Math.abs(c.y - s.y) < 1).sort((a, b) => flat(a, s) - flat(b, s))[0];
+    if (drop && flat(drop, s) < CRATE_RANGE) { this.goTo(m, drop.x, drop.z); this.ask(s, drop); this.crate = drop.id; return; }
     if (this.goal && flat(this.goal, s) > GOAL_REACHED && m.tickNo - this.goalSince < GOAL_TIME) return;
     const others = [...m.players.values()].filter((q) => q !== p && q.alive), loud = others.filter((q) => this.hears(p, q)), from = loud.length ? loud : others;
     if (from.length && this.rnd() < (loud.length ? 0.85 : others.length < 4 ? 0.8 : 0.45)) { // Heads for the nearest gunfire; without any, now and then has a feeling. Roughly, never exactly
@@ -145,7 +153,7 @@ export class Bot {
     const b = m.phys.map.bounds, c = z ?? { x: 0, z: 0 }; this.goTo(m, lerp((this.rnd() * 2 - 1) * b.x * 0.8, c.x, 0.4), lerp((this.rnd() * 2 - 1) * b.z * 0.8, c.z, 0.4));
   }
   private hears(p: Player, q: Player): boolean { return q.sim.sinceShot < HEARD && flat(q.sim, p.sim) < WEAPONS[q.sim.weapon]!.sound; }
-  private goTo(m: Match, x: number, z: number) { this.goal = { x, z }; this.goalSince = m.tickNo; this.item = -1; this.stay(); }
+  private goTo(m: Match, x: number, z: number) { this.goal = { x, z }; this.goalSince = m.tickNo; this.item = -1; this.crate = 0; this.stay(); }
   /** Forgets the planned way, also one still being worked out. */
   private stay() { this.path = []; if (this.plan) this.plan.wanted = false; this.plan = null; }
   /** Asks for the way there. Goes by feel until it is known, a moment later. */
@@ -155,7 +163,7 @@ export class Bot {
     if (Math.abs(s.y) > 1) return best;
     m.phys.map.items.forEach((it, i) => {
       if (gone.has(i) || this.given.has(i) || Math.abs(it.y) > 0.5 || !only(it.kind)) return;
-      const wanted = isWeaponItem(it.kind) ? this.better(p, weaponOfItem(it.kind)) : it.kind !== "core" && usefulItem({ id: p.id, health: p.health, sim: s }, it.kind);
+      const wanted = isWeaponItem(it.kind) ? this.better(p, weaponOfItem(it.kind)) : usefulItem({ id: p.id, health: p.health, sim: s }, it.kind);
       const d = flat(it, s); if (wanted && d < far) { far = d; best = i; }
     });
     return best;
@@ -189,7 +197,7 @@ export class Bot {
     this.stuck++; this.jump = true;
     if (this.stuck % 3 === 2) this.side = -this.side;
     if (this.stuck === 3) this.leap = true; // Pounce clears most things
-    if (this.stuck > 6) { if (this.item >= 0) this.given.add(this.item); this.goal = null; this.item = -1; this.stay(); this.stuck = 0; }
+    if (this.stuck > 6) { if (this.item >= 0) this.given.add(this.item); if (this.crate) this.skipped = this.crate; this.goal = null; this.item = -1; this.crate = 0; this.stay(); this.stuck = 0; }
   }
 
   // ---- What to press
@@ -197,11 +205,11 @@ export class Bot {
   private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && this.rnd() < 0.03) m.streaks.callIn(p.id); }
 
   private travel(m: Match, p: Player): Command {
-    const s = p.sim, g = WEAPONS[s.weapon]!; const fetching = this.item >= 0 && this.goal !== null, away = fetching ? flat(this.goal!, s) : Infinity; let b: number = away > 3 && (fetching || m.tickNo < this.huntUntil || this.pace(m)) ? BTN.sprint : 0;
+    const s = p.sim, g = WEAPONS[s.weapon]!; const fetching = (this.item >= 0 || this.crate > 0) && this.goal !== null, away = fetching ? flat(this.goal!, s) : Infinity; let b: number = away > 3 && (fetching || m.tickNo < this.huntUntil || this.pace(m)) ? BTN.sprint : 0;
     if (s.weapon === WP.knife && s.holster >= 0 && s.holster !== WP.knife) b |= this.pulse(m, BTN.swap);
     else if (s.ammo < g.magazine * 0.5 && s.reload <= 0) b |= this.pulse(m, BTN.reload);
     if (away < GOAL_REACHED) b |= this.pulse(m, BTN.use);
-    if (this.fleeing && s.cdFlash <= 0) b |= BTN.flash;
+    if (this.fleeing && s.hasFlash > 0) b |= BTN.flash;
     const dash = this.fleeing ? 90 : 420; if (b & BTN.sprint && away > 6 && this.skill > 0.2 && (m.tickNo + this.id * 13) % dash < 20) b |= BTN.crouch; // Slides now and then, more often under fire
     if (b & BTN.sprint && !this.path.length && s.grounded && this.rnd() < 0.002) this.jump = true;
     if (m.tickNo > this.glanceUntil) { this.glanceUntil = m.tickNo + between(this.rnd(), GLANCE_MIN, GLANCE_MAX); this.glance = this.rnd() < 0.55 ? 0 : (this.rnd() * 2 - 1) * GLANCE; }
@@ -224,8 +232,8 @@ export class Bot {
     if (d > 9 && s.weapon !== WP.knife) b |= BTN.ads;
     if (ready && steady && d < REACH[s.weapon]! && s.ammo > 0) b |= this.trigger(m, s.weapon, d);
     if (s.ammo <= 0 && s.reload <= 0) b |= this.pulse(m, BTN.reload);
-    if (ready && s.cdMega <= 0 && this.rnd() < 0.0015) b |= BTN.mega;
-    if (ready && p.health < HEALTH * 0.75 && s.cdShield <= 0 && this.rnd() < 0.02) b |= BTN.shield;
+    if (ready && s.hasMega > 0 && s.megaT <= 0 && this.rnd() < 0.02) b |= BTN.mega;
+    if (ready && p.health < HEALTH * 0.75 && s.hasShield > 0 && this.rnd() < 0.02) b |= BTN.shield;
     if (ready && d < 18 && s.grounded && this.rnd() < 0.012 * this.skill) this.jump = true;
     if (ready && this.slide < m.tickNo && this.rnd() < 0.006 * this.skill) this.slide = m.tickNo + 30;
     if (this.slide > m.tickNo && this.strafe) b |= BTN.crouch; // Ducks out of the line of fire
@@ -240,7 +248,7 @@ export class Bot {
   }
   /** Holds the trigger in bursts at a distance; guns that fire once per press are released in between. */
   private trigger(m: Match, weapon: number, d: number): number {
-    if (weapon === WP.rifle || weapon === WP.minigun) return d < 15 || (m.tickNo + this.id * 7) % 50 < 26 ? BTN.fire : 0;
+    if (weapon === WP.rifle || weapon === WP.minigun || weapon === WP.smg) return d < 15 || (m.tickNo + this.id * 7) % 50 < 26 ? BTN.fire : 0;
     return this.pulse(m, BTN.fire, lerp(28, 16, this.skill));
   }
   private footwork(m: Match, weapon: number, d: number): [mx: number, my: number, along: number] {

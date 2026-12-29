@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, afterEach, describe, expect, it } from "vitest";
-import { MAX_PLAYERS, PUBLIC_SIZE } from "@winkit/shared";
+import { MAX_PLAYERS, PUBLIC_SIZE, RULES } from "@winkit/shared";
 import type { MatchRoom } from "../../server/src/room";
 import { Online, until, type Guest } from "./online";
 
@@ -95,7 +95,7 @@ describe("bots in public matches", () => {
 describe("the count on the start menu", () => {
   it("lists people and bots for each public match, and never a private one", async () => {
     await net.guest((c) => c.create("match", { private: true })); expect(await lobbies()).toEqual([]);
-    const a = await net.quick({}); expect(await lobbies()).toEqual([{ phase: "waiting", people: 1, bots: 0 }]);
-    await live(roomOf(a)); expect(await lobbies()).toEqual([{ phase: "live", people: 1, bots: PUBLIC_SIZE - 1 }]);
+    const a = await net.quick({}); expect(await lobbies()).toEqual([{ phase: "waiting", people: 1, bots: 0, startsIn: RULES.wait + RULES.countdown }]);
+    await live(roomOf(a)); expect(await lobbies()).toEqual([{ phase: "live", people: 1, bots: PUBLIC_SIZE - 1, startsIn: 0 }]);
   });
 });
