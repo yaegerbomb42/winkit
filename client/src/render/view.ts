@@ -16,6 +16,7 @@ import { Planes } from "./planes";
 import { portraits } from "./portraits";
 import { SkyCrates } from "./skycrates";
 import { Soldier, warmSoldiers } from "./soldier";
+import { keepStill } from "./still";
 import { buildSpriteAtlas, loadTexture } from "./textures";
 import { ViewModel } from "./viewmodel";
 import { SUN, skyLook } from "./skies";
@@ -54,7 +55,7 @@ export class View {
   async load(progress: (f: number) => void, phys: WorldPhysics) {
     const q = this.quality, atlas = buildSpriteAtlas();
     [this.world] = await Promise.all([World.create(this.scene, this.renderer, q, progress), loadGuns(q.pbr, q.anisotropy), loadTexture("cloth", false, 2).then(setCloth)]);
-    warmSoldiers(q.pbr); await this.world.load(phys.map, phys);
+    warmSoldiers(q.pbr); keepStill((await this.world.load(phys.map, phys)).group);
     this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.planes = new Planes(this.scene, q); this.craters = new Craters(this.scene); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows);
     this.world.show(this.camera); this.portraits = portraits(this.renderer, this.scene.environment, q.pbr); this.resize();
     // Compile everything now so the first firefight does not stutter.
