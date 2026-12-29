@@ -71,7 +71,7 @@ export class Game {
 
   begin(spectating = false) { this.resetSession(); this.spectating = spectating; this.input.active = true; this.ui.enterMatch(); }
   private resetSession() {
-    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.voice.reset(); this.deathAt = 0;
+    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
   leave() { this.net.leave(); this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.showMenu(); }
 
@@ -118,7 +118,7 @@ export class Game {
     this.view.setSky(s.sky);
     if (s.phase === this.seenPhase) return;
     const was = this.seenPhase; this.seenPhase = s.phase;
-    if (s.phase === "countdown" || (s.phase === "waiting" && was === "ended")) { this.killcam.stop(); this.queued = null; this.ended = false; this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.countdownBeep = -1; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.streaks.reset(); this.deathAt = 0; this.ui.hideEnd(); }
+    if (s.phase === "countdown" || (s.phase === "waiting" && was === "ended")) { this.killcam.stop(); this.queued = null; this.ended = false; this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.countdownBeep = -1; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.streaks.reset(); this.pings.clear(); this.deathAt = 0; this.ui.hideEnd(); }
     if (s.phase === "countdown") { this.rewards.reset(); if (s.champion && s.champion === this.me) this.ui.notice("You won the last one, so you wear the crown. Everybody can see it."); }
     if (s.phase === "live") { this.audio.play("go", 0.8); this.audio.say("fight"); this.ui.banner("One life. Stay ahead of the fallout", "Fight", 1.8); }
     this.ui.phase(s.phase);

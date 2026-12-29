@@ -22,6 +22,8 @@ export class Player {
   shield = 0;
   /** Finishing position; 0 while still in it. */
   place = 0;
+  /** Came after the start: watches this one and plays the next. */
+  late = false;
   /** Has voice chat switched on. */
   voice = false;
   /** What is known of the lines to each of the others. People only; `Sight` keeps it. */

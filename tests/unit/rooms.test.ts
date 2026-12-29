@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client, type Room } from "@colyseus/sdk";
-import { MOVE, MSG, TIME_CHOICES, WEAPONS, Writer, buildMapMeshes, defaultSettings, meridian, readSnapshot, voiceGain, writeCommand, type JoinOptions, type ServerMessages, type Snapshot } from "@winkit/shared";
+import { MAX_PLAYERS, MOVE, MSG, TIME_CHOICES, WEAPONS, Writer, buildMapMeshes, defaultSettings, meridian, readSnapshot, voiceGain, writeCommand, type JoinOptions, type ServerMessages, type Snapshot } from "@winkit/shared";
 import { Online, until, type Guest } from "./online";
 
 /* Real server, real sockets, no browser: matchmaking, codes, isolation and hostile input. */
@@ -13,10 +13,10 @@ beforeAll(() => net.start());
 afterAll(() => net.stop());
 
 describe("matchmaking", () => {
-  it("fills a public room to 20 then opens another", async () => {
-    const bots: Guest[] = []; for (let i = 0; i < 21; i++) bots.push(await quick({ name: `P${i}` }));
-    expect(new Set(bots.slice(0, 20).map((b) => b.room.roomId)).size).toBe(1);
-    expect(bots[20]!.room.roomId).not.toBe(bots[0]!.room.roomId);
+  it("fills a public room to 50 then opens another", async () => {
+    const bots: Guest[] = []; for (let i = 0; i <= MAX_PLAYERS; i++) bots.push(await quick({ name: `P${i}` }));
+    expect(new Set(bots.slice(0, MAX_PLAYERS).map((b) => b.room.roomId)).size).toBe(1);
+    expect(bots[MAX_PLAYERS]!.room.roomId).not.toBe(bots[0]!.room.roomId);
     await leaveAll();
   });
   it("never matches the public into a private room", async () => {

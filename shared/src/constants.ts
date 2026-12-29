@@ -5,9 +5,13 @@ export const DT = 1 / TICK_RATE;
 /** Snapshots are sent every N ticks (30 Hz). */
 export const SNAPSHOT_EVERY = 2;
 /** People in one match. */
-export const MAX_PLAYERS = 20;
-/** Everybody in a public match once bots have taken the empty places. */
+export const MAX_PLAYERS = 50;
+/** Everybody in a public match that bots fill up. */
 export const PUBLIC_SIZE = 50;
+/** Bots only come for this many people. With more, a public match is people alone. */
+export const BOTS_UP_TO = 3;
+/** How many should be in a public match at the start, bots included. */
+export const crowd = (people: number): number => (people > BOTS_UP_TO ? people : PUBLIC_SIZE);
 
 export const NET = {
   /** Remote players are rendered this many ticks in the past. */

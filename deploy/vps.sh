@@ -5,7 +5,8 @@
 #
 # Optional: WINKIT_HOST=play.example.com   use your own name (its DNS must point here)
 #           NTFY_URL=https://ntfy.sh/name bug reports go there; empty keeps them in the log
-#           MAX_ROOMS=15                  matches allowed at once
+#           LOBBIES=2                     public matches at once, up to 50 people each
+#           PRIVATE_ROOMS=2               private and practice matches at once
 #           WORKERS=3                     game processes; one core each, by default all but one
 # It never edits the firewall and never stops anything it did not start.
 set -euo pipefail
@@ -23,7 +24,7 @@ if [ -z "${WINKIT_HOST:-}" ]; then
   IP="$(curl -4fsS --max-time 10 https://api.ipify.org)"
   WINKIT_HOST="${IP//./-}.sslip.io"   # A public name that always resolves to that address.
 fi
-printf 'WINKIT_HOST=%s\nMAX_ROOMS=%s\nWORKERS=%s\nMETRICS=%s\nWINKIT_PORT=%s\nNTFY_URL=%s\n' "$WINKIT_HOST" "${MAX_ROOMS:-15}" "${WORKERS:-$((CORES > 1 ? CORES - 1 : 1))}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" "${NTFY_URL-https://ntfy.sh/winkit}" > .env
+printf 'WINKIT_HOST=%s\nLOBBIES=%s\nPRIVATE_ROOMS=%s\nWORKERS=%s\nMETRICS=%s\nWINKIT_PORT=%s\nNTFY_URL=%s\n' "$WINKIT_HOST" "${LOBBIES:-2}" "${PRIVATE_ROOMS:-2}" "${WORKERS:-$((CORES > 1 ? CORES - 1 : 1))}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" "${NTFY_URL-https://ntfy.sh/winkit}" > .env
 
 OURS="$($DOCKER compose --profile tls ps -q caddy 2>/dev/null || true)"
 if [ -z "$OURS" ] && ss -ltnH '( sport = :80 or sport = :443 )' | grep -q .; then

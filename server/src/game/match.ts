@@ -89,8 +89,8 @@ export class Match {
     const p = new Player(id, name, undefined, bot);
     this.players.set(id, p);
     if (!this.hostId && !bot) this.hostId = id;
-    if (this.phase === "live") p.place = this.players.size; // Too late for this one: watch, then play the next
-    else if (this.phase !== "ended" && !bot) this.spawn(p); // Bots come in with the next start
+    if (this.phase === "live") { p.place = this.players.size; p.late = true; } // Too late for this one: watch, then play the next
+    else if (this.phase === "countdown" || (this.phase === "waiting" && !bot)) this.spawn(p); // Bots have no use for a warm-up
     if (!bot && this.phase === "waiting" && this.phaseEnd) this.phaseEnd = Math.max(this.phaseEnd, this.tickNo + secs(LATE_JOIN_WAIT));
     return p;
   }
@@ -103,12 +103,12 @@ export class Match {
     if (this.champion === id) this.champion = 0;
     if (this.lastOut === id) this.lastOut = 0; // Whoever gets this id next did not win anything
     this.flyers = this.flyers.filter((q) => q.owner !== id);
-    this.clearAxes(id);
+    this.clearAxes(id); if (!p.bot) this.countVotes();
   }
   setConnected(id: number, on: boolean) {
     const p = this.players.get(id);
     if (!p) return;
-    p.connected = on; p.queue.length = 0; p.starved = 0; p.budget = 3; p.clearUse();
+    p.connected = on; p.queue.length = 0; p.starved = 0; p.budget = 3; p.clearUse(); this.countVotes();
   }
   /** Host of a private room, waiting only. Public matches keep the defaults. */
   applySettings(id: number, patch: unknown): boolean {
@@ -128,7 +128,11 @@ export class Match {
   vote(id: number, yes: boolean) {
     const p = this.players.get(id);
     if (!p || this.phase !== "ended") return;
-    p.vote = yes;
+    p.vote = yes; this.countVotes();
+  }
+  /** More than half of those still here want another one. Asked again whenever that number changes, so nobody holds up a rematch by leaving. */
+  private countVotes(): void {
+    if (this.phase !== "ended") return;
     const here = this.people.filter((q) => q.connected), n = here.filter((q) => q.vote).length;
     if (n * 2 > here.length && this.canStart()) this.beginCountdown();
   }
@@ -157,7 +161,7 @@ export class Match {
     this.phase = "countdown"; this.phaseEnd = this.tickNo + secs(RULES.countdown);
     this.bestClip = this.winningClip = null; this.reset(); this.sky = (this.sky + 1 + Math.floor(this.rnd() * (SKIES - 1))) % SKIES; // Never the same twice running
     for (const p of this.players.values()) {
-      p.kills = p.deaths = p.headshots = 0; p.vote = false; p.killTicks = []; p.shots = []; p.alive = false; p.place = 0; p.tally = emptyTally();
+      p.kills = p.deaths = p.headshots = 0; p.vote = false; p.killTicks = []; p.shots = []; p.alive = false; p.place = 0; p.late = false; p.tally = emptyTally();
     }
     for (const p of this.players.values()) this.spawn(p);
   }
@@ -190,11 +194,12 @@ export class Match {
   private finish(reason: ServerMessages["end"]["reason"]) {
     if (this.over) return;
     const last = [...this.players.values()].filter((p) => p.alive).sort((p, q) => q.health - p.health || q.kills - p.kills);
+    last.forEach((p, i) => { p.place = i + 1; });
     const winner = last[0]?.id ?? this.lastOut, w = this.players.get(winner);
     if (w) w.place = 1; this.champion = winner;
     this.phase = "ended"; this.phaseEnd = this.tickNo + secs(ENDED_TIMEOUT);
     this.flyers = [];
-    this.sink.send(null, "end", { winner, reason, clip: selectClip(reason === "last" ? this.winningClip : null, this.bestClip), awards: awardsOf([...this.players.values()].filter((p) => p.place > 0)) });
+    this.sink.send(null, "end", { winner, reason, clip: selectClip(reason === "last" ? this.winningClip : null, this.bestClip), awards: awardsOf([...this.players.values()].filter((p) => p.place > 0 && !p.late)) });
   }
 
   // ---- Spawning
@@ -383,7 +388,7 @@ export class Match {
         this.flyers.splice(i, 1); const x = ox + st.dx * hit.distance, y = oy + st.dy * hit.distance, z = oz + st.dz * hit.distance;
         let rest: Resting | null = null;
         if (f.weapon === WP.tomahawk) { const down = this.phys.rayDistance(x, y, z, 0, -1, 0, 60); if (down >= 0) rest = this.stick(f, x, y - down, z, 0, 1, 0); } // Falls at their feet
-        const r2 = (n: number) => Math.round(n * 100) / 100; p.shots.push({ tick: this.tickNo, o: [r2(f.o[0]), r2(f.o[1]), r2(f.o[2])], e: [r2(x), r2(y), r2(z)], hit: hit.who.id }); if (p.shots.length > 40) p.shots.shift();
+        const r2 = (n: number) => Math.round(n * 100) / 100; p.shots.push({ tick: this.tickNo, o: [r2(f.o[0]), r2(f.o[1]), r2(f.o[2])], e: [r2(x), r2(y), r2(z)], hit: hit.who.id }); if (p.shots.length > MOST_TRACERS) p.shots.shift();
         this.sink.send(null, "land", { id: f.id, weapon: f.weapon, x, y, z, nx: -st.dx, ny: -st.dy, nz: -st.dz, surface: SURFACE_BODY, rest });
         if (g.blast) { this.explode(f, x - st.dx * 0.1, y - st.dy * 0.1, z - st.dz * 0.1, hit); if (this.over) return; continue; }
         // Straight from where it was let go to where it struck, however it bounced and wherever the thrower is by now.
@@ -437,7 +442,7 @@ export class Match {
       burst: from.burstShots, elevation: Math.asin(clamp(dir, -1, 1)), airborne: !from.sim.grounded,
     });
     if (won || !this.bestClip || score > this.bestClip.score) {
-      const clip = this.recordClip(from, to, region, distance, lag, score);
+      const clip = this.recordClip(from, to, { region, distance, lag, score, weapon: weapon < CAUSE.blast ? weapon : from.sim.weapon });
       if (!this.bestClip || score > this.bestClip.score) this.bestClip = clip;
       if (won) this.winningClip = clip;
     }
@@ -445,7 +450,8 @@ export class Match {
   }
 
   /** Copies the recorded poses and shots around a kill, with others shown as the killer saw them. */
-  private recordClip(from: Player, to: Player, region: number, distance: number, lag: number, score: number): KillClip {
+  private recordClip(from: Player, to: Player, how: { region: number; distance: number; lag: number; score: number; weapon: number }): KillClip {
+    const { region, distance, lag, score, weapon } = how;
     const end = this.tickNo, start = Math.max(end - CLIP_TICKS, from.spawnTick, 0);
     from.record(end); // The fatal tick itself has not been recorded yet.
     const near = (p: Player) => Math.min(dist3(p.sim, from.sim), dist3(p.sim, to.sim));
@@ -465,7 +471,7 @@ export class Match {
       killer: from.id, victim: to.id, killerName: shownName(from), victimName: shownName(to),
       tick: end, start: end - (frames.length - 1) * CLIP_STEP, step: CLIP_STEP, frames,
       shots: from.shots.filter((s) => s.tick >= start), region, distance: Math.round(distance * 10) / 10,
-      weapon: { id: from.sim.weapon, ads: r(from.sim.ads), ammo: from.sim.ammo, mega: from.sim.megaT > 0 }, score, reason: "best",
+      weapon: { id: weapon, ads: r(from.sim.ads), ammo: from.sim.ammo, mega: from.sim.megaT > 0 }, score, reason: "best",
     };
   }
 

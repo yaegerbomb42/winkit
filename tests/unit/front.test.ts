@@ -6,10 +6,10 @@ import { startFront, type Front } from "../../server/src/front";
 import { until } from "./online";
 
 /* Several game processes behind one address. Browsers are not aware of any of it. */
-const PORT = 2601, WORKERS = 2, MAX_ROOMS = 5, url = `http://127.0.0.1:${PORT}`;
+const PORT = 2601, WORKERS = 2, LOBBIES = 2, PRIVATE = 5, url = `http://127.0.0.1:${PORT}`;
 let front: Front; const open: Room[] = [];
 beforeAll(async () => {
-  front = await startFront({ port: PORT, host: "127.0.0.1", workers: WORKERS, maxRooms: MAX_ROOMS, metrics: true, entry: fileURLToPath(new URL("../../server/src/index.ts", import.meta.url)), execArgv: ["--import", "tsx"] });
+  front = await startFront({ port: PORT, host: "127.0.0.1", workers: WORKERS, lobbies: LOBBIES, privateRooms: PRIVATE, metrics: true, entry: fileURLToPath(new URL("../../server/src/index.ts", import.meta.url)), execArgv: ["--import", "tsx"] });
 }, 60000);
 afterAll(() => front.stop());
 const status = async () => (await (await fetch(`${url}/status`)).json()) as ServerStatus;
@@ -30,8 +30,8 @@ describe("several game processes behind one address", () => {
     for (const r of rooms) { const b = await enter((c) => c.joinById(r.roomId, { name: "Bo" })); expect(b.roomId).toBe(r.roomId); }
   });
   it("refuses politely when every process is full, and for a code that does not exist", async () => {
-    for (let i = 0; i < MAX_ROOMS; i++) await create();
-    await expect(create()).rejects.toThrow(/busy/i);
+    for (let i = 0; i < PRIVATE; i++) await create();
+    await expect(create()).rejects.toThrow(/busy/i); expect((await quick()).roomId).toBeTruthy(); // Private matches never take the place of a public one
     await expect(new Client(url).joinById("ZZZZZZ", {})).rejects.toThrow(/not found/i);
   });
   it("gives a lost seat back", async () => {
