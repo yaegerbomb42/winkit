@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, BRIDGE, BTN, CANYON, MODE, WorldPhysics, initPhysics, meridian, overGap, rimAt } from "@winkit/shared";
+import { BODY, BRIDGE, BTN, CANYON, MODE, WorldPhysics, initPhysics, lowestGround, meridian, overGap, rimAt } from "@winkit/shared";
 import { at, run } from "./helpers";
 
 const map = meridian(); let w: WorldPhysics; beforeAll(async () => { await initPhysics(); w = new WorldPhysics(map); });
@@ -14,6 +14,9 @@ function follow(p: { x: number; y: number; z: number }, path: readonly { x: numb
 }
 
 describe("the canyon", () => {
+  it("is the lowest anybody can stand, and a map without one ends at the street", () => {
+    expect(lowestGround(map)).toBe(CANYON.floor); expect(lowestGround({ ...map, canyon: null })).toBe(0);
+  });
   it("cuts the map from north to south, and only the bridge crosses at the top", () => {
     for (let z = -map.bounds.z + 3; z < map.bounds.z - 3; z += 1.5) {
       const deck = Math.abs(z - BRIDGE.z) < BRIDGE.half - 0.3, low = Math.min(...[-9, -4, 2, 8].map((x) => ground(x, z, 0.5)));

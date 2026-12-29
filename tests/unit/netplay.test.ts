@@ -61,7 +61,7 @@ describe("the fall from a plane over a real network", () => {
 describe("remote interpolation across sessions", () => {
   const FRAME = 1000 / 60, SPEED = 0.1;
   const entity = (id: number, x: number): EntitySample => ({ id, x, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, size: 1, flags: 0, weapon: 0 });
-  const snapshot = (tick: number, id: number): Snapshot => ({ tick, ack: 0, health: 100, alive: true, protectedT: 0, self: null, entities: [entity(id, tick * SPEED)], shots: [], noises: [] });
+  const snapshot = (tick: number, id: number): Snapshot => ({ tick, ack: 0, health: 100, shield: 0, alive: true, protectedT: 0, self: null, entities: [entity(id, tick * SPEED)], shots: [], noises: [] });
   /** One snapshot every other tick, one frame per tick. `lag(tick)` delays the clock the snapshot is stamped with. Returns the time of the last frame. */
   function run(r: RemoteWorld, id: number, from: number, to: number, start: number, lag: (tick: number) => number = () => 0, onFrame: (tick: number) => void = () => {}) {
     for (let tick = from; tick <= to; tick++) {

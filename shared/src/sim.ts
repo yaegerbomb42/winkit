@@ -29,7 +29,7 @@ export const SIM_FIELDS = [
   "fx", "fy", "fz", "tx", "ty", "tz", "mdur", "mout",
   "ads", "ammo", "reload", "reloadDur", "fireCd", "burst", "sinceShot", "shots", "recP", "recY", "swP", "swY", "weaponLock", "time",
   "weapon", "spin", "size", "pounceCd", "hasPounce", "hasFlash", "hasMega", "hasShield", "flashT", "megaT", "shieldT",
-  "holster", "holsterAmmo",
+  "holster", "holsterAmmo", "holsterCd",
   "ride", "rideYaw", "wheel", "doubleT", "juggT", "uavT",
 ] as const;
 export type SimField = (typeof SIM_FIELDS)[number];
@@ -97,6 +97,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
 
   // ---- Timers
   s.slideCd = down(s.slideCd); s.fireCd = Math.max(s.fireCd - DT, -DT); if (Math.abs(s.fireCd) < 1e-5) s.fireCd = 0;
+  s.holsterCd = down(s.holsterCd);
   s.sinceShot = Math.min(9, s.sinceShot + DT); s.weaponLock = down(s.weaponLock);
   if (s.leg > s.legFloor) s.leg = Math.max(s.legFloor, s.leg - DT * LEG.recoverPerSecond);
 
@@ -125,13 +126,16 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   s.eye += (targetEye - s.eye) * Math.min(1, 15 * DT);
   if (Math.abs(targetEye - s.eye) < 0.002) s.eye = targetEye;
 
-  if (pressed & BTN.swap && s.holster >= 0) {
-    const w = s.weapon, a = s.ammo;
-    s.weapon = s.holster; s.ammo = s.holsterAmmo; s.holster = w; s.holsterAmmo = a;
-    s.reload = s.fireCd = s.spin = s.ads = 0; s.burst = 0; out.ev |= EV.swap;
-  }
+  if (pressed & BTN.swap && s.holster >= 0) { swapHands(s); s.burst = 0; out.ev |= EV.swap; }
 
   weapon(s, pressed, out, wantAds, wantFire);
+}
+
+/** The gun at one's side comes to hand. Each keeps its own wait until the next shot, so swapping back and forth never saves any. */
+export function swapHands(s: SimState): void {
+  const weapon = s.weapon, ammo = s.ammo, wait = Math.max(0, s.fireCd);
+  s.weapon = s.holster; s.ammo = s.holsterAmmo; s.fireCd = s.holsterCd;
+  s.holster = weapon; s.holsterAmmo = ammo; s.holsterCd = wait; s.reload = s.spin = s.ads = 0;
 }
 
 /** In the plane or falling from it: nothing to do with one's hands but steer. */

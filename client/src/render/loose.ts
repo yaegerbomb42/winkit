@@ -8,6 +8,8 @@ import { addWorldWeapon, worldArrow } from "./weapons";
 
 interface Air { f: Flyer; id: number; acc: number; turn: number; age: number; done: boolean; /** Where it appeared to leave from, blended away over the first metres. */ ox: number; oy: number; oz: number }
 const ARROWS = 60, AXES = 60, SHELLS = 16, NEAR = 24, KINDS = ["med", "armor"] as const, FWD = new THREE.Vector3(0, 0, -1), UP = new THREE.Vector3(0, 1, 0);
+/** Metres within which a gun on the ground is drawn, and the pillar of light, in times the usual glow, over one whose owner died. */
+const GUN_RANGE = 75, PILLAR = { range: 140, width: 1.3, height: 5, color: 0xffb020 } as const;
 const GLOW: Record<string, number> = { med: 0x7fe0a0, armor: 0x7fb8ff };
 
 /** Everything that lies about or flies: arrows, tomahawks, and things to pick up. Each kind is one instanced draw. */
@@ -74,7 +76,7 @@ export class Loose {
   }
   private items(now: number, cam: THREE.Vector3) {
     const m = this.map; if (!m) return; const t = now / 1000;
-    if (now > this.nextNear) { this.nextNear = now + 300; const list: [number, number][] = []; m.items.forEach((it, i) => { if (this.gone.has(i)) return; const d = Math.hypot(it.x - cam.x, it.z - cam.z, it.y - cam.y); if (d < 75) list.push([d, i]); }); this.near = list.sort((a, b) => a[0] - b[0]).slice(0, this.quality.preset === "low" ? 8 : NEAR).map(([, i]) => i); }
+    if (now > this.nextNear) { this.nextNear = now + 300; const list: [number, number][] = []; m.items.forEach((it, i) => { if (this.gone.has(i)) return; const d = Math.hypot(it.x - cam.x, it.z - cam.z, it.y - cam.y); if (d < GUN_RANGE) list.push([d, i]); }); this.near = list.sort((a, b) => a[0] - b[0]).slice(0, this.quality.preset === "low" ? 8 : NEAR).map(([, i]) => i); }
     const n = { med: 0, armor: 0 }; let h = 0; const lie = (w: number) => { const g = this.guns[w]; if (g && g.count < NEAR * 2) g.setMatrixAt(g.count++, this.m); }; for (const g of this.guns) g.count = 0;
     for (const i of this.near) { if (this.gone.has(i)) continue;
       const it = m.items[i]!, k = it.kind, spin = t * 1.1 + i * 1.9, y = it.y + (isWeaponItem(k) ? 0.28 : 0.42) + Math.sin(t * 2 + i) * 0.06; this.q.setFromAxisAngle(UP, spin);
@@ -82,7 +84,12 @@ export class Loose {
       else this.things[k].setMatrixAt(n[k]++, this.m.compose(this.p.set(it.x, y, it.z), this.q, this.s.setScalar(1)));
       this.halos.setMatrixAt(h, this.m.compose(this.p.set(it.x, it.y + 0.02, it.z), this.q, this.s.setScalar(1))); this.halos.setColorAt(h++, this.c.setHex(GLOW[k] ?? 0xffd08a));
     }
-    for (const d of this.dropped.values()) { if (h < NEAR * 4) { this.q.setFromAxisAngle(UP, t + d.id); this.m.compose(this.p.set(d.x, d.y + 0.35, d.z), this.q, this.s.setScalar(1)); lie(d.weapon); this.halos.setMatrixAt(h, this.m.compose(this.p.set(d.x, d.y + 0.02, d.z), this.q, this.s.setScalar(1))); this.halos.setColorAt(h++, this.c.setHex(0xffd08a)); } }
+    for (const d of this.dropped.values()) {
+      const far = Math.hypot(d.x - cam.x, d.y - cam.y, d.z - cam.z); if (h >= NEAR * 4 || far > (d.fallen ? PILLAR.range : GUN_RANGE)) continue;
+      this.q.setFromAxisAngle(UP, t + d.id); if (far < GUN_RANGE) { this.m.compose(this.p.set(d.x, d.y + 0.35, d.z), this.q, this.s.setScalar(1)); lie(d.weapon); }
+      if (d.fallen) this.s.set(PILLAR.width, PILLAR.height, PILLAR.width); else this.s.setScalar(1);
+      this.halos.setMatrixAt(h, this.m.compose(this.p.set(d.x, d.y + 0.02, d.z), this.q, this.s)); this.halos.setColorAt(h++, this.c.setHex(d.fallen ? PILLAR.color : 0xffd08a));
+    }
     for (const k of KINDS) { this.things[k].count = n[k]; this.things[k].instanceMatrix.needsUpdate = true; }
     for (const g of this.guns) { g.visible = g.count > 0; g.instanceMatrix.needsUpdate = true; }
     this.halos.count = h; this.halos.instanceMatrix.needsUpdate = true; if (this.halos.instanceColor) this.halos.instanceColor.needsUpdate = true; (this.halos.material as THREE.ShaderMaterial).uniforms.t!.value = t;

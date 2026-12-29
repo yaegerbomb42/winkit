@@ -1,4 +1,4 @@
-import { ARMOR_MAX, HEALTH, ITEM_REACH, WP, isWeaponItem, type ItemKind } from "./constants";
+import { ARMOR_MAX, HEALTH, ITEM_REACH, WEAPONS, WP, isWeaponItem, weaponOfItem, type ItemKind } from "./constants";
 import type { Resting } from "./projectile";
 import type { Drop } from "./protocol";
 import type { SimState } from "./sim";
@@ -8,7 +8,7 @@ import type { SimState } from "./sim";
  * to offer it. Nothing here changes anything.
  */
 
-/** Someone alive who might take something. */
+/** Someone alive who might take something. `health` is that of the body itself: a Shield on top of it heals nothing. */
 export interface Taker { id: number; health: number; sim: SimState }
 type Place = { x: number; y: number; z: number };
 
@@ -21,13 +21,18 @@ export function usefulItem(p: Taker, kind: ItemKind): boolean {
   const s = p.sim;
   if (kind === "med") return p.health < HEALTH || s.leg > 0;
   if (kind === "armor") return p.health < ARMOR_MAX;
-  return isWeaponItem(kind);
+  return isWeaponItem(kind) && usefulGun(s, weaponOfItem(kind), WEAPONS[weaponOfItem(kind)]!.magazine);
+}
+/** A gun one already carries is only good for the rounds in it. */
+function usefulGun(s: SimState, weapon: number, ammo: number): boolean {
+  if (s.weapon === weapon) return ammo > s.ammo;
+  return s.holster !== weapon || ammo > s.holsterAmmo;
 }
 export const canTakeItem = (p: Taker, it: Place & { kind: ItemKind }) => nearItem(p.sim, it) && usefulItem(p, it.kind);
 /** A gun someone left on the ground. */
 export function canTakeDrop(p: Taker, d: Drop): boolean {
   const s = p.sim;
-  return Math.hypot(d.x - s.x, d.z - s.z) <= ITEM_REACH * s.size && d.y >= s.y - 1.2 && d.y <= s.y + 1.8;
+  return Math.hypot(d.x - s.x, d.z - s.z) <= ITEM_REACH * s.size && d.y >= s.y - 1.2 && d.y <= s.y + 1.8 && usefulGun(s, d.weapon, d.ammo);
 }
 /** A thrown tomahawk goes back only to its owner, tomahawk in hand. */
 export function canTakeAxe(p: Taker, a: Resting): boolean {

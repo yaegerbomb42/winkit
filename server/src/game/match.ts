@@ -2,7 +2,7 @@ import {
   ARMOR_MAX, CAUSE, DIVE, DT, MODE, FUEL, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
   REGION, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
   createFlight, createStepOut, createZone, aloft, board, flightTime, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
-  stepPlayer, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
+  stepPlayer, swapHands, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type EntitySample, type Flight, type Flyer, type KillClip, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type StepOut, type Taker, type WorldPhysics, type Zone,
 } from "@winkit/shared";
@@ -40,6 +40,8 @@ const SELF_BLAST = 0.35, BLAST_PUSH = 9;
 type Hits = Map<Player, { amount: number; region: number; distance: number }>;
 /** Lower than anything there is to stand on. */
 const THE_VOID = -32;
+/** A gun falls from knee height, at most this many metres. */
+const KNEE = 0.5, DEEP = 300;
 
 /**
  * One match, start to rematch. Pure simulation: it knows nothing about sockets or rooms, so tests
@@ -447,7 +449,7 @@ export class Match {
   private fall(to: Player) {
     const t = this.tickNo; to.alive = false; to.respawnTick = t + secs(RESPAWN_TIME); to.deaths++; this.lastOut = to.id;
     this.streaks.forget(to);
-    if (this.phase === "live") to.place = this.left + 1;
+    if (this.phase === "live") { to.place = this.left + 1; this.leaveGun(to); }
     this.deaths.push({ x: to.sim.x, z: to.sim.z, tick: t });
   }
   private lastOut = 0;
@@ -509,7 +511,7 @@ export class Match {
   private users: Player[] = []; private who: Taker | null = null;
   private taker(p: Player): Taker {
     const w = this.who ??= { id: 0, health: 0, sim: p.sim };
-    w.id = p.id; w.health = p.health; w.sim = p.sim; return w;
+    w.id = p.id; w.health = p.body; w.sim = p.sim; return w;
   }
   private tryAxes() {
     for (let i = this.axes.length - 1; i >= 0; i--) {
@@ -549,17 +551,23 @@ export class Match {
   private giveWeapon(p: Player, weapon: number, ammo: number) {
     const s = p.sim; p.canTake = false;
     if (s.weapon === weapon) { s.ammo = Math.max(s.ammo, ammo); s.reload = 0; p.weapon = s.weapon; return; }
-    if (s.holster === weapon) { const w = s.weapon, a = s.ammo; s.weapon = s.holster; s.ammo = Math.max(s.holsterAmmo, ammo); s.holster = w; s.holsterAmmo = a; s.reload = s.fireCd = s.spin = s.ads = 0; p.weapon = s.weapon; return; }
+    if (s.holster === weapon) { swapHands(s); s.ammo = Math.max(s.ammo, ammo); p.weapon = s.weapon; return; }
     if (s.weapon !== WP.knife) this.leaveDrop(s.weapon, s.ammo, s.x, s.y, s.z);
     else if (s.holster >= 0 && s.holster !== WP.knife) this.leaveDrop(s.holster, s.holsterAmmo, s.x, s.y, s.z);
     const knifeAmmo = s.weapon === WP.knife ? s.ammo : s.holster === WP.knife ? s.holsterAmmo : WEAPONS[WP.knife]!.magazine;
     if (weapon === WP.knife) { s.holster = s.weapon === WP.knife ? s.holster : s.weapon; s.holsterAmmo = s.weapon === WP.knife ? s.holsterAmmo : s.ammo; s.weapon = WP.knife; s.ammo = ammo; }
     else { s.weapon = weapon; s.ammo = ammo; s.holster = WP.knife; s.holsterAmmo = knifeAmmo; }
-    s.reload = s.fireCd = s.spin = s.ads = 0; p.weapon = s.weapon;
+    s.fireCd = Math.max(0, s.fireCd, s.holsterCd); s.holsterCd = s.reload = s.spin = s.ads = 0; p.weapon = s.weapon;
   }
-  private leaveDrop(weapon: number, ammo: number, x: number, y: number, z: number) {
+  /** The gun of somebody who died, on the ground below them. Nobody needs another pistol or knife. */
+  private leaveGun(p: Player): void {
+    const s = p.sim, spare = (w: number): boolean => w < 0 || w === WP.knife || w === WP.pistol, held = !spare(s.weapon); if (!held && spare(s.holster)) return;
+    const down = this.phys.rayDistance(s.x, s.y + KNEE, s.z, 0, -1, 0, DEEP); if (down < 0) return;
+    this.leaveDrop(held ? s.weapon : s.holster, held ? s.ammo : s.holsterAmmo, s.x, s.y + KNEE - down, s.z, true);
+  }
+  private leaveDrop(weapon: number, ammo: number, x: number, y: number, z: number, fallen = false) {
     if (weapon === WP.knife || ammo < 0) return;
-    const d = { id: this.nextDrop++, weapon, ammo, x, y, z }; this.drops.push(d); this.sink.send(null, "drop", d);
+    const d = { id: this.nextDrop++, weapon, ammo, x, y, z, fallen }; this.drops.push(d); this.sink.send(null, "drop", d);
   }
   private stepDrops() {
     for (let i = this.drops.length - 1; i >= 0; i--) {
@@ -594,7 +602,7 @@ export class Match {
   snapshot(id: number): Uint8Array {
     const me = this.players.get(id), w = this.writer, t = this.tickNo;
     const alive = !!me && me.alive;
-    writeSnapshotHead(w, t, me?.lastSeq ?? 0, me?.health ?? 0, alive, me ? Math.max(0, me.protectedUntil - t) / TICK_RATE : 0, alive ? me!.sim : null);
+    writeSnapshotHead(w, t, me?.lastSeq ?? 0, me?.health ?? 0, me?.shield ?? 0, alive, me ? Math.max(0, me.protectedUntil - t) / TICK_RATE : 0, alive ? me!.sim : null);
     const at = w.n, told = this.told; let n = 0; told.clear();
     w.u8(0);
     for (const q of this.players.values()) {

@@ -5,17 +5,17 @@
  *   npm run simulate -- 8 100   other matches: the first one's number
  * Ends with an error when somebody falls out of the world or a match does not end.
  */
-import { TICK_RATE, WEAPONS, WorldPhysics, initPhysics, meridian, type ServerMessages } from "@winkit/shared";
+import { TICK_RATE, WEAPONS, WorldPhysics, initPhysics, lowestGround, meridian, type ServerMessages } from "@winkit/shared";
 import { Crew } from "../server/src/game/crew";
 import { Match, type MatchSink } from "../server/src/game/match";
 import { Nav } from "../server/src/game/nav";
 
-const BOTS = 50, HOST = 100, LONGEST = 500 * TICK_RATE, LOST = -1.5;
+const BOTS = 50, HOST = 100, LONGEST = 500 * TICK_RATE, SLACK = 1.5;
 interface Tally { kills: Map<string, number>; held: Map<string, number>; lengths: number[]; ms: number[]; falls: string[]; endless: number[] }
 const add = (m: Map<string, number>, k: string): void => { m.set(k, (m.get(k) ?? 0) + 1); };
 
 function play(seed: number, phys: WorldPhysics, nav: Nav, t: Tally): void {
-  let over = false, begun = 0; const lost = new Set<number>();
+  let over = false, begun = 0; const lost = new Set<number>(), bottom = lowestGround(phys.map) - SLACK;
   const send = (_to: number | null, type: keyof ServerMessages, msg: unknown): void => {
     if (type === "end") over = true;
     if (type === "kill") add(t.kills, WEAPONS[(msg as ServerMessages["kill"]).weapon]?.name ?? "Vehicles, rewards, fallout");
@@ -28,7 +28,7 @@ function play(seed: number, phys: WorldPhysics, nav: Nav, t: Tally): void {
     if (!begun) { begun = m.tickNo; m.leave(HOST); }
     for (const p of m.players.values()) {
       if (!p.alive) continue; add(t.held, WEAPONS[p.sim.weapon]!.name);
-      if (p.sim.y < LOST && !lost.has(p.id)) { lost.add(p.id); t.falls.push(`match ${seed}, second ${Math.round(m.tickNo / TICK_RATE)}, x ${p.sim.x.toFixed(1)} z ${p.sim.z.toFixed(1)}`); }
+      if (p.sim.y < bottom && !lost.has(p.id)) { lost.add(p.id); t.falls.push(`match ${seed}, second ${Math.round(m.tickNo / TICK_RATE)}, x ${p.sim.x.toFixed(1)} z ${p.sim.z.toFixed(1)}`); }
     }
   }
   if (over) t.lengths.push(Math.round((m.tickNo - begun) / TICK_RATE)); else t.endless.push(seed);

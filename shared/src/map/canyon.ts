@@ -17,6 +17,9 @@ export const FACES = [{ y0: 0, y1: -5.2, inset: 0 }, { y0: -5.2, y1: -11.6, inse
 /** How much further in a face stands at its foot than at its top. */
 export const LEAN = 0.6;
 
+/** Height of the lowest ground of a map. Whoever is well below it has fallen out of the world. */
+export const lowestGround = (map: GameMap): number => (map.canyon ? CANYON.floor : 0);
+
 type Side = -1 | 1;
 /** A way up out of the canyon, from the river to the rim. */
 export interface Trail { side: Side; path: Vec3[] }

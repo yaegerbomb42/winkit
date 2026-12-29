@@ -72,8 +72,8 @@ export interface ClientMessages {
   rtc: { to: number; data: unknown };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 12;
-export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number }
+export const PROTOCOL_VERSION = 13;
+export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 export const cleanName = (v: unknown): string => {
   const s = typeof v === "string" ? v.replace(/[^\p{L}\p{N} _.\-]/gu, "").trim().slice(0, 16) : "";
   return s || "Recruit";

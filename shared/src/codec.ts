@@ -95,7 +95,7 @@ export function readSim(r: Reader): SimState {
 const TOLERANCE: Partial<Record<keyof SimState, number>> = {
   x: 0.004, y: 0.004, z: 0.004, vx: 0.03, vy: 0.03, vz: 0.03, eye: 0.02, mode: 0, crouched: 0, grounded: 0,
   leg: 0.01, legFloor: 0.01, ammo: 0, reload: 0.02, pounceCd: 0.05, hasPounce: 0, hasFlash: 0, hasMega: 0, hasShield: 0, flashT: 0.05, megaT: 0.05, shieldT: 0.05, size: 0.01, spin: 0.05, recP: 0.0005, recY: 0.0005, tac: 0.05, ads: 0.02,
-  shots: 0, weapon: 0, holster: 0, holsterAmmo: 0, ride: 0, rideYaw: 0.01, wheel: 0.02, doubleT: 0.05, juggT: 0.1, uavT: 0.1,
+  shots: 0, weapon: 0, holster: 0, holsterAmmo: 0, holsterCd: 0.05, ride: 0, rideYaw: 0.01, wheel: 0.02, doubleT: 0.05, juggT: 0.1, uavT: 0.1,
 };
 const CHECK = Object.entries(TOLERANCE) as [keyof SimState, number][];
 export function simDiffers(a: SimState, b: SimState): boolean {
@@ -104,7 +104,7 @@ export function simDiffers(a: SimState, b: SimState): boolean {
 }
 
 export interface Snapshot {
-  tick: number; ack: number; health: number; alive: boolean; protectedT: number;
+  tick: number; ack: number; health: number; /** How much of the health is what is left of a Shield. */ shield: number; alive: boolean; protectedT: number;
   self: SimState | null; entities: EntitySample[]; shots: ShotEvent[]; noises: Noise[];
 }
 /** A shot fired by someone else: where it ended and on what. `chain` marks a bounce that starts where the one before it ended. */
@@ -124,7 +124,7 @@ export function readNoise(r: Reader): Noise {
 }
 export function readSnapshot(b: Uint8Array): Snapshot {
   const r = new Reader(b);
-  const tick = r.u32(), ack = r.u32(), health = r.u16(), bits = r.u8(), protectedT = r.u8() / 100;
+  const tick = r.u32(), ack = r.u32(), health = r.u16(), shield = r.u8(), bits = r.u8(), protectedT = r.u8() / 100;
   const self = bits & 2 ? readSim(r) : null;
   const entities: EntitySample[] = [];
   for (let n = r.u8(); n > 0; n--) entities.push(readEntity(r));
@@ -132,9 +132,9 @@ export function readSnapshot(b: Uint8Array): Snapshot {
   for (let n = r.u8(); n > 0; n--) { const id = r.u8(); shots.push({ id: id & 127, chain: id > 127, x: r.i16() / POS, y: r.i16() / POS, z: r.i16() / POS, nx: r.i8() / 127, ny: r.i8() / 127, nz: r.i8() / 127, surface: r.u8() }); }
   const noises: Noise[] = [];
   for (let n = r.u8(); n > 0; n--) noises.push(readNoise(r));
-  return { tick, ack, health, alive: (bits & 1) !== 0, protectedT, self, entities, shots, noises };
+  return { tick, ack, health, shield, alive: (bits & 1) !== 0, protectedT, self, entities, shots, noises };
 }
-export function writeSnapshotHead(w: Writer, tick: number, ack: number, health: number, alive: boolean, protectedT: number, self: SimState | null) {
-  w.reset(); w.u32(tick); w.u32(ack); w.u16(Math.ceil(health)); w.u8((alive ? 1 : 0) | (self ? 2 : 0)); w.u8(clamp(Math.round(protectedT * 100), 0, 255));
+export function writeSnapshotHead(w: Writer, tick: number, ack: number, health: number, shield: number, alive: boolean, protectedT: number, self: SimState | null) {
+  w.reset(); w.u32(tick); w.u32(ack); w.u16(Math.ceil(health)); w.u8(clamp(Math.ceil(shield), 0, 255)); w.u8((alive ? 1 : 0) | (self ? 2 : 0)); w.u8(clamp(Math.round(protectedT * 100), 0, 255));
   if (self) writeSim(w, self);
 }

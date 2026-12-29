@@ -82,7 +82,7 @@ describe("what a player hears of somebody hidden", () => {
 describe("somebody coming back into view", () => {
   it("appears where they are, without sliding there from where they were last seen", () => {
     const r = new RemoteWorld(), e = (x: number): EntitySample => ({ id: 2, flags: 0, x, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, weapon: 0, size: 1 });
-    const push = (tick: number, entities: EntitySample[]) => r.push({ tick, ack: 0, health: 100, alive: true, protectedT: 0, self: null, entities, shots: [], noises: [] }, tick * (1000 / 60));
+    const push = (tick: number, entities: EntitySample[]) => r.push({ tick, ack: 0, health: 100, shield: 0, alive: true, protectedT: 0, self: null, entities, shots: [], noises: [] }, tick * (1000 / 60));
     const seen: number[] = [];
     for (let t = 0; t < 80; t += 2) { push(t, t <= 20 ? [e(0)] : t >= 50 ? [e(8)] : []); r.update(t * (1000 / 60), 1 / 30); const q = r.tracks.get(2); if (q?.shown) seen.push(q.out.x); }
     expect(seen).toContain(0); expect(seen).toContain(8); expect(seen.filter((x) => x !== 0 && x !== 8)).toHaveLength(0);

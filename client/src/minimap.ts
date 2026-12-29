@@ -45,6 +45,10 @@ export class Minimap {
       c.fillStyle = hot; c.strokeStyle = "rgba(0,0,0,.8)"; c.lineWidth = 1.4 * u; c.beginPath(); c.moveTo(0, -s * 1.2); c.lineTo(s * 1.2, 0); c.lineTo(0, s * 1.2); c.lineTo(-s * 1.2, 0); c.closePath(); c.fill(); c.stroke(); c.restore();
     }
     m.items.forEach((it, i) => { if (g.view.loose.taken(i) || (!full && Math.hypot(it.x - x0, it.z - z0) > 60)) return; c.fillStyle = it.kind === "med" ? "#7fe0a0" : it.kind === "armor" ? "#7fb8ff" : "#ffb347"; c.fillRect(it.x - 1.6 * u, it.z - 1.6 * u, 3.2 * u, 3.2 * u); });
+    for (const d of g.view.loose.drops()) { // Where somebody died with a gun worth having
+      if (!d.fallen || (!full && Math.hypot(d.x - x0, d.z - z0) > 60)) continue; const s = 3.4 * u;
+      c.fillStyle = "#ffb020"; c.strokeStyle = "#fff"; c.lineWidth = u; c.beginPath(); c.moveTo(d.x, d.z - s); c.lineTo(d.x + s, d.z); c.lineTo(d.x, d.z + s); c.lineTo(d.x - s, d.z); c.closePath(); c.fill(); c.stroke();
+    }
     c.strokeStyle = "#fff"; c.lineWidth = 1.6 * u; for (const r of g.view.loose.mine()) { c.beginPath(); c.moveTo(r.x - 3 * u, r.z - 3 * u); c.lineTo(r.x + 3 * u, r.z + 3 * u); c.moveTo(r.x + 3 * u, r.z - 3 * u); c.lineTo(r.x - 3 * u, r.z + 3 * u); c.stroke(); }
     const arrow = (x: number, q: number, a: number, s: number, fill: string) => { c.save(); c.translate(x, q); c.rotate(-a); c.beginPath(); c.moveTo(0, -s * 1.25); c.lineTo(s * 0.85, s); c.lineTo(0, s * 0.5); c.lineTo(-s * 0.85, s); c.closePath(); c.fillStyle = fill; c.strokeStyle = "rgba(0,0,0,.7)"; c.lineWidth = u; c.fill(); c.stroke(); c.restore(); };
     const course = g.drop.course; if (course) { c.strokeStyle = "#ffd08a"; c.lineWidth = 1.6 * u; c.setLineDash([6 * u, 5 * u]); c.beginPath(); c.moveTo(course.x, course.z); c.lineTo(course.x + course.dx * course.length, course.z + course.dz * course.length); c.stroke(); c.setLineDash([]); }

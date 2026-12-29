@@ -44,7 +44,7 @@ export class Game {
   readonly input: Input; readonly view: View; readonly net: Net; readonly predict: Predictor; readonly remote = new RemoteWorld(); readonly killcam: KillCam; readonly voice: Voice; readonly streaks: StreakBoard; readonly drop: DropShow;
   readonly rewards = new Rewards(); readonly energy = new Energy(this.audio, this.rewards); readonly lobby: LobbyStage; private punch = 0;
   state: MatchState | null = null;
-  me = 0; health = 100; alive = false; protectedT = 0;
+  me = 0; health = 100; /** What of it is a Shield. */ shield = 0; alive = false; protectedT = 0;
   private acc = 0; private last = performance.now(); private menuT = 0; private stepOff = 0; private landDip = 0; private landV = 0; private stride = 0; private strides = new Map<number, { d: number; x: number; z: number; g: boolean; fell?: boolean }>();
   private shake = 0; private flashK = 0; zone: Zone | null = null; private warned = new Set<string>(); private geigerAt = 0; private pings = new Map<number, number>(); private early: { id: number; power: number; at: number }[] = []; private voices = new Map<number, Vec3 & { at: number }>(); private deathAt = 0; private deathPos = new THREE.Vector3(); private killer = 0;
   private queued: (() => void) | null = null; private lastSnapshot = 0; private snaps = 0; private countdownBeep = -1; spectating = false; private watch = 0; private ended = false; private seenPhase = "";
@@ -137,7 +137,7 @@ export class Game {
     if (this.ended) return;
     this.hear(s.noises, now);
     if (this.alive && !s.alive) this.deathAt = now;
-    this.alive = s.alive; this.health = s.health; this.protectedT = s.protectedT;
+    this.alive = s.alive; this.health = s.health; this.shield = s.shield; this.protectedT = s.protectedT;
     const frozen = this.phase === "countdown" && !!this.state && this.remote.serverTick(now) + (this.predict.rtt / 1000) * TICK_RATE < this.state.phaseEnd;
     this.predict.env.frozen = frozen; this.predict.reconcile(s, now);
     let from: Vec3 | null = null, last = 0; for (const shot of s.shots) { this.remoteShot(shot.id, shot, shot.surface, shot.nx, shot.ny, shot.nz, shot.chain ? from : null, shot.id === last); from = shot; last = shot.id; }
@@ -457,7 +457,7 @@ export class Game {
   useHint(): string {
     if (!this.alive || !this.predict.active) return "";
     const aloftHint = this.drop.hint(this.predict.cur, isTouch ? "Jump" : this.input.usingPad ? "A" : "Space", this.predict.cur.mode === MODE.dive ? this.heightAbove(this.predict.cur) : 0); if (aloftHint) return aloftHint;
-    const me: Taker = { id: this.me, health: this.health, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : "E", drive = this.streaks.hint(this.predict.cur, key); if (drive) return drive;
+    const me: Taker = { id: this.me, health: this.health - this.shield, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : "E", drive = this.streaks.hint(this.predict.cur, key); if (drive) return drive;
     const tick = this.remote.serverTick(performance.now()); for (const c of this.view.crates.list()) if (canOpenCrate(me, c, tick)) return `[${key}] Open crate: ${crateName(c)}`;
     for (const r of this.view.loose.mine()) if (canTakeAxe(me, r)) return `[${key}] Pick up Tomahawk`;
     const items = this.map.items;

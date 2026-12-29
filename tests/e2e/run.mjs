@@ -170,6 +170,14 @@ const scenarios = {
     me.sim.hasMega = 0; place(m, ia, 70, -72); m.crates.clear(); m.crates.drop(2, { x: 70, y: 0, z: -73.2 }, 60); await until(() => b.g((g) => [...g.view.crates.list()].length === 1), "the other browser knows of the crate", 3000); await sleep(400); await a.shot("crate"); await a.page.keyboard.down("KeyE"); await until(() => me.sim.hasMega === 1, "crate opened", 3000); await a.page.keyboard.up("KeyE"); await until(() => b.g((g) => [...g.view.crates.list()].length === 0), "gone for everyone", 2000); ok("a crate from the sky is on both radars, opens with E and is gone for everyone"); clean(a, b); await close(a, b);
   },
 
+  async loot(ok) {
+    const [a, b] = await Promise.all([player("Lou"), player("Moe")]), { m } = await privateMatch(a, [b]), away = bystander(m); await goLive(a, [a, b], m); away(); const ia = await idOf(a), ib = await idOf(b), me = m.players.get(ia), foe = m.players.get(ib);
+    const lying = (p) => p.g((g) => [...g.view.loose.drops()].filter((d) => d.fallen).map((d) => d.weapon));
+    arm(m, ib, WP.sniper); place(m, ia, ...A); place(m, ib, ...B); await sleep(700); await finish(a, foe, B); for (const p of [a, b]) await until(async () => (await lying(p)).includes(WP.sniper), `${p.name} sees the gun`, 3000); await sleep(400); await a.shot("fallen-gun"); ok("a gun lies where its owner died, for everyone");
+    const gun = m.drops.find((d) => d.fallen); place(m, ia, gun.x, gun.z + 0.5); await until(() => a.g((g) => /Pick up Bolt-Action Sniper/.test(g.useHint())), "the prompt offers it", 3000); await a.page.keyboard.press("KeyE", { delay: 80 }); await until(() => me.sim.weapon === WP.sniper, "taken", 3000);
+    await until(async () => !(await lying(b)).length, "gone for everyone", 3000); ok("E takes it, and it is gone for everyone"); clean(a, b);
+  },
+
   async streaks(ok) {
     const [a, b] = await Promise.all([player("Rae"), player("Sol")]), { m } = await privateMatch(a, [b]), away = bystander(m); await goLive(a, [a, b], m); away(); const ia = await idOf(a), ib = await idOf(b), me = m.players.get(ia), foe = m.players.get(ib);
     // A real kill earns the first one, and B calls it in
