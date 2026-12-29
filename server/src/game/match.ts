@@ -18,6 +18,8 @@ export interface MatchSink {
 }
 export interface MatchOptions {
   isPrivate: boolean; seed?: number;
+  /** Where this match starts counting ticks. Matches with different ones send and tidy up at different moments. */
+  turn?: number;
   /** Called right before every match starts, to take in or send away bots. With it, one person is enough to start. */
   staff?: () => void;
 }
@@ -61,7 +63,7 @@ export class Match {
   private writer = new Writer();
 
   constructor(readonly opts: MatchOptions, readonly phys: WorldPhysics, readonly sink: MatchSink) {
-    this.sight = new Sight(phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0);
+    this.tickNo = opts.turn ?? 0; this.sight = new Sight(phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0);
   }
 
   // ---- People

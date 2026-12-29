@@ -3,7 +3,7 @@ import {
   type Command, type ItemKind, type Vec3,
 } from "@winkit/shared";
 import type { Match } from "./match";
-import type { Nav, Spot } from "./nav";
+import type { Nav, Plan, Spot } from "./nav";
 import type { Player } from "./player";
 
 /*
@@ -46,7 +46,7 @@ export class Bot {
   private rnd: () => number;
   private seq = 0;
   private target = 0; private seenSince = 0; private reaction = 0; private lastSeen = -999; private seenAt: Spot = { x: 0, z: 0 };
-  private goal: Spot | null = null; private goalSince = 0; private path: Spot[] = [];
+  private goal: Spot | null = null; private goalSince = 0; private path: Spot[] = []; private plan: Plan | null = null;
   /** The item being fetched, by its place in the map's list, and those that could not be reached. */
   private item = -1; private given = new Set<number>(); private liveSince = Infinity;
   private heading = 0; private side = 1; private strafeUntil = 0; private strafe = 0;
@@ -69,6 +69,7 @@ export class Bot {
     if (m.phase === "live") this.liveSince = Math.min(this.liveSince, m.tickNo); else this.liveSince = Infinity;
     this.seq = Math.max(this.seq, p.lastSeq); this.jump = this.leap = false;
     if (m.phase !== "countdown" && (m.tickNo + this.id) % STUCK_EVERY === 0) this.checkStuck(p); // Nobody can move before the start
+    if (this.plan?.way) { this.path = this.plan.way; this.plan = null; }
     if ((m.tickNo + this.id) % THINK_EVERY === 0) { this.look(m, p); this.choose(m, p); this.heading = this.route(m, p); this.reward(m, p); }
     else if (this.path.length) this.heading = this.route(m, p); // Corners need a steady hand
     const enemy = this.enemy(m);
@@ -77,7 +78,7 @@ export class Bot {
   }
 
   private reborn(p: Player) {
-    this.spawned = p.spawnTick; this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.path = []; this.given.clear(); this.stuck = 0; this.health = p.health;
+    this.spawned = p.spawnTick; this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.stay(); this.given.clear(); this.stuck = 0; this.health = p.health;
     this.yaw = this.heading = p.sim.yaw; this.pitch = 0; this.markX = p.sim.x; this.markZ = p.sim.z; this.lastSeen = -999;
   }
   private enemy(m: Match): Player | null { const q = this.target ? m.players.get(this.target) : undefined; return q?.alive ? q : null; }
@@ -95,7 +96,7 @@ export class Bot {
     });
     if (!seen) {
       const lost = this.enemy(m);
-      if (lost && m.tickNo - this.lastSeen > TICK_RATE * 1.5) { this.target = 0; if (!this.fleeing) { this.goTo(m, this.seenAt.x, this.seenAt.z); this.path = Math.abs(p.sim.y) < 0.6 ? this.nav.path(p.sim, this.seenAt) : []; this.huntUntil = m.tickNo + HUNT; } } // Goes and looks where they went
+      if (lost && m.tickNo - this.lastSeen > TICK_RATE * 1.5) { this.target = 0; if (!this.fleeing) { this.goTo(m, this.seenAt.x, this.seenAt.z); if (Math.abs(p.sim.y) < 0.6) this.ask(p.sim, this.seenAt); this.huntUntil = m.tickNo + HUNT; } } // Goes and looks where they went
       else if (!lost) this.target = 0;
       return;
     }
@@ -111,7 +112,7 @@ export class Bot {
   /** Hurt, with something to patch up with in reach: turns and runs for it. */
   private breakOff(m: Match, p: Player) {
     const i = this.nearestItem(m, p, (k) => k === "med", MED_RANGE); if (i < 0) return;
-    const it = m.phys.map.items[i]!; this.goTo(m, it.x, it.z); this.path = this.nav.path(p.sim, it); this.item = i; this.fleeing = true;
+    const it = m.phys.map.items[i]!; this.goTo(m, it.x, it.z); this.ask(p.sim, it); this.item = i; this.fleeing = true;
   }
   private visible(m: Match, eye: Vec3, q: Player) { const s = q.sim; return m.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * 0.8 * s.size, s.z); }
 
@@ -126,7 +127,7 @@ export class Bot {
     }
     if (this.goal && m.tickNo < this.huntUntil && flat(this.goal, s) > AT_ITEM) return;
     const item = this.nearestItem(m, p);
-    if (item >= 0) { const it = m.phys.map.items[item]!; this.goTo(m, it.x, it.z); this.path = this.nav.path(s, it); this.item = item; return; }
+    if (item >= 0) { const it = m.phys.map.items[item]!; this.goTo(m, it.x, it.z); this.ask(s, it); this.item = item; return; }
     if (this.goal && flat(this.goal, s) > GOAL_REACHED && m.tickNo - this.goalSince < GOAL_TIME) return;
     const others = [...m.players.values()].filter((q) => q !== p && q.alive);
     if (others.length && this.rnd() < 0.7) { // Heads for the noise: roughly toward somebody, never exactly
@@ -134,7 +135,11 @@ export class Bot {
     }
     const b = m.phys.map.bounds, c = z ?? { x: 0, z: 0 }; this.goTo(m, lerp((this.rnd() * 2 - 1) * b.x * 0.8, c.x, 0.4), lerp((this.rnd() * 2 - 1) * b.z * 0.8, c.z, 0.4));
   }
-  private goTo(m: Match, x: number, z: number) { this.goal = { x, z }; this.goalSince = m.tickNo; this.item = -1; this.path = []; }
+  private goTo(m: Match, x: number, z: number) { this.goal = { x, z }; this.goalSince = m.tickNo; this.item = -1; this.stay(); }
+  /** Forgets the planned way, also one still being worked out. */
+  private stay() { this.path = []; if (this.plan) this.plan.wanted = false; this.plan = null; }
+  /** Asks for the way there. Goes by feel until it is known, a moment later. */
+  private ask(from: Spot, to: Spot) { this.stay(); this.plan = this.nav.ask(from, to); }
   private nearestItem(m: Match, p: Player, only: (k: ItemKind) => boolean = () => true, range = ITEM_RANGE): number {
     const gone = new Set(m.gone()), s = p.sim; let best = -1, far = range;
     if (Math.abs(s.y) > 1) return best;
@@ -150,7 +155,7 @@ export class Bot {
   /** Along the planned way while there is one; by feel otherwise. */
   private route(m: Match, p: Player): number {
     const s = p.sim;
-    if (this.goal && this.stuck > 1 && this.stuck !== this.planned && Math.abs(s.y) < 0.6) { this.planned = this.stuck; this.path = this.nav.path(s, this.goal); } // Boxed in, most likely indoors
+    if (this.goal && this.stuck > 1 && this.stuck !== this.planned && Math.abs(s.y) < 0.6) { this.planned = this.stuck; this.ask(s, this.goal); } // Boxed in, most likely indoors
     if (!this.stuck) this.planned = 0;
     while (this.path.length && flat(this.path[0]!, s) < (this.path.length > 1 ? AT_CORNER : 0.3)) this.path = this.path.slice(1);
     const next = this.path[0]; if (!next || this.stuck > 3) return this.steer(m, p);
@@ -174,7 +179,7 @@ export class Bot {
     this.stuck++; this.jump = true;
     if (this.stuck % 3 === 2) this.side = -this.side;
     if (this.stuck === 3) this.leap = true; // Pounce clears most things
-    if (this.stuck > 6) { if (this.item >= 0) this.given.add(this.item); this.goal = null; this.item = -1; this.path = []; this.stuck = 0; }
+    if (this.stuck > 6) { if (this.item >= 0) this.given.add(this.item); this.goal = null; this.item = -1; this.stay(); this.stuck = 0; }
   }
 
   // ---- What to press

@@ -9,8 +9,11 @@ export interface RayHit { distance: number; nx: number; ny: number; nz: number; 
 
 const SHOT = 0xffff0001, MOVEABLE = 0xffff0002; // (membership << 16) | filter
 const CELL = 4;
+/** Metres taken off a box when it is tested alone, so that rounding never hides anybody. */
+const EDGE = 0.002;
 
-interface Solid { x: number; y: number; z: number; hx: number; hy: number; hz: number; m: Float64Array; upright: boolean; yMin: number; yMax: number; stamp: number }
+/** One box of the map. */
+export interface Solid { x: number; y: number; z: number; hx: number; hy: number; hz: number; m: Float64Array; upright: boolean; yMin: number; yMax: number; stamp: number }
 
 /**
  * Static world queries, shared by the server and by client prediction.
@@ -24,6 +27,7 @@ export class WorldPhysics {
   readonly rapier: RAPIER.World;
   readonly ladders: Ladder[];
   private materials = new Map<number, number>();
+  private walls = new Map<number, Solid>();
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
   private hit: RayHit = { distance: 0, nx: 0, ny: 0, nz: 0, material: 0 };
   private solids: Solid[] = [];
@@ -50,13 +54,14 @@ export class WorldPhysics {
       .setTranslation(b.x, b.y, b.z).setRotation(q)
       .setCollisionGroups((((b.shot ? 1 : 0) | (b.move ? 2 : 0)) << 16) | 0xffff));
     this.materials.set(col.handle, materialIndex(b.mat));
-    if (!b.move) return;
     const m = Float64Array.of(cy, 0, -sy, sy * sp, cp, cy * sp, sy * cp, -sp, cy * cp);
     const hx = b.sx / 2, hy = b.sy / 2, hz = b.sz / 2;
     const ex = Math.abs(m[0]!) * hx + Math.abs(m[3]!) * hy + Math.abs(m[6]!) * hz;
     const ey = Math.abs(m[1]!) * hx + Math.abs(m[4]!) * hy + Math.abs(m[7]!) * hz;
     const ez = Math.abs(m[2]!) * hx + Math.abs(m[5]!) * hy + Math.abs(m[8]!) * hz;
     const s: Solid = { x: b.x, y: b.y, z: b.z, hx, hy, hz, m, upright: b.pitch === 0, yMin: b.y - ey, yMax: b.y + ey, stamp: 0 };
+    if (b.shot) this.walls.set(col.handle, s);
+    if (!b.move) return;
     this.solids.push(s);
     this.cells(b.x - ex, b.x + ex, b.z - ez, b.z + ez, (c) => c.push(s));
   }
@@ -87,6 +92,22 @@ export class WorldPhysics {
   clear(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
     const dx = bx - ax, dy = by - ay, dz = bz - az, d = Math.hypot(dx, dy, dz);
     return d < 1e-4 || this.rayDistance(ax, ay, az, dx / d, dy / d, dz / d, d - 1e-3) < 0;
+  }
+  /** What blocks the straight line between two points first, or null when it is clear. */
+  blocker(ax: number, ay: number, az: number, bx: number, by: number, bz: number): Solid | null {
+    const dx = bx - ax, dy = by - ay, dz = bz - az, d = Math.hypot(dx, dy, dz); if (d < 1e-4) return null;
+    const r = this.ray; r.origin.x = ax; r.origin.y = ay; r.origin.z = az; r.dir.x = dx / d; r.dir.y = dy / d; r.dir.z = dz / d;
+    const h = this.rapier.castRay(r, d - 1e-3, true, undefined, SHOT); return h ? this.walls.get(h.collider.handle)! : null;
+  }
+  /** Whether this one box blocks the line. Far cheaper than asking about all of them; right at an edge it may say no. */
+  blocks(s: Solid, ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+    const m = s.m, x = ax - s.x, y = ay - s.y, z = az - s.z, dx = bx - ax, dy = by - ay, dz = bz - az; let from = 0, to = 1;
+    for (let i = 0; i < 9; i += 3) {
+      const o = m[i]! * x + m[i + 1]! * y + m[i + 2]! * z, v = m[i]! * dx + m[i + 1]! * dy + m[i + 2]! * dz, h = (i === 0 ? s.hx : i === 3 ? s.hy : s.hz) - EDGE;
+      if (Math.abs(v) < 1e-9) { if (Math.abs(o) > h) return false; continue; }
+      const p = (-h - o) / v, q = (h - o) / v; from = Math.max(from, Math.min(p, q)); to = Math.min(to, Math.max(p, q)); if (from > to) return false;
+    }
+    return true;
   }
 
   // ---- Capsule locomotion

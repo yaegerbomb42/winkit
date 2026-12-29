@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BTN, NOISE, NOISE_CELL, PUBLIC_SIZE, RIDE, WP, readSnapshot, type EntitySample, type Snapshot } from "@winkit/shared";
+import { BTN, NOISE, NOISE_CELL, PUBLIC_SIZE, RIDE, WP, readSnapshot, type EntitySample, type Snapshot, WorldPhysics, initPhysics, meridian, mulberry } from "@winkit/shared";
 import type { Player } from "../../server/src/game/player";
 import { Crew } from "../../server/src/game/crew";
 import { RemoteWorld } from "../../client/src/remote";
@@ -9,9 +9,9 @@ beforeAll(loadWorlds);
 
 /** Counts sight checks while `run` runs. */
 function rays(g: ReturnType<typeof setup>, run: () => void): number {
-  const phys = g.m.phys, clear = phys.clear; let n = 0;
-  phys.clear = (...a) => { n++; return clear.apply(phys, a); };
-  try { run(); } finally { phys.clear = clear; }
+  const phys = g.m.phys, { clear, blocker } = phys; let n = 0;
+  phys.clear = (...a) => { n++; return clear.apply(phys, a); }; phys.blocker = (...a) => { n++; return blocker.apply(phys, a); };
+  try { run(); } finally { phys.clear = clear; phys.blocker = blocker; }
   return n;
 }
 /** Long enough for somebody seen a moment ago to be forgotten. */
@@ -95,5 +95,20 @@ describe("what looking costs", () => {
     const g = setup(20, "meridian"), crew = new Crew(g.m, 3); crew.staff(PUBLIC_SIZE); g.live(); g.ticks(12);
     const each = Array.from({ length: 24 }, () => rays(g, () => g.ticks(1)));
     expect(each.reduce((n, x) => n + x, 0)).toBeGreaterThan(0); expect(Math.max(...each)).toBeLessThan(700);
+  });
+});
+
+describe("remembering the wall in between", () => {
+  it("never calls a line blocked that is clear, and spares most of the full checks", async () => {
+    await initPhysics(); const phys = new WorldPhysics(meridian()), rnd = mulberry(7), at = (n: number) => (rnd() * 2 - 1) * n; let spared = 0, blocked = 0;
+    for (let i = 0; i < 4000; i++) {
+      const a = [at(90), 0.3 + rnd() * 6, at(60)] as const, b = [at(90), 0.3 + rnd() * 6, at(60)] as const, wall = phys.blocker(...a, ...b);
+      expect(wall === null).toBe(phys.clear(...a, ...b)); if (!wall) continue;
+      for (let k = 0; k < 6; k++) { // Both take a small step
+        const c = [a[0] + at(0.5), a[1] + at(0.2), a[2] + at(0.5)] as const, d = [b[0] + at(0.5), b[1] + at(0.2), b[2] + at(0.5)] as const;
+        if (phys.clear(...c, ...d)) expect(phys.blocks(wall, ...c, ...d)).toBe(false); else { blocked++; if (phys.blocks(wall, ...c, ...d)) spared++; }
+      }
+    }
+    expect(spared / blocked).toBeGreaterThan(0.7);
   });
 });

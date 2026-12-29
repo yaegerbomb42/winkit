@@ -27,7 +27,12 @@ const world = () => (shared ??= new WorldPhysics(meridian()));
 /** Ways through that world are the same for every room too, and are remembered once found. */
 let ways: Nav | null = null;
 const nav = () => (ways ??= new Nav(world()));
+/** Gets the slow part over with before anybody plays. Needs the physics engine. */
+export const prepareWorld = (): void => nav().survey();
 const SEEDS = 2 ** 32;
+/** Matches take turns with what is not done every tick. */
+const TURNS = 6;
+let opened = 0;
 /** Every public match running here, for the count on the start menu. */
 const lobbies = new Set<MatchRoom>();
 export const publicMatches = (): LobbyInfo[] => [...lobbies].map((r) => r.info());
@@ -55,7 +60,8 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.maxMessagesPerSecond = 300;
     this.patchRate = 100;
     this.roomId = newCode(); // The room id is the invite code.
-    this.match = new Match(isPrivate ? { isPrivate } : { isPrivate, staff: () => this.crew?.staff(PUBLIC_SIZE) }, world(), {
+    const turn = opened++ % TURNS;
+    this.match = new Match(isPrivate ? { isPrivate, turn } : { isPrivate, turn, staff: () => this.crew?.staff(PUBLIC_SIZE) }, world(), {
       send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
     });
     if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav()); lobbies.add(this); }

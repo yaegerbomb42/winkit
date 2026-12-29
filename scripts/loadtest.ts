@@ -46,7 +46,7 @@ if (process.send) { // ---- Bot process
 } else { // ---- Controller
   const stages = arg("stages", "20,50,100,200,300").split(",").map(Number), seconds = Number(arg("seconds", "12")), settle = Number(arg("settle", "5")), windows = Number(arg("windows", "1")), port = 2580, url = arg("url", `http://127.0.0.1:${port}`), root = fileURLToPath(new URL("..", import.meta.url));
   const srv = args.includes("--url") ? null : spawn("node", ["server/dist/index.js"], { cwd: root, env: { ...process.env, PORT: String(port), METRICS: "1" }, stdio: "inherit" });
-  for (let i = 0; ; i++) { try { if ((await fetch(`${url}/health`)).ok) break; } catch { /* starting */ } if (i > 50) throw new Error("server did not start"); await sleep(200); }
+  for (let i = 0; ; i++) { try { if ((await fetch(`${url}/health`)).ok) break; } catch { /* starting */ } if (i > 200) throw new Error("server did not start"); await sleep(200); }
   const metrics = async () => (await (await fetch(`${url}/metrics`)).json()) as any;
   await metrics(); console.log(`${cpus().length} x ${cpus()[0]?.model ?? "unknown CPU"}, Node ${process.version}, ${seconds} s per stage`);
   const PER = 50, kids: ReturnType<typeof fork>[] = [], failed: string[] = []; let n = 0; const rows: Record<string, unknown>[] = [];

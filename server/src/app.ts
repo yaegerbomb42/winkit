@@ -4,13 +4,13 @@ import express from "express";
 import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { initPhysics, type ServerStatus } from "@winkit/shared";
-import { MatchRoom, publicMatches } from "./room";
+import { MatchRoom, prepareWorld, publicMatches } from "./room";
 import { ticker, traffic } from "./ticker";
 
 export interface AppOptions { port: number; host?: string; staticDir?: string; metrics?: boolean }
 
 export async function startServer(o: AppOptions) {
-  await initPhysics();
+  await initPhysics(); prepareWorld();
   let last = { cpu: process.cpuUsage(), at: performance.now(), t: { ...traffic } };
   const server = new Server({
     greet: false,

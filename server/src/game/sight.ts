@@ -1,4 +1,4 @@
-import { TICK_RATE, viewDir, type WorldPhysics } from "@winkit/shared";
+import { TICK_RATE, viewDir, type Solid, type WorldPhysics } from "@winkit/shared";
 import type { Player } from "./player";
 
 /*
@@ -25,7 +25,7 @@ export const SHOT_SHOWS = Math.round(1.9 * TICK_RATE), POWER_SHOWS = Math.round(
 const EYE = 0, SOON = 1, EAST = 2, WEST = 3, SOUTH = 4, NORTH = 5, FEET = 6, ABOVE = 7, PLACES = 8;
 interface Body { at: Float64Array; ok: boolean[]; sides: boolean; moving: boolean }
 /** One pair of players. Lines work both ways, so two people share it. */
-export interface Sighting { until: number; ray: number; next: number }
+export interface Sighting { until: number; ray: number; next: number; wall: Solid | null }
 type Line = readonly [from: number, to: number];
 /** The first ones are tried at every look, the others in turn. */
 const ALWAYS = 2;
@@ -59,7 +59,7 @@ export class Sight {
 
   private pair(me: Player, other: Player, t: number, turn: number): void {
     let s = me.visible.get(other.id);
-    if (!s) { s = { until: -1, ray: 0, next: ALWAYS }; me.visible.set(other.id, s); if (!other.bot) other.visible.set(me.id, s); }
+    if (!s) { s = { until: -1, ray: 0, next: ALWAYS, wall: null }; me.visible.set(other.id, s); if (!other.bot) other.visible.set(me.id, s); }
     if (s.until - t > GRACE - TRUST) return; const known = s.until >= t;
     const d = away(me, other), near = d < NEAR; if (d < TOUCHING) { s.until = t + GRACE; return; }
     if (!near && turn % LOOK_FAR) return;
@@ -67,16 +67,19 @@ export class Sight {
     const a = this.bodies.get(me.id)!, b = this.bodies.get(other.id)!;
     // What worked last time comes first. Nobody is hidden before every line has been tried.
     const tries = known && s.until - t <= LOOK_FAR ? lines.length - ALWAYS : near ? 3 : 1;
-    if (known && this.clear(a, b, lines[s.ray] ?? lines[0]!)) { s.until = t + GRACE; return; }
-    for (let k = 0; k < ALWAYS; k++) if ((k === 0 || a.moving || b.moving) && this.clear(a, b, lines[k]!)) { s.until = t + GRACE; s.ray = k; return; }
+    if (known && this.clear(a, b, lines[s.ray] ?? lines[0]!, s)) { s.until = t + GRACE; return; }
+    for (let k = 0; k < ALWAYS; k++) if ((k === 0 || a.moving || b.moving) && this.clear(a, b, lines[k]!, s)) { s.until = t + GRACE; s.ray = k; return; }
     for (let k = 0; k < tries; k++) {
       s.next = ALWAYS + ((s.next + 1 - ALWAYS) % (lines.length - ALWAYS));
-      if (this.clear(a, b, lines[s.next]!)) { s.until = t + GRACE; s.ray = s.next; return; }
+      if (this.clear(a, b, lines[s.next]!, s)) { s.until = t + GRACE; s.ray = s.next; return; }
     }
   }
-  private clear(a: Body, b: Body, [i, j]: Line): boolean {
+  /** Whatever stood in the way last most likely still does, so it is asked first. */
+  private clear(a: Body, b: Body, [i, j]: Line, s: Sighting): boolean {
     if (!a.ok[i] || !b.ok[j]) return false; const p = a.at, q = b.at; i *= 3; j *= 3;
-    return this.phys.clear(p[i]!, p[i + 1]!, p[i + 2]!, q[j]!, q[j + 1]!, q[j + 2]!);
+    const ax = p[i]!, ay = p[i + 1]!, az = p[i + 2]!, bx = q[j]!, by = q[j + 1]!, bz = q[j + 2]!;
+    if (s.wall && this.phys.blocks(s.wall, ax, ay, az, bx, by, bz)) return false;
+    const wall = this.phys.blocker(ax, ay, az, bx, by, bz); if (wall) s.wall = wall; return !wall;
   }
 
   /** Works out the places around a player: the free ones always, the others when `all`. One behind a wall does not count: nobody can look from there. */

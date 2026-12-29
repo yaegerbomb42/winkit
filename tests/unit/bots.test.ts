@@ -53,7 +53,7 @@ describe("a whole match between computer opponents on the real map", () => {
     const upgraded = new Set<number>(); let cost = 0, worst = 0, n = 0;
     while (!end && m.tickNo < 60 * (300 + RULES.countdown + 5)) {
       const t = performance.now();
-      for (const b of bots) { const c = b.think(m); if (c) m.command(b.id, c); }
+      nav.work(150); for (const b of bots) { const c = b.think(m); if (c) m.command(b.id, c); }
       m.tick(); const d = performance.now() - t; cost += d; worst = Math.max(worst, d); n++;
       if (m.phase === "live") for (const p of m.players.values()) if (p.alive) { if (p.sim.weapon !== WP.pistol && p.sim.weapon !== WP.knife) upgraded.add(p.id); const l = last.get(p.id); if (l) walked.set(p.id, (walked.get(p.id) ?? 0) + Math.hypot(p.sim.x - l[0], p.sim.z - l[1])); last.set(p.id, [p.sim.x, p.sim.z]); }
     }
@@ -69,6 +69,19 @@ describe("a whole match between computer opponents on the real map", () => {
 });
 
 describe("finding a way", () => {
+  it("works on routes a slice at a time and ends up with the same ones", async () => {
+    await initPhysics(); const map = meridian(), phys = new WorldPhysics(map), nav = new Nav(phys), from = { x: map.spawns[0]!.x, z: map.spawns[0]!.z };
+    const goals = map.items.filter((i) => i.y < 0.5 && Math.hypot(i.x - from.x, i.z - from.z) < 120).map(({ x, z }) => ({ x, z })), plans = goals.map((g) => nav.ask(from, g));
+    expect(plans.every((p) => p.way === null)).toBe(true);
+    let rays = 0, most = 0, slices = 0; const ray = phys.rayDistance.bind(phys); phys.rayDistance = (...a) => { rays++; return ray(...a); };
+    while (plans.some((p) => p.way === null) && slices < 5000) { rays = 0; nav.work(100); most = Math.max(most, rays); slices++; }
+    expect(most).toBeLessThanOrEqual(110); expect(slices).toBeGreaterThan(5);
+    const whole = new Nav(new WorldPhysics(map)); whole.survey(); expect(plans.map((p) => p.way)).toEqual(goals.map((g) => whole.path(from, g)));
+  });
+  it("spends nothing on a route nobody wants any more", async () => {
+    await initPhysics(); const map = meridian(), nav = new Nav(new WorldPhysics(map)), a = nav.ask(map.spawns[0]!, map.items[0]!), b = nav.ask(map.spawns[0]!, { x: map.spawns[0]!.x + 0.5, z: map.spawns[0]!.z });
+    a.wanted = false; nav.work(20); expect(a.way).toBeNull(); expect(b.way).not.toBeNull();
+  });
   it("leads through doors to most of what lies on the ground floor", async () => {
     await initPhysics(); const map = meridian(), nav = new Nav(new WorldPhysics(map)), from = { x: map.spawns[0]!.x, z: map.spawns[0]!.z };
     const near = map.items.filter((i) => i.y < 0.5 && Math.hypot(i.x - from.x, i.z - from.z) < 45); let found = 0, worst = 0;
@@ -83,8 +96,8 @@ describe("good company", () => {
   it("gives a person warning: being shot at does not mean being hit at once", async () => {
     let quick = 0;
     for (let seed = 1; seed <= 12; seed++) {
-      const g = duel(); g.b.health = 100; const bot = new Bot(g.a.id, 0.5, seed, new Nav(g.m.phys)); let shot = 0, down = 0;
-      for (let i = 1; i <= 1500 && !down; i++) { const c = bot.think(g.m); if (c) { if (c.buttons & BTN.fire && !shot) shot = i; g.m.command(bot.id, c); } g.ticks(1); if (!g.b.alive || g.b.health < 1) down = i; }
+      const g = duel(); g.b.health = 100; const nav = new Nav(g.m.phys), bot = new Bot(g.a.id, 0.5, seed, nav); let shot = 0, down = 0;
+      for (let i = 1; i <= 1500 && !down; i++) { nav.work(150); const c = bot.think(g.m); if (c) { if (c.buttons & BTN.fire && !shot) shot = i; g.m.command(bot.id, c); } g.ticks(1); if (!g.b.alive || g.b.health < 1) down = i; }
       if (down && down - shot < 45) quick++;
     }
     expect(quick).toBeLessThanOrEqual(2);
@@ -95,7 +108,7 @@ describe("good company", () => {
     expect(worst).toBeLessThanOrEqual(5); expect(sum / n).toBeLessThan(2.5);
   });
   it("does not take the countdown, when nobody can move, for being stuck", async () => {
-    const { m, crew, nav } = await world(15); let asked = 0; const path = nav.path.bind(nav); nav.path = (a, b) => { asked++; return path(a, b); };
+    const { m, crew, nav } = await world(15); let asked = 0; const ask = nav.ask.bind(nav); nav.ask = (a, b) => { asked++; return ask(a, b); };
     m.requestStart(1); while (m.phase === "countdown") { crew.drive(); m.tick(); }
     expect(asked).toBeGreaterThan(0); expect(asked).toBeLessThanOrEqual(crew.size * 2);
   });

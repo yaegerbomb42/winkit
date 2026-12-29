@@ -13,6 +13,8 @@ const NAMES = [
   "Umber", "Vetch", "Willow", "Yarrow", "Aspen", "Bramble", "Cobalt", "Dapple", "Finch", "Grouse", "Heron", "Ivy", "Jackdaw", "Larch", "Magpie", "Oriole", "Plover", "Rowan", "Slate", "Teal",
 ];
 /** From somebody's first match to a good player. Nobody is perfect. */
+/** Rays spent each tick on finding ways, for this match and any other that shares them. */
+const WAY_RAYS = 150;
 const EASIEST = 0.05, HARDEST = 0.7;
 
 export class Crew {
@@ -45,5 +47,5 @@ export class Crew {
   }
   /** How many are after this person right now. */
   after(id: number) { return this.bots.filter((b) => b.targeting === id).length; }
-  drive() { for (const b of this.bots) { const c = b.think(this.m); if (c) this.m.command(b.id, c); } }
+  drive() { this.nav.work(WAY_RAYS); for (const b of this.bots) { const c = b.think(this.m); if (c) this.m.command(b.id, c); } }
 }
