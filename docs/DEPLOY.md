@@ -52,6 +52,7 @@ WINKIT_HOST=play.example.com docker compose --profile tls up -d --build   # with
 | `MAX_ROOMS` | server | 15 | Matches at once; further ones are refused politely |
 | `WORKERS` | server | 1 | Game processes. Each uses one core and runs its share of `MAX_ROOMS`; `deploy/vps.sh` picks all cores but one |
 | `METRICS` | server | 0 | `1` enables `/metrics`. Caddy never exposes it publicly |
+| `NTFY_URL` | server | `https://ntfy.sh/winkit` in Docker, else empty | Where bug reports are sent as phone notifications. Anyone who knows a topic's name can read it and write to it, so a name that is hard to guess is safer. Empty: reports only go to the log |
 | `WINKIT_HOST` | compose, script | from your IP | Public name for the certificate |
 | `WINKIT_PORT` | compose, script | 2567 | Local port of the container |
 | `VITE_SERVER_URL` | client build | same origin | Where the match server is |
@@ -63,6 +64,7 @@ WINKIT_HOST=play.example.com docker compose --profile tls up -d --build   # with
 ```sh
 docker compose --profile tls ps
 docker compose logs -f winkit
+docker compose logs winkit | grep -E "\[(error|bug report|browser error)\]"   # what went wrong
 curl https://<host>/health
 curl https://<host>/status          # players online, and people and bots in each public match
 ```

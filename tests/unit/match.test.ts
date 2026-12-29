@@ -295,3 +295,9 @@ describe("how far an arrow or tomahawk flew", () => {
     for (const s of [still, near, away]) { expect(s.land).toMatchObject({ x: still.land.x, y: still.land.y, z: still.land.z }); expect(s.kill.distance).toBe(Math.round(s.flown)); expect(s.clip).toBeCloseTo(s.flown, 0); expect(s.clip).toBe(still.clip); }
   });
 });
+
+describe("the world below", () => {
+  it("somebody who ever drops out of the map dies, so the match can end", () => {
+    const g = setup(3, "meridian"); g.live(); g.p[0]!.sim.y = -40; g.p[0]!.sim.grounded = 0; g.ticks(12); expect(g.p[0]!.alive).toBe(false); expect(g.of("kill")[0]).toMatchObject({ killer: 0, victim: 1 });
+  });
+});

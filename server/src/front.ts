@@ -3,6 +3,8 @@ import { request, type IncomingMessage, type Server as HttpServer, type ServerRe
 import { connect, type Socket } from "node:net";
 import express from "express";
 import { MAX_PLAYERS, type ServerStatus } from "@winkit/shared";
+import { logFault } from "./faults";
+import { reports } from "./reports";
 import { sendStatus, serveStatic, type Metrics, type WorkerInfo } from "./app";
 
 /*
@@ -11,7 +13,7 @@ import { sendStatus, serveStatic, type Metrics, type WorkerInfo } from "./app";
  * address already (/<process>/<room>), so browsers need not know.
  */
 export interface FrontOptions {
-  port: number; host?: string; workers: number; maxRooms: number; staticDir?: string; metrics?: boolean;
+  port: number; host?: string; workers: number; maxRooms: number; staticDir?: string; metrics?: boolean; ntfyUrl?: string | null;
   /** What to start for each worker. */
   entry: string; execArgv?: string[];
 }
@@ -39,9 +41,9 @@ export async function startFront(o: FrontOptions): Promise<Front> {
     child.once("error", failed);
     child.once("exit", (code, signal) => {
       clearTimeout(late); const started = w.id !== null; w.id = null; if (stopping) return;
-      console.error(`Game process ${index} ended (${signal ?? code}). ${started ? "Its matches are lost; starting it again." : "It never became ready."}`);
+      console.error(`${new Date().toISOString()} [error] Game process ${index} ended (${signal ?? code}). ${started ? "Its matches are lost; starting it again." : "It never became ready."}`);
       if (!started) failed(new Error("A game process did not start"));
-      setTimeout(() => { if (!stopping) start(index).catch((e: unknown) => console.error("Restart failed", e)); }, RESTART_MS);
+      setTimeout(() => { if (!stopping) start(index).catch((e: unknown) => logFault("Restart failed", e)); }, RESTART_MS);
     });
   });
   const up = () => workers.filter((w) => w.id !== null);
@@ -69,8 +71,9 @@ export async function startFront(o: FrontOptions): Promise<Front> {
     void (async () => {
       const body = await read(q); if (!body) { r.status(413).end(); return; }
       await inTurn(async () => { const w = await choose(m[1]!, m[2]!); if (w) await pass(q, r, w, body); else busy(r); });
-    })().catch((e: unknown) => { console.error("Matchmaking failed", e); busy(r); });
+    })().catch((e: unknown) => { logFault("Matchmaking failed", e); busy(r); });
   });
+  app.use(reports({ ntfyUrl: o.ntfyUrl ?? null }));
   if (o.staticDir) serveStatic(app, o.staticDir);
 
   await Promise.all(Array.from({ length: o.workers }, (_, i) => start(i)));

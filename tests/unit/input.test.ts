@@ -9,7 +9,7 @@ function browser() {
   const doc = { addEventListener: listen, pointerLockElement: null as unknown, exitPointerLock: () => lock(null) };
   const fire = (type: string, e: object = {}) => { for (const f of on.get(type) ?? []) f({ timeStamp: performance.now(), target: null, preventDefault() {}, ...e }); };
   const lock = (to: unknown) => { doc.pointerLockElement = to; fire("pointerlockchange"); };
-  vi.stubGlobal("matchMedia", () => ({ matches: false })); vi.stubGlobal("document", doc); vi.stubGlobal("addEventListener", listen); vi.stubGlobal("HTMLInputElement", class {});
+  vi.stubGlobal("matchMedia", () => ({ matches: false })); vi.stubGlobal("document", doc); vi.stubGlobal("addEventListener", listen); vi.stubGlobal("HTMLInputElement", class {}); vi.stubGlobal("HTMLTextAreaElement", class {});
   vi.stubGlobal("navigator", { getGamepads: () => [] });
   return { fire, lock };
 }

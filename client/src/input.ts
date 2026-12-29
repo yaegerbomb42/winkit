@@ -78,7 +78,7 @@ export class Input {
   /** Drops toggles, e.g. on respawn. */
   reset() { this.adsOn = this.crouchOn = false; this.tapped = this.tappedE = 0; this.map = false; }
   private key(e: KeyboardEvent, down: boolean) {
-    if (!this.active || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
+    if (!this.active || e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
     if (e.code === "Tab") { e.preventDefault(); this.scoreboard = down; return; }
     if (e.code === "KeyV") { this.talk = down; return; }
     if (e.code === "KeyM") { if (down && !e.repeat) this.map = !this.map; return; }
