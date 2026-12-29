@@ -5,6 +5,7 @@
 #
 # Optional: WINKIT_HOST=play.example.com   use your own name (its DNS must point here)
 #           MAX_ROOMS=15                  matches allowed at once
+#           WORKERS=3                     game processes; one core each, by default all but one
 # It never edits the firewall and never stops anything it did not start.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,12 +16,13 @@ if ! command -v docker >/dev/null; then say "Installing Docker"; curl -fsSL http
 DOCKER=docker; docker info >/dev/null 2>&1 || DOCKER="$SUDO docker"
 $DOCKER compose version >/dev/null 2>&1 || { say "Docker Compose is missing. Install the docker-compose-plugin package, then run this again."; exit 1; }
 
+CORES="$(nproc)"
 [ -f .env ] && { set -a; . ./.env; set +a; }
 if [ -z "${WINKIT_HOST:-}" ]; then
   IP="$(curl -4fsS --max-time 10 https://api.ipify.org)"
   WINKIT_HOST="${IP//./-}.sslip.io"   # A public name that always resolves to that address.
 fi
-printf 'WINKIT_HOST=%s\nMAX_ROOMS=%s\nMETRICS=%s\nWINKIT_PORT=%s\n' "$WINKIT_HOST" "${MAX_ROOMS:-15}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" > .env
+printf 'WINKIT_HOST=%s\nMAX_ROOMS=%s\nWORKERS=%s\nMETRICS=%s\nWINKIT_PORT=%s\n' "$WINKIT_HOST" "${MAX_ROOMS:-15}" "${WORKERS:-$((CORES > 1 ? CORES - 1 : 1))}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" > .env
 
 OURS="$($DOCKER compose --profile tls ps -q caddy 2>/dev/null || true)"
 if [ -z "$OURS" ] && ss -ltnH '( sport = :80 or sport = :443 )' | grep -q .; then

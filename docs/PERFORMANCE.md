@@ -32,6 +32,18 @@ With bots filling public matches to 50, 28 December 2026, on a **14-core Apple M
 
 Since the server withholds players you cannot see, 28 December 2026, same machine and method. The 300 people case, highest window of three runs: 60.0 ticks/s, 10.8 / 16.3 / 24.7 ms, 0 late, 0 skipped, 80% of one core. Sight checks cost about 0.1 ms per match and tick. In three simulated matches, 3 of 8,577 sightings reached the viewer more than 0.1 s late.
 
+After making it smoother, same day and machine, highest window of two runs, 300 people case:
+
+| Version | Processes | Tick p50 / p99 / max | CPU of the busiest process |
+|---|---:|---:|---:|
+| Before | 1 | 10.8 / 16.7 / 22.6 ms | 82% |
+| After | 1 | 8.5 / 11.1 / 11.9 ms | 68% |
+| After (one run, one window) | 3 | 2.9 / 4.3 / 4.6 ms | 26% |
+
+Ways for bots took 85% of the slowest ticks. They are now worked out in slices. One earlier run of the single process showed a p99 of 27 ms; it did not come back in two repeats.
+
+On the live server (4-core Neoverse-N1), the version **before** this handled 2 full matches with a p99 under 16 ms: 13.6 ms with one person each, 15.1 ms with 20. At 5 matches with 20 people the p99 was 24.0 ms at 90% of a core. The new version has not been measured there yet.
+
 Filling a match takes one longer tick of about 6 ms. When all 15 fill at the same instant that adds up to 85 ms once, with 9 ticks skipped. This has **not** been measured on the virtual machine: full matches there may need a lower `MAX_ROOMS`.
 
 ```sh
@@ -65,7 +77,7 @@ The browser's predictor against the real match in `tests/unit/netplay.test.ts`: 
 
 ## Growing past one process
 
-1. Run several server processes, one per core. Colyseus supports this with its Redis presence and driver: matchmaking picks a process, and the client connects to that process's public address. A 4-core VPS has room for three.
+1. Set `WORKERS` to run several game processes, one per core. `server/src/front.ts` stands in front of them, picks one for each new match and passes connections on. A 4-core machine has room for three. For more than one machine, Colyseus has a Redis presence and driver.
 2. Add machines in other regions, each with its own address, and let the client pick by ping. Distance matters more to shooting than server load does.
 3. Snapshots are the largest cost. Sending only changed fields would cut bandwidth further, at the price of more complicated recovery.
 

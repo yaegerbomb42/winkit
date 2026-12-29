@@ -50,6 +50,7 @@ WINKIT_HOST=play.example.com docker compose --profile tls up -d --build   # with
 | `HOST` | server | 0.0.0.0 | Address to listen on |
 | `STATIC_DIR` | server | none | Folder of the built client to serve |
 | `MAX_ROOMS` | server | 15 | Matches at once; further ones are refused politely |
+| `WORKERS` | server | 1 | Game processes. Each uses one core and runs its share of `MAX_ROOMS`; `deploy/vps.sh` picks all cores but one |
 | `METRICS` | server | 0 | `1` enables `/metrics`. Caddy never exposes it publicly |
 | `WINKIT_HOST` | compose, script | from your IP | Public name for the certificate |
 | `WINKIT_PORT` | compose, script | 2567 | Local port of the container |

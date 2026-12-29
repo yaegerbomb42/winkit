@@ -8,6 +8,7 @@ services:
     ports: ["127.0.0.1:${WINKIT_PORT:-2567}:2567"]
     environment:
       MAX_ROOMS: ${MAX_ROOMS:-15}
+      WORKERS: ${WORKERS:-1}
       METRICS: ${METRICS:-0}
     logging: { options: { max-size: 10m, max-file: "3" } }
   caddy:

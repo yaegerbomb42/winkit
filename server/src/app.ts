@@ -1,13 +1,28 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import express from "express";
+import express, { type Application, type Response } from "express";
 import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
-import { initPhysics, type ServerStatus } from "@winkit/shared";
+import { initPhysics, type LobbyInfo, type ServerStatus } from "@winkit/shared";
 import { MatchRoom, prepareWorld, publicMatches } from "./room";
 import { ticker, traffic } from "./ticker";
 
-export interface AppOptions { port: number; host?: string; staticDir?: string; metrics?: boolean }
+export interface AppOptions { port: number; host?: string; staticDir?: string; metrics?: boolean;
+  /** One of several processes behind a front, which asks it what it has open. */
+  worker?: boolean;
+}
+/** What a front needs to know about a process to send people to it. `rooms` holds the codes of all matches, private ones too. */
+export interface WorkerInfo { players: number; rooms: string[]; matches: LobbyInfo[] }
+interface Flow { kbPerSecond: number; messagesPerSecond: number }
+export interface Metrics extends ReturnType<typeof ticker.read> { rooms: number; clients: number; cpuPercent: number; rssMb: number; out: Flow; in: Flow }
+
+export function sendStatus(r: Response, status: ServerStatus): void { r.set("Access-Control-Allow-Origin", "*"); r.set("Cache-Control", "no-store"); r.json(status); }
+export function serveStatic(app: Application, dir: string): void {
+  if (existsSync(dir)) app.use(express.static(resolve(dir), {
+    // Hashed files never change; everything else is revalidated so an update reaches players at once.
+    setHeaders: (r, file) => { r.set("Cache-Control", /[\\/]assets[\\/]/.test(file) ? "public, max-age=31536000, immutable" : "no-cache"); },
+  }));
+}
 
 export async function startServer(o: AppOptions) {
   await initPhysics(); prepareWorld();
@@ -20,10 +35,9 @@ export async function startServer(o: AppOptions) {
       app.disable("x-powered-by");
       app.get("/health", (_q, r) => { r.json({ ok: true }); });
       app.get("/status", async (_q, r) => {
-        r.set("Access-Control-Allow-Origin", "*");
-        r.set("Cache-Control", "no-store");
-        r.json({ players: await matchMaker.stats.getGlobalCCU(), matches: publicMatches() } satisfies ServerStatus);
+        sendStatus(r, { players: await matchMaker.stats.getGlobalCCU(), matches: publicMatches() });
       });
+      if (o.worker) app.get("/worker", async (_q, r) => { r.json({ players: matchMaker.stats.local.ccu, rooms: (await matchMaker.query({})).map((x) => x.roomId), matches: publicMatches() } satisfies WorkerInfo); });
       if (o.metrics) app.get("/metrics", (_q, r) => {
         const cpu = process.cpuUsage(last.cpu), secs = (performance.now() - last.at) / 1000, t = { ...traffic };
         r.json({
@@ -31,13 +45,10 @@ export async function startServer(o: AppOptions) {
           cpuPercent: +(((cpu.user + cpu.system) / 1e4) / secs).toFixed(1), rssMb: +(process.memoryUsage().rss / 1048576).toFixed(1),
           out: { kbPerSecond: +((t.bytesOut - last.t.bytesOut) / 1024 / secs).toFixed(1), messagesPerSecond: Math.round((t.messagesOut - last.t.messagesOut) / secs) },
           in: { kbPerSecond: +((t.bytesIn - last.t.bytesIn) / 1024 / secs).toFixed(1), messagesPerSecond: Math.round((t.messagesIn - last.t.messagesIn) / secs) },
-        });
+        } satisfies Metrics);
         last = { cpu: process.cpuUsage(), at: performance.now(), t };
       });
-      if (o.staticDir && existsSync(o.staticDir)) app.use(express.static(resolve(o.staticDir), {
-        // Hashed files never change; everything else is revalidated so an update reaches players at once.
-        setHeaders: (r, file) => { r.set("Cache-Control", /[\\/]assets[\\/]/.test(file) ? "public, max-age=31536000, immutable" : "no-cache"); },
-      }));
+      if (o.staticDir) serveStatic(app, o.staticDir);
     },
   });
   server.define("match", MatchRoom);

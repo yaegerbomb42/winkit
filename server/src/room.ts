@@ -41,7 +41,7 @@ export const CODE_LENGTH = 6;
 const newCode = () => Array.from({ length: CODE_LENGTH }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("");
 const SPECTATOR_SLOTS = 4;
 /** Refuse new matches rather than slow down the running ones. See docs/PERFORMANCE.md for how the default was chosen. */
-const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 15;
+export const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 15;
 
 /** Thin adapter between Colyseus and {@link Match}: seats, messages and the scoreboard state. */
 export class MatchRoom extends Room<{ state: RoomState }> {
