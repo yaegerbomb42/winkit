@@ -26,7 +26,7 @@ export class KillCam {
   play(clip: KillClip, done: () => void) {
     this.view.clearPeople(); this.clip = clip; this.t = 0; this.fired.clear(); this.struck = false; this.done = done;
     const w = clip.weapon.id, q = this.view.quality.pbr; if (w === WP.bow && !this.arrow) { this.arrow = new THREE.Mesh(worldArrow().rotateY(Math.PI).translate(0, 0, -0.6), kitMaterial(q)); this.bullet.add(this.arrow); } if (w === WP.tomahawk && !this.axe) { this.axe = new THREE.Mesh(scans.axe.geo.clone().translate(0, -0.12, 0).rotateY(Math.PI), scanMaterial(scans.axe.sheet, q, 1)); this.bullet.add(this.axe); }
-    this.slug.visible = w !== WP.bow && w !== WP.tomahawk; this.slug.scale.setScalar(clip.weapon.mega ? 3.4 : w === WP.minigun ? 0.6 : 1); if (this.arrow) this.arrow.visible = w === WP.bow; if (this.axe) this.axe.visible = w === WP.tomahawk;
+    this.slug.visible = w !== WP.bow && w !== WP.tomahawk; this.slug.scale.setScalar(clip.weapon.mega ? 3.4 : w === WP.minigun ? 0.6 : w === WP.shotgun ? 0.5 : w === WP.launcher ? 4 : 1); if (this.arrow) this.arrow.visible = w === WP.bow; if (this.axe) this.axe.visible = w === WP.tomahawk;
     const s = clip.shots.findLast((q) => q.tick === clip.tick) ?? clip.shots.at(-1)!;
     this.o.set(...s.o); this.e.set(...s.e); this.dir.subVectors(this.e, this.o).normalize(); this.side.set(-this.dir.z, 0, this.dir.x).normalize();
     this.caption = `${WEAPONS[w]?.name ?? ""} · ${clip.distance} m · ${REGION_NAMES[clip.region]}`;
@@ -38,7 +38,7 @@ export class KillCam {
     const c = this.clip!, f = clamp((tick - c.start) / c.step, 0, c.frames.length - 1), i = Math.floor(f), k = f - i;
     const a = c.frames[i]!.find((e) => e.id === id), b = c.frames[Math.min(i + 1, c.frames.length - 1)]!.find((e) => e.id === id);
     if (!a || !b) return b ?? a ?? null;
-    return { id, flags: a.flags, x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), z: lerp(a.z, b.z, k), yaw: lerpAngle(a.yaw, b.yaw, k), pitch: lerp(a.pitch, b.pitch, k), eye: lerp(a.eye, b.eye, k), lean: lerp(a.lean, b.lean, k), size: lerp(a.size, b.size, k), weapon: a.weapon };
+    return { id, flags: a.flags, x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), z: lerp(a.z, b.z, k), yaw: lerpAngle(a.yaw, b.yaw, k), pitch: lerp(a.pitch, b.pitch, k), eye: lerp(a.eye, b.eye, k), size: lerp(a.size, b.size, k), weapon: a.weapon };
   }
   /** Keeps a camera position on this side of any wall between it and its subject. */
   private clearView(from: THREE.Vector3, to: THREE.Vector3) {
@@ -67,7 +67,7 @@ export class KillCam {
     for (const [i, s] of c.shots.entries()) if (s.tick <= tick + 0.01 && !this.fired.has(i) && (s.tick < c.tick || act > 0)) {
       this.fired.add(i);
       if (s.tick < c.tick - back || !killer) continue;
-      const m = killer.muzzle, d = new THREE.Vector3(s.e[0] - m.x, s.e[1] - m.y, s.e[2] - m.z).normalize(); killer.fire(); if (c.weapon.id !== WP.bow && c.weapon.id !== WP.tomahawk) this.view.effects.muzzle(m, d.x, d.y, d.z, false); this.audio.ownShot(c.weapon.id, c.weapon.mega);
+      const m = killer.muzzle, d = new THREE.Vector3(s.e[0] - m.x, s.e[1] - m.y, s.e[2] - m.z).normalize(); killer.fire(); if (c.weapon.id !== WP.bow && c.weapon.id !== WP.tomahawk && c.weapon.id !== WP.launcher) this.view.effects.muzzle(m, d.x, d.y, d.z, false); this.audio.ownShot(c.weapon.id, c.weapon.mega);
     }
 
     const pos = new THREE.Vector3(), look = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0); let fov = 58;

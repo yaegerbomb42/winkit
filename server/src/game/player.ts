@@ -1,4 +1,5 @@
 import { BTN, FL, HEALTH, MODE, NET, RIDE, WP, createSim, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
+import { emptyTally, type Tally } from "./awards";
 import type { Sighting } from "./sight";
 
 export class Player {
@@ -10,6 +11,8 @@ export class Player {
   legHits = 0;
   /** Kills since the last death, the rewards still to be called in, and whether the extra health is on. */
   streak = 0; earned: readonly number[] = []; juggernaut = false;
+  /** For the awards at the end. */
+  tally: Tally = emptyTally();
   killTicks: number[] = [];
   burstShots = 0; lastShotTick = -999;
   shots: ClipShot[] = [];
@@ -51,7 +54,7 @@ export class Player {
   dropShield(): void { this.health -= this.shield; this.shield = 0; }
   constructor(readonly id: number, public name: string, public weapon: number = WP.pistol, /** Played by the computer. */ readonly bot = false) {
     this.sim = createSim(weapon);
-    for (let i = 0; i < NET.historyTicks; i++) this.ring.push({ id, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, lean: 0, weapon: 0, size: 1 });
+    for (let i = 0; i < NET.historyTicks; i++) this.ring.push({ id, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, weapon: 0, size: 1 });
   }
   /** Call after every client command, before the next one overwrites its buttons. */
   trackUse() {
@@ -73,7 +76,7 @@ export class Player {
   }
   record(tick: number) {
     const s = this.sim, e = this.ring[tick % NET.historyTicks]!;
-    e.flags = this.flags(tick); e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.lean = s.lean; e.size = s.size; e.weapon = s.weapon;
+    e.flags = this.flags(tick); e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.size = s.size; e.weapon = s.weapon;
     if (this.newest !== tick - 1 && this.newest !== tick) this.oldest = tick;
     this.newest = tick; this.oldest = Math.max(this.oldest, tick - NET.historyTicks + 1);
   }
@@ -87,7 +90,7 @@ export class Player {
     let dy = q.yaw - p.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     out.id = this.id; out.flags = p.flags;
     out.x = p.x + (q.x - p.x) * k; out.y = p.y + (q.y - p.y) * k; out.z = p.z + (q.z - p.z) * k;
-    out.yaw = p.yaw + dy * k; out.pitch = p.pitch + (q.pitch - p.pitch) * k; out.eye = p.eye + (q.eye - p.eye) * k; out.lean = p.lean + (q.lean - p.lean) * k; out.size = p.size + (q.size - p.size) * k; out.weapon = p.weapon;
+    out.yaw = p.yaw + dy * k; out.pitch = p.pitch + (q.pitch - p.pitch) * k; out.eye = p.eye + (q.eye - p.eye) * k; out.size = p.size + (q.size - p.size) * k; out.weapon = p.weapon;
     return out;
   }
 }

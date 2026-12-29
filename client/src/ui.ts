@@ -1,6 +1,6 @@
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css";
-import { BTN, CAUSE, HEALTH, POWERS, POWER_CD, POWER_COLOR, REGION_NAMES, RULES, STREAKS, TIME_CHOICES, WEAPONS, WP, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
+import { BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, STREAKS, TIME_CHOICES, WEAPONS, WP, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
 import { ordinal, type Game } from "./game";
 import { showLobbies } from "./lobbies";
 import { Minimap } from "./minimap";
@@ -20,11 +20,12 @@ const el = <T extends HTMLElement = HTMLElement>(html: string): T => { const t =
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s)!;
 const time = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fire"], ["Right mouse", "aim down sights"], ["Shift", "sprint"], ["Shift twice", "tactical sprint"], ["C", "crouch, or slide while sprinting"], ["Space", "jump, vault, climb"], ["Q", "lean left"], ["E", "lean right, or pick up when prompted"], ["Left / right click, or → / ←", "next / previous player while watching"], ["R", "reload"], ["T or mouse wheel", "swap knife and gun"], ...POWERS.map((p, i): [string, string] => [`${p.key} or ${i + 1}`, p.name]), ["B", "call in a kill streak reward"], ["V", "talk, when set to push to talk"], ["M", "full map"], ["Tab", "scoreboard"], ["Esc", "menu"], ["Controller", "sticks move and look, RT fire, LT aim, A jump, B crouch, X reload, D-pad down pick up, D-pad up swap, Start kill streak reward, Back scoreboard, RB / LB next / previous player while watching"]];
+const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fire"], ["Right mouse", "aim down sights"], ["Shift", "sprint"], ["Shift twice", "tactical sprint"], ["C", "crouch. While sprinting: slide"], ["Space", "jump, vault, climb"], ["E", "pick up, open, get in"], ["Left / right click, or → / ←", "next / previous player while watching"], ["R", "reload"], ["T or mouse wheel", "swap knife and gun"], ...POWERS.map((p, i): [string, string] => [`${p.key} or ${i + 1}`, p.name]), ["B", "call in a kill streak reward"], ["V", "talk, when set to push to talk"], ["M", "full map"], ["Tab", "scoreboard"], ["Esc", "menu"], ["Controller", "sticks move and look, RT fire, LT aim, A jump, B crouch, X reload, D-pad down pick up, D-pad up swap, Start kill streak reward, Back scoreboard, RB / LB next / previous player while watching"]];
 const POWER_LIST = `<div class="plist">${POWERS.map((p, i) => `<p>${icon(i)}<span><b>${p.name}</b> <kbd>${p.key}</kbd><br>${p.summary}</span></p>`).join("")}</div>`;
 const STREAK_LIST = `<div class="slist"><h3>Kill streaks</h3><p>Kills in one life earn these. Press <kbd>B</kbd> to call one in.</p>${STREAKS.map((s) => `<p><b>${s.kills}</b><span><strong>${s.name}</strong> ${s.summary}</span></p>`).join("")}</div>`;
 /** Lines in a player list, so 50 fit on a screen; fewer after a match, above the buttons. */
 const MOST_ROWS = 14, END_ROWS = 7;
+const ARSENAL = ["Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"][WEAPONS.length - 10] ?? String(WEAPONS.length);
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export class UI {
@@ -81,12 +82,12 @@ export class UI {
   showMenu(error = "") {
     this.hudEl.hidden = true; $("#touch").hidden = true; this.endTitle = ""; this.letterbox(null); this.lobbyOpen = false;
     const invite = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
-    const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1><p class="lede">Seven weapons. Four powers. No excuses.</p>${this.careerLine()}
+    const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1><p class="lede">${ARSENAL} weapons. Four powers falling from the sky. No excuses.</p>${this.careerLine()}
       <label class="field"><span>Name</span><input type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
       <div class="stack"><button class="btn go play">Play</button><div class="row"><button class="btn create">Create private match</button><button class="btn practice">Practice</button></div><button class="btn joinb">Join match</button>
       <form class="row joinf" hidden><input type="text" class="code" maxlength="6" autocomplete="off" aria-label="Match code" placeholder="CODE"><button class="btn fit">Join</button><button type="button" class="btn fit watch">Watch</button></form>
       <div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button></div></div><p class="error" role="alert"></p><div class="live" hidden></div></section></main>`);
-    n.append(el(`<section class="pick"><h2>${RULES.name}</h2><p>Everyone starts with a pistol and a knife. Find rifles, plates and cores on the ground and inside buildings. Press E to pick them up.</p>${POWER_LIST}${STREAK_LIST}</section>`));
+    n.append(el(`<section class="pick"><h2>${RULES.name}</h2><p>Everyone starts with a pistol and a knife. Find guns and plates on the ground and inside buildings. Press E to pick them up. Powers come down in crates now and then: everybody sees them on the map, and whoever opens one first keeps it.</p>${POWER_LIST}${STREAK_LIST}</section>`));
     const name = $<HTMLInputElement>("input", n), code = $<HTMLInputElement>(".code", n), err = $(".error", n), form = $<HTMLFormElement>(".joinf", n); name.value = settings.name; err.textContent = error;
     name.oninput = () => { settings.name = name.value; saveSettings(); };
     const go = async (fn: (o: JoinOptions) => Promise<void>, spectate = false) => {
@@ -107,7 +108,7 @@ export class UI {
   enterMatch() { this.hudEl.hidden = false; this.h.feed!.replaceChildren(); this.lobby(); }
   lobby() {
     this.lobbyOpen = true; const g = this.game;
-    const n = el(`<div class="screen dimmed"><div class="labels"></div><div class="panel"><h2></h2><p class="sub"></p><div class="invite" hidden><strong></strong><button class="btn fit copy">Copy invite link</button></div><div class="matchset" hidden></div><div class="kit" hidden></div><div class="v"></div><div class="teams"></div><div class="stack"><div class="row main"></div><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button><button class="btn quit">Leave</button></div></div></div></div>`);
+    const n = el(`<div class="screen dimmed"><div class="labels"></div><div class="panel"><div class="starts" role="timer" hidden><b></b><span>until the match starts</span></div><h2></h2><p class="sub"></p><div class="invite" hidden><strong></strong><button class="btn fit copy">Copy invite link</button></div><div class="matchset" hidden></div><div class="kit" hidden></div><div class="v"></div><div class="teams"></div><div class="stack"><div class="row main"></div><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button><button class="btn quit">Leave</button></div></div></div></div>`);
     this.show(n); $(".v", n).replaceWith(this.voiceSwitch());
     $(".copy", n).onclick = async (e) => { const url = `${location.origin}${location.pathname}#${g.state?.code}`; try { await navigator.clipboard.writeText(url); (e.target as HTMLElement).textContent = "Copied"; } catch { prompt("Invite link", url); } };
     $(".quit", n).onclick = () => { history.replaceState(null, "", location.pathname); g.leave(); }; $(".set", n).onclick = () => this.settings(() => this.lobby()); $(".bug", n).onclick = () => this.report(() => this.lobby());
@@ -118,8 +119,8 @@ export class UI {
       const kit = $(".kit", n); if (s.practice && kit.hidden) { kit.hidden = false; kit.append(practiceKit((give, i) => { g.net.send("practice", { give, i }); g.audio.unlock(); g.audio.play("ui", 0.5); })); }
       $("h2", n).textContent = s.practice ? "Practice" : waiting ? RULES.name : "Paused"; $(".invite", n).hidden = !s.isPrivate; $(".invite strong", n).textContent = s.code; if (s.isPrivate) history.replaceState(null, "", `#${s.code}`);
       const starter = s.players.get(String(s.host))?.name ?? "the host";
-      $(".sub", n).textContent = g.spectating ? "You are watching this match" : s.practice ? "Take anything, then press Resume. Press Escape to come back here" : !waiting ? "The match is still running" : s.phaseEnd ? `Match starts in ${Math.ceil(g.clock)} s. More players can still join` : s.isPrivate ? (host ? "Share the code, then start when everyone is in" : `Waiting for ${starter} to start`) : "Waiting for more players";
-      this.set($(".teams", n), this.tables(), true);
+      $(".sub", n).textContent = g.spectating ? "You are watching this match" : s.practice ? "Take anything, then press Resume. Press Escape to come back here" : !waiting ? "The match is still running" : s.phaseEnd ? "More players can still join. Bots fill the empty places" : s.isPrivate ? (host ? "Share the code, then start when everyone is in" : `Waiting for ${starter} to start`) : "Waiting for more players";
+      this.lobbyClock(g); this.set($(".teams", n), this.tables(), true);
       n.classList.toggle("lobbying", waiting); n.classList.toggle("practising", s.practice); this.drawSettings($(".matchset", n), s, host && waiting);
       const key = `${waiting && host}|${waiting}|${g.spectating}`; if (key !== shape) {
         shape = key; main.replaceChildren(); if (waiting && host) { const b = el(`<button class="btn go">Start match</button>`); b.onclick = () => g.net.send("start", {}); main.append(b); }
@@ -138,6 +139,11 @@ export class UI {
     for (const b of box.querySelectorAll<HTMLElement>("[data-t]")) b.onclick = () => { this.game.net.send("settings", { timeLimit: Number(b.dataset.t) }); this.game.audio.play("ui", 0.5); };
   }
   lobbyHud(on: boolean) { this.hudEl.hidden = on; }
+  /** The minute before a match, counted down where everybody waiting looks. Called every frame, so it touches the page only when a second passes. */
+  lobbyClock(g: Game): void {
+    const e = this.screens.querySelector<HTMLElement>(".starts"); if (!e) return; const left = g.startsIn; if (e.hidden !== !left) e.hidden = !left;
+    if (left) { this.set(e.firstElementChild as HTMLElement, time(left)); e.classList.toggle("soon", left <= 10); }
+  }
   lobbyLabels(g: Game) {
     const box = this.screens.querySelector<HTMLElement>(".labels"); if (!box) return;
     if (!g.lobbyShowing()) { if (box.childElementCount) box.replaceChildren(); return; }
@@ -157,7 +163,7 @@ export class UI {
   private tables(most = MOST_ROWS): string {
     const s = this.game.state; if (!s) return ""; const br = s.phase !== "waiting", rank = (place: number) => place || (s.phase === "ended" ? 1.5 : 0.5), all = [...s.players.values()].sort((a, b) => (br ? rank(a.place) - rank(b.place) : 0) || b.kills - a.kills || a.deaths - b.deaths);
     const bots = all.filter((p) => p.bot).length; let spare = most - (all.length - bots); const shown = all.filter((p) => !p.bot || spare-- > 0); // Every person is listed; bots fill what is left
-    return `<table><tr><th>Player</th><th>Weapon</th><th class="n">Kills</th><th class="n">${br ? "Place" : "Deaths"}</th></tr>${shown.map((p) => `<tr class="${p.id === this.game.me ? "me" : ""} ${p.connected ? "" : "off"}"><td>${esc(p.name)}${p.bot ? ` <small class="bot">Bot</small>` : ""}${p.vote && s.phase === "ended" ? " ✓" : ""}${p.voice ? (p.id === this.game.me ? " <small>voice on</small>" : ` <button class="mute" data-mute="${p.id}">${this.game.voice.muted.has(p.id) ? "Unmute" : "Mute"}</button>`) : ""}</td><td>${WEAPONS[p.weapon]?.name ?? ""}</td><td class="n">${p.kills}</td><td class="n">${br ? p.place || "" : p.deaths}</td></tr>`).join("")}</table>${bots ? `<p class="mix">${all.length - bots} ${all.length - bots === 1 ? "person" : "people"} and ${bots} ${bots === 1 ? "bot" : "bots"}${shown.length < all.length ? `. ${all.length - shown.length} more bots not listed` : ""}</p>` : ""}`;
+    return `<table><tr><th>Player</th><th>Weapon</th><th class="n">Kills</th><th class="n">${br ? "Place" : "Deaths"}</th></tr>${shown.map((p) => `<tr class="${p.id === this.game.me ? "me" : ""} ${p.connected ? "" : "off"}"><td>${p.id === s.champion ? `<i class="crown" title="Won the last match"></i>` : ""}${esc(p.name)}${p.bot ? ` <small class="bot">Bot</small>` : ""}${p.vote && s.phase === "ended" ? " ✓" : ""}${p.voice ? (p.id === this.game.me ? " <small>voice on</small>" : ` <button class="mute" data-mute="${p.id}">${this.game.voice.muted.has(p.id) ? "Unmute" : "Mute"}</button>`) : ""}</td><td>${WEAPONS[p.weapon]?.name ?? ""}</td><td class="n">${p.kills}</td><td class="n">${br ? p.place || "" : p.deaths}</td></tr>`).join("")}</table>${bots ? `<p class="mix">${all.length - bots} ${all.length - bots === 1 ? "person" : "people"} and ${bots} ${bots === 1 ? "bot" : "bots"}${shown.length < all.length ? `. ${all.length - shown.length} more bots not listed` : ""}</p>` : ""}`;
   }
   /** Where the player is and what they play on, for a report. */
   about(): string { const g = this.game as Game | undefined; return `${g?.state ? `${g.phase}, ${g.state.players.size} players` : "menu"}, ${settings.preset} graphics, ${innerWidth}x${innerHeight}, ${navigator.userAgent}`; }
@@ -176,9 +182,13 @@ export class UI {
 
   banner(small: string, big: string, secs: number) { const b = el(`<div class="banner"><span>${esc(small)}</span><b>${esc(big)}</b></div>`); $(".banner", this.hudEl)?.remove(); this.hudEl.append(b); b.animate([{ opacity: 0 }, { opacity: 1, offset: 0.1 }, { opacity: 1, offset: 0.85 }, { opacity: 0 }], secs * 1000).onfinish = () => b.remove(); }
   letterbox(c: { title: string; killer: string; victim: string; detail: string } | null) { this.film?.remove(); this.film = null; if (!c) return; this.film = el(`<div class="film"><h3>${c.title}</h3><p>${esc(c.killer)} eliminated ${esc(c.victim)}<small>${c.detail}</small></p></div>`); this.hudEl.append(this.film); }
-  showEnd(title: string) { this.endTitle = title; this.lobbyOpen = false; this.show(el(`<div class="screen dimmed end"><div class="panel"><h2></h2><p class="sub"></p><div class="earned" hidden></div><div class="teams"></div><div class="stack"><button class="btn go again">Rematch</button><button class="btn quit">Return to menu</button></div></div></div>`)); this.drawEnd();
-    const n = this.screens.firstElementChild as HTMLElement, g = this.game; if (!g.spectating) this.earned($(".earned", n)); $(".quit", n).onclick = () => { history.replaceState(null, "", location.pathname); g.leave(); }; $(".again", n).onclick = () => { g.net.send("rematch", { yes: !g.row?.vote }); g.audio.unlock(); g.input.lock(); };
+  showEnd(title: string, awards: ServerMessages["end"]["awards"]) { this.endTitle = title; this.lobbyOpen = false; this.show(el(`<div class="screen dimmed end"><div class="panel"><h2></h2><p class="sub"></p><div class="earned" hidden></div><div class="teams"></div><div class="awards" hidden></div><div class="stack"><button class="btn go again">Rematch</button><button class="btn quit">Return to menu</button></div></div></div>`)); this.drawEnd();
+    const n = this.screens.firstElementChild as HTMLElement, g = this.game; if (!g.spectating) this.earned($(".earned", n)); this.awards($(".awards", n), awards); $(".quit", n).onclick = () => { history.replaceState(null, "", location.pathname); g.leave(); }; $(".again", n).onclick = () => { g.net.send("rematch", { yes: !g.row?.vote }); g.audio.unlock(); g.input.lock(); };
     $(".again", n).hidden = g.spectating; }
+  /** Who was best at what, now that it is over. */
+  private awards(box: HTMLElement, list: ServerMessages["end"]["awards"]): void {
+    const rows = [...(this.game.state?.players.values() ?? [])]; box.replaceChildren(...list.flatMap((a) => { const p = rows.find((q) => q.id === a.id); return p ? [el(`<div class="${a.id === this.game.me ? "me" : ""}"><b>${esc(a.title)}</b><span>${esc(shownName(p))}</span><small>${esc(a.detail)}</small></div>`)] : []; })); box.hidden = !box.childElementCount;
+  }
   private drawEnd() { const n = $(".end", this.screens), s = this.game.state; if (!n || !s) return; const here = [...s.players.values()].filter((p) => p.connected && !p.bot), v = here.filter((p) => p.vote).length; $("h2", n).textContent = this.endTitle; $(".sub", n).textContent = v ? `${v} of ${here.length} want a rematch. It starts when more than half agree.` : RULES.name; this.set($(".teams", n), this.tables(END_ROWS), true); $(".again", n).textContent = this.game.row?.vote ? "Waiting for the others" : "Rematch"; }
   hideEnd() { this.letterbox(null); if (this.endTitle) { this.endTitle = ""; this.close(); if (!this.game.input.captured) this.lobby(); } }
 
@@ -223,7 +233,7 @@ export class UI {
   }
   damageFrom(world: number, dmg: number, yaw: () => number) { this.hurtT = Math.min(1, this.hurtT + dmg / 45); const d = el(`<div class="dmg"></div>`); this.hudEl.append(d); const t0 = performance.now(), run = () => { const k = (performance.now() - t0) / 1100; if (k >= 1) { d.remove(); return; } d.style.transform = `rotate(${yaw() - world}rad)`; d.style.opacity = String(1 - k * k); requestAnimationFrame(run); }; run(); }
   killfeed(a: PlayerRow | undefined, b: PlayerRow | undefined, k: ServerMessages["kill"], mine: boolean) { const f = this.h.feed!, n = (p?: PlayerRow) => `<b>${esc(p ? shownName(p) : "?")}</b>`; const d = el(k.weapon === CAUSE.blast ? `<div class="${mine ? "mine" : ""}">${n(b)}<span>was lost to the fallout</span></div>` : `<div class="${mine ? "mine" : ""}">${n(a)}<span>${StreakBoard.verb(k.weapon) ?? `${WEAPONS[k.weapon]?.verb ?? "shot"}`}</span>${n(b)}${k.region === 0 && k.weapon < 100 ? "<span>headshot</span>" : ""}</div>`); f.append(d); while (f.childElementCount > 5) f.firstElementChild!.remove(); setTimeout(() => d.remove(), 5500); }
-  died(name: string, k: ServerMessages["kill"], out: boolean) { this.h.dead!.innerHTML = `${k.weapon === CAUSE.blast ? "The fallout got you" : k.weapon === CAUSE.bolt ? `Struck by ${esc(name)}'s lightning` : k.weapon === CAUSE.dog ? `${esc(name)}'s dog got you` : k.weapon === CAUSE.roadkill ? `Run over by ${esc(name)}` : `${esc(name)}, ${WEAPONS[k.weapon]?.name ?? ""}, ${k.distance} m, ${REGION_NAMES[k.region]}`}<b></b>`; this.diedAt = performance.now(); this.out = out ? k.left + 1 : 0; }
+  died(name: string, k: ServerMessages["kill"], out: boolean) { this.h.dead!.innerHTML = `${k.weapon === CAUSE.blast ? "The fallout got you" : k.weapon === CAUSE.bolt ? `Struck by ${esc(name)}'s lightning` : k.weapon === CAUSE.dog ? `${esc(name)}'s dog got you` : k.weapon === CAUSE.roadkill ? `Run over by ${esc(name)}` : k.weapon === CAUSE.fuel ? `${esc(name)} set off the fuel drum next to you` : `${esc(name)}, ${WEAPONS[k.weapon]?.name ?? ""}, ${k.distance} m, ${REGION_NAMES[k.region]}`}<b></b>`; this.diedAt = performance.now(); this.out = out ? k.left + 1 : 0; }
   private out = 0;
   private diedAt = 0;
   connection(t: string) { $(".net")?.remove(); if (t) { const n = el(`<div class="net" role="status"></div>`); n.textContent = t; document.body.append(n); } }
@@ -245,11 +255,13 @@ export class UI {
     if (on) { const W = WEAPONS[sim.weapon]!; this.drawStreaks(g, sim);
       this.set(h.hp!, String(Math.ceil(g.health))); h.bar!.style.width = `${Math.min(100, g.health)}%`; h.over!.style.width = `${Math.min(100, Math.max(0, ((g.health - HEALTH) / 200) * 100))}%`; h.vital!.classList.toggle("low", g.health <= 35); this.set(h.limp!, sim.leg > 0.2 ? (sim.legFloor > 0 ? "Leg badly hurt" : "Limping") : "");
       this.set(h.ammo!, sim.weapon === WP.knife ? "" : sim.reload > 0 ? "<small>Reloading</small>" : `${sim.ammo}<small> / ${W.magazine}</small>`, true); h.ammo!.classList.toggle("low", sim.weapon !== WP.knife && sim.ammo <= W.magazine * 0.25 && sim.reload <= 0); this.set(h.wn!, W.name);
-      POWERS.forEach((p, i) => { const e = h.powers!.children[i] as HTMLElement, cd = sim[POWER_CD[i]!], left = powerTime(sim, i), act = left > 0; e.classList.toggle("cool", cd > 0 && !act); e.classList.toggle("active", act); const f = `${Math.round(act ? (left / p.duration) * 100 : (1 - cd / p.cooldown) * 100)}%`, ring = e.firstElementChild as HTMLElement; if (ring.dataset.p !== f) { if (f === "100%" && ring.dataset.p && !act) e.animate([{ transform: "scale(1.25)" }, { transform: "scale(1)" }], 220); ring.dataset.p = f; ring.style.setProperty("--p", f); } this.set($("em", e), String(Math.ceil(act ? left : cd))); });
+      POWERS.forEach((p, i) => { // Only what you hold, or what is still running, is there at all
+        const e = h.powers!.children[i] as HTMLElement, n = sim[POWER_USES[i]!], left = powerTime(sim, i), act = left > 0, ring = e.firstElementChild as HTMLElement, f = `${act ? Math.round((left / p.duration) * 100) : 100}%`; e.hidden = !n && !act; if (e.hidden) return;
+        e.classList.toggle("active", act); if (ring.dataset.p !== f) { ring.dataset.p = f; ring.style.setProperty("--p", f); } this.set($("em", e), act ? String(Math.ceil(left)) : n > 1 ? String(n) : ""); });
       const spread = Math.min(W.hipSpreadMax, W.hipSpreadFirst + W.hipSpreadStep * sim.burst) + W.moveSpread * Math.min(1, horizSpeed(sim) / 6) + (sim.grounded ? 0 : W.airSpread), px = (spread / ((g.view.camera.fov * Math.PI) / 360)) * (innerHeight / 2); h.cross!.style.setProperty("--g", `${(3 + px).toFixed(1)}px`); h.cross!.style.opacity = String(sim.weapon === WP.minigun && !sim.sprint ? 1 : sim.sprint || sim.weaponLock > 0.02 ? 0.25 : Math.max(0, 1 - ads * 2.2));
     }
     this.set(h.prot!, on && g.protectedT > 0 && s.phase !== "countdown" ? "Spawn protection" : "");
-    const mine = g.row, kills = mine?.kills ?? 0; this.set(h.a!, `${[...s.players.values()].filter((p) => p.alive && p.connected).length} left`); this.set(h.b!, `${kills} ${kills === 1 ? "kill" : "kills"}`); this.set(h.time!, s.phase === "live" ? time(g.clock) : s.phase === "waiting" ? "Warm-up" : "");
+    const mine = g.row, kills = mine?.kills ?? 0; this.set(h.a!, `${[...s.players.values()].filter((p) => p.alive && p.connected).length} left`); this.set(h.b!, `${kills} ${kills === 1 ? "kill" : "kills"}`); this.set(h.time!, s.phase === "live" ? time(g.clock) : s.phase === "waiting" ? (g.startsIn ? `Starts in ${time(g.startsIn)}` : "Warm-up") : "");
     const dead = !g.alive && !g.spectating && this.diedAt > 0 && (this.out > 0 || performance.now() - this.diedAt < 3600) && !film && s.phase !== "ended"; h.dead!.hidden = !dead; if (dead) this.set($("b", h.dead), this.out ? `${ordinal(this.out)} place` : `Back in ${Math.max(1, Math.ceil(3 - (performance.now() - this.diedAt) / 1000))}`); if (g.alive || s.phase === "waiting" || s.phase === "countdown") this.diedAt = this.out = 0;
     h.count!.hidden = s.phase !== "countdown"; if (s.phase === "countdown") this.set(h.count!, `Everyone for themselves<b>${Math.max(1, Math.ceil(g.clock))}</b>`, true);
     const board = g.input.scoreboard && !film && s.phase !== "ended"; h.board!.hidden = !board; if (board) this.set(h.board!, `<div class="teams">${this.tables()}</div>`, true);

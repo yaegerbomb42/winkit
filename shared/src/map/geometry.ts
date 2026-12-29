@@ -11,7 +11,7 @@ export interface MapMesh {
 }
 
 /** How far beyond its own bounds, in metres, a mesh of each detail level is still shown. */
-export const DETAIL_RANGE = [Infinity, 62, 20] as const;
+export const DETAIL_RANGE = [Infinity, 62, 16] as const;
 
 export function buildMapMeshes(map: GameMap): MapMesh[] {
   const CHUNKS_X = 7, CHUNKS_Z = 5, meshes = new Map<number, MapMesh>();
@@ -55,7 +55,7 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
 
   /** A course of sandbags: rounded, slightly uneven, each slumped onto the one below. */
   const bags = (b: MapBox, id: number, mat: number) => {
-    const n = Math.max(1, Math.round(b.sx / 0.58)), len = b.sx / n, cy = Math.cos(b.yaw), sy = Math.sin(b.yaw), AROUND = 10, ALONG = 5;
+    const n = Math.max(1, Math.round(b.sx / 0.58)), len = b.sx / n, cy = Math.cos(b.yaw), sy = Math.sin(b.yaw), AROUND = 8, ALONG = 4;
     const sq = (x: number, e: number) => Math.sign(x) * Math.pow(Math.abs(x), e);
     for (let q = 0; q < n; q++) {
       const h = (k: number) => hash01(id * 97 + q * 13 + k), m = meshFor(mat, b.x, b.z), base = m.position.length / 3, shade = 0.86 + h(1) * 0.2;
@@ -75,7 +75,9 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
 
   map.boxes.forEach((b, id) => {
     if (!b.vis) return;
-    detail = b.fine ? 2 : !b.move && !b.shot && Math.max(b.sx, b.sy, b.sz) < 4 ? 1 : 0;
+    // Trim: small, or long and as thin as a rail. Neither is missed from across the map.
+    const [thin, mid, long] = [b.sx, b.sy, b.sz].sort((p, q) => p - q) as [number, number, number], slim = thin < 0.11 && mid < 0.13 && long < 20;
+    detail = b.fine ? 2 : !b.move && !b.shot && (long < 4 || slim) ? 1 : 0;
     const cy = Math.cos(b.yaw), sy = Math.sin(b.yaw), cp = Math.cos(b.pitch), sp = Math.sin(b.pitch);
     // Columns of Ry * Rx
     const X = [cy, 0, -sy], Y = [sy * sp, cp, cy * sp], Z = [sy * cp, -sp, cy * cp];
@@ -103,9 +105,8 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
     face(X, Y, Z, b.sx, b.sy, b.sz); face(neg(X), Y, neg(Z), b.sx, b.sy, b.sz);
   });
 
-  detail = 0;
   for (const c of map.cylinders) {
-    const SEG = c.r > 2 ? 32 : 14;
+    detail = c.r < 0.25 && c.h < 2 ? 1 : 0; const SEG = c.r > 2 ? 32 : c.r < 0.12 ? 8 : 14, rests = c.axis === "y" && Math.abs(c.y - c.h / 2) < 0.01;
     const m = meshFor(MATERIALS.indexOf(c.mat), c.x, c.z);
     const col = [((c.tint >> 16) & 255) / 255, ((c.tint >> 8) & 255) / 255, (c.tint & 255) / 255];
     const put = (r: number, a: number, h: number, nr: number, nh: number, u: number, v: number) => {
@@ -121,7 +122,7 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
       const p0 = put(c.r, a, -H, 1, 0, i * L, 0), p1 = put(c.r, e, -H, 1, 0, (i + 1) * L, 0);
       const p2 = put(c.r, e, H, 1, 0, (i + 1) * L, c.h), p3 = put(c.r, a, H, 1, 0, i * L, c.h);
       m.index.push(p0, p2, p1, p0, p3, p2);
-      for (const s of [-1, 1]) {
+      for (const s of rests ? [1] : [-1, 1]) {
         const q0 = put(0, 0, H * s, 0, s, 0, 0), q1 = put(c.r, a, H * s, 0, s, Math.cos(a) * c.r, Math.sin(a) * c.r), q2 = put(c.r, e, H * s, 0, s, Math.cos(e) * c.r, Math.sin(e) * c.r);
         if (s > 0) m.index.push(q0, q2, q1); else m.index.push(q0, q1, q2);
       }

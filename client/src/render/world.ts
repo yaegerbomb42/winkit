@@ -4,10 +4,11 @@ import type { Quality } from "../settings";
 import { Turf, addFoliage } from "./foliage";
 import { tuft } from "./scenery";
 import { addSigns } from "./signs";
+import { SKY_LOOKS, SKY_UNIFORMS, SUN, shareSky, skyLook } from "./skies";
 import { loadSurfaces, noiseTexture } from "./textures";
 
-export const SUN = new THREE.Vector3(-0.52, 0.56, 0.42).normalize();
-const HAZE = 0xc3c2b8;
+/** How strongly the sky fills shadows when materials do not reflect it. */
+const PLAIN_FILL = 1.6;
 
 /**
  * Ambient light is multiplied by baked sky visibility and joined by baked lamp light, so interiors
@@ -52,8 +53,8 @@ export class World {
   private sky: THREE.Mesh; private place: Place | null = null; private loading: Promise<Place> | null = null; private mats: THREE.Material[] = []; private grass!: THREE.BufferGeometry; private aniso: number;
 
   private constructor(readonly scene: THREE.Scene, private renderer: THREE.WebGLRenderer, private q: Quality) {
-    scene.fog = new THREE.FogExp2(HAZE, 0.0034);
-    this.hemi = new THREE.HemisphereLight(0xc4d6ea, 0x8d7c62, q.pbr ? 1 : 1.6);
+    scene.fog = new THREE.FogExp2(SKY_LOOKS[0]!.haze, SKY_LOOKS[0]!.fog);
+    this.hemi = new THREE.HemisphereLight(0xc4d6ea, 0x8d7c62, q.pbr ? 1 : PLAIN_FILL);
     this.sun = new THREE.DirectionalLight(0xffdfb0, 4.3);
     this.sun.castShadow = true; this.sun.shadow.mapSize.set(q.shadowSize, q.shadowSize); this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.05;
     scene.add(this.hemi, this.sun, this.sun.target); this.aniso = Math.min(q.anisotropy, renderer.capabilities.getMaxAnisotropy());
@@ -106,6 +107,11 @@ export class World {
     cam.near = 0.09; cam.far = 1100; cam.updateProjectionMatrix(); this.sky.scale.setScalar(2);
   }
   private lit = new THREE.Vector3(NaN, 0, 0);
+  /** Another match, another day. Costs one shadow map and nothing after that. */
+  setSky(n: number): void {
+    const s = skyLook(n), fog = this.scene.fog as THREE.FogExp2; shareSky(s); fog.color.setHex(s.haze); fog.density = s.fog; this.sun.color.setHex(s.light); this.sun.intensity = s.bright;
+    this.hemi.color.setHex(s.fill); this.hemi.intensity = s.amb * (this.q.pbr ? 1 : PLAIN_FILL); this.scene.environmentIntensity = s.amb * Math.min(1, 0.4 + s.land * 0.6); this.renderer.toneMappingExposure = s.exposure; this.lit.set(NaN, 0, 0);
+  }
   follow(cam: THREE.Vector3) {
     this.sky.position.copy(cam); const p = this.place; if (!p) return; p.turf?.update(cam);
     for (const d of p.details) d.mesh.visible = Math.hypot(d.x - cam.x, d.z - cam.z) < d.range;
@@ -122,19 +128,19 @@ async function loadBake(id: string): Promise<Uint8Array<ArrayBuffer> | null> {
 function makeSky() {
   const m = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: { sun: { value: SUN }, haze: { value: new THREE.Color(HAZE) } },
+    uniforms: SKY_UNIFORMS,
     vertexShader: "varying vec3 d; void main(){ d = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.); gl_Position = p.xyww; }",
-    fragmentShader: `varying vec3 d; uniform vec3 sun, haze;
+    fragmentShader: `varying vec3 d; uniform vec3 sun, haze, high, warm; uniform float cloud;
       float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
       float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
       float fbm(vec2 p){ float s=0., a=.5; for(int i=0;i<5;i++){ s+=a*n(p); p=p*2.03+7.1; a*=.5; } return s; }
       void main(){
         vec3 v = normalize(d); float y = max(v.y, 0.), g = max(dot(v, sun), 0.);
-        vec3 c = mix(haze, vec3(.16,.31,.56), pow(smoothstep(0., .75, y), .62));
-        c += vec3(1.,.62,.3) * pow(g, 7.) * .3 * (1. - y * .6) + vec3(1.,.85,.6) * pow(g, 220.) * 1.2 + vec3(12.,10.,7.) * smoothstep(.9994,.9998,g);
+        vec3 c = mix(haze, high * vec3(2.3, 1.55, 1.48), pow(smoothstep(0., .75, y), .62));
+        c += warm * vec3(1.,.8,.7) * pow(g, 7.) * .3 * (1.25 - cloud * .5) * (1. - y * .6) + (warm * pow(g, 220.) * 1.2 + warm * 12. * smoothstep(.9994,.9998,g)) * smoothstep(.95, .8, cloud);
         vec2 q = v.xz / (y + .13);
-        float k = smoothstep(.46, .82, fbm(q * .8 + 3.) * .75 + fbm(q * 2.7) * .3) * smoothstep(.02, .22, y);
-        vec3 cl = mix(vec3(.62,.65,.7), vec3(1.25,1.12,.96), .45 + .55 * g);
+        float k = smoothstep(.71 - cloud * .5, 1.07 - cloud * .5, fbm(q * .8 + 3.) * .75 + fbm(q * 2.7) * .3) * smoothstep(.02, .22, y);
+        vec3 cl = mix(haze * 1.12, warm * 1.2, (.45 + .55 * g) * (1. - .6 * cloud));
         c = mix(c, cl, k * .72);
         gl_FragColor = vec4(c, 1.);
         #include <tonemapping_fragment>
@@ -149,14 +155,14 @@ function makeHorizon() {
   const g = new THREE.Group(), noise = `float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
     float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
     float fbm(vec2 p){ return n(p)*.5 + n(p*2.1+3.)*.27 + n(p*4.3+7.)*.15 + n(p*9.1)*.08; }`;
-  const mat = (body: string, base = 0) => new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { haze: { value: new THREE.Color(HAZE) }, sun: { value: SUN }, base: { value: new THREE.Color(base) } },
+  const mat = (body: string, base = 0) => new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { haze: SKY_UNIFORMS.haze, sun: SKY_UNIFORMS.sun, land: SKY_UNIFORMS.land, base: { value: new THREE.Color(base) } },
     vertexShader: "varying vec3 w; varying vec2 vU; void main(){ w = (modelMatrix * vec4(position,1.)).xyz; vU = uv; gl_Position = projectionMatrix * viewMatrix * vec4(w,1.); }",
-    fragmentShader: `varying vec3 w; varying vec2 vU; uniform vec3 haze, sun, base; ${noise} void main(){ vec3 c; ${body} gl_FragColor = vec4(c, 1.);
+    fragmentShader: `varying vec3 w; varying vec2 vU; uniform vec3 haze, sun, base; uniform float land; ${noise} void main(){ vec3 c; ${body} gl_FragColor = vec4(c, 1.);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }` });
   const plane = new THREE.Mesh(new THREE.RingGeometry(60, 800, 64, 1), mat(`float d = length(w.xz), a = fbm(w.xz * .09), b = fbm(w.xz * .6);
-    c = mix(vec3(.30,.235,.15), vec3(.17,.18,.085), smoothstep(.42,.62,a)) * (.72 + .56 * b); c = mix(c, haze, 1. - exp(-pow(max(d - 80.0, 0.) * 0.00310, 1.15)));`));
+    c = mix(vec3(.30,.235,.15), vec3(.17,.18,.085), smoothstep(.42,.62,a)) * (.72 + .56 * b) * land; c = mix(c, haze, 1. - exp(-pow(max(d - 80.0, 0.) * 0.00310, 1.15)));`));
   plane.rotation.x = -Math.PI / 2; plane.position.y = -0.6; g.add(plane);
   const ring = (r: number, h: number, seed: number, trees: boolean, color: number, fade: number) => {
     const N = trees ? 2800 : 360, pos: number[] = [], uv: number[] = [], idx: number[] = [];
@@ -170,7 +176,7 @@ function makeHorizon() {
     g.add(new THREE.Mesh(q, mat(`vec2 p = vec2(vU.x, w.y); float side = .62 + .38 * dot(normalize(vec3(-w.x, 0., -w.z)), sun);
       ${trees ? "float t = fbm(p * .55), l = fbm(p * 1.9 + 5.); c = base * (.35 + 1.0 * t * l * 2.4) * (.7 + .5 * vU.y) * (.8 + .5 * side);"
         : "float e = fbm(p * vec2(.035, .05)), e2 = fbm((p + vec2(9., 0.)) * vec2(.035, .05)); c = base * (.72 + .5 * side) * (.86 + 3.2 * (e - e2)) * (.85 + .3 * fbm(p * .16));"}
-      c = mix(c, haze, ${fade.toFixed(2)} + .22 * (1. - smoothstep(0., ${(h * 0.8 + 3).toFixed(1)}, w.y)));`, color)));
+      c = mix(c * land, haze, ${fade.toFixed(2)} + .22 * (1. - smoothstep(0., ${(h * 0.8 + 3).toFixed(1)}, w.y)));`, color)));
   };
   ring(660, 108, 1.7, false, 0x6d7c80, 0.6); ring(460, 55, 4.1, false, 0x6d7452, 0.36); ring(268, 9, 2.6, true, 0x5b6638, 0.3);
   return g;

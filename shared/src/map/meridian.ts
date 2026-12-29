@@ -1,7 +1,9 @@
 import { mulberry } from "../math";
+import { FUEL } from "../scenery";
 import { MapBuilder, type GameMap, type Material, type Opening } from "./builder";
 import { bookcase, picture } from "./furniture";
 import { cinema, fireStation, lighthouse, lodge, observatory, terminal, windmill } from "./landmarks";
+import { diner, glasshouse, graveyard, maze, treewalk } from "./places";
 import { cover, lining, type Rect } from "./shapes";
 import { PLANS, furnish, type Use } from "./rooms";
 import { ammoBoxes, container, crate, hesco, jersey, rifles, sandbags, shelf, tank, truck, waterTower } from "./props";
@@ -25,7 +27,12 @@ const PAINT = { home: [0xf0e6d0, 0xd5dfd8, 0xe9d3c0, 0xd9dde6], shop: [0xefe9da,
 interface House { x: number; z: number; w: number; d: number; floors: number; mat: Material; tint: number; doors?: string; roof?: boolean; shop?: boolean; use?: Use }
 
 /** Ground kept clear round the landmarks, for their doors, porches and overhangs: middle and half sizes. */
-const LANDMARK_PLOTS = [[0, -65, 15.5, 11.5], [-176, -66, 8, 10], [-130, -67, 20.5, 11.5], [-52, -99, 12, 8], [168, 133, 6, 6.5], [-89, 79, 7, 7.5], [83, 27, 9.5, 13.5]] as const;
+const LANDMARK_PLOTS = [[0, -65, 15.5, 11.5], [-176, -66, 8, 10], [-130, -67, 20.5, 11.5], [-52, -99, 12, 8], [168, 133, 6, 6.5], [-89, 79, 7, 7.5], [83, 27, 9.5, 13.5], [83, -103, 8.5, 10], [-178, 61.5, 13, 6.5], [-97, 17, 11, 9], [-124, 138.6, 19, 7], [-4, -139, 34, 3]] as const;
+
+/** What grows outside the pinewood. */
+/** Around which places drums of fuel stand. */
+const FUEL_STOPS = [[110, -12], [150, -25], [185, 5], [112, 104], [160, 92], [18, 104], [-26, 118], [-148, 0], [-118, 24], [-168, 96], [-80, 66], [98, 34], [66, -62], [-34, -62], [34, -112], [-92, -88], [-160, -100], [62, 62], [-42, 22], [165, -100]] as const;
+const LEAFY = ["oak", "birch", "oak", "tree", "birch"] as const;
 
 export function buildMeridian(): GameMap {
   const b = new MapBuilder("Meridian", "meridian", X, Z), R = mulberry(2027), pick = <T>(a: readonly T[]) => a[Math.floor(R() * a.length)]!;
@@ -79,8 +86,8 @@ export function buildMeridian(): GameMap {
       const plan = PLANS[use], [west, east] = plan[Math.min(k, plan.length - 1)]!, v = Math.abs(Math.round(x * 3 + z * 7)) + k, za = z0 + T + 0.03, zb = z - 1.6, way = g && (h.shop || doors.includes("N"));
       furnish(b, west, { x0: x0 + T + 0.03, x1: x - 0.69, z0: za, z1: zb, y, outer: -1, inner: true }, v); furnish(b, east, { x0: way ? x + 2.3 : x - 0.51, x1: x1 - T - 0.03, z0: za, z1: zb, y, outer: 1, inner: !way }, v + 1);
       if (d > 11) bookcase(b, x1 - T - 0.03, z + 1.5, -Math.PI / 2, 1.1, y, v + 2); picture(b, x - 0.69, z1 - T - 3.6, -Math.PI / 2, 0.8, y, v);
-      if (R() < 0.42) b.item(pick(["med", "med", "armor", "core"] as const), x + w * 0.24, z - d * 0.05, y);
-      b.item((["rifle", "sniper", "bow", "tomahawk", "minigun", "pistol"] as const)[Math.abs(Math.round(x + z + k * 3)) % 6]!, x + 0.4, z + 0.4, y);
+      if (R() < 0.42) b.item(pick(["med", "med", "armor", "smg"] as const), x + w * 0.24, z - d * 0.05, y);
+      b.item((["rifle", "shotgun", "sniper", "smg", "bow", "revolver", "tomahawk", "marksman", "minigun", "launcher", "pistol"] as const)[Math.abs(Math.round(x + z + k * 3)) % 11]!, x + 0.4, z + 0.4, y);
     }
     const top = floors * F, P = 0.75;
     b.wallX(x0, x1, z0 + 0.1, top, P, 0.2, mat, [], W); b.wallX(x0, x1, z1 - 0.1, top, P, 0.2, mat, [], W); b.wallZ(z0 + 0.2, z1 - 0.2, x0 + 0.1, top, P, 0.2, mat, [], W); b.wallZ(z0 + 0.2, z1 - 0.2, x1 - 0.1, top, P, 0.2, mat, [], W);
@@ -108,7 +115,7 @@ export function buildMeridian(): GameMap {
   // The square: a stopped clock tower, benches and burnt-out cars
   b.span(8, 34, 0, 0.03, 7, 23, "concrete", { ...M, tint: 0xbdb8aa }); b.box(20, 0, 15, 3.4, 13, 3.4, "brick", { tint: 0xcdb7a4 }); b.box(20, 13, 15, 4.2, 0.5, 4.2, "concrete"); b.box(20, 13.5, 15, 2.6, 2.4, 2.6, "metal", { tint: 0x4c5c58 }); b.span(18.2, 21.8, 0, 0.6, 13.2, 16.8, "concrete");
   for (const s of [0, Math.PI]) b.sign("cross", 20, 10.6, 15 + (s ? -1.72 : 1.72), 1.8, 1.8, s);
-  b.item("core", 23.4, 15); b.item("rifle", 18.2, 12.4); b.item("sniper", 22.6, 18.1);
+  b.item("shotgun", 23.4, 15); b.item("rifle", 18.2, 12.4); b.item("sniper", 22.6, 18.1);
   const car = (x: number, z: number, yaw: number, tint: number) => {
     const c = Math.cos(yaw), s = Math.sin(yaw), part = (lx: number, y: number, lz: number, sx: number, sy: number, sz: number, t = tint, solid = true) => b.box(x + lx * c + lz * s, y, z - lx * s + lz * c, sx, sy, sz, "metal", { yaw, tint: t, move: solid, shot: solid });
     part(0, 0.35, 0, 1.75, 0.55, 4.2); part(0, 0.9, 0.25, 1.55, 0.55, 2.2, 0x22282a); part(0, 1.43, 0.25, 1.5, 0.06, 1.9, tint, false);
@@ -139,7 +146,7 @@ export function buildMeridian(): GameMap {
     b.span(x - L - 1.6, x - L, 1, 3.6, z - 1.5, z + 1.5, "metal", G); b.span(x - L - 2.6, x - L - 1.6, 1.2, 2.9, z - 1.1, z + 1.1, "metal", G); b.span(x - L - 1.72, x - L - 1.55, 2.7, 3.4, z - 1.2, z + 1.2, "metal", { ...N, tint: 0x1c2326 });
     b.box(x - 1.5, 4.2, z, 4.6, 0.32, 34, "metal", G); for (const o of [-10, -5, 5, 10]) { b.cyl(x - 4.4, 3.9, z + o, 0.62, 3, "x", "metal", 0x71776f); b.box(x - 4.4, 3.4, z + o, 3, 1, 1, "metal", { vis: false }); b.box(x - 6, 3.9 - 1.4, z + o, 0.08, 2.8, 0.22, "metal", { ...N, tint: 0x222222 }); }
     b.box(x + L - 1.2, 4.2, z, 2.8, 4.6, 0.3, "metal", G); b.box(x + L - 1, 8.5, z, 2.4, 0.25, 11, "metal", G); for (const [o, e] of [[-9, 0], [4, 2.2], [4, -2.2]] as const) { b.cyl(x + o, 0.5, z + e, 0.5, 0.5, "z", "metal", 0x1c1c1c); b.box(x + o, 0.4, z + e, 0.2, 1, 0.2, "metal", { tint: 0x555555 }); }
-    crate(b, x + 3, z - 0.9, 1.1, 0, 1.2); crate(b, x - 3, z + 0.9, 1, 0.2, 1.2); b.item("core", x - 8, z, 1.2); b.lamp(x, 3.9, z); b.lamp(x - 7, 3.9, z);
+    crate(b, x + 3, z - 0.9, 1.1, 0, 1.2); crate(b, x - 3, z + 0.9, 1, 0.2, 1.2); b.item("smg", x - 8, z, 1.2); b.lamp(x, 3.9, z); b.lamp(x - 7, 3.9, z);
   }
   for (const [x, z, a] of [[-108, -121, "x"], [-172, -112, "z"], [-100, -113, "z"]] as const) container(b, x, z, a, pick(CARGO)); sandbags(b, -160, -112, 4, 0.2); sandbags(b, -140, -106, 3.6, -0.3); hesco(b, -120, -110, 3, 1);
 
@@ -152,7 +159,7 @@ export function buildMeridian(): GameMap {
   };
   hill(-8, -104, 34, 26, 7); hill(40, -84, 12, 10, 3.4); hill(-46, -76, 10, 12, 3);
   for (const [mx, mz] of [[-0.7, -0.4], [0.7, -0.4], [0, 0.8]] as const) b.box(-8 + mx, 7, -106 + mz, 0.12, 26, 0.12, "metal", { tint: 0xa8483a }); for (let y = 8; y < 33; y += 2) b.box(-8, y, -106.1, 1.5, 0.08, 1.2, "metal", { tint: y % 4 ? 0xd8d4c8 : 0xa8483a, ...N });
-  b.cyl(-8, 30, -105.3, 0.9, 0.24, "z", "metal", 0xc9c8c0); sandbags(b, -14, -97, 4, 0); sandbags(b, 2, -112, 4, 1.2); b.box(-2, 7, -100, 2.6, 2.4, 2, "metal", { tint: 0x7d8468 }); b.item("core", -8, -102, 7);
+  b.cyl(-8, 30, -105.3, 0.9, 0.24, "z", "metal", 0xc9c8c0); sandbags(b, -14, -97, 4, 0); sandbags(b, 2, -112, 4, 1.2); b.box(-2, 7, -100, 2.6, 2.4, 2, "metal", { tint: 0x7d8468 }); b.item("marksman", -8, -102, 7);
   cottage(32, -122, 12, 10, "wood", 0xb08d62, 0x6d4f36); cottage(-50, -122, 11, 9, "wood", 0xa98a64, 0x5c4a38); cottage(50, -104, 10, 9, "wood", 0xb79a72, 0x6d4f36);
 
   // ---- Power station: two cooling towers, a turbine hall, tanks and a pipe bridge
@@ -170,9 +177,9 @@ export function buildMeridian(): GameMap {
   roadX(-196, -74, 0, 6); house({ x: -148, z: 13, w: 14, d: 11, floors: 2, mat: "plaster", tint: 0xd2c8ae, doors: "NSE", shop: true });
   { // Church: nave and a bell tower with a ladder
     const x = -122, z = 4, S = { tint: 0xc9c1ae }; b.wallZ(z - 4, z + 14, x - 5, 0, 6.5, 0.4, "concrete", [2, 6, 10].map((o) => ({ at: z + o, w: 1.1, y: 1.6, h: 3 })), S); b.wallZ(z - 4, z + 14, x + 5, 0, 6.5, 0.4, "concrete", [2, 6, 10].map((o) => ({ at: z + o, w: 1.1, y: 1.6, h: 3 })), S); b.wallX(x - 5, x + 5, z + 14, 0, 6.5, 0.4, "concrete", [{ at: x + 3, w: 1.5, h: 2.4 }], S); b.wallX(x - 5, x + 5, z - 4, 0, 6.5, 0.4, "concrete", [{ at: x, w: 2, h: 3 }], S);
-    for (const s of [-1, 1]) b.box(x + s * 2.75, 7.6, z + 5, 19, 0.2, 6.4, "wood", { tint: 0x5f4a3a, yaw: Math.PI / 2, pitch: -s * 0.48 }); for (let i = 0; i < 5; i++) for (const s of [-1, 1]) b.box(x + s * 2.4, 0, z + 1 + i * 2, 3, 0.85, 0.5, "wood", { tint: WOOD }); b.box(x, 0, z + 12, 2, 1, 0.8, "concrete"); b.item("core", x, z + 10.6); b.lamp(x, 6.2, z + 5); b.lamp(x, 6.2, z + 1);
+    for (const s of [-1, 1]) b.box(x + s * 2.75, 7.6, z + 5, 19, 0.2, 6.4, "wood", { tint: 0x5f4a3a, yaw: Math.PI / 2, pitch: -s * 0.48 }); for (let i = 0; i < 5; i++) for (const s of [-1, 1]) b.box(x + s * 2.4, 0, z + 1 + i * 2, 3, 0.85, 0.5, "wood", { tint: WOOD }); b.box(x, 0, z + 12, 2, 1, 0.8, "concrete"); b.item("revolver", x, z + 10.6); b.lamp(x, 6.2, z + 5); b.lamp(x, 6.2, z + 1);
     b.wallZ(z - 8, z - 4, x - 2, 0, 14, 0.3, "concrete", [{ at: z - 6, w: 1.4, y: 11, h: 2 }], S); b.wallZ(z - 8, z - 4, x + 2, 0, 14, 0.3, "concrete", [{ at: z - 6, w: 1.4, y: 11, h: 2 }], S); b.wallX(x - 2.15, x + 2.15, z - 8, 0, 14, 0.3, "concrete", [{ at: x, w: 1.6, h: 2.5 }, { at: x, w: 1.4, y: 11, h: 2 }], S);
-    b.wallX(x - 2, x + 2, z - 3.95, 6.5, 7.5, 0.3, "concrete", [{ at: x, w: 1.4, y: 4.5, h: 2 }], S); slab(x - 1.85, x + 1.85, z - 7.85, z - 4.1, 10, [x + 0.7, x + 1.85, z - 6.6, z - 5.4]); b.span(x - 2.4, x + 2.4, 14, 14.2, z - 8.4, z - 3.6, "concrete"); b.box(x, 14.2, z - 6, 2.6, 2, 2.6, "metal", { tint: 0x4c5c58 }); b.cyl(x, 12.6, z - 6, 0.55, 0.9, "y", "metal", 0x9b7a3c);
+    b.wallX(x - 2, x + 2, z - 3.95, 6.5, 7.5, 0.3, "concrete", [{ at: x, w: 1.4, y: 4.5, h: 2 }], S); slab(x - 1.85, x + 1.85, z - 7.85, z - 4.1, 10, [x + 0.7, x + 1.85, z - 6.6, z - 5.4]); b.span(x - 2.4, x + 2.4, 14, 14.2, z - 8.4, z - 3.6, "concrete"); b.box(x, 14.2, z - 6, 2.6, 2, 2.6, "metal", { tint: 0x4c5c58 }); b.cyl(x, 12.6, z - 6, 0.55, 0.9, "y", "metal", 0x9b7a3c); b.box(x, 12.15, z - 6, 0.86, 0.9, 0.86, "metal", { vis: false }); b.map.bell = { x, y: 12.6, z: z - 6 };
     b.ladder(x + 0.95, x + 1.85, z - 6.55, z - 5.45, 0, 10.1, -1, 0); for (const s of [-0.28, 0.28]) b.box(x + 1.8, 0, z - 6 + s, 0.06, 10.8, 0.06, "metal", { ...M, tint: GREY }); for (let y = 0.3; y < 10.6; y += 0.4) b.box(x + 1.8, y, z - 6, 0.05, 0.04, 0.56, "metal", { ...N, tint: GREY });
   }
   waterTower(b, -196, 6); for (const [x, z] of [[-172, -16], [-146, -14], [-170, 15]] as const) { b.wallX(x - 8, x + 8, z, 0, 1, 0.3, "rock", [{ at: x + 2, w: 2, h: 1 }], { tint: 0xc9c1ae }); }
@@ -215,10 +222,11 @@ export function buildMeridian(): GameMap {
     for (let k = 0; k < n; k++) container(b, x + (k ? (R() - 0.5) * 0.5 : 0), z + (r % 2 ? 0 : 1.6), "x", pick(CARGO), k * 2.56); if (n > 1 && R() < 0.6) crate(b, x + 2, z + (r % 2 ? 2 : 3.6), 1.25, R());
   }
   for (const x of [122, 156]) { for (const z of [64, 122]) for (const s of [-3, 3]) { b.box(x + s, 0, z, 0.7, 17, 0.7, "metal", { tint: 0xc08a2e }); b.box(x + s, 0, z, 1.4, 1, 1.4, "metal", { tint: 0x3d4042 }); } for (const s of [-3, 3]) b.span(x + s - 0.5, x + s + 0.5, 17, 18.4, 60, 126, "metal", { tint: 0xc08a2e }); for (const z of [64, 122]) b.span(x - 3, x + 3, 15.6, 16.6, z - 0.35, z + 0.35, "metal", { tint: 0xc08a2e }); b.box(x, 15.8, 92 + (x - 122) * 0.4, 5, 2.4, 3, "metal", { tint: 0xe0e0d8 }); b.box(x, 8, 92 + (x - 122) * 0.4, 0.08, 8, 0.08, "metal", { ...N, tint: 0x222222 }); container(b, x, 92 + (x - 122) * 0.4, "x", RED, 6.2); }
-  hangar(186, 84, 22, 24, 0x6d7f8a); crate(b, 184, 86, 1.4, 0.3); crate(b, 186, 87, 1.2); shelf(b, 190, 194, 80, 81, 0, 3); house({ x: 184, z: 120, w: 15, d: 12, floors: 3, mat: "concrete", tint: 0xb3b8b6, doors: "NSW" }); jersey(b, 92, 66, 0.4); jersey(b, 92, 96, 1.5); jersey(b, 176, 100, 0.2); b.item("core", 130.4, 93.6); b.item("bow", 188, 90); b.item("tomahawk", 176, 86); truck(b, 92, 128, 2.7);
+  hangar(186, 84, 22, 24, 0x6d7f8a); crate(b, 184, 86, 1.4, 0.3); crate(b, 186, 87, 1.2); shelf(b, 190, 194, 80, 81, 0, 3); house({ x: 184, z: 120, w: 15, d: 12, floors: 3, mat: "concrete", tint: 0xb3b8b6, doors: "NSW" }); jersey(b, 92, 66, 0.4); jersey(b, 92, 96, 1.5); jersey(b, 176, 100, 0.2); b.item("launcher", 130.4, 93.6); b.item("bow", 188, 90); b.item("tomahawk", 176, 86); truck(b, 92, 128, 2.7);
 
   // ---- One of a kind
 cinema(b, 0, -66); observatory(b, -176, -67); terminal(b, -130, -68); lodge(b, -53, -100); lighthouse(b, 168, 133); windmill(b, -89, 78); fireStation(b, 85, 27);
+  diner(b, 84, -103); glasshouse(b, -178, 61.5); graveyard(b, -97, 17); maze(b, -124, 138.6); treewalk(b, 0, -139);
 
   // ---- Whatever is still open: trees, boulders, bushes, stray cover; then spawns and field kits
   const solid = b.map.boxes.filter((q) => q.move && q.y + q.sy / 2 > 0.25 && q.y - q.sy / 2 < 2.4 && Math.max(q.sx, q.sz) < 120).map((q) => ({ x: q.x, z: q.z, c: Math.cos(q.yaw), s: Math.sin(q.yaw), hx: q.sx / 2, hz: (q.sz / 2) * Math.cos(q.pitch) + Math.abs(q.sy * Math.sin(q.pitch)) }));
@@ -227,14 +235,20 @@ cinema(b, 0, -66); observatory(b, -176, -67); terminal(b, -130, -68); lodge(b, -
   const open = (x: number, z: number, r: number) => Math.abs(x) < X - r && Math.abs(z) < Z - r && !solid.some((q) => { const dx = x - q.x, dz = z - q.z; return Math.abs(dx * q.c - dz * q.s) < q.hx + r && Math.abs(dx * q.s + dz * q.c) < q.hz + r; });
   const paved = (x: number, z: number, r: number) => flat.some((q) => Math.abs(x - q.x) < q.sx / 2 + r && Math.abs(z - q.z) < q.sz / 2 + r);
   const block = (x: number, z: number, r: number) => solid.push({ x, z, c: 1, s: 0, hx: r, hz: r });
-  const tree = (x: number, z: number) => { const size = 0.8 + R() * 0.6; b.map.props.push({ kind: "tree", x, y: 0, z, size, yaw: R() * 6.283 }); b.box(x, 0, z, 0.44, 7 * size, 0.44, "wood", { vis: false, yaw: R() }); block(x, z, 1); };
-  for (let i = 0; i < 1500; i++) { const pine = i < 900, x = pine ? -66 + R() * 132 : (R() * 2 - 1) * X, z = pine ? -Z + R() * 92 : (R() * 2 - 1) * Z; if (i > 1100 && Math.abs(x) < 72 && z > -46) continue; if (open(x, z, pine ? 2.1 : 5) && !paved(x, z, 1.2) && Math.hypot(x + 150, z + 122) > 26) tree(x, z); }
+  const tree = (x: number, z: number, kind: "tree" | "oak" | "birch" = "tree") => { const size = 0.8 + R() * 0.6; b.map.props.push({ kind, x, y: 0, z, size, yaw: R() * 6.283 }); b.box(x, 0, z, 0.44, 7 * size, 0.44, "wood", { vis: false, yaw: R() }); block(x, z, 1); };
+  for (let i = 0; i < 2100; i++) { const pine = i < 1000, x = pine ? -66 + R() * 132 : (R() * 2 - 1) * X, z = pine ? -Z + R() * 92 : (R() * 2 - 1) * Z; if (i > 1300 && Math.abs(x) < 72 && z > -46) continue; if (open(x, z, pine ? 2.1 : 3.6) && !paved(x, z, 1.2) && Math.hypot(x + 150, z + 122) > 26) tree(x, z, pine ? "tree" : LEAFY[i % LEAFY.length]!); }
   for (let i = 0; i < 260; i++) { const x = (R() * 2 - 1) * X, z = (R() * 2 - 1) * Z, size = 0.6 + R() * R() * 1.7; if (!open(x, z, size + 1.2) || paved(x, z, size)) continue; const yaw = R() * 3.14; b.map.props.push({ kind: "rock", x, y: 0, z, size, yaw }); b.box(x, -0.1, z, size * 1.75, size * 1.15, size * 1.45, "rock", { vis: false, yaw }); block(x, z, size); }
-  for (let i = 0; i < 420; i++) { const x = (R() * 2 - 1) * X, z = (R() * 2 - 1) * Z; if (open(x, z, 0.7) && !paved(x, z, 0.5)) b.map.props.push({ kind: "bush", x, y: 0, z, size: 0.6 + R() * 0.7, yaw: R() * 6.283 }); }
+  for (let i = 0; i < 700; i++) { const x = (R() * 2 - 1) * X, z = (R() * 2 - 1) * Z; if (open(x, z, 0.7) && !paved(x, z, 0.5)) b.map.props.push({ kind: "bush", x, y: 0, z, size: 0.6 + R() * 0.7, yaw: R() * 6.283 }); }
   for (let i = 0; i < 90; i++) { const x = (R() * 2 - 1) * (X - 10), z = (R() * 2 - 1) * (Z - 10); if (!open(x, z, 3.4)) continue; const q = R(); if (q < 0.3) crate(b, x, z, 1.3, R()); else if (q < 0.55) jersey(b, x, z, R() * 3); else if (q < 0.8) sandbags(b, x, z, 3.4, R() * 3); else hesco(b, x, z, 2, 1); block(x, z, 2.2); }
   for (let gx = -7; gx <= 7; gx++) for (let gz = -5; gz <= 5; gz++) for (let t = 0; t < 14; t++) {
     const x = gx * 27 + (R() - 0.5) * 16, z = gz * 27 + (R() - 0.5) * 16; if (!open(x, z, 1.1)) continue;
     b.spawn(x, z, Math.atan2(x, z), 0); if ((gx + gz) % 3 === 0) { const ix = x + 3; if (open(ix, z, 0.8)) b.item(R() < 0.7 ? "med" : "armor", ix, z); } break;
+  }
+  // Drums of fuel, last of all: near where people fight, never where anybody starts
+  const clear = (x: number, z: number) => open(x, z, 0.8) && b.map.spawns.every((s) => Math.hypot(s.x - x, s.z - z) > FUEL.radius + 1.5) && b.map.items.every((s) => Math.hypot(s.x - x, s.z - z) > 2);
+  for (const [cx, cz] of FUEL_STOPS) search: for (let r = 0; r < 14; r += 1.5) for (let a = 0; a < 8; a++) {
+    const x = cx + Math.sin(a * 0.785) * r, z = cz + Math.cos(a * 0.785) * r; if (!clear(x, z) || !clear(x + 0.7, z + 0.3)) continue;
+    b.fuel(x, z); b.fuel(x + 0.7, z + 0.3); block(x + 0.35, z + 0.15, 1); break search;
   }
   return b.map;
 }

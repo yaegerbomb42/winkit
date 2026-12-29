@@ -1,5 +1,6 @@
 import type { Vec3 } from "../math";
 import type { ItemKind } from "../constants";
+import { FUEL } from "../scenery";
 
 /** Surface materials. The order is part of the wire format (impact events). */
 export const MATERIALS = ["concrete", "plaster", "asphalt", "dirt", "wood", "metal", "sandbag", "lamp", "brick", "grass", "rock"] as const;
@@ -25,11 +26,13 @@ export interface SpawnPoint { x: number; y: number; z: number; yaw: number; side
 export interface Sign { art: string; x: number; y: number; z: number; w: number; h: number; yaw: number; flat: boolean }
 export interface ItemSpot { kind: ItemKind; x: number; y: number; z: number }
 /** Trees, boulders and bushes: collision comes from plain boxes, the client draws one shape many times. */
-export interface Prop { kind: "tree" | "rock" | "bush"; x: number; y: number; z: number; size: number; yaw: number }
+export interface Prop { kind: "tree" | "oak" | "birch" | "rock" | "bush"; x: number; y: number; z: number; size: number; yaw: number }
 export interface GameMap {
   name: string; id: string;
   /** Covers about 400 x 300 m: coarser surfaces, more chunks, and small details that vanish with distance. */
   items: ItemSpot[]; props: Prop[];
+  /** Where drums that go off when shot stand, and the church bell, if there is one. */
+  fuel: Vec3[]; bell: Vec3 | null;
   /** Where the squad stands while a lobby waits, and which way it faces. */
   stage: { x: number; z: number; yaw: number };
   bounds: { x: number; z: number };
@@ -43,7 +46,7 @@ export class MapBuilder {
   readonly map: GameMap;
   private flip = false;
   constructor(name: string, id: string, bx: number, bz: number) {
-    this.map = { name, id, items: [], props: [], stage: { x: 0, z: 0, yaw: 0 }, bounds: { x: bx, z: bz }, boxes: [], cylinders: [], ladders: [], spawns: [], lamps: [], signs: [] };
+    this.map = { name, id, items: [], props: [], fuel: [], bell: null, stage: { x: 0, z: 0, yaw: 0 }, bounds: { x: bx, z: bz }, boxes: [], cylinders: [], ladders: [], spawns: [], lamps: [], signs: [] };
   }
   both(fn: () => void) { fn(); this.flip = true; fn(); this.flip = false; }
 
@@ -64,6 +67,8 @@ export class MapBuilder {
     const f = this.flip ? -1 : 1;
     this.map.cylinders.push({ x: x * f, y, z: z * f, r, h, axis, mat, tint });
   }
+  /** A drum that goes off when shot. */
+  fuel(x: number, z: number, y = 0): void { const f = this.flip ? -1 : 1; this.drum(x, y, z, FUEL.r, FUEL.h, "metal", 0xc8281c); this.map.fuel.push({ x: x * f, y, z: z * f }); }
   /** Upright drum: drawn as a cylinder, collides as two crossed boxes. */
   drum(x: number, y: number, z: number, r: number, h: number, mat: Material, tint = 0xffffff) {
     this.cyl(x, y + h / 2, z, r, h, "y", mat, tint);

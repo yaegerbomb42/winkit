@@ -10,7 +10,7 @@ const BORE = 0.027, FRONT = -0.142, REAR = 0.046, RAKE = 0.32;
 export const SLIDE_TRAVEL = 0.03;
 
 /** A flat part cut from a side view given as [z, y] points, `w` thick with softened edges. */
-function cut(k: Kit, pts: readonly Pt[], w: number, bevel: number, x = 0, hole?: readonly Pt[], detail = true): void {
+export function cut(k: Kit, pts: readonly Pt[], w: number, bevel: number, x = 0, hole?: readonly Pt[], detail = true): void {
   const s = new THREE.Shape(pts.map(([z, y]) => new THREE.Vector2(z, y))); if (hole) s.holes.push(new THREE.Path(hole.map(([z, y]) => new THREE.Vector2(z, y))));
   k.add(new THREE.ExtrudeGeometry(s, { depth: w - bevel * 2, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel * 0.8, bevelOffset: -bevel * 0.8, bevelSegments: detail ? 3 : 1, curveSegments: 6 }).translate(0, 0, -w / 2 + bevel).rotateY(-H), [x, 0, 0]);
 }

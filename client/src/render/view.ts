@@ -1,18 +1,22 @@
 import * as THREE from "three";
-import { BODY, FL, WEAPONS, WP, clamp, lerp, type EntitySample, type SimState, type WorldPhysics } from "@winkit/shared";
+import { FL, WEAPONS, WP, clamp, lerp, type EntitySample, type SimState, type WorldPhysics } from "@winkit/shared";
 import { QUALITY, pickPreset, settings, type Quality } from "../settings";
 import { AdaptiveScale } from "./adaptive";
 import { Effects } from "./effects";
+import { Birds } from "./birds";
 import { Blasts } from "./blasts";
+import { Drums } from "./drums";
 import { loadGuns } from "./gun";
 import { Loose } from "./loose";
 import { setCloth } from "./kit";
 import { Machines } from "./machines";
 import { portraits } from "./portraits";
+import { SkyCrates } from "./skycrates";
 import { Soldier, warmSoldiers } from "./soldier";
 import { buildSpriteAtlas, loadTexture } from "./textures";
 import { ViewModel } from "./viewmodel";
-import { SUN, World } from "./world";
+import { SUN, skyLook } from "./skies";
+import { World } from "./world";
 
 export interface Actor { soldier: Soldier; occluded: boolean; nextCheck: number; seen: number }
 
@@ -22,7 +26,7 @@ export class View {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(82, 1, 0.05, 600);
   readonly quality: Quality;
-  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; private world!: World;
+  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; crates!: SkyCrates; drums!: Drums; birds!: Birds; private world!: World;
   /** Pictures of the weapons, for menus. */ portraits: string[] = [];
   readonly actors = new Map<number, Actor>();
   private corpses: { soldier: Soldier; pose: EntitySample; t: number }[] = [];
@@ -37,7 +41,7 @@ export class View {
     this.quality = QUALITY[pickPreset(this.gpu)];
     const q = this.quality, r = (this.renderer = new THREE.WebGLRenderer({ canvas, antialias: q.antialias, powerPreference: "high-performance", stencil: false }));
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.shadowMap.autoUpdate = false;
-    r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 0.94; r.autoClear = false; r.info.autoReset = false;
+    r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = skyLook(0).exposure; r.autoClear = false; r.info.autoReset = false;
     this.camera.rotation.order = "YXZ";
     addEventListener("resize", () => this.resize());
   }
@@ -45,13 +49,16 @@ export class View {
     const q = this.quality, atlas = buildSpriteAtlas();
     [this.world] = await Promise.all([World.create(this.scene, this.renderer, q, progress), loadGuns(q.pbr, q.anisotropy), loadTexture("cloth", false, 2).then(setCloth)]);
     warmSoldiers(q.pbr); await this.world.load(phys.map, phys);
-    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.machines = new Machines(this.scene, q.pbr, q.playerShadows);
+    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows);
     this.world.show(this.camera); this.portraits = portraits(this.renderer, this.scene.environment, q.pbr); this.resize();
     // Compile everything now so the first firefight does not stutter.
     const s = new Soldier(q.pbr); this.scene.add(s.root); this.renderer.shadowMap.needsUpdate = true;
     this.renderer.compile(this.scene, this.camera); this.renderer.compile(this.vm.scene, this.vm.camera);
     this.renderer.render(this.scene, this.camera); this.scene.remove(s.root); this.renderer.shadowMap.needsUpdate = true;
   }
+  /** The weather the server chose for this match; 0 behind the menus. */
+  setSky(n: number): void { if (n === this.sky) return; this.sky = n; this.world.setSky(n); this.vm.scene.environmentIntensity = this.scene.environmentIntensity; }
+  private sky = 0;
   resize() {
     const w = innerWidth, h = innerHeight, ratio = Math.min(devicePixelRatio, this.quality.maxPixelRatio) * this.renderScale;
     this.renderer.setPixelRatio(ratio); this.renderer.setSize(w, h, false);
@@ -113,7 +120,7 @@ export class View {
       if (c.soldier.dead < 1.2) c.soldier.update(c.pose, dt);
       if (c.t > 9) { c.soldier.root.position.y -= dt * 0.35; if (c.t > 10.5) { this.dispose(c.soldier); this.corpses.splice(i, 1); } }
     }
-    this.effects.update(dt); this.machines.update(dt); this.world.follow(cam.position);
+    this.effects.update(dt); this.machines.update(dt); this.birds.update(now); this.world.follow(cam.position);
     r.info.reset(); r.clear();
     if (this.quality.playerShadows && this.frameNo++ % 3 === 0) r.shadowMap.needsUpdate = true;
     r.render(this.scene, cam);
@@ -142,5 +149,4 @@ function blobShadow() {
   if (!blobMat) { const n = 32, d = new Uint8Array(n * n * 4); for (let i = 0; i < n * n; i++) { const r = Math.hypot((i % n) / (n - 1) * 2 - 1, Math.floor(i / n) / (n - 1) * 2 - 1); d[i * 4 + 3] = 150 * Math.max(0, 1 - r) ** 1.3; } const t = new THREE.DataTexture(d, n, n); t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true; blobMat = new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }); }
   const m = new THREE.Mesh(blobGeo, blobMat); m.renderOrder = 1; return m;
 }
-export const leanRoll = (lean: number) => -lean * BODY.leanRoll * 0.45;
 export const clamp01 = (n: number) => clamp(n, 0, 1);

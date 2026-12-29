@@ -1,11 +1,14 @@
 # Winkit
 
-A multiplayer first-person shooter that runs in the browser. Seven weapons, four powers that everyone has, kill streaks, voice chat, no accounts.
+A multiplayer first-person shooter that runs in the browser. Twelve weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
 
 - Battle Royale, up to 20 people, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
-- One large map, Meridian, with furnished houses and seven landmarks to fight through: a cinema, an observatory, a bus terminal, a lodge over the creek, a lighthouse, a windmill and a fire station
+- One large map, Meridian, with furnished houses and seven landmarks to fight through: a cinema, an observatory, a bus terminal, a lodge over the creek, a lighthouse, a windmill and a fire station. Around them: a diner, a glasshouse, a graveyard, a hedge maze and a walkway through the treetops
+- Another sky every match: clear, golden evening, overcast, mist, high noon or blue hour
+- Red fuel drums that blow up and set each other off, a church bell that rings across the map when shot, crows that give away a gunfight
+- Whoever won the last match wears a crown in the next, and every match ends with awards
 - Kill streaks: drones, dogs, vehicles, lightning and heavy armour for staying alive
-- Public matches start for one person too: bots fill them to 50, are marked everywhere as bots, and give up their place when a person joins. Whoever arrives after the start gets a new match The start menu shows how many people and bots are in each match
+- Public matches start for one person too: bots fill them to 50, are marked everywhere as bots, and give up their place when a person joins. Whoever arrives after the start gets a new match. A match starts a minute after the first person joins, and the start menu counts down to it. The start menu shows how many people and bots are in each match
 - Public matchmaking, and private matches without bots with a six-character code or link
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
 - Practice room: any weapon, vehicle or reward at a click, and targets to shoot at
@@ -46,7 +49,6 @@ See [docs/DEPLOY.md](docs/DEPLOY.md). In short: run `./deploy/vps.sh` on the ser
 | Sprint, tactical sprint | Shift, Shift twice | L3, L3 twice |
 | Crouch, or slide while sprinting | C or Ctrl | B |
 | Jump, vault, climb | Space | A |
-| Lean | Q, E | D-pad left, right |
 | Pick up, get in or out | E | D-pad down |
 | Call in a kill streak | B | Start |
 | Swap knife and gun | T or mouse wheel | D-pad up |
@@ -60,16 +62,18 @@ Phones and tablets get on-screen controls.
 
 ## Weapons and powers
 
-Everyone starts with a pistol and a knife. The Assault Rifle, Bolt-Action Sniper, Hunting Bow, Tomahawks (five to throw, press E near them to take them back) and Pocket Minigun lie on the ground and inside buildings.
+Everyone starts with a pistol and a knife. The rest lies on the ground and inside buildings: Assault Rifle, Submachine Gun, Pump Shotgun, Marksman Rifle, Bolt-Action Sniper (its scope glints at whoever it points at), Hand Cannon, Grenade Launcher, Hunting Bow, Tomahawks and Pocket Minigun.
 
-| Power | What it does | Again after |
-|---|---|---|
-| Boost Jump | A jump high enough for a low roof | 10 s |
-| Adrenaline | Three seconds at 12 m/s | 15 s |
-| Heavy Rounds | Six seconds of bullets that hit a quarter harder and glance off a wall once | 24 s |
-| Shield | 75 extra health for seven seconds | 30 s |
+Nobody starts with a power. Crates bring them down by parachute at random moments and places; everybody sees them on the radar, and whoever opens one first keeps what is inside.
 
-Field kits heal, armour plates protect, and power cores make every power ready again. Press E when you are close; they come back after about three minutes.
+| Power | What one crate gives |
+|---|---|
+| Boost Jump | Three jumps high enough for a low roof |
+| Adrenaline | Nine seconds at 12 m/s |
+| Heavy Rounds | Eighteen seconds of bullets that hit a quarter harder and glance off a wall once |
+| Shield | 75 extra health for twenty-one seconds |
+
+Field kits heal and armour plates protect. Press E when you are close; they come back after about three minutes.
 
 ## Kill streaks
 

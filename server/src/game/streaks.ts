@@ -95,7 +95,7 @@ export class Streaks {
   private mount(p: Player, kind: number, yaw: number): boolean {
     const s = p.sim, v = VEHICLES[kind]!;
     if (s.ride || !this.m.phys.fits(s.x, s.y, s.z, v.height, v.radius)) return false;
-    s.ride = kind; s.wheel = 0; s.rideYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw)); s.vx = s.vz = 0; s.flashT = 0; s.crouched = 0; s.mode = 0; s.lean = 0;
+    s.ride = kind; s.wheel = 0; s.rideYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw)); s.vx = s.vz = 0; s.flashT = 0; s.crouched = 0; s.mode = 0;
     return true;
   }
   private leaveVehicle(p: Player) {

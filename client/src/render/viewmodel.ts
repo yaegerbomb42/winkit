@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { MODE, MOVE, WEAPONS, WP, clamp, horizSpeed, lerp, type SimState } from "@winkit/shared";
 import { Kit, kitMaterial } from "./kit";
+import { DRUM, PUMP_TRAVEL } from "./arsenal";
 import { SLIDE_TRAVEL } from "./sidearms";
 import { BOW, HOLDS, held, type Held, type Hold } from "./weapons";
 
@@ -104,22 +105,32 @@ export class ViewModel {
     g.rotation.set(
       c.rx + this.kick * 0.022 * H.climb * (hip * 0.7 + 0.3) + this.swayY * 0.7 * hip - sprint * 0.3 - low * 0.9 - this.mantle * 0.5 + rel.rx + this.dip * 0.1 * hip - this.fallLag * 0.07 * hip + Math.cos(w * 2) * 0.006 * amt,
       c.ry - this.swayX * 0.9 * hip + sprint * 0.62 + rel.ry + this.kick * this.kickR * 0.02 * hip + 0.025 * hip + this.mantle * 0.3,
-      c.rz + this.swayX * 0.9 * hip + sprint * 0.2 + this.slide * 0.34 * hip + Math.sin(w) * (0.012 + sprint * 0.05) * amt - s.lean * 0.1 * hip + rel.rz - this.kick * this.kickR * 0.04 * hip - s.lean * 0.05,
+      c.rz + this.swayX * 0.9 * hip + sprint * 0.2 + this.slide * 0.34 * hip + Math.sin(w) * (0.012 + sprint * 0.05) * amt + rel.rz - this.kick * this.kickR * 0.04 * hip,
       "YXZ",
     );
     const it = this.item; if (it.mag) { it.mag.position.set(0, rel.mag, rel.mag * -0.25); it.mag.rotation.x = rel.mag * -1.4; it.mag.visible = rel.mag > -0.42; }
     if (it.barrels) { this.turn += dt * s.spin * 46; it.barrels.rotation.z = this.turn; if (s.spin > 0.05) { g.position.x += (Math.random() - 0.5) * 0.0016 * s.spin; g.position.y += (Math.random() - 0.5) * 0.0016 * s.spin; } }
     this.left.position.copy(H.guard).add(rel.hand); this.left.rotation.set(H.left[0] + rel.hx, H.left[1], H.left[2] + rel.hz); this.left.visible = s.weapon !== WP.knife && (s.weapon !== WP.tomahawk || s.reload > 0);
     if (it.slide) { const shut = s.reload > 0 ? clamp((1 - s.reload / s.reloadDur - 0.8) / 0.04, 0, 1) : 0, open = s.ammo === 0 ? 1 - shut : 0; it.slide.position.z = SLIDE_TRAVEL * Math.max(open, clamp(1.4 - Math.abs(this.sinceFire - 0.028) * 50, 0, 1)); }
+    this.action(s);
     this.right.position.copy(c.right); this.right.rotation.set(0, 0, 0); this.right.rotation.z = c.wrist;
 
-    this.dot.visible = s.weapon === WP.rifle && ads > 0.55 && blind < 0.9; (this.dot.material as THREE.MeshBasicMaterial).opacity = clamp((ads - 0.55) * 3, 0, 1);
+    this.dot.visible = (s.weapon === WP.rifle || s.weapon === WP.marksman) && ads > 0.55 && blind < 0.9; (this.dot.material as THREE.MeshBasicMaterial).opacity = clamp((ads - 0.55) * 3, 0, 1);
     this.flashT -= dt; const on = this.flashT > 0;
-    this.flash.visible = on; if (on) { this.flash.rotation.z = this.rand; this.flash.scale.setScalar((s.weapon === WP.sniper ? 1.7 : s.weapon === WP.minigun ? 0.62 : 1) * (s.megaT > 0 ? 1.9 : 1) * lerp(0.75, 1.15, this.kickR + 0.5) * lerp(1, 0.6, ads)); }
+    this.flash.visible = on; if (on) { this.flash.rotation.z = this.rand; this.flash.scale.setScalar((FLASH[s.weapon] ?? 1) * (s.megaT > 0 ? 1.9 : 1) * lerp(0.75, 1.15, this.kickR + 0.5) * lerp(1, 0.6, ads)); }
     this.flashLight.intensity = on ? 1.6 : 0;
     this.lit = to(this.lit, sunlit, 9); this.amb = to(this.amb, ambient, 5);
     this.sun.position.copy(sunDir); this.sun.intensity = 3.2 * this.lit; this.hemi.intensity = 0.6 + 1.3 * this.amb;
   }
+  /** Pump and cylinder: worked back and home after a shot, or turned to the next round, and swung out to load. */
+  private action(s: SimState): void {
+    const it = this.item, f = this.sinceFire, u = (a: number, b: number) => { const k = clamp((f - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
+    if (it.pump) { const back = (u(0.2, 0.36) - u(0.42, 0.6)) * PUMP_TRAVEL; it.pump.position.z = back; if (s.reload <= 0) this.left.position.z += back; }
+    if (!it.drum) return;
+    const w = WEAPONS[s.weapon]!, step = Math.PI / 3, goal = (w.magazine - s.ammo) * step; this.drum += (goal - this.drum) * Math.min(1, u(0.05, 0.16)); it.drum.rotation.z = this.drum;
+    if (s.weapon === WP.revolver) { const t = s.reload > 0 ? 1 - s.reload / s.reloadDur : 0, k = (a: number, b: number) => clamp((t - a) / (b - a), 0, 1), out = k(0.12, 0.24) - k(0.76, 0.86); it.drum.position.set(DRUM[0] - out * 0.036, DRUM[1] - out * 0.016, DRUM[2]); }
+  }
+  private drum = 0;
   private act = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, wrist: 0, right: new THREE.Vector3() };
   /** What the hands do between shots: work the bolt, draw the next arrow, throw and reach for another tomahawk. All of it is timed by the simulation. */
   private cycle(s: SimState, interval: number, ads: number) {
@@ -153,9 +164,11 @@ export class ViewModel {
     p.hand.set(-0.012 * on, (-0.135 - 0.5 * out) * on, (0.2 + 0.1 * out) * on);
     if (rack > 0) p.hand.lerp(rackAt, rack);
     p.hx = 0.35 * on; p.hz = -0.2 * on;
-    if (s.weapon === WP.pistol) { p.hand.set(0.012 * on, (-0.045 - 0.42 * out) * on, (0.02 + 0.12 * out) * on); if (rack > 0) p.hand.lerp(slideAt, rack); }
+    if (s.weapon === WP.pistol || s.weapon === WP.revolver) { p.hand.set(0.012 * on, (-0.045 - 0.42 * out) * on, (0.02 + 0.12 * out) * on); if (rack > 0) p.hand.lerp(slideAt, rack); }
     if (s.weapon === WP.bow || s.weapon === WP.tomahawk) { p.mag = 0; p.hand.set(0, 0, 0); p.hx = p.hz = 0; p.y = -0.1 * tilt; p.rz = -0.2 * tilt; p.rx = -0.15 * tilt; } // Reaching over the shoulder, or to the belt
     return p;
   }
 }
+/** Size of the flash at the muzzle, next to the rifle's. */
+const FLASH: Readonly<Record<number, number>> = { [WP.sniper]: 1.7, [WP.minigun]: 0.62, [WP.shotgun]: 1.6, [WP.smg]: 0.75, [WP.marksman]: 1.2, [WP.revolver]: 1.35, [WP.launcher]: 0.7 };
 const rackAt = new THREE.Vector3(-0.035, 0.03, 0.27), slideAt = new THREE.Vector3(-0.008, 0.088, 0.028);

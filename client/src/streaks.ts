@@ -54,5 +54,5 @@ export class StreakBoard {
     if (own) this.audio.play("engine", 0.3, rate); else this.audio.at("engine", at, 0.8, 75, rate);
   }
   /** How a death by one of these reads, or null when it was something else. */
-  static verb(cause: number): string | null { return cause === CAUSE.bolt ? "struck down" : cause === CAUSE.dog ? "set a dog on" : cause === CAUSE.roadkill ? "ran over" : null; }
+  static verb(cause: number): string | null { return cause === CAUSE.bolt ? "struck down" : cause === CAUSE.dog ? "set a dog on" : cause === CAUSE.roadkill ? "ran over" : cause === CAUSE.fuel ? "blew up a drum by" : null; }
 }

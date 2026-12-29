@@ -10,7 +10,7 @@ function walk(a: Area): { x: number; y: number; z: number }[] {
   const key = (p: { x: number; y: number; z: number }) => `${Math.round(p.x / STEP)},${Math.round(p.y / 0.6)},${Math.round(p.z / STEP)}`, start = { x: a.from[0], y: 0.02, z: a.from[1] };
   const seen = new Set([key(start)]), found = [start]; expect(w.fits(start.x, start.y, start.z, BODY.standHeight, BODY.radius), `${a.name}: start is clear`).toBe(true);
   for (let i = 0; i < found.length; i++) for (const [dx, dz] of [[STEP, 0], [-STEP, 0], [0, STEP], [0, -STEP]] as const) {
-    const p = { ...found[i]! }; w.move(p, dx, 0, dz, BODY.standHeight, BODY.radius, true); if (!w.grounded || p.x < a.x0 || p.x > a.x1 || p.z < a.z0 || p.z > a.z1) continue;
+    const p = { ...found[i]! }; w.move(p, dx, 0, dz, BODY.standHeight, BODY.radius, true); if (!w.grounded) w.move(p, 0, -0.03, 0, BODY.standHeight, BODY.radius, true); /* the top of a ramp lifts a stride: land it */ if (!w.grounded || p.x < a.x0 || p.x > a.x1 || p.z < a.z0 || p.z > a.z1) continue;
     const k = key(p); if (!seen.has(k)) { seen.add(k); found.push(p); }
   }
   return found;
@@ -20,6 +20,9 @@ const AREAS: (Area & { ladder?: number; few?: boolean })[] = [
   { name: "terminal", x0: -152, x1: -108, z0: -79, z1: -55, from: [-130, -55.6] }, { name: "lodge", x0: -66, x1: -40, z0: -107, z1: -91, from: [-51.4, -92] },
   { name: "lighthouse", x0: 161, x1: 175, z0: 126, z1: 141, from: [168, 140] }, { name: "windmill", x0: -96, x1: -82, z0: 71, z1: 86, from: [-89, 85] },
   { name: "fire station", x0: 75, x1: 94, z0: 12, z1: 42, from: [76, 20], ladder: 6 },
+  { name: "diner", x0: 76, x1: 91, z0: -114, z1: -92, from: [77, -103], ladder: 3 }, { name: "glasshouse", x0: -193, x1: -163, z0: 54, z1: 69, from: [-191, 61.5] },
+  { name: "graveyard", x0: -109, x1: -86, z0: 7.5, z1: 27, from: [-99, 26.5] }, { name: "hedge maze", x0: -144, x1: -104, z0: 131, z1: 146.5, from: [-143, 138.6] },
+  { name: "treetop walk", x0: -40, x1: 32, z0: -143, z1: -136, from: [-39, -139] },
   { name: "church", x0: -132, x1: -112, z0: -7, z1: 22, from: [-122, -6], few: true },
 ];
 

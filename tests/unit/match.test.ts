@@ -12,8 +12,8 @@ beforeAll(loadWorlds);
 
 describe("hit registration", () => {
   it("maps rays to body regions", () => {
-    const pose = { x: 0, y: 0, z: -10, yaw: Math.PI, pitch: 0, eye: 1.64, lean: 0, size: 1 };
-    const j = bodyJoints(pose, { hip: 0, hipZ: 0, chest: 0, neck: 0, head: 0, headZ: 0, shift: 0 });
+    const pose = { x: 0, y: 0, z: -10, yaw: Math.PI, pitch: 0, eye: 1.64, size: 1 };
+    const j = bodyJoints(pose, { hip: 0, hipZ: 0, chest: 0, neck: 0, head: 0, headZ: 0 });
     const at = (y: number, x = 0) => rayBody(pose, x, y, 0, 0, 0, -1, 100)?.region;
     expect(at(j.head)).toBe(REGION.head); expect(at(j.chest)).toBe(REGION.chest); expect(at(j.hip + 0.07)).toBe(REGION.stomach);
     expect(at(0.4, 0.11)).toBe(REGION.legs); expect(at(j.neck - 0.13, 0.27)).toBe(REGION.arms); expect(at(1.2, 0.8)).toBeUndefined(); expect(at(1.95)).toBeUndefined();
@@ -102,12 +102,12 @@ describe("weapons", () => {
 
 describe("powers and items", () => {
   it("Heavy Rounds hit harder and glance off a wall into someone out of sight", () => {
-    const g = duel(); g.input(g.a, { buttons: BTN.mega }); g.ticks(2, () => g.input(g.a, {})); expect(g.of("power")[0]).toEqual({ id: 1, power: PW.mega }); g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1); expect(g.b.health).toBe(HEALTH - Math.round(RIFLE.damage.chest * POWER.megaDamage));
+    const g = duel(); g.a.sim.hasMega = 1; g.input(g.a, { buttons: BTN.mega }); g.ticks(2, () => g.input(g.a, {})); expect(g.of("power")[0]).toEqual({ id: 1, power: PW.mega }); g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1); expect(g.b.health).toBe(HEALTH - Math.round(RIFLE.damage.chest * POWER.megaDamage));
     // Off the north wall, 2.5 m away: aim at the mirror image of the target
-    const h = duel(); h.input(h.a, { buttons: BTN.mega }); h.ticks(1); h.input(h.a, { buttons: BTN.fire, yaw: -Math.atan2(5.2, 5), pitch: -0.03 }); h.ticks(1); expect(h.of("hit")).toHaveLength(1); expect(h.b.health).toBeLessThan(HEALTH);
+    const h = duel(); h.a.sim.hasMega = 1; h.input(h.a, { buttons: BTN.mega }); h.ticks(1); h.input(h.a, { buttons: BTN.fire, yaw: -Math.atan2(5.2, 5), pitch: -0.03 }); h.ticks(1); expect(h.of("hit")).toHaveLength(1); expect(h.b.health).toBeLessThan(HEALTH);
   });
   describe("Shield", () => {
-    const shielded = (health = HEALTH) => { const g = duel(), step = (buttons = 0) => { g.input(g.a, { buttons }); g.ticks(1); }; g.place(g.b, 30, 30); g.a.health = health; step(BTN.shield); step(); return { ...g, step }; };
+    const shielded = (health = HEALTH) => { const g = duel(), step = (buttons = 0) => { g.input(g.a, { buttons }); g.ticks(1); }; g.place(g.b, 30, 30); g.a.health = health; g.a.sim.hasShield = 1; step(BTN.shield); step(); return { ...g, step }; };
     const wait = (g: ReturnType<typeof shielded>) => { while (g.a.sim.shieldT > 0) g.step(); g.step(); };
     it("adds health for a while and shows on the body", () => {
       const g = shielded(); expect(g.a.health).toBe(HEALTH + POWER.shieldHealth); expect(g.a.flags(g.m.tickNo) & FL.shield).toBeTruthy(); wait(g); expect(g.a.health).toBe(HEALTH);
@@ -116,22 +116,22 @@ describe("powers and items", () => {
       const g = shielded(40); g.m.harm(g.b, g.a, CAUSE.dog, 50); expect(g.a.health).toBe(40 + POWER.shieldHealth - 50); wait(g); expect(g.a.health).toBe(40);
       const h = shielded(40); h.m.harm(h.b, h.a, CAUSE.dog, POWER.shieldHealth + 10); wait(h); expect(h.a.health).toBe(30);
     });
-    it("does not stack when a power core makes it ready again", () => {
-      const g = shielded(); g.a.sim.cdShield = 0; g.step(BTN.shield); expect(g.a.health).toBe(HEALTH + POWER.shieldHealth); expect(g.of("power")).toHaveLength(1);
+    it("does not stack with a second one", () => {
+      const g = shielded(); g.a.sim.hasShield = 1; g.step(BTN.shield); expect(g.a.health).toBe(HEALTH + POWER.shieldHealth); expect(g.of("power")).toHaveLength(1);
       g.a.sim.shieldT = 0.001; g.step(); g.step(BTN.shield); expect(g.a.health).toBe(HEALTH + POWER.shieldHealth); expect(g.of("power")).toHaveLength(2); wait(g); expect(g.a.health).toBe(HEALTH);
     });
     it("renewed in the very tick it runs out, it still counts once", () => {
-      const g = shielded(); g.a.sim.cdShield = 0; g.a.sim.shieldT = 0.001; g.a.budget = 3; g.input(g.a, {}); g.input(g.a, { buttons: BTN.shield }); g.ticks(1); expect(g.a.health).toBe(HEALTH + POWER.shieldHealth);
+      const g = shielded(); g.a.sim.hasShield = 1; g.a.sim.shieldT = 0.001; g.a.budget = 3; g.input(g.a, {}); g.input(g.a, { buttons: BTN.shield }); g.ticks(1); expect(g.a.health).toBe(HEALTH + POWER.shieldHealth);
     });
     it("leaves armour worn before or picked up meanwhile alone", () => {
       const g = shielded(ARMOR_MAX); expect(g.a.health).toBe(ARMOR_MAX + POWER.shieldHealth); wait(g); expect(g.a.health).toBe(ARMOR_MAX);
       const h = shielded(50), it = ARENA.items.find((i) => i.kind === "armor")!; h.place(h.a, it.x, it.z); h.a.sim.y = it.y; h.step(BTN.use); expect(h.a.health).toBe(100 + POWER.shieldHealth); wait(h); expect(h.a.health).toBe(100);
     });
   });
-  it("field kits heal, plates add armour, cores reset cooldowns, and they come back later", () => {
+  it("field kits heal, plates add armour, and they come back later", () => {
     const g = duel(), at = (k: string) => ARENA.items.findIndex((i) => i.kind === k), stand = (i: number) => { const it = ARENA.items[i]!; g.place(g.a, it.x, it.z); g.a.sim.y = it.y; g.ticks(4, () => g.input(g.a, { buttons: BTN.use })); };
     g.a.health = 20; const med = at("med"); g.place(g.a, ARENA.items[med]!.x, ARENA.items[med]!.z); g.a.sim.y = ARENA.items[med]!.y; g.ticks(2); expect(g.m.gone()).not.toContain(med); stand(med); expect(g.a.health).toBeGreaterThan(20); expect(g.of("item").at(-1)).toMatchObject({ on: false, by: 1 }); g.a.health = HEALTH; stand(at("armor")); expect(g.a.health).toBeGreaterThan(HEALTH); expect(g.a.health).toBeLessThanOrEqual(ARMOR_MAX);
-    g.a.sim.cdShield = 25; stand(at("core")); expect(g.a.sim.cdShield).toBe(0); const n = g.m.gone().length; expect(n).toBe(3); g.place(g.a, -30, -30); g.ticks(60 * 45); expect(g.m.gone()).toHaveLength(3); g.ticks(60 * 140); expect(g.m.gone()).toHaveLength(0);
+    expect(g.m.gone()).toHaveLength(2); g.place(g.a, -30, -30); g.ticks(60 * 45); expect(g.m.gone()).toHaveLength(2); g.ticks(60 * 140); expect(g.m.gone()).toHaveLength(0);
   });
 });
 

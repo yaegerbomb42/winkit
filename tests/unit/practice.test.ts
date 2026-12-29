@@ -15,7 +15,7 @@ describe("practice", () => {
     const g = yard(); g.ask("streak", ST.car); expect(g.a.sim.ride).toBe(RIDE.car);
   });
   it("a reward that cannot work here is not left over", () => { const g = yard(); g.a.sim.pitch = 1.4; expect(g.ask("streak", ST.lightning)).toBe(false); expect(g.a.earned).toEqual([]); });
-  it("heals, armours and makes powers ready", () => { const g = yard(); g.a.health = 5; Object.assign(g.a.sim, { cdPounce: 9, cdFlash: 9, cdMega: 9, cdShield: 9, leg: 2 }); expect(g.ask("supplies")).toBe(true); expect(g.a.health).toBe(ARMOR_MAX); expect(g.a.sim).toMatchObject({ cdPounce: 0, cdFlash: 0, cdMega: 0, cdShield: 0, leg: 0 }); });
+  it("heals, armours and hands over every power", () => { const g = yard(); g.a.health = 5; Object.assign(g.a.sim, { leg: 2 }); expect(g.ask("supplies")).toBe(true); expect(g.a.health).toBe(ARMOR_MAX); expect(g.a.sim).toMatchObject({ hasPounce: 3, hasFlash: 1, hasMega: 1, hasShield: 1, leg: 0 }); });
   it("puts a target in front that stands still, can be shot, and never becomes a crowd", () => {
     const g = yard(); expect(g.ask("target")).toBe(true); const t = [...g.m.players.values()].find((p) => p.bot)!, e = eyePosition(g.a.sim);
     expect(t.alive).toBe(true); expect(Math.hypot(t.sim.x - e.x, t.sim.z - e.z)).toBeGreaterThan(3); const x = t.sim.x; g.ticks(120); expect(t.sim.x).toBeCloseTo(x, 1);

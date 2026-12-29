@@ -35,27 +35,17 @@ describe("mouse wheel", () => {
   it("is ignored while the mouse is free", () => { web.lock(null); web.fire("wheel"); web.lock(canvas); expect(buttons()).toBe(0); });
 });
 
-describe("contextual E", () => {
-  const E = BTN.use | BTN.leanR;
-  it.each([[false, true], [true, false]])("near loot %s then %s: one action at a time, none after letting go", (before, after) => {
-    input.nearUse = before; key("KeyE", true); input.nearUse = after;
-    for (let i = 0; i < 3; i++) expect(buttons() & E).toBe(after ? BTN.use : BTN.leanR);
-    key("KeyE", false); expect(buttons()).toBe(0);
+describe("E", () => {
+  it("uses for as long as it is held, and a tap between two ticks still registers", () => {
+    key("KeyE", true); for (let i = 0; i < 3; i++) expect(buttons()).toBe(BTN.use); key("KeyE", false); expect(buttons()).toBe(0);
+    key("KeyE", true); key("KeyE", false); expect(input.urgent).toBeGreaterThan(0); expect(buttons()).toBe(BTN.use); expect(buttons()).toBe(0);
   });
-  it.each([[true, BTN.use], [false, BTN.leanR]])("a tap between two ticks still registers (near loot: %s)", (near, bit) => {
-    input.nearUse = near; key("KeyE", true); key("KeyE", false); input.nearUse = !near; expect(input.urgent).toBeGreaterThan(0); expect(buttons()).toBe(bit); expect(buttons()).toBe(0);
-  });
-  it("two taps within one tick across the edge of a pickup are still one action", () => {
-    key("KeyE", true); key("KeyE", false); input.nearUse = true; key("KeyE", true); key("KeyE", false); expect(buttons()).toBe(BTN.use);
-  });
-  it("leaves the other keys and the mouse alone", () => {
-    key("KeyQ", true); web.fire("mousedown", { button: 0 }); key("KeyE", true); buttons(); key("KeyE", false); expect(buttons()).toBe(BTN.leanL | BTN.fire);
-  });
+  it("Q does nothing any more: nobody leans", () => { key("KeyQ", true); expect(buttons()).toBe(0); });
 });
 
 describe("losing the game", () => {
   it.each(["blur", "pointer lock"])("%s forgets everything pending", (how) => {
-    input.nearUse = true; key("KeyE", true); key("KeyR", true); web.fire("wheel"); web.fire("mousedown", { button: 0 });
+    key("KeyE", true); key("KeyR", true); web.fire("wheel"); web.fire("mousedown", { button: 0 });
     if (how === "blur") web.fire("blur"); else { web.lock(null); web.lock(canvas); }
     expect(input.urgent).toBe(0); expect(buttons()).toBe(0);
   });

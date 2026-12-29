@@ -1,13 +1,16 @@
 import {
-  ARMOR_MAX, CAUSE, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
+  ARMOR_MAX, CAUSE, DT, FUEL, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
   REGION, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
-  createStepOut, createZone, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
+  createStepOut, createZone, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
   stepPlayer, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type EntitySample, type Flyer, type KillClip, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type StepOut, type Taker, type WorldPhysics, type Zone,
 } from "@winkit/shared";
+import { awardsOf, emptyTally } from "./awards";
+import { Crates } from "./crates";
 import { Noises } from "./noises";
 import { Player } from "./player";
+import { Scenery } from "./scenery";
 import { POWER_SHOWS, SHOT_SHOWS, Sight } from "./sight";
 import { pickSpawn } from "./spawns";
 import { Streaks } from "./streaks";
@@ -26,7 +29,13 @@ export interface MatchOptions {
 
 const secs = (s: number) => Math.round(s * TICK_RATE);
 const CLIP_TICKS = 150, CLIP_STEP = 3, CLIP_PEOPLE = 10;
-const sample = (): EntitySample => ({ id: 0, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 0, lean: 0, weapon: 0, size: 1 });
+const sample = (): EntitySample => ({ id: 0, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 0, weapon: 0, size: 1 });
+/** Shots remembered for a killcam. */
+const MOST_TRACERS = 60;
+/** How much of your own grenade you feel, and how hard one throws you in metres per second. */
+const SELF_BLAST = 0.35, BLAST_PUSH = 9;
+/** What one shot did, by victim. */
+type Hits = Map<Player, { amount: number; region: number; distance: number }>;
 /** Lower than anything there is to stand on. */
 const THE_VOID = -15;
 
@@ -48,6 +57,12 @@ export class Match {
   zone: Zone | null = null;
   /** Rewards for kills in a row: vehicles, dogs, bolts. */
   readonly streaks = new Streaks(this);
+  /** Powers coming down from the sky. */
+  readonly crates: Crates;
+  /** Drums of fuel and the church bell. */
+  readonly scenery = new Scenery(this);
+  /** What the weather is, and who won last time; 0 is nobody. */
+  sky = 0; champion = 0;
   private nextDrop = 1;
   /** For each item on the map, the tick it comes back; 0 when it is there. */
   private taken: number[] = [];
@@ -65,7 +80,7 @@ export class Match {
   private writer = new Writer();
 
   constructor(readonly opts: MatchOptions, readonly phys: WorldPhysics, readonly sink: MatchSink) {
-    this.tickNo = opts.turn ?? 0; this.sight = new Sight(phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0);
+    this.tickNo = opts.turn ?? 0; this.sight = new Sight(phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0); this.crates = new Crates(this, () => this.rnd());
   }
 
   // ---- People
@@ -85,6 +100,7 @@ export class Match {
     this.streaks.forget(p); this.players.delete(id);
     this.sight.forget(id); for (const q of this.players.values()) q.visible.delete(id);
     if (this.hostId === id) this.hostId = this.people[0]?.id ?? 0;
+    if (this.champion === id) this.champion = 0;
     if (this.lastOut === id) this.lastOut = 0; // Whoever gets this id next did not win anything
     this.flyers = this.flyers.filter((q) => q.owner !== id);
     this.clearAxes(id);
@@ -120,11 +136,17 @@ export class Match {
   get people(): Player[] { return [...this.players.values()].filter((p) => !p.bot); }
   private canStart(): boolean { return this.opts.staff ? this.people.length > 0 : this.players.size >= RULES.minPlayers; }
 
+  /** Whole seconds until people can fight for real; 0 when nobody is counting. */
+  get startsIn(): number {
+    if (!this.phaseEnd || (this.phase !== "waiting" && this.phase !== "countdown")) return 0;
+    return Math.max(0, Math.ceil((this.phaseEnd - this.tickNo) / TICK_RATE)) + (this.phase === "waiting" ? RULES.countdown : 0);
+  }
+
   // ---- Phases
 
   /** Puts the map back the way it was: items out, nothing in the air. */
   private reset() {
-    this.flyers = []; this.deaths = []; this.zone = null; this.clearAxes(); this.clearDrops(); this.streaks.clear();
+    this.flyers = []; this.deaths = []; this.zone = null; this.clearAxes(); this.clearDrops(); this.streaks.clear(); this.crates.clear(); this.scenery.clear();
     this.taken.forEach((t, i) => { if (t) this.sink.send(null, "item", { i, on: true, by: 0 }); }); this.taken = [];
   }
   private clearAxes(owner = 0) {
@@ -133,9 +155,9 @@ export class Match {
   private beginCountdown() {
     this.opts.staff?.();
     this.phase = "countdown"; this.phaseEnd = this.tickNo + secs(RULES.countdown);
-    this.bestClip = this.winningClip = null; this.reset();
+    this.bestClip = this.winningClip = null; this.reset(); this.sky = (this.sky + 1 + Math.floor(this.rnd() * (SKIES - 1))) % SKIES; // Never the same twice running
     for (const p of this.players.values()) {
-      p.kills = p.deaths = p.headshots = 0; p.vote = false; p.killTicks = []; p.shots = []; p.alive = false; p.place = 0;
+      p.kills = p.deaths = p.headshots = 0; p.vote = false; p.killTicks = []; p.shots = []; p.alive = false; p.place = 0; p.tally = emptyTally();
     }
     for (const p of this.players.values()) this.spawn(p);
   }
@@ -159,7 +181,7 @@ export class Match {
   private goLive() {
     this.phase = "live"; this.phaseEnd = this.tickNo + secs(this.settings.timeLimit);
     this.zone = createZone(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.settings.timeLimit, this.tickNo);
-    this.sink.send(null, "zone", this.zone);
+    this.sink.send(null, "zone", this.zone); this.crates.begin();
   }
   private get over() { return this.phase === "ended"; }
   /** Players still standing. */
@@ -169,10 +191,10 @@ export class Match {
     if (this.over) return;
     const last = [...this.players.values()].filter((p) => p.alive).sort((p, q) => q.health - p.health || q.kills - p.kills);
     const winner = last[0]?.id ?? this.lastOut, w = this.players.get(winner);
-    if (w) w.place = 1;
+    if (w) w.place = 1; this.champion = winner;
     this.phase = "ended"; this.phaseEnd = this.tickNo + secs(ENDED_TIMEOUT);
     this.flyers = [];
-    this.sink.send(null, "end", { winner, reason, clip: selectClip(reason === "last" ? this.winningClip : null, this.bestClip) });
+    this.sink.send(null, "end", { winner, reason, clip: selectClip(reason === "last" ? this.winningClip : null, this.bestClip), awards: awardsOf([...this.players.values()].filter((p) => p.place > 0)) });
   }
 
   // ---- Spawning
@@ -222,10 +244,11 @@ export class Match {
       this.runCommands(p); if (this.over) return;
     }
     this.stepFlyers(); if (this.over) return;
+    this.scenery.step(); if (this.over) return;
     this.streaks.step(); if (this.over) return;
-    for (const p of this.players.values()) if (p.alive) { this.sustain(p); if (this.over) return; p.record(this.tickNo); this.noises.step(p); }
+    for (const p of this.players.values()) if (p.alive) { this.sustain(p); if (this.over) return; if (this.phase === "live" && !p.sim.ride) p.tally.ran += horizSpeed(p.sim) * DT; p.record(this.tickNo); this.noises.step(p); }
     this.tryPickups();
-    if (this.tickNo % 6 === 0) { this.stepItems(); this.stepZone(); }
+    if (this.tickNo % 6 === 0) { this.stepItems(); this.crates.step(); this.stepZone(); }
     this.sight.look(this.players.values(), this.tickNo);
     if (this.deaths.length && this.deaths[0]!.tick < this.tickNo - secs(6)) this.deaths.shift();
   }
@@ -278,11 +301,48 @@ export class Match {
       const f = { id: this.nextFlyer++, owner: p.id, weapon: p.sim.weapon, x: o.ox, y: o.oy, z: o.oz, vx: o.dx * g.flight.speed, vy: o.dy * g.flight.speed, vz: o.dz * g.flight.speed, mega, bounces: mega ? POWER.bounces : 0 };
       this.flyers.push({ ...f, lag: t - seen, from: t, o: [o.ox, o.oy, o.oz] }); this.sink.send(null, "fly", f); return;
     }
-    this.reveal(p, SHOT_SHOWS); this.hitscan(p, g.range, seen, mega);
+    this.reveal(p, SHOT_SHOWS);
+    if (g.pellets) this.scatter(p, g.pellets, g.range, seen, mega); else this.hitscan(p, g.range, seen, mega);
+  }
+
+  /** A handful of shot. Each pellet flies on its own, but whoever is hit feels it once. */
+  private scatter(p: Player, load: { count: number; cone: number }, range: number, seen: number, mega: boolean) {
+    const { dx, dy, dz } = this.out, aim = { dx, dy, dz }, d = { x: 0, y: 0, z: 0 }, hits: Hits = new Map(), shot = p.sim.shots;
+    for (let i = 0; i < load.count; i++) { pelletDirection(aim, shot, i, load, d); this.out.dx = d.x; this.out.dy = d.y; this.out.dz = d.z; this.hitscan(p, range, seen, mega, hits); }
+    Object.assign(this.out, aim); this.settle(p, hits, this.tickNo - seen, p.sim.weapon);
+  }
+  /** Hands out what one shot did to everybody it touched. */
+  private settle(from: Player, hits: Hits, lag: number, weapon: number) {
+    for (const [who, h] of hits) { if (this.tickNo >= who.protectedUntil && who.alive) this.damage(from, who, h.region, h.distance, lag, weapon, false, h.amount); if (this.over) return; }
+  }
+  /** A grenade goes off: everybody in reach and in sight of it is hurt, less the farther they are. Your own only singes and throws you. */
+  private explode(f: Flyer & { lag: number; o: [number, number, number] }, x: number, y: number, z: number, direct: { who: Player; region: number } | null) {
+    const b = WEAPONS[f.weapon]!.blast, from = this.players.get(f.owner); if (!b || !from) return;
+    this.scenery.shaken(f.owner, x, y, z, b.radius * 0.6); this.shockwave(from, x, y, z, { radius: b.radius, damage: b.damage * (f.mega ? POWER.megaDamage : 1), weapon: f.weapon, lag: f.lag, origin: f.o }, direct);
+  }
+  /** A drum goes off on account of whoever lit it. */
+  burst(by: number, x: number, y: number, z: number): void {
+    const from = this.players.get(by); if (from) this.shockwave(from, x, y, z, { radius: FUEL.radius, damage: FUEL.damage, weapon: CAUSE.fuel, lag: 0, origin: [from.sim.x, from.sim.y, from.sim.z] }, null);
+  }
+  private shockwave(from: Player, x: number, y: number, z: number, b: { radius: number; damage: number; weapon: number; lag: number; origin: [number, number, number] }, direct: { who: Player; region: number } | null) {
+    const hits: Hits = new Map(), o = b.origin;
+    for (const q of this.players.values()) {
+      if (!q.alive) continue; const s = q.sim, mid = s.y + 0.9 * s.size, d = Math.max(0, Math.hypot(s.x - x, mid - y, s.z - z) - 0.4); if (d >= b.radius) continue;
+      if (q !== direct?.who && !this.phys.clear(x, y, z, s.x, mid, s.z) && !this.phys.clear(x, y, z, s.x, s.y + s.eye * s.size, s.z)) continue;
+      const k = 1 - d / b.radius, amount = b.damage * k;
+      if (q === from) { this.singe(q, amount * SELF_BLAST); if (!s.ride) { const l = Math.hypot(s.x - x, s.z - z) || 1; s.vx += (s.x - x) / l * BLAST_PUSH * k; s.vz += (s.z - z) / l * BLAST_PUSH * k; s.vy = Math.max(s.vy, 0) + BLAST_PUSH * k; s.grounded = 0; } continue; }
+      hits.set(q, { amount: amount + (q === direct?.who ? weaponDamage(b.weapon, direct.region, 0) : 0), region: REGION.chest, distance: Math.hypot(s.x - o[0], s.y - o[1], s.z - o[2]) });
+    }
+    this.out.dy = 0; this.settle(from, hits, b.lag, b.weapon);
+  }
+  /** Damage you do to yourself never finishes you. */
+  private singe(p: Player, amount: number) {
+    const lost = Math.round(Math.min(p.health - 1, amount)); if (lost <= 0) return;
+    p.hurt(lost); this.sink.send(p.id, "hurt", { from: p.id, x: p.sim.x, z: p.sim.z, damage: lost, region: REGION.legs });
   }
 
   /** Server-side hitscan against where everyone was on the shooter's screen. Heavy Rounds carry on off a wall. */
-  private hitscan(p: Player, range: number, seen: number, mega: boolean) {
+  private hitscan(p: Player, range: number, seen: number, mega: boolean, hits: Hits | null = null) {
     let { ox, oy, oz, dx, dy, dz } = this.out, gone = 0; const t = this.tickNo, r2 = (n: number) => Math.round(n * 100) / 100;
     for (let leg = 0; ; leg++) {
       const wall = this.phys.castShot(ox, oy, oz, dx, dy, dz, range - gone), max = wall ? wall.distance : range - gone;
@@ -291,9 +351,14 @@ export class Match {
       const bark = this.streaks.shootDog(p, t - seen, ox, oy, oz, dx, dy, dz, reach, fat, weaponDamage(p.sim.weapon, REGION.chest, gone + reach) * (mega ? POWER.megaDamage : 1)), d = bark < 0 ? reach : bark;
       ev.x = ox + dx * d; ev.y = oy + dy * d; ev.z = oz + dz * d; if (hit || bark >= 0) ev.surface = SURFACE_BODY;
       this.shots.push(ev);
-      p.shots.push({ tick: t, o: [r2(ox), r2(oy), r2(oz)], e: [r2(ev.x), r2(ev.y), r2(ev.z)], hit: hit && bark < 0 ? hit.who.id : 0 }); if (p.shots.length > 40) p.shots.shift();
+      p.shots.push({ tick: t, o: [r2(ox), r2(oy), r2(oz)], e: [r2(ev.x), r2(ev.y), r2(ev.z)], hit: hit && bark < 0 ? hit.who.id : 0 }); if (p.shots.length > MOST_TRACERS) p.shots.shift();
       if (bark >= 0) return;
+      if (hit && hits) {
+        const more = weaponDamage(p.sim.weapon, hit.region, gone + d) * (mega ? POWER.megaDamage : 1), was = hits.get(hit.who);
+        hits.set(hit.who, { amount: more + (was?.amount ?? 0), region: Math.min(hit.region, was?.region ?? hit.region), distance: gone + d }); return;
+      }
       if (hit) { if (t >= hit.who.protectedUntil) this.damage(p, hit.who, hit.region, gone + d, t - seen, p.sim.weapon, mega); return; }
+      if (wall) this.scenery.struck(p, ev.x, ev.y, ev.z);
       if (!wall || !mega || leg >= POWER.bounces) return;
       gone += d; const k = 2 * (dx * ev.nx + dy * ev.ny + dz * ev.nz); dx -= k * ev.nx; dy -= k * ev.ny; dz -= k * ev.nz; ox = ev.x + ev.nx * 0.02; oy = ev.y + ev.ny * 0.02; oz = ev.z + ev.nz * 0.02;
     }
@@ -319,15 +384,17 @@ export class Match {
         let rest: Resting | null = null;
         if (f.weapon === WP.tomahawk) { const down = this.phys.rayDistance(x, y, z, 0, -1, 0, 60); if (down >= 0) rest = this.stick(f, x, y - down, z, 0, 1, 0); } // Falls at their feet
         const r2 = (n: number) => Math.round(n * 100) / 100; p.shots.push({ tick: this.tickNo, o: [r2(f.o[0]), r2(f.o[1]), r2(f.o[2])], e: [r2(x), r2(y), r2(z)], hit: hit.who.id }); if (p.shots.length > 40) p.shots.shift();
-        this.sink.send(null, "land", { id: f.id, x, y, z, nx: -st.dx, ny: -st.dy, nz: -st.dz, surface: SURFACE_BODY, rest });
+        this.sink.send(null, "land", { id: f.id, weapon: f.weapon, x, y, z, nx: -st.dx, ny: -st.dy, nz: -st.dz, surface: SURFACE_BODY, rest });
+        if (g.blast) { this.explode(f, x - st.dx * 0.1, y - st.dy * 0.1, z - st.dz * 0.1, hit); if (this.over) return; continue; }
         // Straight from where it was let go to where it struck, however it bounced and wherever the thrower is by now.
         const flown = Math.hypot(x - f.o[0], y - f.o[1], z - f.o[2]);
         if (this.tickNo >= hit.who.protectedUntil) { this.out.dy = st.dy; this.damage(p, hit.who, hit.region, flown, f.lag, f.weapon, f.mega); if (this.over) return; }
         continue;
       }
       if (!flightAdvance(f, st)) { if (this.tickNo - f.from > secs(6)) this.flyers.splice(i, 1); continue; }
-      this.flyers.splice(i, 1);
-      this.sink.send(null, "land", { id: f.id, x: f.x, y: f.y, z: f.z, nx: st.nx, ny: st.ny, nz: st.nz, surface: st.hit ? st.material : SURFACE_NONE, rest: f.weapon === WP.tomahawk && st.hit ? this.stick(f, f.x, f.y, f.z, st.nx, st.ny, st.nz) : null });
+      this.flyers.splice(i, 1); if (st.hit) this.scenery.struck(p, f.x, f.y, f.z);
+      this.sink.send(null, "land", { id: f.id, weapon: f.weapon, x: f.x, y: f.y, z: f.z, nx: st.nx, ny: st.ny, nz: st.nz, surface: st.hit ? st.material : SURFACE_NONE, rest: f.weapon === WP.tomahawk && st.hit ? this.stick(f, f.x, f.y, f.z, st.nx, st.ny, st.nz) : null });
+      if (g.blast) { this.explode(f, f.x + st.nx * 0.1, f.y + st.ny * 0.1, f.z + st.nz * 0.1, null); if (this.over) return; }
     }
     this.tryAxes();
   }
@@ -336,8 +403,8 @@ export class Match {
   }
 
   private damage(from: Player, to: Player, region: number, distance: number, lag: number, weapon: number, mega = false, amount = 0) {
-    const base = weapon >= CAUSE.blast ? amount : weaponDamage(weapon, region, distance) * (mega ? POWER.megaDamage : 1) * (1 - (VEHICLES[to.sim.ride]?.armor ?? 0)), dmg = Math.min(to.health, Math.round(base));
-    to.hurt(dmg);
+    const base = weapon >= CAUSE.blast ? amount : (amount || weaponDamage(weapon, region, distance) * (mega ? POWER.megaDamage : 1)) * (1 - (VEHICLES[to.sim.ride]?.armor ?? 0)), dmg = Math.min(to.health, Math.round(base));
+    to.hurt(dmg); from.tally.dealt += dmg; to.tally.taken += dmg;
     if (isLeg(region) && weapon < 100) woundLeg(to.sim, ++to.legHits);
     const kill = to.health <= 0;
     this.sink.send(from.id, "hit", { region, damage: dmg, kill, victim: to.id });
@@ -362,7 +429,7 @@ export class Match {
     this.sink.send(null, "kill", { killer: from.id, victim: to.id, region, distance: Math.round(distance), weapon, left: this.left });
     this.streaks.earn(from);
     if (this.phase !== "live") return; // Warm-up kills do not count.
-    from.kills++; if (region === 0) from.headshots++;
+    from.kills++; if (weapon < CAUSE.blast) from.tally.longest = Math.max(from.tally.longest, distance); if (region === 0) from.headshots++;
     from.killTicks = from.killTicks.filter((k) => t - k < secs(4)); from.killTicks.push(t);
     const won = this.left <= 1;
     const score = scoreKill({
@@ -390,7 +457,7 @@ export class Match {
         const at = p === from ? t : t - lag;
         if (at < p.spawnTick) continue;
         const e = p.poseAt(at, sample());
-        if (e) row.push({ ...e, x: r(e.x), y: r(e.y), z: r(e.z), yaw: r(e.yaw), pitch: r(e.pitch), eye: r(e.eye), lean: r(e.lean) });
+        if (e) row.push({ ...e, x: r(e.x), y: r(e.y), z: r(e.z), yaw: r(e.yaw), pitch: r(e.pitch), eye: r(e.eye) });
       }
       frames.push(row);
     }
@@ -428,16 +495,15 @@ export class Match {
     for (const p of this.players.values()) p.endUse();
   }
   private stepPickups() {
-    for (const p of this.users) if (p.canTake && this.streaks.useVehicle(p)) p.canTake = false;
+    for (const p of this.users) if (p.canTake && (this.crates.use(p, this.taker(p)) || this.streaks.useVehicle(p))) p.canTake = false;
     const items = this.phys.map.items, t = this.tickNo;
     for (let i = 0; i < items.length; i++) {
       if (this.taken[i]) continue;
       const it = items[i]!;
       for (const p of this.users) {
-        const s = p.sim; if (!canTakeItem(this.taker(p), it)) continue;
+        if (!canTakeItem(this.taker(p), it)) continue;
         if (it.kind === "med") { p.body = Math.max(p.body, Math.min(HEALTH, p.body + 60)); this.heal(p); }
         else if (it.kind === "armor") p.body = Math.max(p.body, Math.min(ARMOR_MAX, p.body + 50));
-        else if (it.kind === "core") s.cdPounce = s.cdFlash = s.cdMega = s.cdShield = 0;
         else { if (!p.canTake) continue; this.giveWeapon(p, weaponOfItem(it.kind), WEAPONS[weaponOfItem(it.kind)]!.magazine); }
         this.taken[i] = t + secs(ITEMS[it.kind].respawn); this.sink.send(null, "item", { i, on: false, by: p.id }); break;
       }
@@ -508,7 +574,7 @@ export class Match {
       told.add(q.id);
       const s = q.sim, e = this.pose;
       e.id = q.id; e.flags = q.flags(t);
-      e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.lean = s.lean; e.size = s.size; e.weapon = s.weapon;
+      e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.size = s.size; e.weapon = s.weapon;
       writeEntity(w, e); n++;
     }
     w.view.setUint8(at, n);

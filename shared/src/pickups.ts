@@ -5,7 +5,7 @@ import type { SimState } from "./sim";
 
 /*
  * Who may pick up what. The server asks before it hands anything over; the client asks to decide whether
- * to offer it, and so whether E picks up or leans. Nothing here changes anything.
+ * to offer it. Nothing here changes anything.
  */
 
 /** Someone alive who might take something. */
@@ -21,7 +21,6 @@ export function usefulItem(p: Taker, kind: ItemKind): boolean {
   const s = p.sim;
   if (kind === "med") return p.health < HEALTH || s.leg > 0;
   if (kind === "armor") return p.health < ARMOR_MAX;
-  if (kind === "core") return s.cdPounce > 0 || s.cdFlash > 0 || s.cdMega > 0 || s.cdShield > 0;
   return isWeaponItem(kind);
 }
 export const canTakeItem = (p: Taker, it: Place & { kind: ItemKind }) => nearItem(p.sim, it) && usefulItem(p, it.kind);

@@ -29,7 +29,6 @@ describe("reach of a player", () => {
 describe("only what does some good", () => {
   it("field kits need a wound", () => { expect(canTakeItem(taker(), item("med"))).toBe(false); expect(canTakeItem(taker({}, { health: HEALTH - 1 }), item("med"))).toBe(true); expect(canTakeItem(taker({ leg: 0.1 }), item("med"))).toBe(true); expect(canTakeItem(taker({ leg: 0.1 }, { health: ARMOR_MAX }), item("med"))).toBe(true); });
   it("plates need room", () => { expect(canTakeItem(taker({}, { health: ARMOR_MAX - 1 }), item("armor"))).toBe(true); expect(canTakeItem(taker({}, { health: ARMOR_MAX }), item("armor"))).toBe(false); expect(canTakeItem(taker({}, { health: HEALTH + POWER.shieldHealth }), item("armor"))).toBe(false); });
-  it("cores need a cooldown", () => { expect(canTakeItem(taker(), item("core"))).toBe(false); for (const cd of ["cdPounce", "cdFlash", "cdMega", "cdShield"] as const) expect(canTakeItem(taker({ [cd]: 0.1 }), item("core")), cd).toBe(true); });
   it("weapons are always worth taking", () => { expect(canTakeItem(taker(), item("rifle"))).toBe(true); expect(canTakeDrop(taker(), drop(0))).toBe(true); });
   it("tomahawks need their owner, tomahawk in hand", () => { const p = taker({ weapon: WP.tomahawk }); expect(canTakeAxe(p, axe(0))).toBe(true); expect(canTakeAxe(p, axe(0, 0, 0, 2))).toBe(false); expect(canTakeAxe(taker({ weapon: WP.rifle }), axe(0))).toBe(false); });
 });
@@ -47,13 +46,13 @@ describe("the server gives a player exactly what is offered", () => {
   };
   it("map items, on their floor and on the ones above and below", () => {
     const g = game(), seen = { yes: 0, no: 0 };
-    for (const kind of ["med", "armor", "core", "rifle"] as const) for (const [i, it] of big.map.items.entries()) {
+    for (const kind of ["med", "armor", "rifle", "shotgun"] as const) for (const [i, it] of big.map.items.entries()) {
       if (it.kind !== kind || i % 3) continue;
       for (const dy of [3.2, -3.2, 0]) for (const health of [ARMOR_MAX, HEALTH - 40]) {
-        const gone = new Set(g.m.gone()); if (gone.has(i)) continue; g.p.health = health; const holding = { x: it.x + 0.5, y: it.y + dy, z: it.z, weapon: WP.pistol, holster: WP.knife, leg: 0, cdPounce: 0, cdFlash: 0, cdMega: 0, cdShield: health === ARMOR_MAX ? 0 : 9 };
+        const gone = new Set(g.m.gone()); if (gone.has(i)) continue; g.p.health = health; const holding = { x: it.x + 0.5, y: it.y + dy, z: it.z, weapon: WP.pistol, holster: WP.knife, leg: 0 };
         const got = g.press(holding).includes("item"), after = g.m.gone().filter((k) => !gone.has(k));
         // Judge from where the press left the body, before anything was handed over.
-        const offered = big.map.items.some((q, k) => !gone.has(k) && canTakeItem({ ...g.me(), health, sim: { ...g.p.sim, cdShield: holding.cdShield } }, q));
+        const offered = big.map.items.some((q, k) => !gone.has(k) && canTakeItem({ ...g.me(), health, sim: g.p.sim }, q));
         expect(got, `${kind} ${i} dy ${dy} health ${health}`).toBe(offered); expect(after.length > 0).toBe(offered); seen[offered ? "yes" : "no"]++;
       }
     }

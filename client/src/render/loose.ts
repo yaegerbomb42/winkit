@@ -3,25 +3,25 @@ import { DT, WEAPONS, WP, flightAdvance, flightStep, isWeaponItem, type Drop, ty
 import type { Quality } from "../settings";
 import { scanMaterial, scans } from "./gun";
 import { Kit, kitMaterial } from "./kit";
+import { addGrenade } from "./arsenal";
 import { addWorldWeapon, worldArrow } from "./weapons";
 
 interface Air { f: Flyer; id: number; acc: number; turn: number; age: number; done: boolean; /** Where it appeared to leave from, blended away over the first metres. */ ox: number; oy: number; oz: number }
-const ARROWS = 60, AXES = 60, NEAR = 24, KINDS = ["med", "armor", "core"] as const, FWD = new THREE.Vector3(0, 0, -1), UP = new THREE.Vector3(0, 1, 0);
-const GLOW: Record<string, number> = { med: 0x7fe0a0, armor: 0x7fb8ff, core: 0xffb347, rifle: 0xffd08a, sniper: 0xffd08a, bow: 0xffd08a, tomahawk: 0xffd08a, minigun: 0xffd08a, knife: 0xffd08a, pistol: 0xffd08a };
+const ARROWS = 60, AXES = 60, SHELLS = 16, NEAR = 24, KINDS = ["med", "armor"] as const, FWD = new THREE.Vector3(0, 0, -1), UP = new THREE.Vector3(0, 1, 0);
+const GLOW: Record<string, number> = { med: 0x7fe0a0, armor: 0x7fb8ff };
 
 /** Everything that lies about or flies: arrows, tomahawks, and things to pick up. Each kind is one instanced draw. */
 export class Loose {
   private air: Air[] = []; private stuck: { x: number; y: number; z: number; q: THREE.Quaternion; s: number }[] = []; private rest = new Map<number, Resting>();
-  private arrows: THREE.InstancedMesh; private axes: THREE.InstancedMesh; private streaks: THREE.InstancedMesh; private things: Record<(typeof KINDS)[number], THREE.InstancedMesh>; private guns: THREE.InstancedMesh[]; private halos: THREE.InstancedMesh;
+  private arrows: THREE.InstancedMesh; private axes: THREE.InstancedMesh; private shells: THREE.InstancedMesh; private streaks: THREE.InstancedMesh; private things: Record<(typeof KINDS)[number], THREE.InstancedMesh>; private guns: THREE.InstancedMesh[]; private halos: THREE.InstancedMesh;
   private map: GameMap | null = null; private gone = new Set<number>(); private near: number[] = []; private nextNear = 0; private dropped = new Map<number, Drop>();
   private m = new THREE.Matrix4(); private q = new THREE.Quaternion(); private p = new THREE.Vector3(); private s = new THREE.Vector3(); private d = new THREE.Vector3(); private c = new THREE.Color();
   /** Mine, so they can be shown on the map. */ me = 0;
   constructor(scene: THREE.Scene, private quality: Quality) {
     const inst = (g: THREE.BufferGeometry, m: THREE.Material, n: number, shadow = false) => { const i = new THREE.InstancedMesh(g, m, n); i.count = 0; i.frustumCulled = false; i.castShadow = shadow && quality.playerShadows; i.receiveShadow = shadow; i.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(i); return i; }, pbr = quality.pbr;
-    this.arrows = inst(worldArrow(), kitMaterial(pbr), ARROWS + 20); this.axes = inst(scans.axe.geo, scanMaterial(scans.axe.sheet, pbr, 1), AXES, true);
+    this.arrows = inst(worldArrow(), kitMaterial(pbr), ARROWS + 20); this.axes = inst(scans.axe.geo, scanMaterial(scans.axe.sheet, pbr, 1), AXES, true); const shell = new Kit(); addGrenade(shell, false); this.shells = inst(shell.build(), kitMaterial(pbr), SHELLS);
     this.streaks = inst(new THREE.CylinderGeometry(0.012, 0.002, 1, 5, 1, true).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.3, depthWrite: false }), 40);
-    const core = new THREE.OctahedronGeometry(0.2, 0); core.scale(0.8, 1.25, 0.8);
-    this.things = { med: inst(scans.med.geo, scanMaterial(scans.med.sheet, pbr, 1, 0.8), NEAR, true), armor: inst(scans.armor.geo, scanMaterial(scans.armor.sheet, pbr, 1, 0.8), NEAR, true), core: inst(core, new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.3, 0.3), toneMapped: true }), NEAR) };
+    this.things = { med: inst(scans.med.geo, scanMaterial(scans.med.sheet, pbr, 1, 0.8), NEAR, true), armor: inst(scans.armor.geo, scanMaterial(scans.armor.sheet, pbr, 1, 0.8), NEAR, true) };
     const steel = kitMaterial(pbr, 0.8); this.guns = WEAPONS.map((_, i) => inst(lying(i), steel, NEAR * 2, true));
     this.halos = inst(new THREE.CylinderGeometry(0.34, 0.42, 1.5, 20, 1, true).translate(0, 0.75, 0), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { t: { value: 0 } },
       vertexShader: "varying vec2 u; varying vec3 c; void main(){ u = uv; c = instanceColor; gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4(position, 1.); }",
@@ -53,14 +53,15 @@ export class Loose {
   *mine() { for (const r of this.rest.values()) if (r.owner === this.me) yield r; }
 
   update(dt: number, now: number, cam: THREE.Vector3, phys: WorldPhysics, touch: (a: Flyer, len: number, dx: number, dy: number, dz: number) => boolean) {
-    let na = 0, nx = 0, ns = 0;
+    let na = 0, nx = 0, ns = 0, ng = 0;
     for (let i = this.air.length - 1; i >= 0; i--) {
       const a = this.air[i]!, f = a.f; a.age += dt; a.acc += dt; if (a.age > 7 || (a.done && a.age > 1.2 && a.id === 0)) { this.air.splice(i, 1); continue; }
       while (a.acc >= DT && !a.done) { a.acc -= DT; const s = flightStep(f, phys); if (touch(f, s.length, s.dx, s.dy, s.dz)) { a.done = true; break; } if (flightAdvance(f, s)) a.done = true; }
-      if (a.done && f.weapon === WP.bow) continue; // Waiting for the server to say where it ended
+      if (a.done && f.weapon !== WP.tomahawk) continue; // Waiting for the server to say where it ended
       const v = Math.hypot(f.vx, f.vy, f.vz), k = Math.exp(-a.age * 16), t = a.done ? 0 : a.acc, s = f.mega ? 2.6 : 1; this.d.set(f.vx / v, f.vy / v, f.vz / v); this.p.set(f.x + f.vx * t + a.ox * k, f.y + f.vy * t + a.oy * k, f.z + f.vz * t + a.oz * k); this.q.setFromUnitVectors(FWD, this.d);
       if (ns < 40 && !a.done) { const l = Math.min(f.weapon === WP.bow ? 5 : 1.6, v * a.age), c = this.p.clone().addScaledVector(this.d, -l / 2); this.streaks.setMatrixAt(ns++, this.m.compose(c, this.q, this.s.set(s * 1.6, s * 1.6, l))); }
       if (f.weapon === WP.bow) { this.p.addScaledVector(this.d, 0.6); this.arrows.setMatrixAt(na++, this.m.compose(this.p, this.q, this.s.setScalar(s))); }
+      else if (f.weapon === WP.launcher) { if (ng < SHELLS) { a.turn += dt * 9; this.q.multiply(new THREE.Quaternion().setFromAxisAngle(FWD, a.turn)); this.shells.setMatrixAt(ng++, this.m.compose(this.p, this.q, this.s.setScalar(s * 1.5))); } }
       else if (nx < AXES) { a.turn -= a.done ? 0 : dt * 25; this.q.setFromAxisAngle(UP, Math.atan2(-this.d.x, -this.d.z)).multiply(new THREE.Quaternion().setFromAxisAngle(RIGHT, a.turn)); this.p.addScaledVector(this.d.set(0, -0.12, 0).applyQuaternion(this.q), s); this.axes.setMatrixAt(nx++, this.m.compose(this.p, this.q, this.s.setScalar(s))); }
     }
     for (const r of this.stuck) this.arrows.setMatrixAt(na++, this.m.compose(this.p.set(r.x, r.y, r.z), r.q, this.s.setScalar(r.s)));
@@ -68,15 +69,15 @@ export class Loose {
       if (nx >= AXES) break; this.d.set(r.nx, r.ny, r.nz); const yaw = Math.abs(r.ny) > 0.7 ? r.id * 1.7 : Math.atan2(r.nx, r.nz), tilt = Math.abs(r.ny) > 0.7 ? -1.0 : 0.15; this.q.setFromAxisAngle(UP, yaw).multiply(new THREE.Quaternion().setFromAxisAngle(RIGHT, Math.abs(r.ny) > 0.7 ? tilt : -tilt));
       const edge = new THREE.Vector3(0, 0.25, -0.09).applyQuaternion(this.q); this.axes.setMatrixAt(nx++, this.m.compose(this.p.set(r.x, r.y, r.z).sub(edge), this.q, this.s.setScalar(1)));
     }
-    this.arrows.count = na; this.axes.count = nx; this.streaks.count = ns; for (const i of [this.arrows, this.axes, this.streaks]) i.instanceMatrix.needsUpdate = true;
+    this.arrows.count = na; this.axes.count = nx; this.streaks.count = ns; this.shells.count = ng; for (const i of [this.arrows, this.axes, this.streaks, this.shells]) i.instanceMatrix.needsUpdate = true;
     this.items(now, cam);
   }
   private items(now: number, cam: THREE.Vector3) {
     const m = this.map; if (!m) return; const t = now / 1000;
     if (now > this.nextNear) { this.nextNear = now + 300; const list: [number, number][] = []; m.items.forEach((it, i) => { if (this.gone.has(i)) return; const d = Math.hypot(it.x - cam.x, it.z - cam.z, it.y - cam.y); if (d < 75) list.push([d, i]); }); this.near = list.sort((a, b) => a[0] - b[0]).slice(0, this.quality.preset === "low" ? 8 : NEAR).map(([, i]) => i); }
-    const n = { med: 0, armor: 0, core: 0 }; let h = 0; const lie = (w: number) => { const g = this.guns[w]; if (g && g.count < NEAR * 2) g.setMatrixAt(g.count++, this.m); }; for (const g of this.guns) g.count = 0;
+    const n = { med: 0, armor: 0 }; let h = 0; const lie = (w: number) => { const g = this.guns[w]; if (g && g.count < NEAR * 2) g.setMatrixAt(g.count++, this.m); }; for (const g of this.guns) g.count = 0;
     for (const i of this.near) { if (this.gone.has(i)) continue;
-      const it = m.items[i]!, k = it.kind, spin = t * 1.1 + i * 1.9, y = it.y + (k === "core" ? 0.75 : isWeaponItem(k) ? 0.28 : 0.42) + Math.sin(t * 2 + i) * 0.06; this.q.setFromAxisAngle(UP, spin);
+      const it = m.items[i]!, k = it.kind, spin = t * 1.1 + i * 1.9, y = it.y + (isWeaponItem(k) ? 0.28 : 0.42) + Math.sin(t * 2 + i) * 0.06; this.q.setFromAxisAngle(UP, spin);
       if (isWeaponItem(k)) { this.m.compose(this.p.set(it.x, y + 0.12, it.z), this.q, this.s.setScalar(1)); lie(WP[k]); }
       else this.things[k].setMatrixAt(n[k]++, this.m.compose(this.p.set(it.x, y, it.z), this.q, this.s.setScalar(1)));
       this.halos.setMatrixAt(h, this.m.compose(this.p.set(it.x, it.y + 0.02, it.z), this.q, this.s.setScalar(1))); this.halos.setColorAt(h++, this.c.setHex(GLOW[k] ?? 0xffd08a));
