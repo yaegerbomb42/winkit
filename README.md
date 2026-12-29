@@ -50,7 +50,7 @@ See [docs/DEPLOY.md](docs/DEPLOY.md). In short: run `./deploy/vps.sh` on the ser
 | Call in a kill streak | B | Start |
 | Swap knife and gun | T or mouse wheel | D-pad up |
 | Reload | R | X |
-| Pounce, Flash Run, Mega Rounds, Giant | F, X, Z, G (or 1 to 4) | RB, LB, Y, R3 |
+| Boost Jump, Adrenaline, Heavy Rounds, Shield | F, X, Z, G (or 1 to 4) | RB, LB, Y, R3 |
 | Talk, when set to push to talk | hold V | |
 | Large map | M | |
 | Scoreboard | Tab | Back |
@@ -63,10 +63,10 @@ Everyone starts with a pistol and a knife. The Assault Rifle, Bolt-Action Sniper
 
 | Power | What it does | Again after |
 |---|---|---|
-| Pounce | A leap over a building | 7 s |
-| Flash Run | A second and a quarter at 24 m/s | 9 s |
-| Mega Rounds | Seven and a half seconds of huge bullets that bounce off walls twice | 20 s |
-| Giant | Six and a half seconds at five times your size with 200 extra health. Step on people | 32 s |
+| Boost Jump | A jump high enough for a low roof | 10 s |
+| Adrenaline | Three seconds at 12 m/s | 15 s |
+| Heavy Rounds | Six seconds of bullets that hit a quarter harder and glance off a wall once | 24 s |
+| Shield | 75 extra health for seven seconds | 30 s |
 
 Field kits heal, armour plates protect, and power cores make every power ready again. Press E when you are close; they come back after about three minutes.
 
@@ -86,7 +86,7 @@ Kills without dying earn rewards. They wait until you call them in with B, oldes
 | 8 | Dog Pack | Three attack dogs at once |
 | 10 | Thunderstorm | Six bolts look for people out in the open |
 
-Press E to get out of a vehicle. Anyone can take one that is parked.
+Steer with A and D; the view turns with the vehicle and the mouse looks around. Hold Space for the handbrake, to slide round a corner. Press E to get out. Anyone can take one that is parked.
 
 ## Tests
 

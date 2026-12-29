@@ -70,9 +70,7 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
     pounce: [0.8, () => { const l = lp(), h = lp(); return (t) => { const n = l(rnd(), 0.06 + 0.5 * Math.exp(-t * 5)); return (n - h(n, 0.02)) * env(t, 0.03, 0.2) * 2.8 + Math.sin(6.283 * (64 * t + 4 * (1 - Math.exp(-t * 18)))) * env(t, 0.002, 0.13) * 1.35 + Math.sin(6.283 * 880 * t) * env(t, 0.004, 0.08) * 0.22; }; }],
     flash: [1.1, () => { const h = lp(); let w = 0; return (t) => { const f = 180 + 1500 * Math.min(1, t * 5) - 700 * Math.max(0, t - 0.75); w += (6.283 * f) / sr; const n = rnd(); return (Math.sin(w) * 0.2 + Math.sin(w * 1.503) * 0.12 + (n - h(n, 0.5)) * 0.34 * (0.5 + 0.5 * Math.sin(t * 210))) * env(t, 0.015, 0.45) * 2.1 + (Math.random() < 0.004 ? 0.5 * Math.exp(-t * 3) : 0); }; }],
     mega: [1.2, () => { const l = lp(); return (t) => { let q = 0; for (const [i, f] of [98, 146.8, 196, 293.7].entries()) q += Math.tanh(Math.sin(6.283 * f * t + Math.sin(6.283 * f * 0.501 * t)) * 2) * env(Math.max(0, t - i * 0.045), 0.01, 0.35) * 0.3; return q + l(rnd(), 0.2) * env(t, 0.001, 0.03) * 2.3; }; }],
-    giant: [1.8, () => { const l = lp(), b = lp(); return (t) => { const f = 34 + 26 * Math.sin(Math.min(1, t / 1.2) * 1.57); return Math.tanh((Math.sin(6.283 * f * t) * 1.4 + l(rnd(), 0.05) * 5.4 * (0.6 + 0.4 * Math.sin(6.283 * 27 * t)) + b(rnd(), 0.015) * 5.2) * env(t, 0.18, 0.5) * 1.55); }; }],
-    giantStep: [0.7, () => { const l = lp(); return (t) => Math.tanh(Math.sin(6.283 * (30 * t + 2.6 * (1 - Math.exp(-t * 22)))) * env(t, 0.002, 0.14) * 2 + l(rnd(), 0.06) * env(t, 0.004, 0.09) * 4); }],
-    squash: [0.5, () => { const l = lp(); return (t) => Math.tanh(l(rnd(), 0.16 + 0.1 * Math.sin(t * 160)) * env(t, 0.002, 0.06) * 6 + Math.sin(6.283 * (44 * t + 3 * (1 - Math.exp(-t * 40)))) * env(t, 0.001, 0.09) * 1.6); }],
+    shield: [0.9, bell(330, [[0, 1], [0.06, 1.5], [0.12, 2]], 0.26)],
     med: [0.7, bell(523.25, [[0, 1], [0.09, 1.335], [0.18, 1.5]], 0.2)], armor: [0.4, seq([0, () => click(620, 8, 0.012, 2.1)], [0.08, () => click(980, 10, 0.012, 1.9)], [0.14, () => click(1320, 12, 0.01, 1.4)])], core: [1.1, bell(392, [[0, 1], [0.05, 1.5], [0.1, 2], [0.15, 3], [0.22, 4]], 0.28)],
     // Kill streaks: thunder, the crackle before it, a dog, an engine turning over
     thunder: [4.2, () => { const a = lp(), b = lp(), c = lp(); return (t) => { const n = rnd(), tear = t < 0.22 ? (Math.random() < 0.35 ? n : 0) * env(t, 0.0005, 0.09) * 1.9 : 0; return Math.tanh(tear + a(n, 0.4 * Math.exp(-t * 9) + 0.02) * env(t, 0.002, 0.2) * 3.4 + b(n, 0.014) * env(t, 0.08, 1.1) * 6 * (1 + 0.6 * Math.sin(t * 13) * Math.sin(t * 5.1)) + c(n, 0.005) * env(t, 0.3, 1.3) * 7); }; }],
@@ -94,7 +92,7 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
   };
 }
 /** Sounds loud enough to come back off the walls, and sounds that must never be ducked. */
-const ECHO = new Set(["shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "giantStep", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
+const ECHO = new Set(["shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
 const FEEDBACK = new Set(["mark", "markHead", "killThump", "killBell", "medal", "medalBig", "victory", "defeat", "xp", "levelUp", "heart", "hurt", "ui", "beep", "go", "med", "armor", "core", "boom", "riser", "siren", "geiger", "streakReady"]);
 const VARIANTS: Record<string, number> = { shot: 5, step_concrete: 4, step_dirt: 4, step_wood: 3, step_metal: 3, hit_metal: 2, ricochet: 3, crack: 2, arrowHit: 2, axeHit: 2 };
 export const footSurface = (m: number) => { const n = MATERIALS[m]; return n === "metal" ? "step_metal" : n === "wood" ? "step_wood" : n === "dirt" || n === "sandbag" ? "step_dirt" : "step_concrete"; };

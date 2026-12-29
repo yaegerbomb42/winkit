@@ -3,7 +3,7 @@ import { clamp } from "./math";
 
 /** What the server remembers about a player each tick, and all it needs to rebuild their hitboxes. */
 export interface Pose { x: number; y: number; z: number; yaw: number; pitch: number; eye: number; lean: number;
-  /** 1 for a person, up to 5 for a giant. Everything scales about the feet. */
+  /** 1 for a person. Everything scales about the feet. */
   size: number }
 
 export const REGION = { head: 0, chest: 1, stomach: 2, arms: 3, legs: 4 } as const;

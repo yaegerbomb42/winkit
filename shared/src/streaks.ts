@@ -31,7 +31,9 @@ export const DOG = { health: 70, life: 45, speed: 8.3, bite: 34, biteEvery: 0.8,
 // ---- Vehicles
 
 export interface VehicleDef {
-  name: string; top: number; reverse: number; accel: number; brake: number; coast: number; turn: number;
+  name: string; top: number; reverse: number; accel: number; brake: number; coast: number;
+  /** Radius of the tightest turn (m), and how hard the tyres can pull it sideways (m/s²). */
+  circle: number; grip: number;
   /** Collision, and where the driver's eyes are. */
   radius: number; height: number; eye: number;
   /** Share of bullet damage the bodywork takes for the driver. */
@@ -42,22 +44,48 @@ export interface VehicleDef {
 /** Index is `ride` in the simulation; 0 is on foot. */
 export const VEHICLES: readonly (VehicleDef | null)[] = [
   null,
-  { name: "ATV", top: 15, reverse: 5, accel: 13, brake: 26, coast: 5, turn: 2.5, radius: 0.62, height: 1.6, eye: 1.52, armor: 0, bumper: 1.3, ram: 8 },
-  { name: "Car", top: 22, reverse: 7, accel: 11, brake: 24, coast: 4, turn: 1.9, radius: 1, height: 1.5, eye: 1.32, armor: 0.4, bumper: 1.9, ram: 9 },
+  { name: "ATV", top: 15, reverse: 5, accel: 16, brake: 26, coast: 5, circle: 2.9, grip: 19, radius: 0.62, height: 1.6, eye: 1.52, armor: 0, bumper: 1.3, ram: 8 },
+  { name: "Car", top: 22, reverse: 7, accel: 14, brake: 24, coast: 4, circle: 4, grip: 21, radius: 1, height: 1.5, eye: 1.32, armor: 0.4, bumper: 1.9, ram: 9 },
 ];
 export const RIDE = { none: 0, atv: 1, car: 2, ramSpeed: 6, ramEvery: 0.7, reach: 2.8 } as const;
 /** A vehicle nobody is in. */
 export interface Parked { id: number; kind: number; x: number; y: number; z: number; yaw: number }
-export const canBoard = (s: SimState, v: Parked): boolean => !s.ride && s.size < 1.3 && Math.hypot(v.x - s.x, v.z - s.z) <= RIDE.reach && Math.abs(v.y - s.y) < 1.6;
+export const canBoard = (s: SimState, v: Parked): boolean => !s.ride && Math.hypot(v.x - s.x, v.z - s.z) <= RIDE.reach && Math.abs(v.y - s.y) < 1.6;
 
-/** One tick of throttle and steering. Sets the horizontal velocity; the caller moves the body. */
-export function steer(s: SimState, v: VehicleDef, mx: number, my: number): void {
-  const fx = -Math.sin(s.rideYaw), fz = -Math.cos(s.rideYaw), f = s.vx * fx + s.vz * fz;
-  const want = my > 0 ? v.top * my : v.reverse * my, rate = my === 0 ? v.coast : f * my < 0 ? v.brake : v.accel;
-  const speed = s.grounded ? f + Math.max(-rate * DT, Math.min(rate * DT, want - f)) : f;
-  s.rideYaw -= mx * v.turn * Math.max(-1, Math.min(1, speed / 5)) * (1 - 0.45 * Math.min(1, Math.abs(speed) / v.top)) * DT;
-  if (Math.abs(s.rideYaw) > Math.PI) s.rideYaw -= Math.sign(s.rideYaw) * Math.PI * 2;
-  s.vx = -Math.sin(s.rideYaw) * speed; s.vz = -Math.cos(s.rideYaw) * speed;
+const HANDLING = {
+  /** Turns of the wheel a second, from straight to full lock: winding on, and letting go. */
+  wheelIn: 4.5, wheelOut: 7,
+  /** Share of the pull that is left at top speed. */
+  topPull: 0.25,
+  /** The tyres can stop a slide this much faster than a turn causes one. */
+  hold: 1.4,
+  /** With the handbrake on: less hold, a sharper turn, and a gentle loss of speed. */
+  slideHold: 0.3, slideTurn: 1.6, slideDrag: 6,
+  /** Scraping a wall turns the nose along it (rad/s), unless it is met nearly head-on. */
+  scrape: 3.5, glance: 0.3,
+} as const;
+const towards = (v: number, to: number, step: number) => v + Math.max(-step, Math.min(step, to - v));
+const wrap = (a: number) => (a > Math.PI ? a - Math.PI * 2 : a < -Math.PI ? a + Math.PI * 2 : a);
+
+/** One tick of throttle, steering and tyre grip. Sets the horizontal velocity; the caller moves the body. */
+export function steer(s: SimState, v: VehicleDef, mx: number, my: number, handbrake: boolean): void {
+  const H = HANDLING; s.wheel = towards(s.wheel, mx, (Math.abs(mx) < Math.abs(s.wheel) || mx * s.wheel < 0 ? H.wheelOut : H.wheelIn) * DT);
+  if (!s.grounded) return; // Nothing to push against
+  let along = -s.vx * Math.sin(s.rideYaw) - s.vz * Math.cos(s.rideYaw);
+  const want = my > 0 ? v.top * my : v.reverse * my, pull = v.accel * (1 - (1 - H.topPull) * Math.min(1, Math.abs(along) / v.top) ** 2);
+  along = handbrake ? towards(along, 0, H.slideDrag * DT) : towards(along, want, (my === 0 ? v.coast : along * my < 0 ? v.brake : pull) * DT);
+  // The wheel sets the circle; at speed the tyres cannot hold it that tight
+  const v0 = Math.abs(along), most = Math.min(v0 / v.circle, (v.grip * (handbrake ? H.slideTurn : 1)) / Math.max(v0, 1));
+  s.rideYaw = wrap(s.rideYaw - s.wheel * most * Math.sign(along) * DT);
+  // What was forwards is now partly sideways, and the tyres work that off
+  const sin = Math.sin(s.rideYaw), cos = Math.cos(s.rideYaw), across = towards(s.vx * cos - s.vz * sin, 0, v.grip * (handbrake ? H.slideHold : H.hold) * DT);
+  s.vx = -sin * along + cos * across; s.vz = -cos * along - sin * across;
+}
+/** Turns a vehicle that scrapes along a wall with the normal (nx, nz) to run beside it. */
+export function scrape(s: SimState, nx: number, nz: number): void {
+  const fx = -Math.sin(s.rideYaw), fz = -Math.cos(s.rideYaw), into = fx * nx + fz * nz, tx = fx - nx * into, tz = fz - nz * into;
+  if (into >= 0 || s.vx * fx + s.vz * fz <= 0 || Math.hypot(tx, tz) < HANDLING.glance) return;
+  s.rideYaw = wrap(s.rideYaw + towards(0, wrap(Math.atan2(-tx, -tz) - s.rideYaw), HANDLING.scrape * DT));
 }
 
 // ---- On the wire

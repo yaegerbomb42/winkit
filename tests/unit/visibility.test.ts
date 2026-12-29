@@ -55,9 +55,8 @@ describe("what a player's browser is told about the others", () => {
     for (const q of s) if (q.shots.length) expect(q.entities.some((e) => e.id === g.b.id)).toBe(true); // The flash needs somebody to come from
     g.watch(180); expect(g.told(g.watch(30), g.b.id)).toBe(false);
   });
-  it("shows everybody to a UAV, a giant to everybody, and a vehicle to whoever hears it", () => {
+  it("shows everybody to a UAV, and a vehicle to whoever hears it", () => {
     const uav = wall(); uav.a.sim.uavT = 5; expect(uav.told(uav.watch(8), uav.b.id)).toBe(true);
-    const giant = wall(); giant.b.sim.giantT = 5; expect(giant.told(giant.watch(8), giant.b.id)).toBe(true);
     const car = wall(); car.b.sim.ride = RIDE.car; expect(car.told(car.watch(8), car.b.id)).toBe(true);
   });
   it("shows everything to somebody who is out", () => { const g = wall(); g.a.alive = false; expect(g.told(g.watch(8), g.b.id)).toBe(true); });

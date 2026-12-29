@@ -38,9 +38,9 @@ describe("Double Punch and Juggernaut", () => {
     const g = duel(); give(g, g.a, ST.juggernaut); idle(g, 60); expect(g.a.health).toBe(HEALTH * 2); expect(g.a.flags(g.m.tickNo) & FL.juggernaut).toBeTruthy();
     expect(g.a.sim.juggT).toBeCloseTo(179, 0); g.a.sim.juggT = 0.02; idle(g, 5); expect(g.a.health).toBe(HEALTH);
   });
-  it("survives becoming a giant and shrinking again", () => {
-    const g = duel(); open(g); give(g, g.a, ST.juggernaut); g.input(g.a, { buttons: BTN.giant }); g.ticks(1); idle(g, 30); expect(g.a.health).toBe(HEALTH * 2 + POWER.giantHealth);
-    idle(g, 60 * 7); expect(g.a.sim.giantT).toBe(0); expect(g.a.health).toBe(HEALTH * 2);
+  it("works together with a Shield", () => {
+    const g = duel(); open(g); give(g, g.a, ST.juggernaut); g.input(g.a, { buttons: BTN.shield }); g.ticks(1); idle(g, 30); expect(g.a.health).toBe(HEALTH * 2 + POWER.shieldHealth);
+    idle(g, 60 * 8); expect(g.a.sim.shieldT).toBe(0); expect(g.a.health).toBe(HEALTH * 2);
   });
 });
 
@@ -77,6 +77,36 @@ describe("vehicles", () => {
   });
   it("a dead driver leaves the vehicle behind", () => {
     const g = ride(ST.car); g.m.harm(g.c, g.a, CAUSE.bolt, 500); expect(g.m.streaks.parked).toHaveLength(1); expect(g.a.sim.ride).toBe(0);
+  });
+});
+
+describe("how vehicles handle", () => {
+  const KINDS = [ST.atv, ST.car], ride = (kind: number, x = 0, z = 38, yaw = 0) => { const g = duel(); open(g); g.place(g.b, 40, 40); g.place(g.a, x, z, yaw); give(g, g.a, kind); return g; };
+  /** Speed along the nose and across it. */
+  const split = (g: Duel) => { const s = g.a.sim, x = Math.sin(s.rideYaw), z = Math.cos(s.rideYaw); return { along: -s.vx * x - s.vz * z, across: s.vx * z - s.vz * x }; };
+  /** On an endless road: where it is does not matter, only how it moves. */
+  const drive = (g: Duel, ticks: number, input: { mx?: number; my?: number; buttons?: number }, each = () => {}) => g.ticks(ticks, () => { g.a.sim.x = 0; g.a.sim.z = 20; g.input(g.a, input); each(); });
+  it.each(KINDS)("steering eases in instead of snapping (%i)", (kind) => {
+    const g = ride(kind); drive(g, 60, { my: 1 }); const at = g.a.sim.rideYaw; drive(g, 3, { my: 1, mx: 1 }); const first = at - g.a.sim.rideYaw, mid = g.a.sim.rideYaw; drive(g, 20, { my: 1, mx: 1 }); const then = g.a.sim.rideYaw; drive(g, 3, { my: 1, mx: 1 });
+    expect(first).toBeGreaterThan(0); expect(then).toBeLessThan(mid); expect(then - g.a.sim.rideYaw).toBeGreaterThan(first * 2);
+  });
+  it.each(KINDS)("turns tighter when slow than when fast, and not at all when standing (%i)", (kind) => {
+    const g = ride(kind); drive(g, 30, { mx: 1 }); expect(g.a.sim.rideYaw).toBeCloseTo(0, 5);
+    const radius = (speed: number) => { const h = ride(kind); drive(h, 40, { mx: 1 }); let turned = 0, before = 0; for (let i = 0; i < 30; i++) { h.a.sim.vx = -Math.sin(h.a.sim.rideYaw) * speed; h.a.sim.vz = -Math.cos(h.a.sim.rideYaw) * speed; before = h.a.sim.rideYaw; drive(h, 1, { mx: 1, my: 0.5 }); turned += Math.abs(Math.atan2(Math.sin(h.a.sim.rideYaw - before), Math.cos(h.a.sim.rideYaw - before))); } return speed * 0.5 / turned; };
+    expect(radius(4)).toBeLessThan(5); expect(radius(14)).toBeGreaterThan(radius(4) * 1.7);
+  });
+  it.each(KINDS)("holds the road in a turn, and slides on the handbrake (%i)", (kind) => {
+    const worst = (buttons: number) => { const g = ride(kind); drive(g, 120, { my: 1 }); let w = 0; drive(g, 40, { my: 1, mx: 1, buttons }, () => { w = Math.max(w, Math.abs(split(g).across)); }); return w; };
+    expect(worst(0)).toBeLessThan(1.5); expect(worst(BTN.jump)).toBeGreaterThan(3);
+  });
+  it.each(KINDS)("comes out of a slide pointing where it goes (%i)", (kind) => {
+    const g = ride(kind); drive(g, 120, { my: 1 }); drive(g, 30, { my: 1, mx: 1, buttons: BTN.jump }); drive(g, 60, { my: 1 }); expect(Math.abs(split(g).across)).toBeLessThan(0.3); expect(split(g).along).toBeGreaterThan(6);
+  });
+  it.each(KINDS)("backs up the way a car does: the wheel turns it the other way round (%i)", (kind) => {
+    const g = ride(kind); drive(g, 60, { my: -1, mx: 1 }); expect(split(g).along).toBeLessThan(-2); expect(g.a.sim.rideYaw).toBeGreaterThan(0.3);
+  });
+  it.each(KINDS)("glances off a wall instead of stopping dead (%i)", (kind) => {
+    const g = ride(kind, 0, -26, 1.2); g.ticks(150, () => g.input(g.a, { my: 1 })); const s = g.a.sim; expect(Math.hypot(s.vx, s.vz)).toBeGreaterThan(8);
   });
 });
 

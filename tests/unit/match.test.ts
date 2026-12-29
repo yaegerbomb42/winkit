@@ -45,9 +45,9 @@ describe("hit registration", () => {
   it("cannot exceed the rifle's rate of fire or magazine", () => {
     const g = duel(); let shots = 0; g.b.protectedUntil = 1e9;
     g.ticks(60, () => { g.b.protectedUntil = 1e9; g.input(g.a, { buttons: BTN.fire, yaw: 0, pitch: 0.5 }); });
-    shots = RIFLE.magazine - g.a.sim.ammo; expect(shots).toBeLessThanOrEqual(12); expect(shots).toBeGreaterThanOrEqual(11);
-    g.ticks(400, () => g.input(g.a, { buttons: 0 })); expect(g.a.sim.ammo).toBe(18);
-    g.input(g.a, { buttons: BTN.reload }); g.ticks(60, () => g.input(g.a, {})); expect(g.a.sim.ammo).toBe(18);
+    shots = RIFLE.magazine - g.a.sim.ammo; expect(shots).toBeLessThanOrEqual(11); expect(shots).toBeGreaterThanOrEqual(10);
+    const left = g.a.sim.ammo; g.ticks(400, () => g.input(g.a, { buttons: 0 })); expect(g.a.sim.ammo).toBe(left);
+    g.input(g.a, { buttons: BTN.reload }); g.ticks(60, () => g.input(g.a, {})); expect(g.a.sim.ammo).toBe(left);
     g.ticks(80, () => g.input(g.a, {})); expect(g.a.sim.ammo).toBe(30);
   });
   it("leg hits limp the target without killing it", () => {
@@ -81,9 +81,15 @@ describe("cheating clients", () => {
   });
 });
 
+describe("the world below", () => {
+  it("somebody who ever drops out of the map dies, so the match can end", () => {
+    const g = setup(3, "meridian"); g.live(); g.p[0]!.sim.y = -40; g.p[0]!.sim.grounded = 0; g.ticks(12); expect(g.p[0]!.alive).toBe(false); expect(g.of("kill")[0]).toMatchObject({ killer: 0, victim: 1 });
+  });
+});
+
 describe("weapons", () => {
-  it("one sniper round to the chest is enough; the axe too", () => {
-    for (const w of [WP.sniper, WP.tomahawk]) expect(weaponDamage(w, REGION.chest, 20)).toBeGreaterThanOrEqual(HEALTH); expect(weaponDamage(WP.bow, REGION.head, 60)).toBeGreaterThanOrEqual(HEALTH); expect(weaponDamage(WP.minigun, REGION.chest, 60)).toBeLessThan(weaponDamage(WP.minigun, REGION.chest, 5));
+  it("one sniper round to the chest is enough", () => {
+    expect(weaponDamage(WP.sniper, REGION.chest, 20)).toBeGreaterThanOrEqual(HEALTH); expect(weaponDamage(WP.bow, REGION.head, 60)).toBeGreaterThanOrEqual(HEALTH); expect(weaponDamage(WP.minigun, REGION.chest, 60)).toBeLessThan(weaponDamage(WP.minigun, REGION.chest, 5));
   });
   it("arrows and tomahawks fly, then hit, for the weapon's damage", () => {
     for (const w of [WP.bow, WP.tomahawk]) { const g = duel(w); g.b.health = 175; g.ticks(20, () => g.input(g.a, { buttons: BTN.ads, ...g.aim(g.a, g.b, 0.8) })); g.input(g.a, { buttons: BTN.fire | BTN.ads, ...g.aim(g.a, g.b, 0.8) }); g.ticks(1); expect(g.of("fly")).toHaveLength(1); g.ticks(20, () => g.input(g.a, {})); expect(g.of("hit"), WEAPONS[w]!.name).toHaveLength(1); expect(g.b.health).toBeLessThan(110); expect(g.of("land")).toHaveLength(1); }
@@ -95,41 +101,37 @@ describe("weapons", () => {
 });
 
 describe("powers and items", () => {
-  it("Mega Rounds hit harder and bounce off a wall into someone out of sight", () => {
+  it("Heavy Rounds hit harder and glance off a wall into someone out of sight", () => {
     const g = duel(); g.input(g.a, { buttons: BTN.mega }); g.ticks(2, () => g.input(g.a, {})); expect(g.of("power")[0]).toEqual({ id: 1, power: PW.mega }); g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1); expect(g.b.health).toBe(HEALTH - Math.round(RIFLE.damage.chest * POWER.megaDamage));
     // Off the north wall, 2.5 m away: aim at the mirror image of the target
     const h = duel(); h.input(h.a, { buttons: BTN.mega }); h.ticks(1); h.input(h.a, { buttons: BTN.fire, yaw: -Math.atan2(5.2, 5), pitch: -0.03 }); h.ticks(1); expect(h.of("hit")).toHaveLength(1); expect(h.b.health).toBeLessThan(HEALTH);
   });
-  it("a giant has 200 extra health while it lasts, and flattens whoever it lands on", () => {
-    const g = duel(); g.input(g.a, { buttons: BTN.giant }); g.ticks(30, () => g.input(g.a, {})); expect(g.a.health).toBe(HEALTH + POWER.giantHealth); expect(g.a.flags(g.m.tickNo) & FL.giant).toBeTruthy(); g.place(g.b, g.a.sim.x + 1, g.a.sim.z); g.ticks(6, () => g.input(g.a, { my: 1, yaw: -Math.PI / 2 }));
-    expect(g.b.alive).toBe(false); expect(g.of("kill")[0]).toMatchObject({ killer: 1, weapon: CAUSE.stomp }); g.ticks(60 * 7, () => g.input(g.a, {})); expect(g.a.sim.size).toBeCloseTo(1, 1); expect(g.a.health).toBeLessThanOrEqual(HEALTH);
-  });
-  describe("giant health does not stack", () => {
-    const BIG = HEALTH + POWER.giantHealth;
-    /** Player one, already a giant, able to press buttons for one tick at a time. */
-    const giant = (health = HEALTH) => {
-      const g = duel(), step = (buttons = 0) => { g.input(g.a, { buttons }); g.ticks(1); }; g.place(g.b, 30, 30);
-      const grow = () => { step(BTN.giant); step(); }; g.a.health = health; grow(); expect(g.a.health).toBe(health + POWER.giantHealth); return { ...g, step, grow };
-    };
-    it("a power core taken mid-transformation resets the cooldown but allows no second one", () => {
-      const g = giant(), it = ARENA.items.find((i) => i.kind === "core")!; g.place(g.a, it.x, it.z); g.a.sim.y = it.y; g.step(BTN.use); expect(g.a.sim.cdGiant).toBe(0); g.place(g.a, -30, -30.5); // Back where there is room to grow
-      const left = g.a.sim.giantT; for (let i = 0; i < 5; i++) g.grow();
-      expect(g.a.health).toBe(BIG); expect(g.a.sim.giantT).toBeLessThan(left); expect(g.a.sim.cdGiant).toBe(0); expect(g.of("power")).toHaveLength(1);
-      while (g.a.sim.giantT > 0) g.step(); g.step(); expect(g.a.health).toBe(HEALTH); g.grow(); expect(g.a.health).toBe(BIG); expect(g.of("power")).toHaveLength(2);
+  describe("Shield", () => {
+    const shielded = (health = HEALTH) => { const g = duel(), step = (buttons = 0) => { g.input(g.a, { buttons }); g.ticks(1); }; g.place(g.b, 30, 30); g.a.health = health; step(BTN.shield); step(); return { ...g, step }; };
+    const wait = (g: ReturnType<typeof shielded>) => { while (g.a.sim.shieldT > 0) g.step(); g.step(); };
+    it("adds health for a while and shows on the body", () => {
+      const g = shielded(); expect(g.a.health).toBe(HEALTH + POWER.shieldHealth); expect(g.a.flags(g.m.tickNo) & FL.shield).toBeTruthy(); wait(g); expect(g.a.health).toBe(HEALTH);
     });
-    it.each([["the same command", [BTN.giant]], ["the next command of the same tick", [0, BTN.giant]]])("activated again in %s it expires in", (_, presses) => {
-      const g = giant(); g.a.sim.cdGiant = 0; g.a.sim.giantT = 0.001; g.a.budget = 3; for (const buttons of presses) g.input(g.a, { buttons }); g.ticks(1);
-      expect(g.of("power")).toHaveLength(2); expect(g.a.sim.giantT).toBeGreaterThan(6); expect(g.a.health).toBe(BIG); g.ticks(60 * 7, () => g.input(g.a, {})); expect(g.a.health).toBe(HEALTH);
+    it("takes the damage first, and never heals", () => {
+      const g = shielded(40); g.m.harm(g.b, g.a, CAUSE.dog, 50); expect(g.a.health).toBe(40 + POWER.shieldHealth - 50); wait(g); expect(g.a.health).toBe(40);
+      const h = shielded(40); h.m.harm(h.b, h.a, CAUSE.dog, POWER.shieldHealth + 10); wait(h); expect(h.a.health).toBe(30);
     });
-    it("armour worn before is kept after, also across back-to-back transformations", () => {
-      const g = giant(ARMOR_MAX); g.a.sim.cdGiant = 0; g.a.sim.giantT = 0.001; g.step(BTN.giant); expect(g.a.health).toBe(ARMOR_MAX + POWER.giantHealth);
-      g.ticks(60 * 7, () => g.input(g.a, {})); expect(g.a.health).toBe(ARMOR_MAX);
+    it("does not stack when a power core makes it ready again", () => {
+      const g = shielded(); g.a.sim.cdShield = 0; g.step(BTN.shield); expect(g.a.health).toBe(HEALTH + POWER.shieldHealth); expect(g.of("power")).toHaveLength(1);
+      g.a.sim.shieldT = 0.001; g.step(); g.step(BTN.shield); expect(g.a.health).toBe(HEALTH + POWER.shieldHealth); expect(g.of("power")).toHaveLength(2); wait(g); expect(g.a.health).toBe(HEALTH);
+    });
+    it("renewed in the very tick it runs out, it still counts once", () => {
+      const g = shielded(); g.a.sim.cdShield = 0; g.a.sim.shieldT = 0.001; g.a.budget = 3; g.input(g.a, {}); g.input(g.a, { buttons: BTN.shield }); g.ticks(1); expect(g.a.health).toBe(HEALTH + POWER.shieldHealth);
+    });
+    it("leaves armour worn before or picked up meanwhile alone", () => {
+      const g = shielded(ARMOR_MAX); expect(g.a.health).toBe(ARMOR_MAX + POWER.shieldHealth); wait(g); expect(g.a.health).toBe(ARMOR_MAX);
+      const h = shielded(50), it = ARENA.items.find((i) => i.kind === "armor")!; h.place(h.a, it.x, it.z); h.a.sim.y = it.y; h.step(BTN.use); expect(h.a.health).toBe(100 + POWER.shieldHealth); wait(h); expect(h.a.health).toBe(100);
     });
   });
   it("field kits heal, plates add armour, cores reset cooldowns, and they come back later", () => {
     const g = duel(), at = (k: string) => ARENA.items.findIndex((i) => i.kind === k), stand = (i: number) => { const it = ARENA.items[i]!; g.place(g.a, it.x, it.z); g.a.sim.y = it.y; g.ticks(4, () => g.input(g.a, { buttons: BTN.use })); };
     g.a.health = 20; const med = at("med"); g.place(g.a, ARENA.items[med]!.x, ARENA.items[med]!.z); g.a.sim.y = ARENA.items[med]!.y; g.ticks(2); expect(g.m.gone()).not.toContain(med); stand(med); expect(g.a.health).toBeGreaterThan(20); expect(g.of("item").at(-1)).toMatchObject({ on: false, by: 1 }); g.a.health = HEALTH; stand(at("armor")); expect(g.a.health).toBeGreaterThan(HEALTH); expect(g.a.health).toBeLessThanOrEqual(ARMOR_MAX);
-    g.a.sim.cdGiant = 25; stand(at("core")); expect(g.a.sim.cdGiant).toBe(0); const n = g.m.gone().length; expect(n).toBe(3); g.place(g.a, -30, -30); g.ticks(60 * 45); expect(g.m.gone()).toHaveLength(3); g.ticks(60 * 140); expect(g.m.gone()).toHaveLength(0);
+    g.a.sim.cdShield = 25; stand(at("core")); expect(g.a.sim.cdShield).toBe(0); const n = g.m.gone().length; expect(n).toBe(3); g.place(g.a, -30, -30); g.ticks(60 * 45); expect(g.m.gone()).toHaveLength(3); g.ticks(60 * 140); expect(g.m.gone()).toHaveLength(0);
   });
 });
 
@@ -249,17 +251,12 @@ describe("once the match is won, nothing more happens", () => {
   function brink(weapon: number = WP.rifle) {
     const g = duel(weapon); g.c.alive = false; g.b.health = 1; g.sent.length = 0; return g;
   }
-  const giant = (q: Player) => { q.sim.size = POWER.giantSize; q.sim.giantT = 5; };
   /** Everything sent after "end" that would mean play went on. */
   const after = (g: { sent: Sent[] }) => { const i = g.sent.findIndex((s) => s.type === "end"); expect(i).toBeGreaterThanOrEqual(0); return g.sent.slice(i + 1).map((s) => s.type); };
   const over = (g: ReturnType<typeof brink>, kills = 1) => {
     expect(g.m.phase).toBe("ended"); expect(g.of("end")).toHaveLength(1); expect(g.of("kill")).toHaveLength(kills); expect(after(g)).toEqual([]);
     g.ticks(60, () => g.p.forEach((q) => g.input(q, { buttons: BTN.fire | BTN.use }))); expect(g.of("end")).toHaveLength(1); expect(g.of("kill")).toHaveLength(kills); expect(after(g)).toEqual([]);
   };
-  it("a winning shot stops the Giant it kills from stomping the winner in the same tick", () => {
-    const g = brink(); giant(g.b); g.place(g.b, g.a.sim.x + 1.2, g.a.sim.z, Math.PI / 2); g.a.health = 1; g.input(g.a, { buttons: BTN.fire, yaw: -Math.PI / 2, pitch: 1.19 }); g.ticks(1);
-    expect(g.b.alive).toBe(false); expect(g.a.alive).toBe(true); expect(g.of("end")[0]).toMatchObject({ winner: 1, reason: "last", clip: { killer: 1, victim: 2 } }); expect(readSnapshot(g.m.snapshot(3)).shots).toHaveLength(1); over(g);
-  });
   it("a winning shot leaves whatever its owner was reaching for", () => {
     const g = brink(), it = ARENA.items[0]!; g.place(g.a, it.x, it.z); g.place(g.b, it.x, it.z - 5); g.a.health = 50; g.input(g.a, { buttons: BTN.fire | BTN.use, ...g.aim(g.a, g.b) }); g.ticks(1);
     expect(g.b.alive).toBe(false); expect(g.a.health).toBe(50); expect(g.m.gone()).toEqual([]); over(g);
@@ -268,10 +265,6 @@ describe("once the match is won, nothing more happens", () => {
     const g = brink(); g.arm(g.b, WP.bow); g.a.health = 1; const aim = g.aim(g.b, g.a, 0.8);
     g.ticks(20, () => g.input(g.b, { buttons: BTN.ads, ...aim })); g.input(g.b, { buttons: BTN.fire | BTN.ads, ...aim }); g.ticks(1); expect(g.of("fly")).toHaveLength(1);
     g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1); expect(g.b.alive).toBe(false); expect(g.a.alive).toBe(true); expect(g.of("land")).toHaveLength(0); over(g);
-  });
-  it("a Giant landing on the last two wins once", () => {
-    const g = duel(); giant(g.a); g.c.protectedUntil = 0; for (const [q, dx] of [[g.b, 0.6], [g.c, -0.6]] as const) { g.place(q, g.a.sim.x + dx, g.a.sim.z); q.health = 1; } g.ticks(1);
-    expect(g.of("end")[0]).toMatchObject({ winner: 1 }); over(g, 2);
   });
   it("the last one standing is not hurt by fallout in the tick that wins", () => {
     const g = setup(3, "meridian"); g.live(); const z = g.m.zone!, w = z.blasts.reduce((p, q) => (p.at < q.at ? p : q)); z.start = g.m.tickNo - (w.at + 3) * 60; g.sent.length = 0;

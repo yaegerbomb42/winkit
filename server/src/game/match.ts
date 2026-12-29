@@ -27,6 +27,8 @@ export interface MatchOptions {
 const secs = (s: number) => Math.round(s * TICK_RATE);
 const CLIP_TICKS = 150, CLIP_STEP = 3, CLIP_PEOPLE = 10;
 const sample = (): EntitySample => ({ id: 0, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 0, lean: 0, weapon: 0, size: 1 });
+/** Lower than anything there is to stand on. */
+const THE_VOID = -15;
 
 /**
  * One match, start to rematch. Pure simulation: it knows nothing about sockets or rooms, so tests
@@ -181,7 +183,7 @@ export class Match {
     copySim(createSim(WP.pistol), p.sim); this.clearAxes(p.id);
     p.sim.holster = WP.knife; p.sim.holsterAmmo = WEAPONS[WP.knife]!.magazine; p.weapon = WP.pistol;
     p.sim.x = s.x; p.sim.y = s.y; p.sim.z = s.z; p.sim.yaw = s.yaw; p.sim.grounded = 1;
-    p.health = HEALTH; p.alive = true; p.legHits = 0; p.giant = false;
+    p.health = HEALTH; p.alive = true; p.legHits = 0; p.shield = 0;
     p.spawnTick = this.tickNo; p.protectedUntil = this.tickNo + secs(SPAWN_PROTECTION);
     p.loudUntil = -1; Object.assign(p.gait, { x: s.x, z: s.z, walked: 0, grounded: true });
     p.queue.length = 0; p.clearUse(); p.clearHistory(); p.record(this.tickNo);
@@ -250,7 +252,7 @@ export class Match {
       stepPlayer(p.sim, c, this.phys, this.env, this.out); p.trackUse();
       const ev = this.out.ev;
       if (ev & EV.pounce) this.power(p, PW.pounce); if (ev & EV.flash) this.power(p, PW.flash); if (ev & EV.mega) this.power(p, PW.mega);
-      if (ev & EV.giant) { if (p.giant) this.shrink(p); p.health += POWER.giantHealth; this.power(p, PW.giant); }
+      if (ev & EV.shield) { p.raiseShield(POWER.shieldHealth); this.power(p, PW.shield); }
       if (ev & EV.reloaded && p.sim.weapon === WP.tomahawk) this.clearAxes(p.id); // Fresh ones from the belt: the thrown ones are gone
       if (ev & EV.fire) { this.fire(p, c.view); if (this.over) return; }
       p.weapon = p.sim.weapon; // Swaps
@@ -275,7 +277,7 @@ export class Match {
     this.reveal(p, SHOT_SHOWS); this.hitscan(p, g.range, seen, mega);
   }
 
-  /** Server-side hitscan against where everyone was on the shooter's screen. Mega Rounds carry on off walls. */
+  /** Server-side hitscan against where everyone was on the shooter's screen. Heavy Rounds carry on off a wall. */
   private hitscan(p: Player, range: number, seen: number, mega: boolean) {
     let { ox, oy, oz, dx, dy, dz } = this.out, gone = 0; const t = this.tickNo, r2 = (n: number) => Math.round(n * 100) / 100;
     for (let leg = 0; ; leg++) {
@@ -329,9 +331,9 @@ export class Match {
     const r = (n: number) => Math.round(n * 1000) / 1000, a = { id: f.id, owner: f.owner, x: r(x), y: r(y), z: r(z), nx: r(nx), ny: r(ny), nz: r(nz) }; this.axes.push(a); return a;
   }
 
-  private damage(from: Player, to: Player, region: number, distance: number, lag: number, weapon: number, mega = false, amount: number = POWER.stompDamage) {
-    const base = weapon >= CAUSE.stomp ? amount : weaponDamage(weapon, region, distance) * (mega ? POWER.megaDamage : 1) * (1 - (VEHICLES[to.sim.ride]?.armor ?? 0)), dmg = Math.min(to.health, Math.round(base));
-    to.health -= dmg;
+  private damage(from: Player, to: Player, region: number, distance: number, lag: number, weapon: number, mega = false, amount = 0) {
+    const base = weapon >= CAUSE.blast ? amount : weaponDamage(weapon, region, distance) * (mega ? POWER.megaDamage : 1) * (1 - (VEHICLES[to.sim.ride]?.armor ?? 0)), dmg = Math.min(to.health, Math.round(base));
+    to.hurt(dmg);
     if (isLeg(region) && weapon < 100) woundLeg(to.sim, ++to.legHits);
     const kill = to.health <= 0;
     this.sink.send(from.id, "hit", { region, damage: dmg, kill, victim: to.id });
@@ -396,21 +398,11 @@ export class Match {
     };
   }
 
-  /** Clear bullet line to the target's head or chest. */
-  /** Per-tick state of a living body: what a giant does to people underfoot. */
+  /** Per-tick state of a living body: extra health that runs out. */
   private sustain(p: Player) {
-    const s = p.sim, t = this.tickNo;
-    if (s.size > 2.5) for (const q of this.players.values()) {
-      if (!q.alive || q.sim.size > 2 || q === p || t < q.protectedUntil || Math.hypot(q.sim.x - s.x, q.sim.z - s.z) > POWER.stompRadius || q.sim.y > s.y + 1.6 || q.sim.y < s.y - 1) continue;
-      this.damage(p, q, REGION.chest, 0, 0, CAUSE.stomp); if (this.over) return;
-    }
-    if (s.giantT > 0 && !p.giant) p.beforeGiant = p.health - POWER.giantHealth;
-    if (s.giantT <= 0 && p.giant) this.shrink(p);
-    p.giant = s.giantT > 0;
+    if (p.sim.shieldT <= 0) p.dropShield();
     this.streaks.sustain(p);
   }
-  /** Takes back the extra health. Also needed when one transformation ends and the next begins within a tick. */
-  private shrink(p: Player) { p.giant = false; p.health = Math.min(p.health, Math.max(HEALTH, p.beforeGiant)); }
   private heal(p: Player) { p.legHits = 0; p.sim.leg = p.sim.legFloor = 0; }
 
   /** Reused: players pressing E this tick in joining order, which decides who wins a tie, and the one being judged. */
@@ -439,9 +431,9 @@ export class Match {
       const it = items[i]!;
       for (const p of this.users) {
         const s = p.sim; if (!canTakeItem(this.taker(p), it)) continue;
-        if (it.kind === "med") { p.health = Math.max(p.health, Math.min(HEALTH, p.health + 60)); this.heal(p); }
-        else if (it.kind === "armor") p.health = Math.min(ARMOR_MAX, p.health + 50);
-        else if (it.kind === "core") s.cdPounce = s.cdFlash = s.cdMega = s.cdGiant = 0;
+        if (it.kind === "med") { p.body = Math.max(p.body, Math.min(HEALTH, p.body + 60)); this.heal(p); }
+        else if (it.kind === "armor") p.body = Math.max(p.body, Math.min(ARMOR_MAX, p.body + 50));
+        else if (it.kind === "core") s.cdPounce = s.cdFlash = s.cdMega = s.cdShield = 0;
         else { if (!p.canTake) continue; this.giveWeapon(p, weaponOfItem(it.kind), WEAPONS[weaponOfItem(it.kind)]!.magazine); }
         this.taken[i] = t + secs(ITEMS[it.kind].respawn); this.sink.send(null, "item", { i, on: false, by: p.id }); break;
       }
@@ -483,12 +475,12 @@ export class Match {
   /** Items missing right now, for someone who just arrived. */
   gone() { return this.taken.flatMap((t, i) => (t ? [i] : [])); }
 
-  /** Ten times a second: fallout hurts, more as the match goes on. */
+  /** Ten times a second: fallout hurts, more as the match goes on. Nobody survives below the map, or a match could never end. */
   private stepZone() {
     const z = this.zone; if (!z || this.phase !== "live") return; const t = (this.tickNo - z.start) / TICK_RATE, dmg = zoneDamage(z, t) * 0.1;
     for (const p of [...this.players.values()]) {
-      if (!p.alive || zoneMargin(z, t, p.sim.x, p.sim.z) >= 0) continue;
-      p.health -= dmg; if (this.tickNo % 60 < 6) this.sink.send(p.id, "hurt", { from: 0, x: p.sim.x, z: p.sim.z, damage: Math.round(dmg * 10), region: REGION.chest });
+      if (!p.alive) continue; const lost = p.sim.y < THE_VOID; if (!lost && zoneMargin(z, t, p.sim.x, p.sim.z) >= 0) continue;
+      p.hurt(lost ? p.health : dmg); if (this.tickNo % 60 < 6) this.sink.send(p.id, "hurt", { from: 0, x: p.sim.x, z: p.sim.z, damage: Math.round(dmg * 10), region: REGION.chest });
       if (p.health > 0) continue;
       p.health = 0; this.fall(p); this.sink.send(null, "kill", { killer: 0, victim: p.id, region: REGION.chest, distance: 0, weapon: CAUSE.blast, left: this.left });
       if (this.left <= 1) { this.finish("last"); return; }

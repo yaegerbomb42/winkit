@@ -124,7 +124,7 @@ export class Soldier {
 
   update(e: EntitySample, dt: number) {
     this.setWeapon(e.weapon, (e.flags & FL.juggernaut) !== 0); const H = HOLDS[e.weapon] ?? HOLDS[0]!, big = e.size, f = e.flags, sinY = Math.sin(e.yaw), cosY = Math.cos(e.yaw);
-    const seat = f & FL.car ? 2 : f & FL.atv ? 1 : 0, glow = f & FL.giant ? POWER_HEX[3]! : f & FL.mega ? POWER_HEX[2]! : f & FL.flash ? POWER_HEX[1]! : 0;
+    const seat = f & FL.car ? 2 : f & FL.atv ? 1 : 0, glow = f & FL.shield ? POWER_HEX[3]! : f & FL.mega ? POWER_HEX[2]! : f & FL.flash ? POWER_HEX[1]! : 0;
     const gm = this.glow.material as THREE.MeshBasicMaterial; gm.color.setHex(glow || 0xffffff); gm.opacity = glow ? 0.28 : 0; this.glow.scale.setScalar(e.size); this.glow.position.y = 0.95 * e.size;
     if (Number.isNaN(this.lx)) { this.lx = e.x; this.lz = e.z; this.speed = 0; }
     const inv = 1 / (Math.max(dt, 1e-3) * big);

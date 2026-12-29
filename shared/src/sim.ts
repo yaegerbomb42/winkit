@@ -1,7 +1,7 @@
 import { BODY, BTN, DT, LEG, MOVE, POWER, POWERS, PW, RECOIL_DELAY, WEAPONS } from "./constants";
-import { approach, clamp, hash01, lerp, v3, viewDir, type Vec3 } from "./math";
+import { approach, clamp, hash01, v3, viewDir, type Vec3 } from "./math";
 import type { WorldPhysics } from "./physics";
-import { STREAK, VEHICLES, steer } from "./streaks";
+import { STREAK, VEHICLES, scrape, steer } from "./streaks";
 
 /*
  * The player simulation. The server runs it with authority; the client runs the same code to
@@ -26,9 +26,9 @@ export const SIM_FIELDS = [
   "slideCd", "air", "jumpBuf", "prev", "lean", "tac", "sprint", "leg", "legFloor",
   "fx", "fy", "fz", "tx", "ty", "tz", "mdur", "mout",
   "ads", "ammo", "reload", "reloadDur", "fireCd", "burst", "sinceShot", "shots", "recP", "recY", "swP", "swY", "weaponLock", "time",
-  "weapon", "spin", "size", "cdPounce", "cdFlash", "cdMega", "cdGiant", "flashT", "megaT", "giantT",
+  "weapon", "spin", "size", "cdPounce", "cdFlash", "cdMega", "cdShield", "flashT", "megaT", "shieldT",
   "holster", "holsterAmmo",
-  "ride", "rideYaw", "doubleT", "juggT", "uavT",
+  "ride", "rideYaw", "wheel", "doubleT", "juggT", "uavT",
 ] as const;
 export type SimField = (typeof SIM_FIELDS)[number];
 export type SimState = Record<SimField, number>;
@@ -46,7 +46,7 @@ export function copySim(from: SimState, to: SimState): SimState {
 
 export const EV = {
   fire: 1, jump: 2, land: 4, slide: 8, mantle: 16, reload: 32, reloaded: 64, pounce: 128, empty: 256,
-  flash: 512, mega: 1024, giant: 2048, denied: 4096, swap: 8192,
+  flash: 512, mega: 1024, shield: 2048, swap: 8192,
 } as const;
 export interface StepOut { ev: number; ox: number; oy: number; oz: number; dx: number; dy: number; dz: number; landSpeed: number }
 export const createStepOut = (): StepOut => ({ ev: 0, ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 0, landSpeed: 0 });
@@ -56,11 +56,9 @@ export interface StepEnv { /** Countdown: look but do not move or act. */ frozen
 const down = (t: number) => (t - DT < 1e-5 ? 0 : t - DT);
 
 /** The four clocks, in the order of POWERS. */
-export const POWER_CD = ["cdPounce", "cdFlash", "cdMega", "cdGiant"] as const satisfies readonly SimField[];
-export const powerTime = (s: SimState, i: number) => (i === PW.flash ? s.flashT : i === PW.mega ? s.megaT : i === PW.giant ? s.giantT : 0);
-/** Collision size. A giant is as tall as it looks but slimmer. */
-export const bodyRadius = (size: number) => lerp(BODY.radius, POWER.giantRadius, clamp((size - 1) / (POWER.giantSize - 1), 0, 1));
-const bodyHeight = (s: SimState) => (s.crouched ? BODY.crouchHeight : BODY.standHeight) * s.size;
+export const POWER_CD = ["cdPounce", "cdFlash", "cdMega", "cdShield"] as const satisfies readonly SimField[];
+export const powerTime = (s: SimState, i: number) => (i === PW.flash ? s.flashT : i === PW.mega ? s.megaT : i === PW.shield ? s.shieldT : 0);
+const bodyHeight = (s: SimState) => (s.crouched ? BODY.crouchHeight : BODY.standHeight);
 export const horizSpeed = (s: SimState) => Math.hypot(s.vx, s.vz);
 
 /** Camera and muzzle origin. Shots start exactly here, so what you see is what you can hit. */
@@ -91,7 +89,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   if (s.leg > s.legFloor) s.leg = Math.max(s.legFloor, s.leg - DT * LEG.recoverPerSecond);
 
   s.doubleT = down(s.doubleT); s.juggT = down(s.juggT); s.uavT = down(s.uavT);
-  powers(s, pressed, mx, my, w, out);
+  powers(s, pressed, mx, my, out);
 
   const wantAds = (btn & BTN.ads) !== 0 && s.reload <= 0;
   const wantFire = (btn & BTN.fire) !== 0;
@@ -107,7 +105,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   s.tac = s.sprint === 2 ? down(s.tac) : Math.min(MOVE.tacTime, s.tac + DT * MOVE.tacRefill);
   if (s.sprint) s.weaponLock = gun.sprintOut;
 
-  if (ride) { s.mode = MODE.walk; s.crouched = 0; steer(s, ride, mx, my); integrate(s, w, out, ride.height, ride.radius); }
+  if (ride) { s.mode = MODE.walk; s.crouched = 0; steer(s, ride, mx, my, (btn & BTN.jump) !== 0); integrate(s, w, out, ride.height, ride.radius); if (w.wallX || w.wallZ) scrape(s, w.wallX, w.wallZ); }
   else move(s, btn, pressed, mx, my, w, out, gun.speed);
 
   // ---- Stance, eye height and lean
@@ -132,13 +130,13 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   weapon(s, pressed, out, wantAds, wantFire);
 }
 
-/** What a driver can still do with their hands. */
-const DRIVER_BUTTONS = BTN.fire | BTN.ads | BTN.reload | BTN.mega | BTN.use | BTN.swap;
+/** What a driver can still do with their hands. Jump is the handbrake. */
+const DRIVER_BUTTONS = BTN.fire | BTN.ads | BTN.reload | BTN.mega | BTN.use | BTN.swap | BTN.jump;
 
 /** The four powers. All of them are movement or state of one body, so the client predicts them outright. */
-function powers(s: SimState, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut) {
+function powers(s: SimState, pressed: number, mx: number, my: number, out: StepOut) {
   for (const k of POWER_CD) s[k] = down(s[k]);
-  s.megaT = down(s.megaT); s.giantT = down(s.giantT);
+  s.megaT = down(s.megaT); s.shieldT = down(s.shieldT);
   if (s.flashT > 0) {
     s.flashT = down(s.flashT);
     if (!s.flashT) { const v = horizSpeed(s); if (v > POWER.flashExit) { s.vx *= POWER.flashExit / v; s.vz *= POWER.flashExit / v; } }
@@ -152,28 +150,13 @@ function powers(s: SimState, pressed: number, mx: number, my: number, w: WorldPh
   }
   if (pressed & BTN.flash && s.cdFlash <= 0) { s.flashT = POWERS[PW.flash]!.duration; s.cdFlash = POWERS[PW.flash]!.cooldown; s.tac = MOVE.tacTime; out.ev |= EV.flash; }
   if (pressed & BTN.mega && s.cdMega <= 0) { s.megaT = POWERS[PW.mega]!.duration; s.cdMega = POWERS[PW.mega]!.cooldown; out.ev |= EV.mega; }
-  if (pressed & BTN.giant && s.cdGiant <= 0 && s.giantT <= 0) { // A power core can reset the cooldown mid-transformation
-    if (roomToGrow(s, w)) { s.giantT = POWERS[PW.giant]!.duration; s.cdGiant = POWERS[PW.giant]!.cooldown; s.mode = MODE.walk; out.ev |= EV.giant; }
-    else { s.cdGiant = POWER.deniedCooldown; out.ev |= EV.denied; }
+  if (pressed & BTN.shield && s.cdShield <= 0 && s.shieldT <= 0) { // A power core can reset the cooldown while it lasts
+    s.shieldT = POWERS[PW.shield]!.duration; s.cdShield = POWERS[PW.shield]!.cooldown; out.ev |= EV.shield;
   }
-  const want = s.giantT > 0 ? POWER.giantSize : 1;
-  if (s.size !== want) {
-    const next = approach(s.size, want, POWER.giantGrow * DT);
-    if (next < s.size || w.fits(s.x, s.y, s.z, BODY.standHeight * next, bodyRadius(next))) s.size = next;
-  }
-}
-/** Is there space for a giant here, or within a step or two? Moves the player there if so. */
-function roomToGrow(s: SimState, w: WorldPhysics): boolean {
-  const h = BODY.standHeight * POWER.giantSize, r = POWER.giantRadius;
-  for (let i = 0; i < 17; i++) {
-    const a = i * Math.PI / 4, d = i === 0 ? 0 : i <= 8 ? 0.6 : 1.2, x = s.x + Math.cos(a) * d, z = s.z + Math.sin(a) * d;
-    if (w.fits(x, s.y, z, h, r) && (!d || w.rayDistance(s.x, s.y + 0.9, s.z, Math.cos(a), 0, Math.sin(a), d, true) < 0)) { s.x = x; s.z = z; return true; }
-  }
-  return false;
 }
 
 function move(s: SimState, btn: number, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut, carry: number) {
-  const small = s.size < 1.3, radius = bodyRadius(s.size), stand = BODY.standHeight * s.size, flash = s.flashT > 0;
+  const radius = BODY.radius, stand = BODY.standHeight, flash = s.flashT > 0;
   const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw);
   const wx = cos * mx - sin * my, wz = -sin * mx - cos * my; // World-space wish direction
   s.jumpBuf = pressed & BTN.jump ? MOVE.jumpBuffer : down(s.jumpBuf);
@@ -192,7 +175,7 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
 
   // ---- Ladders
   let ladder = null;
-  if (small) for (const l of w.ladders) if (s.x > l.x0 && s.x < l.x1 && s.z > l.z0 && s.z < l.z1 && s.y > l.y0 - 0.1 && s.y < l.y1) ladder = l;
+  for (const l of w.ladders) if (s.x > l.x0 && s.x < l.x1 && s.z > l.z0 && s.z < l.z1 && s.y > l.y0 - 0.1 && s.y < l.y1) ladder = l;
   if (ladder && (s.mode === MODE.climb || -(wx * ladder.nx + wz * ladder.nz) > 0.3)) {
     s.mode = MODE.climb; s.crouched = 0; s.air = 0;
     const dir = s.pitch < -0.7 ? -my : my;
@@ -243,7 +226,7 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
     let max: number = s.crouched ? MOVE.crouch : s.sprint === 2 ? MOVE.tacSprint : s.sprint ? MOVE.sprint : MOVE.walk;
     if (!s.sprint) max = Math.min(max, max + (MOVE.ads - max) * s.ads);
     if (my < 0) max *= 0.86;
-    max *= legSpeed * carry * lerp(1, POWER.giantSpeed, clamp((s.size - 1) / 4, 0, 1));
+    max *= legSpeed * carry;
     if (flash) max = POWER.flashSpeed;
     const dvx = wx * max - s.vx, dvz = wz * max - s.vz, d = Math.hypot(dvx, dvz);
     const moving = mx !== 0 || my !== 0;
@@ -261,12 +244,12 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
   }
 
   // ---- Jump, vault, mantle
-  const canClimb = my > 0 && small && (s.jumpBuf > 0 || (!s.grounded && (btn & BTN.jump) !== 0 && s.vy < 3.5));
+  const canClimb = my > 0 && (s.jumpBuf > 0 || (!s.grounded && (btn & BTN.jump) !== 0 && s.vy < 3.5));
   if (canClimb && tryMantle(s, w, speed)) { s.jumpBuf = 0; s.slideCd = Math.max(s.slideCd, 0.2); out.ev |= EV.mantle; return; }
   if (s.jumpBuf > 0 && (s.grounded || s.air < MOVE.coyote) && s.vy <= 0.01) {
     if (!s.crouched || s.mode === MODE.slide || w.fits(s.x, s.y, s.z, stand, radius)) {
       if (s.mode === MODE.slide) s.slideCd = MOVE.slideCooldown;
-      s.mode = MODE.walk; s.vy = MOVE.jump * (1 - s.leg * 0.3) * (small ? 1 : POWER.giantJump); s.grounded = 0; s.air = MOVE.coyote; s.jumpBuf = 0;
+      s.mode = MODE.walk; s.vy = MOVE.jump * (1 - s.leg * 0.3); s.grounded = 0; s.air = MOVE.coyote; s.jumpBuf = 0;
       out.ev |= EV.jump;
     }
   }
@@ -278,7 +261,7 @@ function integrate(s: SimState, w: WorldPhysics, out: StepOut, height: number, r
   const stick = s.grounded !== 0 && s.vy <= 0;
   if (!stick) s.vy = Math.max(-MOVE.maxFall, s.vy - MOVE.gravity * DT); else s.vy = 0;
   const ox = s.x, oz = s.z, fall = s.vy, wasAir = !s.grounded;
-  w.move(s, s.vx * DT, s.vy * DT, s.vz * DT, height, radius, stick, s.size);
+  w.move(s, s.vx * DT, s.vy * DT, s.vz * DT, height, radius, stick);
   if (w.wallX || w.wallZ) {
     // Lose only the speed that was going into the wall.
     const into = s.vx * w.wallX + s.vz * w.wallZ;

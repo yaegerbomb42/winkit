@@ -5,7 +5,7 @@ import { Kit, kitMaterial } from "./kit";
 const H = Math.PI / 2;
 /** A vehicle: one body, and wheels that turn. */
 interface Rig { root: THREE.Group; wheels: { spin: THREE.Object3D; steer: THREE.Object3D | null; radius: number }[]; bars: THREE.Object3D | null }
-interface Ridden { rig: Rig; kind: number; x: number; z: number; yaw: number; seen: boolean }
+interface Ridden { rig: Rig; kind: number; x: number; y: number; z: number; yaw: number; seen: boolean }
 interface DogView { root: THREE.Group; legs: THREE.Object3D[]; head: THREE.Object3D; tail: THREE.Object3D; to: THREE.Vector3; yaw: number; phase: number; owner: number }
 interface Flash { mesh: THREE.Mesh; t: number }
 
@@ -148,11 +148,12 @@ export class Machines {
   /** Under somebody. Without a heading of their own, other people's vehicles point the way they travel. */
   ride(id: number, kind: number, x: number, y: number, z: number, look: number, dt: number, heading: number | null): number {
     let r = this.ridden.get(id); if (r && r.kind !== kind) { this.scene.remove(r.rig.root); r = undefined; }
-    if (!r) { r = { rig: this.build(kind), kind, x, z, yaw: heading ?? look, seen: true }; this.ridden.set(id, r); }
-    const dx = x - r.x, dz = z - r.z, moved = Math.hypot(dx, dz), before = r.yaw; r.x = x; r.z = z; r.seen = true;
+    if (!r) { r = { rig: this.build(kind), kind, x, z, y, yaw: heading ?? look, seen: true }; this.ridden.set(id, r); }
+    const dx = x - r.x, dz = z - r.z, climb = y - r.y, moved = Math.hypot(dx, dz), before = r.yaw; r.x = x; r.y = y; r.z = z; r.seen = true;
     if (heading !== null) r.yaw = heading; else if (moved > 0.01 * Math.max(1, dt * 60)) { const way = Math.atan2(-dx, -dz), back = Math.cos(way - r.yaw) < 0; r.yaw = lerpAngle(r.yaw, back ? way + Math.PI : way, 1 - Math.exp(-12 * dt)); }
     const root = r.rig.root, along = -(dx * Math.sin(r.yaw) + dz * Math.cos(r.yaw)), turn = Math.atan2(Math.sin(r.yaw - before), Math.cos(r.yaw - before)) / Math.max(dt, 1e-3), steer = Math.max(-0.5, Math.min(0.5, turn * 0.22)) * (along < 0 ? -1 : 1), speed = moved / Math.max(dt, 1e-3);
-    root.position.set(x, y + Math.sin(this.t * 31) * 0.004, z); root.rotation.set(0, r.yaw, root.rotation.z + (-turn * Math.min(speed, 20) * 0.0018 - root.rotation.z) * (1 - Math.exp(-8 * dt)));
+    root.position.set(x, y + Math.sin(this.t * 31) * 0.004, z); const soft = 1 - Math.exp(-8 * dt); // Nose up a slope, leaning out of a turn
+    root.rotation.set(root.rotation.x + (moved > 0.005 ? Math.max(-0.45, Math.min(0.45, Math.atan2(climb, along))) - root.rotation.x : 0) * soft, r.yaw, root.rotation.z + (-turn * Math.min(speed, 20) * 0.0035 - root.rotation.z) * soft, "YXZ");
     for (const w of r.rig.wheels) { w.spin.rotation.x -= along / w.radius; if (w.steer) w.steer.rotation.y += (steer - w.steer.rotation.y) * (1 - Math.exp(-14 * dt)); } if (r.rig.bars) r.rig.bars.rotation.y = r.rig.wheels[0]!.steer!.rotation.y;
     return speed;
   }

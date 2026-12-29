@@ -55,7 +55,7 @@ export class Sight {
     return me.sim.uavT > 0 || this.given(q, t) || (me.visible.get(q.id)?.until ?? -1) >= t || (q.sim.ride > 0 && away(me, q) < ENGINE);
   }
   /** The map marks these for everybody. */
-  private given(q: Player, t: number): boolean { return q.sim.giantT > 0 || q.sim.size > 2 || q.loudUntil >= t; }
+  private given(q: Player, t: number): boolean { return q.loudUntil >= t; }
 
   private pair(me: Player, other: Player, t: number, turn: number): void {
     let s = me.visible.get(other.id);
@@ -90,8 +90,8 @@ export class Sight {
     put(EYE, x, y, z, false); put(FEET, s.x, s.y + 0.3, s.z, false); if (!all) return;
     const moving = (b.moving = Math.hypot(s.vx, s.vy, s.vz) > 0.2); put(SOON, x + s.vx * LEAD, y + Math.max(0, s.vy) * LEAD, z + s.vz * LEAD, moving); if (!ok[SOON]) put(SOON, x, y, z, false);
     if (p.bot) return; // Nobody looks through a bot's eyes
-    if (s.ride > 0 || s.size > 2) { // Seen from outside, the way the browser places its camera
-      const d = viewDir(s.yaw, s.pitch), far = s.ride > 0 && s.size < 2 ? 5.4 : 3.4 * s.size; put(ABOVE, x - d.x * far, y - d.y * far + 0.5, z - d.z * far, true);
+    if (s.ride > 0) { // Seen from outside, the way the browser places its camera
+      const d = viewDir(s.yaw, s.pitch), far = 5.4; put(ABOVE, x - d.x * far, y - d.y * far + 0.5, z - d.z * far, true);
     } else put(ABOVE, x, y + ASIDE, z, true);
     const w = ASIDE * Math.max(1, s.size); b.sides = !b.sides; // Two sides at a time
     if (b.sides) { put(EAST, x + w, y, z, true); put(WEST, x - w, y, z, true); } else { put(SOUTH, x, y, z + w, true); put(NORTH, x, y, z - w, true); }

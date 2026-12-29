@@ -95,7 +95,6 @@ export class View {
   cull(a: Actor, e: EntitySample, phys: WorldPhysics, now: number) {
     if (now < a.nextCheck) return !a.occluded;
     a.nextCheck = now + 70 + Math.random() * 40;
-    if (e.size > 1.3) { a.occluded = false; return true; }
     const c = this.camera.position, dx = e.x - c.x, dz = e.z - c.z, d = Math.hypot(dx, dz) || 1, rx = (-dz / d) * 1.1, rz = (dx / d) * 1.1;
     a.occluded = d > 4 && !phys.clear(c.x, c.y, c.z, e.x, e.y + 1.7, e.z) && !phys.clear(c.x, c.y, c.z, e.x + rx, e.y + 1.2, e.z + rz) && !phys.clear(c.x, c.y, c.z, e.x - rx, e.y + 1.2, e.z - rz)
       && !phys.clear(c.x, c.y, c.z, e.x + rx, e.y + 0.3, e.z + rz) && !phys.clear(c.x, c.y, c.z, e.x - rx, e.y + 0.3, e.z - rz) && !phys.clear(c.x, c.y, c.z, e.x, e.y + 0.8, e.z);

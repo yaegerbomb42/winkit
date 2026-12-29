@@ -81,23 +81,21 @@ export class Streaks {
   // ---- Juggernaut
 
   private armour(p: Player) {
-    const extra = STREAK.juggernautHealth - HEALTH;
-    if (p.giant) { p.beforeGiant = STREAK.juggernautHealth; p.health += extra; } else p.health = STREAK.juggernautHealth;
+    p.body = STREAK.juggernautHealth;
     p.sim.juggT = STREAK.juggernautTime; p.juggernaut = true;
   }
   /** Every tick for a living body: the extra health lasts as long as its clock. */
   sustain(p: Player) {
     if (!p.juggernaut || p.sim.juggT > 0) return;
-    p.juggernaut = false;
-    if (p.giant) { p.health = Math.max(1, p.health - Math.max(0, p.beforeGiant - HEALTH)); p.beforeGiant = Math.min(HEALTH, p.beforeGiant); } else p.health = Math.min(p.health, HEALTH);
+    p.juggernaut = false; p.body = Math.min(p.body, HEALTH);
   }
 
   // ---- Vehicles
 
   private mount(p: Player, kind: number, yaw: number): boolean {
     const s = p.sim, v = VEHICLES[kind]!;
-    if (s.ride || s.size > 1.3 || !this.m.phys.fits(s.x, s.y, s.z, v.height, v.radius)) return false;
-    s.ride = kind; s.rideYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw)); s.vx = s.vz = 0; s.flashT = 0; s.crouched = 0; s.mode = 0; s.lean = 0;
+    if (s.ride || !this.m.phys.fits(s.x, s.y, s.z, v.height, v.radius)) return false;
+    s.ride = kind; s.wheel = 0; s.rideYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw)); s.vx = s.vz = 0; s.flashT = 0; s.crouched = 0; s.mode = 0; s.lean = 0;
     return true;
   }
   private leaveVehicle(p: Player) {
@@ -126,7 +124,7 @@ export class Streaks {
     const s = p.sim, v = VEHICLES[s.ride], speed = Math.hypot(s.vx, s.vz), t = this.m.tickNo;
     if (!v || speed < RIDE.ramSpeed) return;
     for (const q of this.m.players.values()) {
-      if (q === p || !q.alive || q.sim.size > 2 || t < q.protectedUntil || t < (this.rammed.get(q.id) ?? 0)) continue;
+      if (q === p || !q.alive || t < q.protectedUntil || t < (this.rammed.get(q.id) ?? 0)) continue;
       const dx = q.sim.x - s.x, dz = q.sim.z - s.z;
       if (Math.hypot(dx, dz) > v.bumper || Math.abs(q.sim.y - s.y) > 1.4 || dx * s.vx + dz * s.vz < 0) continue;
       this.rammed.set(q.id, t + secs(RIDE.ramEvery)); this.m.harm(p, q, CAUSE.roadkill, speed * v.ram); if (this.m.phase === "ended") return;

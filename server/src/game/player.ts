@@ -15,8 +15,8 @@ export class Player {
   shots: ClipShot[] = [];
   connected = true;
   vote = false;
-  /** Was a giant last tick, and the health to return to afterwards. */
-  giant = false; beforeGiant = HEALTH;
+  /** What is left of a Shield. It is part of `health`, takes damage first and goes when the clock runs out. */
+  shield = 0;
   /** Finishing position; 0 while still in it. */
   place = 0;
   /** Has voice chat switched on. */
@@ -43,6 +43,12 @@ export class Player {
   private ring: EntitySample[] = [];
   private newest = -1; private oldest = 0;
 
+  /** Health of the body itself, without a Shield. */
+  get body(): number { return this.health - this.shield; }
+  set body(v: number) { this.health = v + this.shield; }
+  hurt(amount: number): void { this.shield = Math.max(0, this.shield - amount); this.health -= amount; }
+  raiseShield(amount: number): void { this.dropShield(); this.shield = amount; this.health += amount; }
+  dropShield(): void { this.health -= this.shield; this.shield = 0; }
   constructor(readonly id: number, public name: string, public weapon: number = WP.pistol, /** Played by the computer. */ readonly bot = false) {
     this.sim = createSim(weapon);
     for (let i = 0; i < NET.historyTicks; i++) this.ring.push({ id, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, lean: 0, weapon: 0, size: 1 });
@@ -62,7 +68,7 @@ export class Player {
     return (s.grounded ? FL.grounded : 0) | (s.mode === MODE.slide ? FL.slide : 0) | (s.mode === MODE.mantle ? FL.mantle : 0)
       | (s.mode === MODE.climb ? FL.climb : 0) | (s.ads > 0.5 ? FL.ads : 0) | (s.reload > 0 ? FL.reload : 0) | (s.sprint ? FL.sprint : 0)
       | (s.leg > 0.2 ? FL.limp : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0)
-      | (s.giantT > 0 ? FL.giant : 0) | (s.crouched ? FL.crouch : 0) | (tick < this.protectedUntil ? FL.protected : 0)
+      | (s.shieldT > 0 ? FL.shield : 0) | (s.crouched ? FL.crouch : 0) | (tick < this.protectedUntil ? FL.protected : 0)
       | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0);
   }
   record(tick: number) {

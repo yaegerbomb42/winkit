@@ -16,7 +16,7 @@ export function flightStep(p: Flyer, w: WorldPhysics): FlyStep {
   step.hit = !!h; if (h) { step.length = h.distance; step.nx = h.nx; step.ny = h.ny; step.nz = h.nz; step.material = h.material; }
   return step;
 }
-/** Moves along a step. Returns true when the flight is over; Mega Rounds bounce first. */
+/** Moves along a step. Returns true when the flight is over; Heavy Rounds glance off once. */
 export function flightAdvance(p: Flyer, s: FlyStep): boolean {
   p.x += s.dx * s.length; p.y += s.dy * s.length; p.z += s.dz * s.length;
   if (!s.hit) return p.y < -30;

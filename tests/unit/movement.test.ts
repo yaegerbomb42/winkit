@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, BTN, DETAIL_RANGE, EV, MODE, MOVE, POWER, POWERS, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, eyePosition, initPhysics, meridian, zoneMargin } from "@winkit/shared";
+import { BODY, BTN, DETAIL_RANGE, EV, MODE, MOVE, POWERS, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, initPhysics, meridian, zoneMargin } from "@winkit/shared";
 import { at, flatWorld, run, speed } from "./helpers";
 
 let flat: WorldPhysics;
@@ -94,24 +94,20 @@ describe("leg injury", () => {
 });
 
 describe("powers", () => {
-  it("pounce clears a two-storey building", () => {
+  it("Boost Jump reaches a low roof but not over a house", () => {
     const s = at(0, 30); run(s, flat, 30, { my: 1, buttons: BTN.sprint }); let top = 0; const z = s.z, ev = run(s, flat, 1, { my: 1, buttons: BTN.sprint | BTN.pounce }); expect(ev & EV.pounce).toBeTruthy();
-    run(s, flat, 100, { my: 1, buttons: BTN.sprint }, () => { top = Math.max(top, s.y); }); expect(top).toBeGreaterThan(6); expect(z - s.z).toBeGreaterThan(18);
+    run(s, flat, 90, { my: 1, buttons: BTN.sprint }, () => { top = Math.max(top, s.y); }); expect(top).toBeGreaterThan(3); expect(top).toBeLessThan(4); expect(z - s.z).toBeGreaterThan(9);
   });
-  it("flash run is three times as fast as sprinting, for one second", () => {
-    const s = at(0, 38); run(s, flat, 1, { my: 1, buttons: BTN.flash }); let fast = 0; run(s, flat, 100, { my: 1, buttons: BTN.sprint }, () => { if (speed(s) > MOVE.sprint * 2.5) fast++; s.z = 20; }); expect(fast).toBeGreaterThan(60); expect(fast).toBeLessThan(82);
+  it("Adrenaline is faster than a tactical sprint for three seconds", () => {
+    const s = at(0, 38); run(s, flat, 1, { my: 1, buttons: BTN.flash }); let fast = 0; run(s, flat, 260, { my: 1, buttons: BTN.sprint }, () => { if (speed(s) > MOVE.tacSprint * 1.2) fast++; s.z = 20; }); expect(fast).toBeGreaterThan(160); expect(fast).toBeLessThan(185);
   });
-  it("giant grows to five times the size, shrinks back, and is refused indoors", async () => {
-    const s = at(0, 0); run(s, flat, 60, { buttons: BTN.giant }); expect(s.size).toBeCloseTo(POWER.giantSize, 2); expect(eyePosition(s).y).toBeCloseTo(5 * BODY.standEye, 1); run(s, flat, 60 * 7, {}); expect(s.size).toBeCloseTo(1, 2);
-    const w = await flatWorld((b) => b.box(0, 3, 0, 8, 0.3, 8, "concrete")), t = at(0, 0); expect(run(t, w, 5, { buttons: BTN.giant }) & EV.denied).toBeTruthy(); expect(t.size).toBe(1); expect(t.cdGiant).toBeLessThan(1);
-  });
-  it("a giant cannot become a giant again until it has shrunk, even with the cooldown reset", () => {
-    const s = at(0, 0); run(s, flat, 1, { buttons: BTN.giant }); run(s, flat, 10, {}); s.cdGiant = 0; const left = s.giantT;
-    expect(run(s, flat, 1, { buttons: BTN.giant }) & (EV.giant | EV.denied)).toBe(0); expect(s.giantT).toBeLessThan(left); expect(s.cdGiant).toBe(0);
-    run(s, flat, 60 * 7, {}); expect(s.giantT).toBe(0); expect(run(s, flat, 1, { buttons: BTN.giant }) & EV.giant).toBeTruthy();
+  it("a Shield cannot be renewed while it lasts, even with the cooldown reset", () => {
+    const s = at(0, 0); run(s, flat, 1, { buttons: BTN.shield }); run(s, flat, 10, {}); s.cdShield = 0; const left = s.shieldT;
+    expect(run(s, flat, 1, { buttons: BTN.shield }) & EV.shield).toBe(0); expect(s.shieldT).toBeLessThan(left); expect(s.cdShield).toBe(0);
+    run(s, flat, 60 * 8, {}); expect(s.shieldT).toBe(0); expect(run(s, flat, 1, { buttons: BTN.shield }) & EV.shield).toBeTruthy();
   });
   it("every power has its own cooldown", () => {
-    for (const [i, b] of [BTN.pounce, BTN.flash, BTN.mega, BTN.giant].entries()) { const s = at(0, 0), e = [EV.pounce, EV.flash, EV.mega, EV.giant][i]!; let n = 0; const ticks = Math.round(60 * (POWERS[i]!.cooldown * 1.5)); for (let k = 0; k < ticks; k++) if (run(s, flat, 1, { buttons: k % 10 < 5 ? b : 0 }) & e) n++; expect(n, POWERS[i]!.name).toBe(2); }
+    for (const [i, b] of [BTN.pounce, BTN.flash, BTN.mega, BTN.shield].entries()) { const s = at(0, 0), e = [EV.pounce, EV.flash, EV.mega, EV.shield][i]!; let n = 0; const ticks = Math.round(60 * (POWERS[i]!.cooldown * 1.5)); for (let k = 0; k < ticks; k++) if (run(s, flat, 1, { buttons: k % 10 < 5 ? b : 0 }) & e) n++; expect(n, POWERS[i]!.name).toBe(2); }
   });
 });
 
@@ -140,11 +136,19 @@ describe("Meridian", () => {
 });
 
 describe("nobody gets out", () => {
+  it("pressed a little into the ground, a body comes up where it is, not out at the far side", async () => {
+    const w = await flatWorld(() => {});
+    for (const deep of [0.05, 0.12, 0.19, 0.4]) for (const vy of [0, 3, -6]) { const s = at(5, 5); s.y = -deep; s.vy = vy; run(s, w, 30, {}); expect(Math.hypot(s.x - 5, s.z - 5), `${deep} m deep, vy ${vy}`).toBeLessThan(0.5); expect(s.y).toBeCloseTo(0, 2); }
+  });
+  it("jumping under a low beam leaves you where you are", async () => {
+    const w = await flatWorld((b) => b.box(0, 1.9, 0, 6, 0.3, 6, "concrete"));
+    for (let k = 0; k < 40; k++) { const s = at(-3.6 + k * 0.18, 0.4); run(s, w, 90, { my: k % 2, buttons: k % 3 ? BTN.jump : BTN.pounce }); run(s, w, 40, { buttons: BTN.jump }); expect(Math.hypot(s.x, s.z), `start ${k}`).toBeLessThan(25); expect(s.y).toBeGreaterThan(-0.1); }
+  });
   it("Meridian holds players who use every power against its edges", () => {
     const map = meridian(), w = new WorldPhysics(map); let seed = 10; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     for (let p = 0; p < 36; p++) {
       const sp = map.spawns[Math.floor(rnd() * map.spawns.length)]!, s = at(sp.x, sp.z, sp.y), side = p % 4, out = [0, Math.PI / 2, Math.PI, -Math.PI / 2][side]!;
-      for (let k = 0; k < 45; k++) { s.cdPounce = s.cdFlash = 0; if (k % 9 === 8) s.cdGiant = 0; const b = [BTN.pounce, BTN.flash, BTN.jump, k % 9 === 8 ? BTN.giant : 0][Math.floor(rnd() * 4)]!; run(s, w, 1, { my: 1, yaw: out + rnd() - 0.5, buttons: b | BTN.sprint }); run(s, w, 24, { my: 1, mx: rnd() - 0.5, yaw: out + (rnd() - 0.5) * 1.2, buttons: BTN.sprint | (rnd() < 0.4 ? BTN.jump : 0) }); expect(Math.abs(s.x), `x after ${k}`).toBeLessThan(map.bounds.x + 3); expect(Math.abs(s.z), `z after ${k}`).toBeLessThan(map.bounds.z + 3); expect(s.y).toBeGreaterThan(-4); expect(s.y).toBeLessThan(60); }
+      for (let k = 0; k < 45; k++) { s.cdPounce = s.cdFlash = 0; if (k % 9 === 8) s.cdShield = 0; const b = [BTN.pounce, BTN.flash, BTN.jump, k % 9 === 8 ? BTN.shield : 0][Math.floor(rnd() * 4)]!; run(s, w, 1, { my: 1, yaw: out + rnd() - 0.5, buttons: b | BTN.sprint }); run(s, w, 24, { my: 1, mx: rnd() - 0.5, yaw: out + (rnd() - 0.5) * 1.2, buttons: BTN.sprint | (rnd() < 0.4 ? BTN.jump : 0) }); expect(Math.abs(s.x), `x after ${k}`).toBeLessThan(map.bounds.x + 3); expect(Math.abs(s.z), `z after ${k}`).toBeLessThan(map.bounds.z + 3); expect(s.y).toBeGreaterThan(-4); expect(s.y).toBeLessThan(60); }
     }
   }, 30000);
 });

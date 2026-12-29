@@ -125,7 +125,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   /** Connection lost without leaving: hold the seat for a while. */
   onDrop(client: Client) {
     this.match.setConnected(this.ids.get(client.sessionId) ?? 0, false);
-    this.allowReconnection(client, NET.reconnectSeconds);
+    this.allowReconnection(client, NET.reconnectSeconds).catch(() => {}); // Nobody came back in time, or the room is closing: onLeave tidies up
   }
   onReconnect(client: Client) {
     const id = this.ids.get(client.sessionId);

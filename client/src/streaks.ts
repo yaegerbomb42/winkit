@@ -32,7 +32,7 @@ export class StreakBoard {
   bolt(b: Bolt, now: number): void { this.due.push({ b, at: now + b.wait * 1000 }); this.view.effects.ring(b, 0, 1, 0, STREAK.boltRadius, b.wait, 0x9fc8ff); this.audio.at("crackle", b, 1, 70); }
   /** What E would do about vehicles, if anything. */
   hint(s: SimState, key: string): string {
-    if (s.ride) return `[${key}] Get out`;
+    if (s.ride) return `[${key}] Get out   [Space] Handbrake`;
     for (const v of this.parked.values()) if (canBoard(s, v)) return `[${key}] Drive ${VEHICLES[v.kind]?.name ?? "vehicle"}`;
     return "";
   }

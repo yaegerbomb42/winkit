@@ -151,6 +151,8 @@ export class WorldPhysics {
     if (d2 > 1e-12) { const d = Math.sqrt(d2); ex /= d; ez /= d; c.depth = r - d; }
     else {
       const fx = s.hx - Math.abs(lx), fz = s.hz - Math.abs(lz);
+      // Pressed into a floor, by a beam overhead say: come up. Sideways would be the far end of the map
+      if (up < h / 2 && up < r + Math.min(fx, fz)) { c.ny = 1; c.depth = up; return true; }
       if (fx < fz) { ex = lx < 0 ? -1 : 1; ez = 0; c.depth = r + fx; } else { ex = 0; ez = lz < 0 ? -1 : 1; c.depth = r + fz; }
     }
     c.nx = m[0]! * ex + m[6]! * ez; c.nz = m[2]! * ex + m[8]! * ez;
@@ -214,18 +216,18 @@ export class WorldPhysics {
    * Moves a body (feet at `pos`) by a delta, sliding along walls. While `stick` is set it also steps
    * over kerbs and hugs the ground downhill. Writes the new position into `pos`.
    */
-  move(pos: { x: number; y: number; z: number }, dx: number, dy: number, dz: number, h: number, r: number, stick: boolean, scale = 1) {
+  move(pos: { x: number; y: number; z: number }, dx: number, dy: number, dz: number, h: number, r: number, stick: boolean) {
     const p = this.p, sx = pos.x, sy = pos.y, sz = pos.z;
     const len = Math.max(Math.hypot(dx, dz), Math.abs(dy)), n = Math.max(1, Math.ceil(len / 0.16));
-    this.gather(sx + dx / 2, sz + dz / 2, Math.min(sy, sy + dy) - 0.5 * scale, Math.max(sy, sy + dy) + h + 0.5, r + len / 2 + 0.05);
+    this.gather(sx + dx / 2, sz + dz / 2, Math.min(sy, sy + dy) - 0.5, Math.max(sy, sy + dy) + h + 0.5, r + len / 2 + 0.05);
     this.grounded = this.ceiling = false; this.wallX = this.wallZ = 0;
     p.x = sx; p.y = sy; p.z = sz;
-    const step = stick ? MOVE.stepHeight * scale : dy <= 0 ? 0.17 : 0.04;
+    const step = stick ? MOVE.stepHeight : dy <= 0 ? 0.17 : 0.04;
     for (let i = 0; i < n; i++) { p.x += dx / n; p.y += dy / n; p.z += dz / n; this.resolve(h, r, step); }
     if (stick && !this.ceiling) {
       const bx = p.x, by = p.y, bz = p.z, g = this.grounded, wx = this.wallX, wz = this.wallZ;
       this.grounded = false;
-      const snap = MOVE.snap * scale; p.y -= snap; this.resolve(h, r, snap + 0.01);
+      const snap = MOVE.snap; p.y -= snap; this.resolve(h, r, snap + 0.01);
       if (!(this.grounded && p.y <= by + 1e-4 && Math.hypot(p.x - bx, p.z - bz) < 0.02)) { p.x = bx; p.y = by; p.z = bz; this.grounded = g; }
       this.ceiling = false; this.wallX = wx; this.wallZ = wz;
     }

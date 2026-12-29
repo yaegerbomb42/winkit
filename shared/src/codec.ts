@@ -65,7 +65,7 @@ export function readCommand(b: Uint8Array): Command | null {
 /** Entity flags, chosen so remote animation and audio need nothing else. */
 export const FL = {
   grounded: 1, slide: 2, mantle: 4, climb: 8, ads: 16, reload: 32, sprint: 64, limp: 128,
-  flash: 256, mega: 512, protected: 1024, giant: 2048, crouch: 4096, atv: 8192, car: 16384, juggernaut: 32768,
+  flash: 256, mega: 512, protected: 1024, shield: 2048, crouch: 4096, atv: 8192, car: 16384, juggernaut: 32768,
 } as const;
 export interface EntitySample extends Pose { id: number; flags: number; weapon: number }
 export const ENTITY_BYTES = 16;
@@ -94,8 +94,8 @@ export function readSim(r: Reader): SimState {
 /** Fields that would visibly diverge if prediction were wrong, with the error tolerated for each. */
 const TOLERANCE: Partial<Record<keyof SimState, number>> = {
   x: 0.004, y: 0.004, z: 0.004, vx: 0.03, vy: 0.03, vz: 0.03, eye: 0.02, mode: 0, crouched: 0, grounded: 0,
-  leg: 0.01, legFloor: 0.01, ammo: 0, reload: 0.02, cdPounce: 0.05, cdFlash: 0.05, cdMega: 0.05, cdGiant: 0.05, flashT: 0.05, megaT: 0.05, giantT: 0.05, size: 0.01, spin: 0.05, recP: 0.0005, recY: 0.0005, tac: 0.05, ads: 0.02, lean: 0.02,
-  shots: 0, weapon: 0, holster: 0, holsterAmmo: 0, ride: 0, rideYaw: 0.01, doubleT: 0.05, juggT: 0.1, uavT: 0.1,
+  leg: 0.01, legFloor: 0.01, ammo: 0, reload: 0.02, cdPounce: 0.05, cdFlash: 0.05, cdMega: 0.05, cdShield: 0.05, flashT: 0.05, megaT: 0.05, shieldT: 0.05, size: 0.01, spin: 0.05, recP: 0.0005, recY: 0.0005, tac: 0.05, ads: 0.02, lean: 0.02,
+  shots: 0, weapon: 0, holster: 0, holsterAmmo: 0, ride: 0, rideYaw: 0.01, wheel: 0.02, doubleT: 0.05, juggT: 0.1, uavT: 0.1,
 };
 const CHECK = Object.entries(TOLERANCE) as [keyof SimState, number][];
 export function simDiffers(a: SimState, b: SimState): boolean {

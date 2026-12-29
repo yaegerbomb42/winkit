@@ -107,33 +107,33 @@ const RIFLE_RECOIL: WeaponDef["recoil"] = [
 ];
 export const WEAPONS: readonly WeaponDef[] = [
   {
-    id: "rifle", name: "Assault Rifle", verb: "shot", summary: "Exact when aimed, steady when held. Good everywhere.",
-    magazine: 30, interval: 60 / 720, reload: 1.8, reloadEmpty: 2.2, adsTime: 0.17, sprintOut: 0.11, zoom: 0.78,
-    range: 300, falloffStart: 45, falloffEnd: 95, falloffMin: 0.78, damage: { head: 72, chest: 28, stomach: 28, arms: 21, legs: 18 },
+    id: "rifle", name: "Assault Rifle", verb: "shot", summary: "Steady when held. Good at most distances, best at none.",
+    magazine: 30, interval: 60 / 640, reload: 1.8, reloadEmpty: 2.2, adsTime: 0.17, sprintOut: 0.11, zoom: 0.78,
+    range: 300, falloffStart: 40, falloffEnd: 95, falloffMin: 0.7, damage: { head: 48, chest: 24, stomach: 23, arms: 19, legs: 17 },
     recoil: RIFLE_RECOIL, recoilHip: 1.25, recoilCrouch: 0.82, recoilRecover: 9,
-    hipSpreadFirst: 0.004, hipSpreadStep: 0.0032, hipSpreadMax: 0.022, moveSpread: 0.012, airSpread: 0.03, adsSpread: 0, sway: 0.0013,
+    hipSpreadFirst: 0.004, hipSpreadStep: 0.0032, hipSpreadMax: 0.022, moveSpread: 0.012, airSpread: 0.03, adsSpread: 0.0012, sway: 0.0013,
     speed: 1, spin: 0, flight: null, sound: 180,
   },
   {
     id: "sniper", name: "Bolt-Action Sniper", verb: "sniped", summary: "One round to the chest or head is enough. Hopeless from the hip.",
-    magazine: 5, interval: 1.05, reload: 2.4, reloadEmpty: 2.9, adsTime: 0.24, sprintOut: 0.18, zoom: 0.24,
-    range: 600, falloffStart: 400, falloffEnd: 600, falloffMin: 0.9, damage: { head: 250, chest: 120, stomach: 105, arms: 75, legs: 60 },
+    magazine: 5, interval: 1.25, reload: 2.4, reloadEmpty: 2.9, adsTime: 0.24, sprintOut: 0.18, zoom: 0.24,
+    range: 600, falloffStart: 400, falloffEnd: 600, falloffMin: 0.9, damage: { head: 250, chest: 120, stomach: 90, arms: 70, legs: 60 },
     recoil: [[0.034, 0.004], [0.034, -0.004]], recoilHip: 1.3, recoilCrouch: 0.8, recoilRecover: 7,
     hipSpreadFirst: 0.055, hipSpreadStep: 0, hipSpreadMax: 0.055, moveSpread: 0.03, airSpread: 0.05, adsSpread: 0, sway: 0.0016,
     speed: 0.95, spin: 0, flight: null, sound: 260,
   },
   {
-    id: "bow", name: "Hunting Bow", verb: "shot an arrow through", summary: "Arrows leave at 150 m/s, nearly silent, two a second. Lead a little.",
-    magazine: 10, interval: 0.46, reload: 1.1, reloadEmpty: 1.3, adsTime: 0.12, sprintOut: 0.08, zoom: 0.7,
-    range: 320, falloffStart: 300, falloffEnd: 320, falloffMin: 1, damage: { head: 160, chest: 74, stomach: 66, arms: 48, legs: 42 },
+    id: "bow", name: "Hunting Bow", verb: "shot an arrow through", summary: "Arrows leave at 150 m/s, nearly silent. Two to the body, or one to the head.",
+    magazine: 10, interval: 0.62, reload: 1.1, reloadEmpty: 1.3, adsTime: 0.12, sprintOut: 0.08, zoom: 0.7,
+    range: 320, falloffStart: 70, falloffEnd: 160, falloffMin: 0.8, damage: { head: 150, chest: 72, stomach: 64, arms: 46, legs: 40 },
     recoil: [[0.004, 0.001], [0.004, -0.001]], recoilHip: 1, recoilCrouch: 0.8, recoilRecover: 12,
     hipSpreadFirst: 0.006, hipSpreadStep: 0, hipSpreadMax: 0.006, moveSpread: 0.006, airSpread: 0.012, adsSpread: 0, sway: 0.0009,
     speed: 1.08, spin: 0, flight: { speed: 150, gravity: 9, radius: 0.07 }, sound: 22,
   },
   {
-    id: "tomahawk", name: "Tomahawks", verb: "axed", summary: "Five to throw. They stick where they land: walk over them to take them back.",
-    magazine: 5, interval: 0.4, reload: 4.5, reloadEmpty: 4.5, adsTime: 0.1, sprintOut: 0.04, zoom: 0.86,
-    range: 200, falloffStart: 190, falloffEnd: 200, falloffMin: 1, damage: { head: 200, chest: 105, stomach: 100, arms: 70, legs: 60 },
+    id: "tomahawk", name: "Tomahawks", verb: "axed", summary: "Five to throw: two to the body, or one to the head. They stick where they land: walk over them to take them back.",
+    magazine: 5, interval: 0.55, reload: 4.5, reloadEmpty: 4.5, adsTime: 0.1, sprintOut: 0.04, zoom: 0.86,
+    range: 200, falloffStart: 190, falloffEnd: 200, falloffMin: 1, damage: { head: 200, chest: 90, stomach: 80, arms: 60, legs: 50 },
     recoil: [[0.003, 0], [0.003, 0]], recoilHip: 1, recoilCrouch: 1, recoilRecover: 12,
     hipSpreadFirst: 0.002, hipSpreadStep: 0, hipSpreadMax: 0.002, moveSpread: 0.002, airSpread: 0.004, adsSpread: 0, sway: 0.0004,
     speed: 1.14, spin: 0, flight: { speed: 52, gravity: 12, radius: 0.16 }, sound: 16,
@@ -141,10 +141,10 @@ export const WEAPONS: readonly WeaponDef[] = [
   {
     id: "minigun", name: "Pocket Minigun", verb: "shredded", summary: "Absurdly small. 1,500 rounds a minute after a short spin-up. Get close.",
     magazine: 150, interval: 60 / 1500, reload: 3, reloadEmpty: 3.2, adsTime: 0.2, sprintOut: 0.14, zoom: 0.88,
-    range: 160, falloffStart: 14, falloffEnd: 45, falloffMin: 0.5, damage: { head: 21, chest: 13, stomach: 13, arms: 10, legs: 9 },
+    range: 160, falloffStart: 16, falloffEnd: 45, falloffMin: 0.45, damage: { head: 21, chest: 15, stomach: 14, arms: 12, legs: 10 },
     recoil: [[0.0016, 0.0006], [0.0016, -0.0007], [0.0014, 0.0009], [0.0014, -0.0008]], recoilHip: 1.1, recoilCrouch: 0.7, recoilRecover: 10,
     hipSpreadFirst: 0.02, hipSpreadStep: 0.0004, hipSpreadMax: 0.03, moveSpread: 0.006, airSpread: 0.015, adsSpread: 0.011, sway: 0.001,
-    speed: 0.93, spin: 0.28, flight: null, sound: 160,
+    speed: 0.93, spin: 0.25, flight: null, sound: 160,
   },
   {
     id: "knife", name: "Knife", verb: "stabbed", summary: "Close work. Fast, quiet, and useless past a couple of metres.",
@@ -155,9 +155,9 @@ export const WEAPONS: readonly WeaponDef[] = [
     speed: 1.16, spin: 0, flight: null, sound: 8,
   },
   {
-    id: "pistol", name: "Pistol", verb: "shot", summary: "The sidearm everyone starts a battle royale with. Honest, and outclassed by anything you find.",
-    magazine: 12, interval: 0.22, reload: 1.35, reloadEmpty: 1.7, adsTime: 0.14, sprintOut: 0.08, zoom: 0.82,
-    range: 90, falloffStart: 18, falloffEnd: 42, falloffMin: 0.55, damage: { head: 68, chest: 26, stomach: 24, arms: 18, legs: 16 },
+    id: "pistol", name: "Pistol", verb: "shot", summary: "The sidearm everyone starts a battle royale with. Quick up close, weak far away.",
+    magazine: 12, interval: 0.18, reload: 1.35, reloadEmpty: 1.7, adsTime: 0.14, sprintOut: 0.08, zoom: 0.82,
+    range: 90, falloffStart: 22, falloffEnd: 48, falloffMin: 0.55, damage: { head: 68, chest: 26, stomach: 24, arms: 18, legs: 16 },
     recoil: [[0.012, 0.001], [0.013, -0.0014], [0.012, 0.0018], [0.011, -0.001]], recoilHip: 1.2, recoilCrouch: 0.85, recoilRecover: 10,
     hipSpreadFirst: 0.008, hipSpreadStep: 0.004, hipSpreadMax: 0.028, moveSpread: 0.014, airSpread: 0.03, adsSpread: 0.002, sway: 0.0012,
     speed: 1.08, spin: 0, flight: null, sound: 90,
@@ -165,31 +165,28 @@ export const WEAPONS: readonly WeaponDef[] = [
 ];
 export const WP = { rifle: 0, sniper: 1, bow: 2, tomahawk: 3, minigun: 4, knife: 5, pistol: 6 } as const satisfies Record<WeaponId, number>;
 /** Kills that no weapon made. Sent where a weapon index would be. */
-export const CAUSE = { stomp: 100, blast: 101, bolt: 102, dog: 103, roadkill: 104 } as const;
+export const CAUSE = { blast: 101, bolt: 102, dog: 103, roadkill: 104 } as const;
 export const RECOIL_DELAY = 0.11;
 export const clampWeapon = (a: unknown) => (Number.isInteger(a) && (a as number) >= 0 && (a as number) < WEAPONS.length ? (a as number) : 0);
 
 // ---- Powers: everyone has all four, each on its own key and its own clock
 
-export type PowerId = "pounce" | "flash" | "mega" | "giant";
+export type PowerId = "pounce" | "flash" | "mega" | "shield";
 export interface PowerDef { id: PowerId; name: string; key: string; cooldown: number; duration: number; summary: string }
 export const POWERS: readonly PowerDef[] = [
-  { id: "pounce", name: "Pounce", key: "F", cooldown: 7, duration: 0, summary: "Leap over a building, the way you are heading." },
-  { id: "flash", name: "Flash Run", key: "X", cooldown: 9, duration: 1.25, summary: "A second and a quarter at three times sprinting speed." },
-  { id: "mega", name: "Mega Rounds", key: "Z", cooldown: 20, duration: 7.5, summary: "Huge bullets that hit half again as hard and bounce off walls twice." },
-  { id: "giant", name: "Giant", key: "G", cooldown: 32, duration: 6.5, summary: "Five times your size with 200 extra health. Step on people." },
+  { id: "pounce", name: "Boost Jump", key: "F", cooldown: 10, duration: 0, summary: "Jump high enough for a low roof, the way you are heading." },
+  { id: "flash", name: "Adrenaline", key: "X", cooldown: 15, duration: 3, summary: "Three seconds of running half again as fast as a sprint." },
+  { id: "mega", name: "Heavy Rounds", key: "Z", cooldown: 24, duration: 6, summary: "Six seconds of bullets that hit a quarter harder and glance off a wall once." },
+  { id: "shield", name: "Shield", key: "G", cooldown: 30, duration: 7, summary: "75 extra health for seven seconds. What is left of it fades." },
 ];
 /** Distinct colours for HUD icons and the glow around a player using that power. */
 export const POWER_COLOR = ["#5ad0ff", "#ffe14a", "#ff7a2e", "#7dff6a"] as const;
 export const POWER_HEX = [0x5ad0ff, 0xffe14a, 0xff7a2e, 0x7dff6a] as const;
-export const PW = { pounce: 0, flash: 1, mega: 2, giant: 3 } as const satisfies Record<PowerId, number>;
+export const PW = { pounce: 0, flash: 1, mega: 2, shield: 3 } as const satisfies Record<PowerId, number>;
 export const POWER = {
-  pounceUp: 15.5, pounceForward: 13, flashSpeed: 24, flashAccel: 420, flashExit: 12,
-  megaRadius: 0.2, megaDamage: 1.5, bounces: 2,
-  giantSize: 5, giantHealth: 200, giantSpeed: 1.55, giantJump: 1.5, giantGrow: 14,
-  /** Collision radius of a full-size giant: slimmer than it looks, so streets stay passable. */
-  giantRadius: 1.05,
-  stompRadius: 1.7, stompDamage: 200, deniedCooldown: 0.5,
+  pounceUp: 10.8, pounceForward: 9.5, flashSpeed: 12, flashAccel: 110, flashExit: 9.6,
+  megaRadius: 0.03, megaDamage: 1.25, bounces: 1,
+  shieldHealth: 75,
 } as const;
 
 // ---- Items lying around the map
@@ -216,5 +213,5 @@ export const DECAL = { max: 256, life: 40 } as const;
 /** Button bits in a command. */
 export const BTN = {
   fire: 1, ads: 2, jump: 4, crouch: 8, sprint: 16, tac: 32, reload: 64, pounce: 128, leanL: 256, leanR: 512,
-  flash: 1024, mega: 2048, giant: 4096, use: 8192, swap: 16384,
+  flash: 1024, mega: 2048, shield: 4096, use: 8192, swap: 16384,
 } as const;

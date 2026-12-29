@@ -31,6 +31,28 @@ describe("computer opponents", () => {
     g.place(a, -35, -17, Math.PI / 2); g.place(b, -39, -17, 0); g.ticks(1);
     expect(drive(g, new Bot(a.id, 1, 5, new Nav(g.m.phys)), 20) & BTN.fire).toBe(0);
   });
+  it("watches where somebody went instead of following them through a wall", () => {
+    const g = duel(), bot = new Bot(g.a.id, 1, 5, new Nav(g.m.phys)); drive(g, bot, 545); g.place(g.a, -30, -30.5, -Math.PI / 2); g.place(g.b, -20, -30.5); g.b.health = 1e6; drive(g, bot, 60); expect(bot.targeting).toBe(g.b.id); const seen = g.aim(g.a, g.b).yaw;
+    let hidden: [number, number] | undefined; for (let x = -42; x <= 42 && !hidden; x += 3) for (let z = -42; z <= 42 && !hidden; z += 3) if (!g.m.phys.clear(g.a.sim.x, 1.6, g.a.sim.z, x, 1.3, z)) hidden = [x, z];
+    g.place(g.b, ...hidden!); let yaw = 0; g.ticks(40, () => { const c = bot.think(g.m)!; yaw = c.yaw; }); expect(Math.abs(yaw - seen)).toBeLessThan(0.3);
+  });
+  it("aims with a steady hand: no jumps from one tick to the next", () => {
+    const g = duel(), bot = new Bot(g.a.id, 0.3, 5, new Nav(g.m.phys)); drive(g, bot, 700); g.b.protectedUntil = Infinity; let flips = 0, last = 0, before = 0, n = 0;
+    g.ticks(240, () => { g.place(g.a, -30, -30.5, -Math.PI / 2); const c = bot.think(g.m)!, d = c.yaw - last; if (n++ > 60 && d * before < 0 && Math.abs(d - before) > 0.01) flips++; before = d; last = c.yaw; }); expect(flips).toBeLessThan(4);
+  });
+  it("gives ground while the magazine is empty", () => {
+    const g = duel(), bot = new Bot(g.a.id, 1, 5, new Nav(g.m.phys)); drive(g, bot, 545); g.b.health = 1e6; g.place(g.a, -30, -30.5, -Math.PI / 2); g.place(g.b, -20, -30.5); drive(g, bot, 60); expect(bot.targeting).toBe(g.b.id);
+    let back = 0; g.ticks(30, () => { g.a.sim.ammo = 0; const c = bot.think(g.m)!; if (c.my < -0.5) back++; }); expect(back).toBeGreaterThan(25);
+  });
+  it("goes to look when it hears a gun, rather than knowing who is nearest", () => {
+    const loud = { x: -40, z: 40 }; let toward = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const g = duel(), bot = new Bot(g.a.id, 1, seed, new Nav(g.m.phys)); g.place(g.b, 5, 30); g.place(g.c, loud.x, loud.z); g.arm(g.c, WP.rifle);
+      g.ticks(9, () => { g.place(g.a, 30, 30); g.a.sim.y = 1.5; g.c.sim.sinceShot = 0; bot.think(g.m); }); // Off the ground, so nothing lying about distracts it
+      if (Math.hypot(bot.headedFor!.x - loud.x, bot.headedFor!.z - loud.z) < 18) toward++;
+    }
+    expect(toward).toBeGreaterThan(12);
+  });
   it("sends nothing while out of the match", () => {
     const g = duel(); g.a.alive = false;
     expect(new Bot(g.a.id, 1, 5, new Nav(g.m.phys)).think(g.m)).toBeNull();

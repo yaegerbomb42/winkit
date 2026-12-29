@@ -21,7 +21,7 @@ export function usefulItem(p: Taker, kind: ItemKind): boolean {
   const s = p.sim;
   if (kind === "med") return p.health < HEALTH || s.leg > 0;
   if (kind === "armor") return p.health < ARMOR_MAX;
-  if (kind === "core") return s.cdPounce > 0 || s.cdFlash > 0 || s.cdMega > 0 || s.cdGiant > 0;
+  if (kind === "core") return s.cdPounce > 0 || s.cdFlash > 0 || s.cdMega > 0 || s.cdShield > 0;
   return isWeaponItem(kind);
 }
 export const canTakeItem = (p: Taker, it: Place & { kind: ItemKind }) => nearItem(p.sim, it) && usefulItem(p, it.kind);

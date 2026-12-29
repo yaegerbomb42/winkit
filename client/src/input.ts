@@ -2,9 +2,9 @@ import { BTN, clamp } from "@winkit/shared";
 import { isTouch, settings } from "./settings";
 
 const KEYS: Record<string, number> = {
-  Space: BTN.jump, KeyC: BTN.crouch, ControlLeft: BTN.crouch, KeyR: BTN.reload, KeyF: BTN.pounce, KeyX: BTN.flash, KeyZ: BTN.mega, KeyG: BTN.giant, Digit1: BTN.pounce, Digit2: BTN.flash, Digit3: BTN.mega, Digit4: BTN.giant, KeyQ: BTN.leanL, KeyT: BTN.swap,
+  Space: BTN.jump, KeyC: BTN.crouch, ControlLeft: BTN.crouch, KeyR: BTN.reload, KeyF: BTN.pounce, KeyX: BTN.flash, KeyZ: BTN.mega, KeyG: BTN.shield, Digit1: BTN.pounce, Digit2: BTN.flash, Digit3: BTN.mega, Digit4: BTN.shield, KeyQ: BTN.leanL, KeyT: BTN.swap,
 };
-const PAD: [number, number][] = [[7, BTN.fire], [6, BTN.ads], [0, BTN.jump], [1, BTN.crouch], [2, BTN.reload], [5, BTN.pounce], [4, BTN.flash], [3, BTN.mega], [11, BTN.giant], [10, BTN.sprint], [14, BTN.leanL], [15, BTN.leanR], [13, BTN.use], [12, BTN.swap]];
+const PAD: [number, number][] = [[7, BTN.fire], [6, BTN.ads], [0, BTN.jump], [1, BTN.crouch], [2, BTN.reload], [5, BTN.pounce], [4, BTN.flash], [3, BTN.mega], [11, BTN.shield], [10, BTN.sprint], [14, BTN.leanL], [15, BTN.leanR], [13, BTN.use], [12, BTN.swap]];
 const DOUBLE_TAP = 280;
 /** Menu directions on the stick, in the bits above the pad's own buttons. */
 const NAV = { up: 1 << 20, down: 1 << 21, left: 1 << 22, right: 1 << 23 };

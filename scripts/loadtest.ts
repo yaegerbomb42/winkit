@@ -31,7 +31,7 @@ if (process.send) { // ---- Bot process
     room.onMessage("*", () => {}); room.onLeave(() => { drops++; clearInterval(timer); }); room.send("hello", {});
     let due = performance.now(); const timer = setInterval(() => {
       for (const now = performance.now(); due <= now; due += 1000 / 60) {
-        const me = last?.self; let buttons = Math.random() < 0.6 ? BTN.sprint : 0, pitch = 0; if (Math.random() < 0.01) buttons |= BTN.jump; if (Math.random() < 0.006) buttons |= [BTN.pounce, BTN.flash, BTN.mega, BTN.giant][Math.floor(Math.random() * 4)]!; if (me && me.ammo === 0) buttons |= BTN.reload;
+        const me = last?.self; let buttons = Math.random() < 0.6 ? BTN.sprint : 0, pitch = 0; if (Math.random() < 0.01) buttons |= BTN.jump; if (Math.random() < 0.006) buttons |= [BTN.pounce, BTN.flash, BTN.mega, BTN.shield][Math.floor(Math.random() * 4)]!; if (me && me.ammo === 0) buttons |= BTN.reload;
         const foe = me && last!.entities.map((e) => ({ e, d: Math.hypot(e.x - me.x, e.z - me.z) })).sort((a, b) => a.d - b.d)[0];
         if (me && foe && foe.d < 25) { yaw = Math.atan2(-(foe.e.x - me.x), -(foe.e.z - me.z)) + (Math.random() - 0.5) * 0.06; pitch = Math.atan2(foe.e.y - me.y - 0.3, foe.d); if (seq % 40 < 12) buttons |= BTN.fire; }
         else { if (Math.random() < 0.02) turn = (Math.random() - 0.5) * 0.08; yaw += turn; }
