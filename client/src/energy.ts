@@ -18,6 +18,8 @@ export class Energy {
   readonly drive = new Overdrive(); readonly dares = new Dares();
   private edge = div("drive"); private dare = div("dare", "<small></small><b></b><i><u></u></i>"); private bar = div("lvlbar", "<b></b><i><u></u></i>"); private orbs = div("orbs"); private shown = ""; private shownXp = 0; private level = 0; private seenHeat = -1;
 
+  /** Only the latest stays: two quick kills would lay one name over the other. */
+  private banner: HTMLElement | null = null;
   constructor(private audio: AudioSystem, private rewards: Rewards) {
     for (let i = 0; i < EMBERS; i++) { const s = document.createElement("s"); s.style.cssText = `left:${(i < EMBERS / 2 ? Math.random() * 16 : 84 + Math.random() * 16).toFixed(1)}%;animation-duration:${(1.4 + Math.random() * 1.6).toFixed(2)}s;animation-delay:${(-Math.random() * 3).toFixed(2)}s`; this.edge.append(s); }
   }
@@ -34,7 +36,7 @@ export class Energy {
   survivedBlast(): void { this.pay(this.dares.survivedBlast()); }
 
   private get total(): number { return this.rewards.career.xp + this.rewards.xp; }
-  private heat(level: number): void { if (!level || !settings.energy) return; this.audio.play("riser", 0.22 + level * 0.06, 0.9 + level * 0.12); const b = div("heatup", HEAT_NAMES[level]); this.edge.after(b); b.animate([{ opacity: 0, transform: "scale(1.8)" }, { opacity: 1, transform: "scale(1)", offset: 0.12 }, { opacity: 1, offset: 0.75 }, { opacity: 0 }], 1300).onfinish = () => b.remove(); }
+  private heat(level: number): void { if (!level || !settings.energy) return; this.audio.play("riser", 0.22 + level * 0.06, 0.9 + level * 0.12); const b = div("heatup", HEAT_NAMES[level]); this.banner?.remove(); this.banner = b; this.edge.after(b); b.animate([{ opacity: 0, transform: "scale(1.8)" }, { opacity: 1, transform: "scale(1)", offset: 0.12 }, { opacity: 1, offset: 0.75 }, { opacity: 0 }], 1300).onfinish = () => b.remove(); }
   private pay(xp: number): void {
     if (!xp) return; this.rewards.dare(xp); if (!settings.energy) return; this.audio.play("medal", 0.4, 1.12); this.shown = ""; const r = this.dare.getBoundingClientRect(); this.fly(xp, { x: r.left + 20, y: r.top + 20 });
     if (!calm) this.dare.animate([{ background: "rgb(240 201 135 / .75)", transform: "scale(1.08)" }, { background: "rgb(12 14 15 / .42)", transform: "none" }], 650);
