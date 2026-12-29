@@ -58,7 +58,7 @@ export const BODY = {
 
 export const MOVE = {
   walk: 5.4, sprint: 7.8, tacSprint: 9.6, crouch: 2.9, ads: 3.7, climb: 4.2,
-  accel: 92, sprintAccel: 62, friction: 64, airAccel: 17,
+  accel: 150, sprintAccel: 110, friction: 120, airAccel: 17,
   gravity: 18, jump: 6.1, maxFall: 36,
   stepHeight: 0.38, snap: 0.24, walkableNormalY: 0.64,
   /** Tactical sprint reserve in seconds, and how fast it refills. */

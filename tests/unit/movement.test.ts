@@ -19,6 +19,14 @@ describe("ground movement", () => {
   it("responds on the very first tick", () => {
     const s = at(0, 0); run(s, flat, 1, { my: 1 }); expect(speed(s)).toBeGreaterThan(0.8);
   });
+  it("starts, stops and turns within a few ticks", () => {
+    const until = (s: ReturnType<typeof at>, c: Parameters<typeof run>[3], done: () => boolean): number => { for (let i = 1; i < 60; i++) { run(s, flat, 1, c); if (done()) return i; } return 60; };
+    const walk = at(0, 20); expect(until(walk, { my: 1 }, () => speed(walk) > MOVE.walk * 0.97), "to a walk").toBeLessThanOrEqual(3);
+    const strafe = at(0, 20); run(strafe, flat, 30, { mx: 1 }); expect(until(strafe, { mx: -1 }, () => strafe.vx < -MOVE.walk * 0.97), "from one side to the other").toBeLessThanOrEqual(5);
+    const s = at(0, 20), sprint = { my: 1, buttons: BTN.sprint }; expect(until(s, sprint, () => speed(s) > MOVE.sprint * 0.97), "to a sprint").toBeLessThanOrEqual(5);
+    expect(until(s, { ...sprint, yaw: -Math.PI / 2 }, () => s.vx > MOVE.sprint * 0.97), "round a corner").toBeLessThanOrEqual(7);
+    expect(until(s, {}, () => speed(s) < 0.1), "to a stop").toBeLessThanOrEqual(5);
+  });
   it("tactical sprint runs out", () => {
     const s = at(0, 30); run(s, flat, 60 * MOVE.tacTime + 30, { my: 1, buttons: BTN.sprint | BTN.tac });
     expect(speed(s)).toBeCloseTo(MOVE.sprint, 1);

@@ -121,14 +121,14 @@ describe("finding a way", () => {
 describe("good company", () => {
   const world = async (count: number, seed = 4) => { await initPhysics(); const m = new Match({ isPrivate: true, seed }, new WorldPhysics(meridian()), { send: () => {} }), nav = new Nav(m.phys), crew = new Crew(m, seed, nav); m.join(1, "Ada"); crew.fill(Array.from({ length: count }, (_, i) => i + 2)); return { m, crew, nav }; };
   it("gives a person warning: being shot at does not mean being hit at once", async () => {
-    let quick = 0;
-    for (let seed = 1; seed <= 12; seed++) {
+    let quick = 0, kills = 0;
+    for (let seed = 1; seed <= 150; seed++) { // Fewer say more about the dice than about the bots
       const g = duel(); g.b.health = 100; const nav = new Nav(g.m.phys), bot = new Bot(g.a.id, 0.5, seed, nav); let shot = 0, down = 0;
       for (let i = 1; i <= 1500 && !down; i++) { nav.work(150); const c = bot.think(g.m); if (c) { if (c.buttons & BTN.fire && !shot) shot = i; g.m.command(bot.id, c); } g.ticks(1); if (!g.b.alive || g.b.health < 1) down = i; }
-      if (down && down - shot < 45) quick++;
+      if (down) kills++; if (down && down - shot < 45) quick++;
     }
-    expect(quick).toBeLessThanOrEqual(2);
-  });
+    expect(kills).toBeGreaterThan(50); expect(quick / kills).toBeLessThan(0.25);
+  }, 60000);
   it("does not gang up on one person", async () => {
     const { m, crew } = await world(15); m.requestStart(1); let worst = 0, sum = 0, n = 0;
     while (m.tickNo < 60 * 70 && m.phase !== "ended") { crew.drive(); m.tick(); const me = m.players.get(1)!; me.health = 100; if (m.phase === "live") { const on = crew.after(1); worst = Math.max(worst, on); sum += on; n++; } }
