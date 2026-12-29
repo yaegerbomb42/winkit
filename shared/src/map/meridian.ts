@@ -2,7 +2,10 @@ import { mulberry } from "../math";
 import { FUEL } from "../scenery";
 import { MapBuilder, type GameMap, type Material, type Opening } from "./builder";
 import { bookcase, picture } from "./furniture";
+import { baths } from "./baths";
 import { cinema, fireStation, lighthouse, lodge, observatory, terminal, windmill } from "./landmarks";
+import { museum } from "./museum";
+import { pagoda } from "./pagoda";
 import { diner, glasshouse, graveyard, maze, treewalk } from "./places";
 import { cover, lining, type Rect } from "./shapes";
 import { PLANS, furnish, type Use } from "./rooms";
@@ -27,7 +30,7 @@ const PAINT = { home: [0xf0e6d0, 0xd5dfd8, 0xe9d3c0, 0xd9dde6], shop: [0xefe9da,
 interface House { x: number; z: number; w: number; d: number; floors: number; mat: Material; tint: number; doors?: string; roof?: boolean; shop?: boolean; use?: Use }
 
 /** Ground kept clear round the landmarks, for their doors, porches and overhangs: middle and half sizes. */
-const LANDMARK_PLOTS = [[0, -65, 15.5, 11.5], [-176, -66, 8, 10], [-130, -67, 20.5, 11.5], [-52, -99, 12, 8], [168, 133, 6, 6.5], [-89, 79, 7, 7.5], [83, 27, 9.5, 13.5], [83, -103, 8.5, 10], [-178, 61.5, 13, 6.5], [-97, 17, 11, 9], [-124, 138.6, 19, 7], [-4, -139, 34, 3]] as const;
+const LANDMARK_PLOTS = [[0, -65, 15.5, 11.5], [-176, -66, 8, 10], [-130, -67, 20.5, 11.5], [-52, -99, 12, 8], [168, 133, 6, 6.5], [-89, 79, 7, 7.5], [83, 27, 9.5, 13.5], [83, -103, 8.5, 10], [-178, 61.5, 13, 6.5], [-97, 17, 11, 9], [-124, 138.6, 19, 7], [-4, -139, 34, 3], [-90, -32.2, 14.2, 12.6], [84, -25.3, 9, 16.6], [-88.4, 37, 12.2, 8.6]] as const;
 
 /** What grows outside the pinewood. */
 /** Around which places drums of fuel stand. */
@@ -226,7 +229,7 @@ export function buildMeridian(): GameMap {
 
   // ---- One of a kind
 cinema(b, 0, -66); observatory(b, -176, -67); terminal(b, -130, -68); lodge(b, -53, -100); lighthouse(b, 168, 133); windmill(b, -89, 78); fireStation(b, 85, 27);
-  diner(b, 84, -103); glasshouse(b, -178, 61.5); graveyard(b, -97, 17); maze(b, -124, 138.6); treewalk(b, 0, -139);
+  diner(b, 84, -103); glasshouse(b, -178, 61.5); graveyard(b, -97, 17); maze(b, -124, 138.6); treewalk(b, 0, -139); museum(b, -90, -30); baths(b, 84, -26); pagoda(b, -92, 36.5);
 
   // ---- Whatever is still open: trees, boulders, bushes, stray cover; then spawns and field kits
   const solid = b.map.boxes.filter((q) => q.move && q.y + q.sy / 2 > 0.25 && q.y - q.sy / 2 < 2.4 && Math.max(q.sx, q.sz) < 120).map((q) => ({ x: q.x, z: q.z, c: Math.cos(q.yaw), s: Math.sin(q.yaw), hx: q.sx / 2, hz: (q.sz / 2) * Math.cos(q.pitch) + Math.abs(q.sy * Math.sin(q.pitch)) }));

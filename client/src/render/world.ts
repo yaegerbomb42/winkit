@@ -7,6 +7,8 @@ import { addSigns } from "./signs";
 import { SKY_LOOKS, SKY_UNIFORMS, SUN, shareSky, skyLook } from "./skies";
 import { loadSurfaces, noiseTexture } from "./textures";
 
+/** Materials that keep one tone: large stains would look wrong on cloth, planks, mats and paper. */
+const SPOTLESS: ReadonlySet<string> = new Set(["sandbag", "wood", "tatami", "shoji"]);
 /** How strongly the sky fills shadows when materials do not reflect it. */
 const PLAIN_FILL = 1.6;
 
@@ -70,7 +72,7 @@ export class World {
         ? new THREE.MeshStandardMaterial({ map: s.map, normalMap: s.normal, roughnessMap: s.rough, normalScale: new THREE.Vector2(s.bump, s.bump), roughness: 1, metalness: s.metal, vertexColors: true, envMapIntensity: 0.55 })
         : new THREE.MeshLambertMaterial({ map: s.map, vertexColors: true });
       m.shadowSide = THREE.DoubleSide; // Back faces alone let light through where a wall meets a roof
-      patch(m, name !== "sandbag" && name !== "wood", name, s.size, wear, surfaces.grass!.map);
+      patch(m, !SPOTLESS.has(name), name, s.size, wear, surfaces.grass!.map);
       return m;
     });
     if (q.pbr) { // Reflections of the sky only, captured once.

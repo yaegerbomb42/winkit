@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, BTN, DETAIL_RANGE, EV, MODE, MOVE, POWERS, grantPower, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, initPhysics, meridian, zoneMargin } from "@winkit/shared";
+import { BODY, BTN, DETAIL_RANGE, EV, MODE, MOVE, MapBuilder, POWERS, grantPower, WEAPONS, WP, WorldPhysics, buildMapMeshes, copySim, createSim, createZone, closes, initPhysics, meridian, zoneMargin } from "@winkit/shared";
 import { at, flatWorld, run, speed } from "./helpers";
 
 let flat: WorldPhysics;
@@ -136,6 +136,11 @@ describe("Meridian", () => {
   });
   it("warheads differ every match and always leave exactly one place to go", () => {
     const seen = new Set<string>(); for (let k = 1; k <= 12; k++) { const z = createZone(map, k * 977, 480, 0); expect(closes(map, z)).toBe(true); expect(z.blasts.length).toBeGreaterThanOrEqual(5); expect(zoneMargin(z, z.pocketAt - 1, z.x, z.z)).toBeGreaterThan(0); expect(zoneMargin(z, z.closeAt + 1, z.x, z.z)).toBeLessThan(0); expect(zoneMargin(z, 5, z.x, z.z)).toBe(Infinity); seen.add(z.blasts.map((b) => Math.round(b.x)).join()); } expect(seen.size).toBe(12);
+  });
+  it("faces buried in the next box are left out, and only those", () => {
+    const build = (gap: number) => { const b = new MapBuilder("Two", "two", 20, 20); b.box(0, 2, 0, 2, 2, 2, "concrete"); b.box(2 + gap, 2, 0, 2, 2, 2, "brick"); return buildMapMeshes(b.map).reduce((n, m) => n + m.index.length / 3, 0); };
+    expect(build(0.01)).toBe(24); expect(build(0)).toBe(20);
+    const b = new MapBuilder("Small", "small", 20, 20); b.box(0, 2, 0, 2, 2, 2, "concrete"); b.box(1.5, 2, 0, 1, 1, 1, "brick"); expect(buildMapMeshes(b.map).reduce((n, m) => n + m.index.length / 3, 0)).toBe(22); // The small one hides only its own back
   });
   it("few enough draws and triangles for a browser, wherever you stand", () => {
     const all = buildMapMeshes(map).map((m) => { let x = 0, z = 0; const n = m.position.length / 3; for (let i = 0; i < n * 3; i += 3) { x += m.position[i]! / n; z += m.position[i + 2]! / n; } let r = 0; for (let i = 0; i < n * 3; i += 3) r = Math.max(r, Math.hypot(m.position[i]! - x, m.position[i + 2]! - z)); return { x, z, range: r + DETAIL_RANGE[m.detail], tris: m.index.length / 3 }; });

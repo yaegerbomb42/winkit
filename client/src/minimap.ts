@@ -1,7 +1,7 @@
 import { POWER_COLOR, ZONE, clamp, type GameMap, type Material } from "@winkit/shared";
 import type { Game } from "./game";
 
-const GROUND: Record<Material, string> = { concrete: "#5b5d5a", plaster: "#6b655a", asphalt: "#3b3f41", dirt: "#544a39", wood: "#5d4a33", metal: "#4d5557", sandbag: "#665c44", lamp: "#777", brick: "#5c463c", grass: "#3d4a2c", rock: "#5a5850" };
+const GROUND: Record<Material, string> = { concrete: "#5b5d5a", plaster: "#6b655a", asphalt: "#3b3f41", dirt: "#544a39", wood: "#5d4a33", metal: "#4d5557", sandbag: "#665c44", lamp: "#777", brick: "#5c463c", grass: "#3d4a2c", rock: "#5a5850", marble: "#77736a", tile: "#4f7472", shingle: "#44544f", tatami: "#6d6444", shoji: "#74694f" };
 const drawn = new Map<string, { img: HTMLCanvasElement; k: number }>();
 /** The whole map from above, drawn once: walls bright, roofs lighter the higher they are. */
 function plan(m: GameMap) {

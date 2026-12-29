@@ -1,22 +1,31 @@
 import * as THREE from "three";
 import { MATERIALS, clamp, lerp, type Material } from "@winkit/shared";
 import { fbm, noise, smooth } from "./noise";
+import { isPainted, paint, type Painted } from "./painted";
 
 export interface SurfaceSet { map: THREE.Texture; normal: THREE.Texture | null; rough: THREE.Texture | null; metal: number; bump: number; size: number }
 
 /** How each scan is laid: metres per tile, strength of its relief, metalness. */
 const SURFACES: Record<Exclude<Material, "lamp">, [size: number, bump: number, metal: number]> = {
   concrete: [3, 0.9, 0], plaster: [3.2, 0.9, 0], asphalt: [4, 1, 0], dirt: [2.6, 1, 0], wood: [1.2, 1, 0], metal: [3, 0.7, 0.3], sandbag: [0.55, 0.9, 0], brick: [2.6, 1, 0], grass: [3.4, 1, 0], rock: [3, 1.2, 0],
+  marble: [1.8, 0.7, 0], tile: [1.2, 0.8, 0], shingle: [1.5, 1, 0.05], tatami: [1.8, 0.8, 0], shoji: [1.35, 0.8, 0],
 };
 const loader = new THREE.TextureLoader();
 export async function loadTexture(name: string, srgb: boolean, aniso: number) {
   const t = await loader.loadAsync(`${import.meta.env.BASE_URL}tex/${name}.webp`);
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t;
 }
+/** A surface painted on the spot, in a turn of its own so that the page never stalls. */
+async function paintSurface(name: Painted, size: number, pbr: boolean, aniso: number): Promise<Pick<SurfaceSet, "map" | "normal" | "rough">> {
+  await new Promise((r) => setTimeout(r)); const p = paint(name, size);
+  const make = (d: Uint8Array, srgb: boolean): THREE.DataTexture => { const t = new THREE.DataTexture(new Uint8Array(d), size, size, THREE.RGBAFormat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = aniso; if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.needsUpdate = true; return t; };
+  return { map: make(p.colour, true), normal: pbr ? make(p.normal, false) : null, rough: pbr ? make(p.rough, false) : null };
+}
 /** Loads the scanned surfaces at the size this quality level uses. Low takes colour only. */
 export async function loadSurfaces(size: number, pbr: boolean, aniso: number, progress: (f: number) => void): Promise<Record<string, SurfaceSet>> {
   let done = 0;
   return Object.fromEntries(await Promise.all(MATERIALS.filter((m): m is Exclude<Material, "lamp"> => m !== "lamp").map(async (name) => {
+    if (isPainted(name)) { const [s, bump, metal] = SURFACES[name], p = await paintSurface(name, size / 2, pbr, aniso); progress(++done / (MATERIALS.length - 1)); return [name, { ...p, metal, bump, size: s }] as const; }
     const [map, normal, rough] = await Promise.all([loadTexture(`${name}_${size}`, true, aniso), pbr ? loadTexture(`${name}_n_${size}`, false, aniso) : null, pbr ? loadTexture(`${name}_r`, false, 1) : null]);
     progress(++done / (MATERIALS.length - 1)); const [s, bump, metal] = SURFACES[name]; return [name, { map, normal, rough, metal, bump, size: s }] as const;
   })));

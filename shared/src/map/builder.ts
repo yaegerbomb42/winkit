@@ -3,7 +3,7 @@ import type { ItemKind } from "../constants";
 import { FUEL } from "../scenery";
 
 /** Surface materials. The order is part of the wire format (impact events). */
-export const MATERIALS = ["concrete", "plaster", "asphalt", "dirt", "wood", "metal", "sandbag", "lamp", "brick", "grass", "rock"] as const;
+export const MATERIALS = ["concrete", "plaster", "asphalt", "dirt", "wood", "metal", "sandbag", "lamp", "brick", "grass", "rock", "marble", "tile", "shingle", "tatami", "shoji"] as const;
 export type Material = (typeof MATERIALS)[number];
 export const materialIndex = (m: Material) => MATERIALS.indexOf(m);
 

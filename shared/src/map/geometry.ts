@@ -1,4 +1,5 @@
 import { MATERIALS, type GameMap, type MapBox } from "./builder";
+import { HiddenFaces } from "./hidden";
 import { clamp, hash01 } from "../math";
 import type { WorldPhysics } from "../physics";
 
@@ -13,6 +14,11 @@ export interface MapMesh {
 /** How far beyond its own bounds, in metres, a mesh of each detail level is still shown. */
 export const DETAIL_RANGE = [Infinity, 62, 16] as const;
 
+/** Trim is small, or long and as thin as a rail. Neither is missed from across the map. */
+function detailOf(b: MapBox): 0 | 1 | 2 {
+  const [thin, mid, long] = [b.sx, b.sy, b.sz].sort((p, q) => p - q) as [number, number, number], slim = thin < 0.11 && mid < 0.13 && long < 20;
+  return b.fine ? 2 : !b.move && !b.shot && (long < 4 || slim) ? 1 : 0;
+}
 export function buildMapMeshes(map: GameMap): MapMesh[] {
   const CHUNKS_X = 7, CHUNKS_Z = 5, meshes = new Map<number, MapMesh>();
   let detail: 0 | 1 | 2 = 0;
@@ -73,11 +79,10 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
     }
   };
 
+  const hidden = new HiddenFaces(map.boxes.filter((b) => b.vis && b.mat !== "lamp" && b.mat !== "sandbag" && detailOf(b) === 0));
   map.boxes.forEach((b, id) => {
     if (!b.vis) return;
-    // Trim: small, or long and as thin as a rail. Neither is missed from across the map.
-    const [thin, mid, long] = [b.sx, b.sy, b.sz].sort((p, q) => p - q) as [number, number, number], slim = thin < 0.11 && mid < 0.13 && long < 20;
-    detail = b.fine ? 2 : !b.move && !b.shot && (long < 4 || slim) ? 1 : 0;
+    detail = detailOf(b);
     const cy = Math.cos(b.yaw), sy = Math.sin(b.yaw), cp = Math.cos(b.pitch), sp = Math.sin(b.pitch);
     // Columns of Ry * Rx
     const X = [cy, 0, -sy], Y = [sy * sp, cp, cy * sp], Z = [sy * cp, -sp, cy * cp];
@@ -89,6 +94,7 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
     const face = (ax: number[], bx: number[], nx: number[], la: number, lb: number, ln: number) => {
       const n = nx;
       if (b.fine && n[1]! < -0.99 && b.sy > 0.02) return; // A ceiling is as thin as paint, and is all underside
+      if (hidden.has(b, n)) return;
       const low = b.y - b.sy / 2; if (n[1]! < -0.99 && (Math.abs(low) < 0.01 || low < -0.9)) return; // Resting on the ground or a cellar floor: never seen.
       const o = [0, 1, 2].map((k) => [b.x, b.y, b.z][k]! + n[k]! * ln / 2 - ax[k]! * la / 2 - bx[k]! * lb / 2);
       // World-aligned UVs keep texture continuous across split walls.
