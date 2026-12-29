@@ -29,6 +29,16 @@ const opened = new AsyncLocalStorage();
 /** Runs a scenario and closes every browser it opened, also when it fails: leftovers would slow down everything after it. */
 export function tidily(fn) { const mine = []; return opened.run(mine, async () => { try { await fn(); } finally { await Promise.all(mine.filter((b) => b.isConnected()).map(shut)); } }); }
 
+/**
+ * Captures the mouse inside the page only. The real thing makes an installed Chrome, also a hidden one, drag the pointer
+ * of whoever sits at this computer to the middle of its window. Runs in the page before the game does.
+ */
+const pretendCapture = () => {
+  let holder = null; const hold = (el) => { holder = el; document.dispatchEvent(new Event("pointerlockchange")); };
+  Object.defineProperty(Document.prototype, "pointerLockElement", { configurable: true, get: () => holder });
+  Element.prototype.requestPointerLock = async function () { hold(this); }; Document.prototype.exitPointerLock = () => hold(null);
+};
+
 /** One player in their own browser process, driven by a real mouse and keyboard. */
 export async function player(name, { preset = "low", w = 480, h = 270, hash = "", adaptive = false, touch = false, extra = {}, args = [], permissions = [] } = {}) {
   // Our own --disable-features also replaces Playwright's list, with which a recent headless Chrome refuses to capture the mouse.
@@ -37,21 +47,22 @@ export async function player(name, { preset = "low", w = 480, h = 270, hash = ""
   opened.getStore()?.push(browser);
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, permissions });
   await ctx.addInitScript(([s]) => { if (!localStorage.getItem("winkit.settings")) localStorage.setItem("winkit.settings", s); }, [JSON.stringify({ name, preset, adaptive, ...extra })]);
+  await ctx.addInitScript(pretendCapture);
   const page = await ctx.newPage(), errors = [];
-  page.on("pageerror", (e) => errors.push(String(e))); page.on("console", (m) => { if ((m.type() === "error" || m.type() === "warning") && !/GL Driver|GPU stall/.test(m.text())) errors.push(m.text()); });
+  page.on("pageerror", (e) => errors.push(String(e))); page.on("console", (m) => { if ((m.type() === "error" || m.type() === "warning") && !/GL Driver|GPU stall|KHR_parallel_shader_compile/.test(m.text())) errors.push(m.text()); });
   const p = {
-    name, browser, page, errors, mx: w / 2, my: h / 2, close: () => shut(browser),
+    name, browser, page, errors, close: () => shut(browser),
     boot: async (at = hash) => { await page.goto(URL_ + at); await page.waitForSelector(".play", { timeout: 90000 }); },
     g: (fn, arg) => page.evaluate(`(${fn})(window.winkit, ${JSON.stringify(arg ?? null)})`),
     click: (sel) => page.click(sel, { timeout: 20000 }),
     /** Captures the mouse from the lobby, as a click on "Warm up" or "Resume" does. */
     enter: async () => { if (!(await p.g((g) => g.input.locked))) { await p.click(".resume"); await until(() => p.g((g) => g.input.locked), `${name} mouse capture`); } },
-    /** Turns with actual mouse movement until the crosshair is on the point. */
+    /** Turns with mouse movement until the crosshair is on the point. */
     aim: async (x, y, z) => {
       for (let i = 0; i < 12; i++) {
         const d = await p.g((g, [x, y, z]) => { const c = g.view.camera.position, dx = x - c.x, dy = y - c.y, dz = z - c.z, w = Math.atan2(-dx, -dz) - g.input.yaw; return [Math.atan2(Math.sin(w), Math.cos(w)) / g.input.zoom, (Math.atan2(dy, Math.hypot(dx, dz)) - g.input.pitch) / g.input.zoom]; }, [x, y, z]);
         const px = -d[0] / 0.0021, py = -d[1] / 0.0021; if (Math.abs(px) < 1 && Math.abs(py) < 1) return;
-        const k = Math.min(1, 400 / Math.max(Math.abs(px), Math.abs(py))); p.mx += Math.round(px * k); p.my += Math.round(py * k); await page.mouse.move(p.mx, p.my); await sleep(40);
+        const k = Math.min(1, 400 / Math.max(Math.abs(px), Math.abs(py))); await page.evaluate(([movementX, movementY]) => document.dispatchEvent(new MouseEvent("mousemove", { movementX, movementY })), [Math.round(px * k), Math.round(py * k)]); await sleep(40);
       }
     },
     shoot: async (ms = 40) => { await page.mouse.down(); await sleep(ms); await page.mouse.up(); await sleep(60); },
