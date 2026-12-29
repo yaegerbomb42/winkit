@@ -8,6 +8,7 @@ import { CHASE, DropShow, rushFov, seated } from "./drop";
 import { Energy } from "./energy";
 import { Input } from "./input";
 import { KillCam } from "./killcam";
+import { ordinal } from "./text";
 import { Lens } from "./lens";
 import { tagFor, type Tag } from "./nametag";
 import { Net, type Handlers, type MatchState, type PlayerRow } from "./net";
@@ -73,6 +74,9 @@ export class Game {
   get zoneTime() { return this.zone ? (this.remote.serverTick(performance.now()) - this.zone.start) / TICK_RATE : 0; }
   /** Out of a battle royale, or never in it: looking over other people's shoulders. */
   get watchingOthers() { return this.spectating || (!this.alive && this.phase === "live" && performance.now() - this.deathAt > 2600); }
+
+  /** Dead or only watching while others still fight. */
+  get outOfIt(): boolean { return this.phase === "live" && !this.alive && !this.state?.practice; }
 
   // ---- Session
 
@@ -482,4 +486,3 @@ const SKY = 34;
 /** A scope shines only from this far off, and only when pointed this nearly at you. */
 const GLINT = { from: 28, aim: 0.992 } as const;
 const compass = (dx: number, dz: number) => ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][Math.round((Math.atan2(dx, -dz) / Math.PI) * 4 + 8) % 8]!;
-export const ordinal = (n: number) => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;

@@ -1,15 +1,18 @@
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css";
 import { BOTS_UP_TO, BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
-import { ordinal, type Game } from "./game";
+import type { Game } from "./game";
+import { leaderboard } from "./leaderboard";
 import { showLobbies } from "./lobbies";
 import { Minimap } from "./minimap";
-import { SERVER_URL, type PlayerRow } from "./net";
+import { SERVER_URL, type MatchState, type PlayerRow } from "./net";
 import { Rewards, levelOf, type Medal } from "./rewards";
 import { isTouch, saveSettings, settings, type Settings } from "./settings";
 import { practiceKit } from "./practice";
 import { openReport } from "./report-box";
+import { standings } from "./standings";
 import { StreakBoard } from "./streaks";
+import { esc, ordinal } from "./text";
 
 /** Boost Jump, Adrenaline, Heavy Rounds, Shield. */
 const ICONS = [
@@ -17,7 +20,6 @@ const ICONS = [
 ];
 const icon = (i: number) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[i]}"/></svg>`;
 const el = <T extends HTMLElement = HTMLElement>(html: string): T => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild as T; };
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s)!;
 const time = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fire"], ["Right mouse", "aim down sights"], ["Shift", "sprint"], ["Shift twice", "tactical sprint"], ["C", "crouch. While sprinting: slide"], ["Space", "jump, vault, climb"], ["E", "pick up, open, get in"], ["Left / right click, or → / ←", "next / previous player while watching"], ["R", "reload"], ["T or mouse wheel", "swap knife and gun"], ...POWERS.map((p, i): [string, string] => [`${p.key} or ${i + 1}`, p.name]), ["B", "call in a kill streak reward"], ["V", "talk, when set to push to talk"], ["M", "full map"], ["Tab", "scoreboard"], ["Esc", "menu"], ["Controller", "sticks move and look, RT fire, LT aim, A jump, B crouch, X reload, D-pad down pick up, D-pad up swap, Start kill streak reward, Back scoreboard, RB / LB next / previous player while watching"]];
@@ -118,10 +120,10 @@ export class UI {
       const s = g.state; if (!s) { $("h2", n).textContent = "Joining"; return; }
       const host = s.host === g.me && s.isPrivate && !s.practice, waiting = s.phase === "waiting";
       const kit = $(".kit", n); if (s.practice && kit.hidden) { kit.hidden = false; kit.append(practiceKit((give, i) => { g.net.send("practice", { give, i }); g.audio.unlock(); g.audio.play("ui", 0.5); })); }
-      $("h2", n).textContent = s.practice ? "Practice" : waiting ? RULES.name : "Paused"; $(".invite", n).hidden = !s.isPrivate; $(".invite strong", n).textContent = s.code; if (s.isPrivate) history.replaceState(null, "", `#${s.code}`);
+      $("h2", n).textContent = s.practice ? "Practice" : waiting ? RULES.name : g.outOfIt ? "Standings" : "Paused"; $(".invite", n).hidden = !s.isPrivate; $(".invite strong", n).textContent = s.code; if (s.isPrivate) history.replaceState(null, "", `#${s.code}`);
       const starter = s.players.get(String(s.host))?.name ?? "the host";
       $(".sub", n).textContent = g.spectating ? "You are watching this match" : s.practice ? "Take anything, then press Resume. Press Escape to come back here" : !waiting ? (s.phase === "live" && !g.alive ? "The match is still running. Watch it, and play in the next one" : "The match is still running") : s.phaseEnd ? `More players can still join. ${[...s.players.values()].length > BOTS_UP_TO ? "People only, no bots" : `Bots fill the empty places until ${BOTS_UP_TO + 1} people are here`}` : s.isPrivate ? (host ? "Share the code, then start when everyone is in" : `Waiting for ${starter} to start`) : "Waiting for more players";
-      this.lobbyClock(g); this.set($(".teams", n), this.tables(), true);
+      this.lobbyClock(g); n.classList.toggle("ranking", g.outOfIt); if (g.outOfIt) this.drawStandings($(".teams", n), s); else this.set($(".teams", n), this.tables(), true);
       n.classList.toggle("lobbying", waiting); n.classList.toggle("practising", s.practice); this.drawSettings($(".matchset", n), s, host && waiting);
       const key = `${waiting && host}|${waiting}|${g.spectating}`; if (key !== shape) {
         shape = key; main.replaceChildren(); if (waiting && host) { const b = el(`<button class="btn go">Start match</button>`); b.onclick = () => g.net.send("start", {}); main.append(b); }
@@ -161,10 +163,20 @@ export class UI {
     for (const e of [...box.children]) if (!seen.has(Number((e as HTMLElement).dataset.id))) e.remove();
   }
   phase(p: Phase) { this.refresh?.(); if (p === "countdown" && !this.game.input.captured) this.lobby(); }
+  /** Redrawn as people fall, so the list stays where the reader scrolled it. */
+  private drawStandings(box: HTMLElement, s: MatchState): void {
+    const at = box.querySelector(".standing")?.scrollTop ?? 0; this.set(box, leaderboard(standings(s.players.values(), this.game.me), this.game.me, (id) => this.muteButton(id)), true);
+    const list = $(".standing", box); if (list.scrollTop !== at) list.scrollTop = at;
+  }
+  /** Beside the name of somebody with voice chat on. */
+  private muteButton(id: number): string {
+    if (!this.game.state?.players.get(String(id))?.voice) return ""; if (id === this.game.me) return " <small>voice on</small>";
+    return ` <button class="mute" data-mute="${id}">${this.game.voice.muted.has(id) ? "Unmute" : "Mute"}</button>`;
+  }
   private tables(most = MOST_ROWS): string {
     const s = this.game.state; if (!s) return ""; const br = s.phase !== "waiting", rank = (place: number) => place || (s.phase === "ended" ? 1.5 : 0.5), all = [...s.players.values()].sort((a, b) => (br ? rank(a.place) - rank(b.place) : 0) || b.kills - a.kills || a.deaths - b.deaths);
     const bots = all.filter((p) => p.bot).length; let spare = most - (all.length - bots); const shown = all.filter((p) => !p.bot || spare-- > 0); // Every person is listed; bots fill what is left
-    return `<table><tr><th>Player</th><th>Weapon</th><th class="n">Kills</th><th class="n">${br ? "Place" : "Deaths"}</th></tr>${shown.map((p) => `<tr class="${p.id === this.game.me ? "me" : ""} ${p.connected ? "" : "off"}"><td>${p.id === s.champion ? `<i class="crown" title="Won the last match"></i>` : ""}${esc(p.name)}${p.bot ? ` <small class="bot">Bot</small>` : ""}${p.vote && s.phase === "ended" ? " ✓" : ""}${p.voice ? (p.id === this.game.me ? " <small>voice on</small>" : ` <button class="mute" data-mute="${p.id}">${this.game.voice.muted.has(p.id) ? "Unmute" : "Mute"}</button>`) : ""}</td><td>${WEAPONS[p.weapon]?.name ?? ""}</td><td class="n">${p.kills}</td><td class="n">${br ? p.place || "" : p.deaths}</td></tr>`).join("")}</table>${bots ? `<p class="mix">${all.length - bots} ${all.length - bots === 1 ? "person" : "people"} and ${bots} ${bots === 1 ? "bot" : "bots"}${shown.length < all.length ? `. ${all.length - shown.length} more bots not listed` : ""}</p>` : ""}`;
+    return `<table><tr><th>Player</th><th>Weapon</th><th class="n">Kills</th><th class="n">${br ? "Place" : "Deaths"}</th></tr>${shown.map((p) => `<tr class="${p.id === this.game.me ? "me" : ""} ${p.connected ? "" : "off"}"><td>${p.id === s.champion ? `<i class="crown" title="Won the last match"></i>` : ""}${esc(p.name)}${p.bot ? ` <small class="bot">Bot</small>` : ""}${p.vote && s.phase === "ended" ? " ✓" : ""}${this.muteButton(p.id)}</td><td>${WEAPONS[p.weapon]?.name ?? ""}</td><td class="n">${p.kills}</td><td class="n">${br ? p.place || "" : p.deaths}</td></tr>`).join("")}</table>${bots ? `<p class="mix">${all.length - bots} ${all.length - bots === 1 ? "person" : "people"} and ${bots} ${bots === 1 ? "bot" : "bots"}${shown.length < all.length ? `. ${all.length - shown.length} more bots not listed` : ""}</p>` : ""}`;
   }
   /** Where the player is and what they play on, for a report. */
   about(): string { const g = this.game as Game | undefined; return `${g?.state ? `${g.phase}, ${g.state.players.size} players` : "menu"}, ${settings.preset} graphics, ${innerWidth}x${innerHeight}, ${navigator.userAgent}`; }
