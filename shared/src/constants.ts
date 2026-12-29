@@ -140,7 +140,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     speed: 1.08, spin: 0, flight: { speed: 150, gravity: 9, radius: 0.07 }, sound: 22,
   },
   {
-    id: "tomahawk", name: "Tomahawks", verb: "axed", summary: "Five to throw: two to the body, or one to the head. They stick where they land: walk over them to take them back.",
+    id: "tomahawk", name: "Tomahawks", verb: "axed", summary: "Five to throw: two to the body, or one to the head. They stick where they land: stand beside one and take it back.",
     magazine: 5, interval: 0.55, reload: 4.5, reloadEmpty: 4.5, adsTime: 0.1, sprintOut: 0.04, zoom: 0.86,
     range: 200, falloffStart: 190, falloffEnd: 200, falloffMin: 1, damage: { head: 200, chest: 90, stomach: 80, arms: 60, legs: 50 },
     recoil: [[0.003, 0], [0.003, 0]], recoilHip: 1, recoilCrouch: 1, recoilRecover: 12,

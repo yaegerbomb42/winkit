@@ -13,4 +13,4 @@ Voice chat is off until a player switches it on, in the menu, the lobby or setti
 - Each browser applies the distance rule to what it receives, so a modified client could listen further than 25 m.
 - A direct link means two players' browsers learn each other's network address. Fine among friends; for strangers, use a relay.
 - Finding each other uses Google's public STUN servers. Some company, school and mobile networks block direct links, and then those two people do not hear each other. The cure is a TURN relay such as coturn on the VPS (one container, UDP ports open), added to `ICE` in `client/src/voice.ts`.
-- A full match of 20 open microphones is a lot of links for a phone. It is meant for groups of friends.
+- A full match of 50 open microphones is a lot of links for a phone. It is meant for groups of friends.
