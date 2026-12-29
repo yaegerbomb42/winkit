@@ -68,6 +68,6 @@ describe("bots and the canyon", () => {
     const p = m.players.get(2)!; Object.assign(p.sim, { x, y: y + 0.05, z, vx: 0, vy: 0, vz: 0 });
     for (let i = 0; i < 60 * 120; i++) { for (const q of m.players.values()) q.health = 100; if (done(p.sim)) return i / 60; crew.drive(); m.tick(); } return Infinity;
   };
-  it("walk over to the other half when they have to", () => { const west = map.spawns.filter((p) => p.x < -30 && p.x > -110 && p.y < 0.1).filter((_, i) => i % 4 === 0); expect(west.length).toBeGreaterThan(4); for (const { x, z } of west) { let fell = false; expect(until(x, 0, z, (s) => { fell ||= s.y < -3; return s.x > 31; }), `from ${x},${z}`).toBeLessThan(Infinity); expect(fell).toBe(false); } });
+  it("walk over to the other half when they have to", () => { const west = map.spawns.filter((p) => p.x < -30 && p.x > -110 && p.y < 0.1).filter((_, i) => i % 4 === 0); expect(west.length).toBeGreaterThan(4); for (const { x, z } of west) { let fell = false; expect(until(x, 0, z, (s) => { fell ||= s.y < -3; return s.x > 31; }), `from ${x},${z}`).toBeLessThan(120); expect(fell).toBe(false); } });
   it("climb out when they fall in", () => { for (const [x, z] of [[0, 60], [-5, -70], [8, 120], [-6, -5], [3, -130]] as const) expect(until(x, CANYON.floor, z, (s) => s.y > -0.4), `from ${x},${z}`).toBeLessThan(80); });
 });
