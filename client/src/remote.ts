@@ -2,6 +2,8 @@ import { NET, TICK_RATE, clamp, lerp, lerpAngle, type EntitySample, type Snapsho
 
 interface Track { ticks: number[]; samples: EntitySample[]; out: EntitySample; shown: boolean }
 const MS = 1000 / TICK_RATE;
+/** Ticks without news after which somebody was out of sight, and not just late. */
+const GAP = 12;
 
 /** Turns irregular snapshots into smooth motion a fixed moment in the past, and reports exactly which moment. */
 export class RemoteWorld {
@@ -39,6 +41,7 @@ export class RemoteWorld {
       if (t.ticks.length && s.tick <= t.ticks.at(-1)!) continue;
       const last = t.samples.at(-1);
       if (last && Math.hypot(last.x - e.x, last.z - e.z) > 4 + (s.tick - t.ticks.at(-1)!) * 0.55) { t.ticks.length = t.samples.length = 0; } // Teleport
+      else if (last && s.tick - t.ticks.at(-1)! > GAP) { t.ticks.length = t.samples.length = 0; } // Back in view: starts where they are now
       t.ticks.push(s.tick); t.samples.push(e);
       if (t.ticks.length > 24) { t.ticks.shift(); t.samples.shift(); }
     }

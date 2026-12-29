@@ -4,8 +4,6 @@ export const TICK_RATE = 60;
 export const DT = 1 / TICK_RATE;
 /** Snapshots are sent every N ticks (30 Hz). */
 export const SNAPSHOT_EVERY = 2;
-/** Entities the receiver cannot see or hear are sent every N ticks (10 Hz). */
-export const FAR_SNAPSHOT_EVERY = 6;
 /** People in one match. */
 export const MAX_PLAYERS = 20;
 /** Everybody in a public match once bots have taken the empty places. */

@@ -1,4 +1,5 @@
 import { BTN, FL, HEALTH, MODE, NET, RIDE, WP, createSim, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
+import type { Sighting } from "./sight";
 
 export class Player {
   sim: SimState;
@@ -20,8 +21,12 @@ export class Player {
   place = 0;
   /** Has voice chat switched on. */
   voice = false;
-  /** Far enemies with a clear line, refreshed a few times a second. */
-  visible = new Set<number>();
+  /** What is known of the lines to each of the others. People only; `Sight` keeps it. */
+  visible = new Map<number, Sighting>();
+  /** Until this tick the map marks where they are: they fired or used a power. */
+  loudUntil = -1;
+  /** Since the last footfall. */
+  readonly gait = { x: 0, z: 0, walked: 0, grounded: true };
 
   // ---- Use button
   /** Down in the last command the client really sent; a silent spell does not count as letting go. */

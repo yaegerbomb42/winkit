@@ -6,7 +6,9 @@
 
 **Shooting.** A shot leaves the camera exactly along the crosshair plus a fixed recoil pattern. The server rewinds everyone else to what the shooter saw, never more than 250 ms, and tests five body regions. Hit markers and damage wait for the server; muzzle flash, tracer and impact do not.
 
-**Snapshots.** 30 a second, binary, 16 bytes per visible person. People who are far away and out of sight are sent at 10 a second; who sees whom is checked in turns, so no single tick pays for all of it. The scoreboard uses Colyseus state, which sends only changes. Other players are drawn 83 ms in the past so their movement is smooth.
+**Snapshots.** 30 a second, binary, 16 bytes per visible person. Only people you could notice are in it, see Hidden players. The scoreboard uses Colyseus state, which sends only changes. Other players are drawn 83 ms in the past so their movement is smooth.
+
+**Hidden players.** `server/src/game/sight.ts` decides who is told where somebody is, so a wallhack has nothing to show. You are told about people you could see now or within about a third of a second, those within 4 m, vehicles you can hear, and whoever the map marks anyway: a giant, somebody who just fired or used a power, everybody during your UAV. Somebody who is out is told everything. Of the rest you get only noises (`noises.ts`): a kind and a place rounded to 3 m, without a name unless it is a voice. Looking ahead means that people close to a corner are known slightly early; that is the price of nobody popping up late.
 
 **Collision.** Rapier handles bullets, line of sight and thrown devices. Players move with a small purpose-built solver in `physics.ts`: Rapier's character controller took about 340 µs per step here and this takes about 3, which is what lets one core run hundreds of players. Players do not collide with each other.
 

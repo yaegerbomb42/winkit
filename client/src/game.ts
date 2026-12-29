@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import {
-  BTN, CAUSE, DT, EV, FL, ITEMS, MODE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, PW, SOUND, RIDE, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canTakeAxe, canTakeDrop, canTakeItem, clamp, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, rayBody, readSnapshot, shownName, viewDir, zoneMargin,
-  type EntitySample, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone,
+  BTN, CAUSE, DT, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, PW, SOUND, RIDE, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canTakeAxe, canTakeDrop, canTakeItem, clamp, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, rayBody, readSnapshot, strideLength, shownName, viewDir, zoneMargin,
+  type EntitySample, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { AudioSystem, footSurface, impactSound } from "./audio";
 import { Input } from "./input";
@@ -32,7 +32,7 @@ export class Game {
   state: MatchState | null = null;
   me = 0; health = 100; alive = false; protectedT = 0;
   private acc = 0; private last = performance.now(); private menuT = 0; private stepOff = 0; private landDip = 0; private landV = 0; private stride = 0; private strides = new Map<number, { d: number; x: number; z: number; g: boolean }>();
-  private shake = 0; private flashK = 0; zone: Zone | null = null; private warned = new Set<string>(); private geigerAt = 0; private pings = new Map<number, number>(); private deathAt = 0; private deathPos = new THREE.Vector3(); private killer = 0;
+  private shake = 0; private flashK = 0; zone: Zone | null = null; private warned = new Set<string>(); private geigerAt = 0; private pings = new Map<number, number>(); private early: { id: number; power: number; at: number }[] = []; private voices = new Map<number, Vec3 & { at: number }>(); private deathAt = 0; private deathPos = new THREE.Vector3(); private killer = 0;
   private queued: (() => void) | null = null; private lastSnapshot = 0; private snaps = 0; private countdownBeep = -1; spectating = false; private watch = 0; private ended = false; private seenPhase = "";
   fps = 0; /** Milliseconds from the last press to the simulation answering it. */ answered = 0;
 
@@ -60,7 +60,7 @@ export class Game {
 
   begin(spectating = false) { this.resetSession(); this.spectating = spectating; this.input.active = true; this.ui.enterMatch(); }
   private resetSession() {
-    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.flashK = this.shake = 0; this.setZone(null); this.view.loose.clear(); this.streaks.reset(); this.voice.reset(); this.deathAt = 0;
+    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.view.loose.clear(); this.streaks.reset(); this.voice.reset(); this.deathAt = 0;
   }
   leave() { this.net.leave(); this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.showMenu(); }
 
@@ -110,6 +110,7 @@ export class Game {
     const now = performance.now();
     this.snaps++; this.lastSnapshot = now; this.remote.push(s, now);
     if (this.ended) return;
+    this.hear(s.noises, now);
     if (this.alive && !s.alive) this.deathAt = now;
     this.alive = s.alive; this.health = s.health; this.protectedT = s.protectedT;
     const frozen = this.phase === "countdown" && !!this.state && this.remote.serverTick(now) + (this.predict.rtt / 1000) * TICK_RATE < this.state.phaseEnd;
@@ -132,8 +133,23 @@ export class Game {
     if (t) { this.view.kill(m.victim, t.out, dx, dz); if (!won) this.view.effects.killBurst({ x: t.out.x, y: t.out.y + 1.2 * t.out.size, z: t.out.z }, dx / l, dz / l, 0, false); if (m.weapon === CAUSE.stomp) this.audio.at("squash", t.out, 1, 40); }
     this.remote.forget(m.victim); this.strides.delete(m.victim);
   }
+  /** What is heard of people the server does not place: steps, landings and voices behind walls. */
+  private hear(noises: Noise[], now: number) {
+    for (const n of noises) {
+      if (n.kind === NOISE.voice) this.voices.set(n.id, { x: n.x, y: n.y, z: n.z, at: now });
+      else if (n.kind === NOISE.land) this.audio.at("land", n, 0.6, 20);
+      else this.footstep({ x: n.x, y: n.y + NOISE_CELL / 2, z: n.z }, n.kind === NOISE.sprint ? 1.25 : 0.95, NOISE_RANGE[n.kind] ?? SOUND.footstep, NOISE_CELL + 0.5);
+    }
+    // Powers of somebody out of sight: the word of it can come just before they do.
+    const early = this.early; this.early = []; for (const p of early) if (now - p.at < 300) { if (this.remote.tracks.has(p.id)) this.othersPower(p.id, p.power); else this.early.push(p); }
+  }
+  /** Where a voice comes from: the person if known, else roughly there. */
+  private speaker(id: number, now: number): (Vec3 & { alive: true }) | null {
+    const t = this.remote.tracks.get(id)?.out, v = this.voices.get(id); if (v && now - v.at < 400) return { x: v.x, y: v.y + 1.5, z: v.z, alive: true };
+    return t ? { x: t.x, y: t.y + t.eye * t.size, z: t.z, alive: true } : null;
+  }
   private othersPower(id: number, a: number) {
-    const t = this.remote.tracks.get(id)?.out; if (!t) return; const at = { x: t.x, y: t.y + 1.3, z: t.z };
+    const t = this.remote.tracks.get(id)?.out; if (!t) { this.early.push({ id, power: a, at: performance.now() }); return; } const at = { x: t.x, y: t.y + 1.3, z: t.z };
     this.audio.at(POWERS[a]!.id, at, 1.1, a === PW.giant ? 90 : a === PW.pounce ? 34 : 40); if (a === PW.pounce) this.view.effects.slam(t, 1); if (a === PW.giant) this.view.effects.slam(t, 2.6); this.pings.set(id, performance.now() + 2500);
   }
 
@@ -249,8 +265,8 @@ export class Game {
     if (s.grounded && s.mode === MODE.walk && !s.ride) { this.stride += Math.hypot(s.x - p.x, s.z - p.z); if (this.stride > stepLength(s)) { this.stride = 0; this.steps++; if (s.size > 2) { this.audio.play("giantStep", 0.9, 0.95 + Math.random() * 0.1); this.shake = Math.max(this.shake, 0.55); this.view.effects.dust(s.x, s.y, s.z, 5, 0.7); } else this.footstep(s, s.crouched ? 0.1 : s.sprint ? 0.42 : 0.26, null); } }
     if (s.flashT > 0) this.view.effects.streak(s, s.vx, s.vz); if (s.spin > 0 && p.spin <= 0) this.audio.play("spin", 0.4);
   }
-  private footstep(p: Vec3, gain: number, range: number | null) {
-    const g = this.phys.castShot(p.x, p.y + 0.3, p.z, 0, -1, 0, 0.8), n = footSurface(g ? g.material : 3), rate = 0.92 + Math.random() * 0.16;
+  private footstep(p: Vec3, gain: number, range: number | null, reach = 0.8) {
+    const g = this.phys.castShot(p.x, p.y + 0.3, p.z, 0, -1, 0, reach), n = footSurface(g ? g.material : 3), rate = 0.92 + Math.random() * 0.16;
     if (range === null) this.audio.play(n, gain, rate); else this.audio.at(n, p, gain, range, rate);
   }
 
@@ -279,12 +295,12 @@ export class Game {
       if (e.flags & FL.flash && visible) this.view.effects.streak(e, 0, 0);
       const g = (e.flags & FL.grounded) !== 0, crouch = e.eye < 1.3, sprint = (e.flags & FL.sprint) !== 0; k.d += Math.min(1, Math.hypot(e.x - k.x, e.z - k.z)); k.x = e.x; k.z = e.z;
       if (g && !k.g) { this.audio.at(e.size > 2 ? "giantStep" : "land", e, e.size > 2 ? 1.3 : 0.6, e.size > 2 ? 70 : 20); if (e.size > 2) this.view.effects.slam(e, 2.5); } k.g = g;
-      if (g && !(e.flags & FL.slide) && k.d > (crouch ? 1.5 : sprint ? 2.5 : 1.85) * e.size ** 0.8) { k.d = 0; if (e.size > 2) { this.audio.at("giantStep", e, 1.2, 70); this.view.effects.dust(e.x, e.y, e.z, 5, 0.7); const d = Math.hypot(e.x - this.view.camera.position.x, e.z - this.view.camera.position.z); this.shake = Math.max(this.shake, clamp(0.7 - d / 45, 0, 0.6)); continue; } this.footstep({ x: e.x, y: e.y, z: e.z }, sprint ? 1.25 : 0.95, crouch ? SOUND.crouchStep : sprint ? SOUND.sprintStep : SOUND.footstep); }
+      if (g && !(e.flags & FL.slide) && k.d > strideLength({ crouched: crouch, sprint, size: e.size })) { k.d = 0; if (e.size > 2) { this.audio.at("giantStep", e, 1.2, 70); this.view.effects.dust(e.x, e.y, e.z, 5, 0.7); const d = Math.hypot(e.x - this.view.camera.position.x, e.z - this.view.camera.position.z); this.shake = Math.max(this.shake, clamp(0.7 - d / 45, 0, 0.6)); continue; } this.footstep({ x: e.x, y: e.y, z: e.z }, sprint ? 1.25 : 0.95, crouch ? SOUND.crouchStep : sprint ? SOUND.sprintStep : SOUND.footstep); }
     }
   }
   private talk(now: number) {
     const c = this.view.camera.position, self = { x: c.x, y: c.y, z: c.z, alive: this.alive };
-    this.voice.update(this.state, now, this.input.talk, self, (id) => { const t = this.remote.tracks.get(id)?.out; return t ? { x: t.x, y: t.y + t.eye * t.size, z: t.z, alive: true } : null; }, (a, b) => this.phys.clear(a.x, a.y, a.z, b.x, b.y, b.z));
+    this.voice.update(this.state, now, this.input.talk, self, (id) => this.speaker(id, now), (a, b) => this.phys.clear(a.x, a.y, a.z, b.x, b.y, b.z));
   }
   static readonly voiceRange = VOICE.maxDistance;
 

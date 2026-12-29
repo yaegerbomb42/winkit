@@ -1,6 +1,7 @@
 import { SIM_FIELDS, type Command, type SimState } from "./sim";
 import { clamp } from "./math";
 import type { Pose } from "./hitboxes";
+import { NOISE_CELL, type Noise } from "./noise";
 
 /** Message ids for the binary channel. Everything low-rate goes through Colyseus state or JSON messages. */
 export const MSG = { command: 1, snapshot: 2 } as const;
@@ -104,7 +105,7 @@ export function simDiffers(a: SimState, b: SimState): boolean {
 
 export interface Snapshot {
   tick: number; ack: number; health: number; alive: boolean; protectedT: number;
-  self: SimState | null; entities: EntitySample[]; shots: ShotEvent[];
+  self: SimState | null; entities: EntitySample[]; shots: ShotEvent[]; noises: Noise[];
 }
 /** A shot fired by someone else: where it ended and on what. `chain` marks a bounce that starts where the one before it ended. */
 export interface ShotEvent { id: number; chain: boolean; x: number; y: number; z: number; nx: number; ny: number; nz: number; surface: number }
@@ -114,6 +115,13 @@ export function writeShot(w: Writer, s: ShotEvent) {
   w.u8(s.id | (s.chain ? 128 : 0)); w.i16(s.x * POS); w.i16(s.y * POS); w.i16(s.z * POS);
   w.i8(Math.round(s.nx * 127)); w.i8(Math.round(s.ny * 127)); w.i8(Math.round(s.nz * 127)); w.u8(s.surface);
 }
+/** Five bytes. The place is rounded here, so the exact one never leaves the server. */
+export function writeNoise(w: Writer, n: Noise): void {
+  w.u8(n.kind); w.u8(n.id); for (const v of [n.x, n.y, n.z]) w.i8(clamp(Math.round(v / NOISE_CELL), -128, 127));
+}
+export function readNoise(r: Reader): Noise {
+  return { kind: r.u8(), id: r.u8(), x: r.i8() * NOISE_CELL, y: r.i8() * NOISE_CELL, z: r.i8() * NOISE_CELL };
+}
 export function readSnapshot(b: Uint8Array): Snapshot {
   const r = new Reader(b);
   const tick = r.u32(), ack = r.u32(), health = r.u16(), bits = r.u8(), protectedT = r.u8() / 100;
@@ -122,7 +130,9 @@ export function readSnapshot(b: Uint8Array): Snapshot {
   for (let n = r.u8(); n > 0; n--) entities.push(readEntity(r));
   const shots: ShotEvent[] = [];
   for (let n = r.u8(); n > 0; n--) { const id = r.u8(); shots.push({ id: id & 127, chain: id > 127, x: r.i16() / POS, y: r.i16() / POS, z: r.i16() / POS, nx: r.i8() / 127, ny: r.i8() / 127, nz: r.i8() / 127, surface: r.u8() }); }
-  return { tick, ack, health, alive: (bits & 1) !== 0, protectedT, self, entities, shots };
+  const noises: Noise[] = [];
+  for (let n = r.u8(); n > 0; n--) noises.push(readNoise(r));
+  return { tick, ack, health, alive: (bits & 1) !== 0, protectedT, self, entities, shots, noises };
 }
 export function writeSnapshotHead(w: Writer, tick: number, ack: number, health: number, alive: boolean, protectedT: number, self: SimState | null) {
   w.reset(); w.u32(tick); w.u32(ack); w.u16(Math.ceil(health)); w.u8((alive ? 1 : 0) | (self ? 2 : 0)); w.u8(clamp(Math.round(protectedT * 100), 0, 255));

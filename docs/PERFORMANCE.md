@@ -30,6 +30,8 @@ With bots filling public matches to 50, 28 December 2026, on a **14-core Apple M
 | One person each | 15 people, 735 bots | 60.0 | 5.1 / 12.5 / 14.5 ms | 0 | 0 | 37% | 0.3 MB/s |
 | Every place for people taken | 300 people, 450 bots | 60.0 | 8.5 / 14.0 / 17.8 ms | 0 | 0 | 66% | 5.1 MB/s |
 
+Since the server withholds players you cannot see, 28 December 2026, same machine and method. The 300 people case, highest window of three runs: 60.0 ticks/s, 10.8 / 16.3 / 24.7 ms, 0 late, 0 skipped, 80% of one core. Sight checks cost about 0.1 ms per match and tick. In three simulated matches, 3 of 8,577 sightings reached the viewer more than 0.1 s late.
+
 Filling a match takes one longer tick of about 6 ms. When all 15 fill at the same instant that adds up to 85 ms once, with 9 ticks skipped. This has **not** been measured on the virtual machine: full matches there may need a lower `MAX_ROOMS`.
 
 ```sh

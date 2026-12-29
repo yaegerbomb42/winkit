@@ -1,12 +1,14 @@
 import {
-  ARMOR_MAX, CAUSE, ENDED_TIMEOUT, EV, FAR_SNAPSHOT_EVERY, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
+  ARMOR_MAX, CAUSE, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
   REGION, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
-  createStepOut, createZone, defaultSettings, dist3, eyePosition, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
+  createStepOut, createZone, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
   stepPlayer, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type EntitySample, type Flyer, type KillClip, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type StepOut, type Taker, type WorldPhysics, type Zone,
 } from "@winkit/shared";
+import { Noises } from "./noises";
 import { Player } from "./player";
+import { POWER_SHOWS, SHOT_SHOWS, Sight } from "./sight";
 import { pickSpawn } from "./spawns";
 import { Streaks } from "./streaks";
 
@@ -21,9 +23,6 @@ export interface MatchOptions {
 }
 
 const secs = (s: number) => Math.round(s * TICK_RATE);
-const FAR = 40;
-/** Ticks between looks at whether two people, or a person and a bot, can see each other from afar. */
-const SEE_EVERY = 6, SEE_BOT_EVERY = 12;
 const CLIP_TICKS = 150, CLIP_STEP = 3, CLIP_PEOPLE = 10;
 const sample = (): EntitySample => ({ id: 0, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 0, lean: 0, weapon: 0, size: 1 });
 
@@ -58,10 +57,11 @@ export class Match {
   private out: StepOut = createStepOut();
   private env = { frozen: false };
   private pose = sample();
+  private sight: Sight; private noises = new Noises(); private told = new Set<number>();
   private writer = new Writer();
 
   constructor(readonly opts: MatchOptions, readonly phys: WorldPhysics, readonly sink: MatchSink) {
-    this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0);
+    this.sight = new Sight(phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0);
   }
 
   // ---- People
@@ -79,7 +79,7 @@ export class Match {
     const p = this.players.get(id);
     if (!p) return;
     this.streaks.forget(p); this.players.delete(id);
-    for (const q of this.players.values()) q.visible.delete(id);
+    this.sight.forget(id); for (const q of this.players.values()) q.visible.delete(id);
     if (this.hostId === id) this.hostId = this.people[0]?.id ?? 0;
     if (this.lastOut === id) this.lastOut = 0; // Whoever gets this id next did not win anything
     this.flyers = this.flyers.filter((q) => q.owner !== id);
@@ -181,6 +181,7 @@ export class Match {
     p.sim.x = s.x; p.sim.y = s.y; p.sim.z = s.z; p.sim.yaw = s.yaw; p.sim.grounded = 1;
     p.health = HEALTH; p.alive = true; p.legHits = 0; p.giant = false;
     p.spawnTick = this.tickNo; p.protectedUntil = this.tickNo + secs(SPAWN_PROTECTION);
+    p.loudUntil = -1; Object.assign(p.gait, { x: s.x, z: s.z, walked: 0, grounded: true });
     p.queue.length = 0; p.clearUse(); p.clearHistory(); p.record(this.tickNo);
     this.sink.send(p.id, "spawn", { x: s.x, y: s.y, z: s.z, yaw: s.yaw });
   }
@@ -214,10 +215,10 @@ export class Match {
     }
     this.stepFlyers(); if (this.over) return;
     this.streaks.step(); if (this.over) return;
-    for (const p of this.players.values()) if (p.alive) { this.sustain(p); if (this.over) return; p.record(this.tickNo); }
+    for (const p of this.players.values()) if (p.alive) { this.sustain(p); if (this.over) return; p.record(this.tickNo); this.noises.step(p); }
     this.tryPickups();
     if (this.tickNo % 6 === 0) { this.stepItems(); this.stepZone(); }
-    this.updateVisibility();
+    this.sight.look(this.players.values(), this.tickNo);
     if (this.deaths.length && this.deaths[0]!.tick < this.tickNo - secs(6)) this.deaths.shift();
   }
   private drain(p: Player) { const c = p.queue.at(-1); if (c) { p.lastSeq = c.seq; p.queue.length = 0; } }
@@ -254,7 +255,10 @@ export class Match {
     }
   }
 
-  private power(p: Player, power: number) { this.sink.send(null, "power", { id: p.id, power }); }
+  private power(p: Player, power: number) { this.reveal(p, POWER_SHOWS); this.sink.send(null, "power", { id: p.id, power }); }
+
+  /** Marks somebody on everyone's map for a while, so their place may be sent. */
+  private reveal(p: Player, ticks: number) { p.loudUntil = Math.max(p.loudUntil, this.tickNo + ticks); }
 
   /** A shot leaves the barrel. Things that fly become projectiles; everything else lands now. */
   private fire(p: Player, view: number) {
@@ -266,7 +270,7 @@ export class Match {
       const f = { id: this.nextFlyer++, owner: p.id, weapon: p.sim.weapon, x: o.ox, y: o.oy, z: o.oz, vx: o.dx * g.flight.speed, vy: o.dy * g.flight.speed, vz: o.dz * g.flight.speed, mega, bounces: mega ? POWER.bounces : 0 };
       this.flyers.push({ ...f, lag: t - seen, from: t, o: [o.ox, o.oy, o.oz] }); this.sink.send(null, "fly", f); return;
     }
-    this.hitscan(p, g.range, seen, mega);
+    this.reveal(p, SHOT_SHOWS); this.hitscan(p, g.range, seen, mega);
   }
 
   /** Server-side hitscan against where everyone was on the shooter's screen. Mega Rounds carry on off walls. */
@@ -391,12 +395,6 @@ export class Match {
   }
 
   /** Clear bullet line to the target's head or chest. */
-  /** `headsBlocked` says that the line between their heads was just found blocked from the other end. */
-  private sees(p: Player, q: Player, headsBlocked = false): boolean {
-    const eye = eyePosition(p.sim), s = q.sim;
-    return (!headsBlocked && this.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * s.size, s.z)) || this.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * 0.6 * s.size, s.z);
-  }
-
   /** Per-tick state of a living body: what a giant does to people underfoot. */
   private sustain(p: Player) {
     const s = p.sim, t = this.tickNo;
@@ -497,20 +495,6 @@ export class Match {
 
   // ---- Interest management and snapshots
 
-  /**
-   * Keeps `visible` right for everybody the server sends snapshots to. Looking is what costs, so each pair has its
-   * own turn: ten times a second between people, five when one of them is a bot, never between two bots.
-   */
-  private updateVisibility() {
-    const all = [...this.players.values()], t = this.tickNo;
-    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
-      const a = all[i]!, b = all[j]!; if (a.bot && b.bot) continue;
-      const every = a.bot || b.bot ? SEE_BOT_EVERY : SEE_EVERY; if ((a.id * 7 + b.id) % every !== t % every) continue;
-      const far = a.alive && b.alive && dist3(a.sim, b.sim) >= FAR, [me, other] = a.bot ? [b, a] : [a, b];
-      const seen = far && (this.sees(me, other) || (!other.bot && this.sees(other, me, me.sim.lean === 0 && other.sim.lean === 0)));
-      for (const [p, q] of [[a, b], [b, a]] as const) if (seen) p.visible.add(q.id); else p.visible.delete(q.id);
-    }
-  }
   snapshotDue() { return this.tickNo % SNAPSHOT_EVERY === 0; }
 
   /** Binary snapshot for one player, or for a spectator when `id` is 0. */
@@ -518,12 +502,12 @@ export class Match {
     const me = this.players.get(id), w = this.writer, t = this.tickNo;
     const alive = !!me && me.alive;
     writeSnapshotHead(w, t, me?.lastSeq ?? 0, me?.health ?? 0, alive, me ? Math.max(0, me.protectedUntil - t) / TICK_RATE : 0, alive ? me!.sim : null);
-    const at = w.n; let n = 0;
+    const at = w.n, told = this.told; let n = 0; told.clear();
     w.u8(0);
     for (const q of this.players.values()) {
       if (q === me || !q.alive) continue;
-      if (alive && !me!.visible.has(q.id)
-        && t % FAR_SNAPSHOT_EVERY !== 0 && dist3(me!.sim, q.sim) >= FAR) continue;
+      if (alive && !this.sight.knows(me!, q, t)) continue;
+      told.add(q.id);
       const s = q.sim, e = this.pose;
       e.id = q.id; e.flags = q.flags(t);
       e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.lean = s.lean; e.size = s.size; e.weapon = s.weapon;
@@ -537,8 +521,9 @@ export class Match {
       writeShot(w, s); k++;
     }
     w.view.setUint8(from, k);
+    this.noises.write(w, alive ? me! : null, told, this.players.values(), t);
     return w.bytes();
   }
   /** Call once every client has its snapshot. */
-  flushed() { this.shots.length = 0; }
+  flushed() { this.shots.length = 0; this.noises.clear(); }
 }
