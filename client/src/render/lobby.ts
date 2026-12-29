@@ -9,6 +9,10 @@ const WING: [number, number][] = [[0, 0], [1.8, 0], [-1.8, 0], [3.6, 0], [5.4, 0
 /** Half the gap between the two wings, and where the camera stands and looks, in front of the stage. */
 const GAP = 3.1, CAM = { out: 9.4, y: 2.5 }, LOOK = 0.05, FOV = 33;
 
+/** Who stands there. Of a full house only as many as there are places, always with you among them; the list names the rest. */
+export function onStage(rows: readonly PlayerRow[], me: number): PlayerRow[] {
+  const first = [...rows].sort((a, b) => Number(b.id === me) - Number(a.id === me) || a.id - b.id).slice(0, WING.length * 2); return first.sort((a, b) => a.id - b.id);
+}
 /** Who stands where: metres sideways and back, filling both wings evenly. */
 export function lobbyLineup(rows: PlayerRow[]) {
   const n = { 1: 0, 2: 0 }, out: { p: PlayerRow; side: number; back: number }[] = [];
@@ -34,7 +38,7 @@ export class LobbyStage {
   private at(side: number, back: number) { const c = Math.cos(this.stage.yaw), s = Math.sin(this.stage.yaw); return { x: this.stage.x + c * side + s * back, z: this.stage.z - s * side + c * back }; }
 
   sync(state: MatchState, me: number, host: number) {
-    const rows = [...state.players.values()].sort((a, b) => a.id - b.id);
+    const rows = onStage([...state.players.values()], me);
     const placed = lobbyLineup(rows).map((q) => ({ p: q.p, side: q.side, ...this.at(q.side, q.back) })); this.half = placed.reduce((h, q) => Math.max(h, Math.abs(q.side) + 1.3), GAP + 1.3);
     const seen = new Set<number>();
     this.marks.length = 0;

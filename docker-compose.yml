@@ -7,7 +7,8 @@ services:
     init: true
     ports: ["127.0.0.1:${WINKIT_PORT:-2567}:2567"]
     environment:
-      MAX_ROOMS: ${MAX_ROOMS:-15}
+      LOBBIES: ${LOBBIES:-2}
+      PRIVATE_ROOMS: ${PRIVATE_ROOMS:-2}
       WORKERS: ${WORKERS:-1}
       METRICS: ${METRICS:-0}
       NTFY_URL: ${NTFY_URL-https://ntfy.sh/winkit}

@@ -3,9 +3,12 @@ import {
   BELL, BTN, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, viewDir, zoneMargin,
   type Crate, type EntitySample, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
-import { AudioSystem, footSurface, impactSound } from "./audio";
+import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
+import { Energy } from "./energy";
 import { Input } from "./input";
 import { KillCam } from "./killcam";
+import { Lens } from "./lens";
+import { tagFor, type Tag } from "./nametag";
 import { Net, type Handlers, type MatchState, type PlayerRow } from "./net";
 import { Predictor, stepHeight } from "./predict";
 import { RemoteWorld } from "./remote";
@@ -18,7 +21,9 @@ import type { UI } from "./ui";
 import { Voice } from "./voice";
 
 /** How loud the things heard most are, 0 to 1. Your own feet stay well under everybody else's: those are the ones worth hearing. */
-const LOUD = { ownCrouch: 0.03, ownWalk: 0.08, ownSprint: 0.13, walk: 0.5, sprint: 0.68, siren: 0.09, nuke: 0.2, nukeFar: 0.07, blast: 0.75 } as const;
+const LOUD = { ownCrouch: 0.03, ownWalk: 0.08, ownSprint: 0.13, walk: 0.5, sprint: 0.68, siren: 0.09, nuke: 0.2, nukeFar: 0.07, blast: 0.75, falling: 0.34 } as const;
+/** Seconds before it lands that a warhead is heard, how far that carries, and how high above its target the sound comes from. */
+const WHISTLE = { before: 6, range: 620, height: 60 } as const;
 /** Metres between footfalls. Sound, camera and weapon all step to this. */
 const stepLength = (s: { crouched: number; sprint: number; size: number; flashT: number }) => (s.crouched ? 1.5 : s.flashT > 0 ? 2.8 : s.sprint ? 2.5 : 1.85) * s.size ** 0.8;
 /** Sideways speed (m/s) at which tyres throw up dust. */
@@ -36,7 +41,7 @@ export class Game {
   get map() { return this.phys.map; }
   readonly audio = new AudioSystem(() => this.phys);
   readonly input: Input; readonly view: View; readonly net: Net; readonly predict: Predictor; readonly remote = new RemoteWorld(); readonly killcam: KillCam; readonly voice: Voice; readonly streaks: StreakBoard;
-  readonly rewards = new Rewards(); readonly lobby: LobbyStage; private punch = 0;
+  readonly rewards = new Rewards(); readonly energy = new Energy(this.audio, this.rewards); readonly lobby: LobbyStage; private punch = 0;
   state: MatchState | null = null;
   me = 0; health = 100; alive = false; protectedT = 0;
   private acc = 0; private last = performance.now(); private menuT = 0; private stepOff = 0; private landDip = 0; private landV = 0; private stride = 0; private strides = new Map<number, { d: number; x: number; z: number; g: boolean }>();
@@ -71,7 +76,7 @@ export class Game {
 
   begin(spectating = false) { this.resetSession(); this.spectating = spectating; this.input.active = true; this.ui.enterMatch(); }
   private resetSession() {
-    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.voice.reset(); this.deathAt = 0;
+    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
   leave() { this.net.leave(); this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.showMenu(); }
 
@@ -81,7 +86,7 @@ export class Game {
       state: (s) => { this.state = s; this.onState(s); this.ui.roster(); },
       welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : "The game has been updated. Reload this page."); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = m.id; void this.voice.apply(); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.ui.roster(); },
       spawn: (m) => { this.predict.reset(); this.input.yaw = m.yaw; this.input.pitch = 0; this.input.reset(); this.view.vm.spawned(); this.stepOff = 0; this.killer = 0; },
-      hit: (m) => { this.ui.hitmarker(m.region === 0, m.kill); this.audio.play(m.region === 0 ? "markHead" : "mark", m.region === 0 ? 0.75 : 0.6, 0.98 + Math.random() * 0.04 + Math.min(0.25, m.damage / 500)); this.view.actors.get(m.victim)?.soldier.hit(); const t = this.remote.tracks.get(m.victim)?.out, p = t && this.view.project(t.x, t.y + t.eye * t.size * (m.region === 0 ? 1.05 : 0.8), t.z); if (p) this.ui.damage(m.victim, p.x, p.y, m.damage, m.region === 0, m.kill); },
+      hit: (m) => { if (this.phase === "live") this.energy.hit(m, performance.now()); this.ui.hitmarker(m.region === 0, m.kill); this.audio.play(m.region === 0 ? "markHead" : "mark", m.region === 0 ? 0.75 : 0.6, 0.98 + Math.random() * 0.04 + Math.min(0.25, m.damage / 500)); this.view.actors.get(m.victim)?.soldier.hit(); const t = this.remote.tracks.get(m.victim)?.out, p = t && this.view.project(t.x, t.y + t.eye * t.size * (m.region === 0 ? 1.05 : 0.8), t.z); if (p) this.ui.damage(m.victim, p.x, p.y, m.damage, m.region === 0, m.kill); },
       hurt: (m) => { if (!m.from) { this.audio.play("hurt", 0.35); this.ui.scorch(m.damage); return; } this.ui.damageFrom(Math.atan2(-(m.x - this.predict.cur.x), -(m.z - this.predict.cur.z)), m.damage, () => this.input.yaw); this.audio.play("hurt", clamp(m.damage / 40, 0.4, 1)); },
       kill: (m) => this.onKill(m),
       power: (m) => { if (m.id !== this.me) this.othersPower(m.id, m.power); },
@@ -118,8 +123,8 @@ export class Game {
     this.view.setSky(s.sky);
     if (s.phase === this.seenPhase) return;
     const was = this.seenPhase; this.seenPhase = s.phase;
-    if (s.phase === "countdown" || (s.phase === "waiting" && was === "ended")) { this.killcam.stop(); this.queued = null; this.ended = false; this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.countdownBeep = -1; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.streaks.reset(); this.deathAt = 0; this.ui.hideEnd(); }
-    if (s.phase === "countdown") { this.rewards.reset(); if (s.champion && s.champion === this.me) this.ui.notice("You won the last one, so you wear the crown. Everybody can see it."); }
+    if (s.phase === "countdown" || (s.phase === "waiting" && was === "ended")) { this.killcam.stop(); this.queued = null; this.ended = false; this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.countdownBeep = -1; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.streaks.reset(); this.pings.clear(); this.deathAt = 0; this.ui.hideEnd(); }
+    if (s.phase === "countdown") { this.rewards.reset(); this.energy.reset(); if (s.champion && s.champion === this.me) this.ui.notice("You won the last one, so you wear the crown. Everybody can see it."); }
     if (s.phase === "live") { this.audio.play("go", 0.8); this.audio.say("fight"); this.ui.banner("One life. Stay ahead of the fallout", "Fight", 1.8); }
     this.ui.phase(s.phase);
   }
@@ -143,10 +148,11 @@ export class Game {
     if (won) {
       const tier = won.medals.reduce((q, w) => Math.max(q, w.tier), 0); this.ui.elimination(this.nameOf(m.victim, ""), m, won.xp, won.medals, won.chain); this.punch = 1 + tier * 0.6; this.shake = Math.max(this.shake, 0.25 + tier * 0.2);
       this.audio.reward(won.chain, tier, m.region === 0); if (won.line) this.audio.say(won.line, 0.12);
+      if (live) this.energy.kill(m, tier, won.xp, t ? this.view.project(t.out.x, t.out.y + 1.2 * t.out.size, t.out.z) : null, performance.now());
       if (t) this.view.effects.killBurst({ x: t.out.x, y: t.out.y + 1.2 * t.out.size, z: t.out.z }, dx / l, dz / l, tier, m.region === 0);
     }
     if (live) { if (m.left === 2) this.audio.say("final", 0.8); this.ui.left(m.left); }
-    if (m.victim === this.me) { this.alive = false; this.deathAt = performance.now(); this.deathPos.copy(this.view.camera.position); this.killer = m.killer; this.watch = m.killer || this.watch; this.predict.reset(); this.ui.died(this.nameOf(m.killer, ""), m, live); return; }
+    if (m.victim === this.me) { this.energy.died(); this.alive = false; this.deathAt = performance.now(); this.deathPos.copy(this.view.camera.position); this.killer = m.killer; this.watch = m.killer || this.watch; this.predict.reset(); this.ui.died(this.nameOf(m.killer, ""), m, live); return; }
     if (t) { this.view.kill(m.victim, t.out, dx, dz); if (!won) this.view.effects.killBurst({ x: t.out.x, y: t.out.y + 1.2 * t.out.size, z: t.out.z }, dx / l, dz / l, 0, false); }
     this.remote.forget(m.victim); this.strides.delete(m.victim);
   }
@@ -179,30 +185,35 @@ export class Game {
   private crateOpened(id: number, by: number): void {
     const c = this.view.crates.remove(id); if (!c || !by) return; const color = POWER_HEX[c.power] ?? 0xffffff; this.view.effects.burst(c, color);
     if (by !== this.me) { this.audio.at("crate", c, 0.8, 45); this.pings.set(by, performance.now() + 2500); return; }
-    this.audio.play("crate", 0.8); this.ui.pickup(`${crateName(c)}, press ${POWERS[c.power]?.key ?? ""}`, "crate"); this.punch = 1;
+    this.audio.play("crate", 0.8); if (this.phase === "live") this.energy.crate(); this.ui.pickup(`${crateName(c)}, press ${POWERS[c.power]?.key ?? ""}`, "crate"); this.punch = 1;
   }
   /** Crows get up when something bangs near them. */
   private startle(p: Vec3, reach?: number): void { for (const f of this.view.birds.scare(p.x, p.z, performance.now(), reach)) this.audio.at("wings", f, 0.5, 45); }
   /** Seen, heard and, up close, felt. */
   private explosion(p: Vec3, radius: number): void {
     const c = this.view.camera.position, d = Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z); this.startle(p, 80); this.view.effects.blast(p, radius); this.audio.at("blast", p, LOUD.blast, 190, 0.94 + Math.random() * 0.12);
-    if (d < radius * 4) this.shake = Math.max(this.shake, 0.75 * (1 - d / (radius * 4)));
+    if (d < radius * 2.5) this.audio.deafen(1 - d / (radius * 2.5)); if (d < radius * 4) this.shake = Math.max(this.shake, 0.75 * (1 - d / (radius * 4)));
   }
 
   // ---- Battle royale: warheads
 
-  private setZone(z: Zone | null) { this.zone = z; this.view.blasts?.set(z); this.warned.clear(); this.ui.zone(z); }
+  private setZone(z: Zone | null) { this.zone = z; this.view.setZone(z); this.warned.clear(); this.ui.zone(z); }
   private doomsday(now: number, dt: number) {
     const z = this.zone; if (!z || this.phase !== "live") { this.flashK = Math.max(0, this.flashK - dt * 0.6); return; } const t = this.zoneTime, c = this.view.camera.position; this.view.blasts.update(t);
     z.blasts.forEach((b, i) => {
       const d = Math.hypot(b.x - c.x, b.z - c.z), once = (k: string, at: number) => t >= at && !this.warned.has(k + i) && (this.warned.add(k + i), t - at < 1.5);
       if (once("w", b.at - 10)) { this.audio.play("siren", LOUD.siren); this.audio.say("warhead", 0.5); this.ui.alert(`Warhead inbound, ${compass(b.x - c.x, b.z - c.z)}, ${Math.round(d)} m`, d < 90); }
-      if (once("b", b.at)) { this.flashK = clamp(0.42 - d / 520, 0.08, 0.38); this.shake = Math.max(this.shake, clamp(0.62 - d / 280, 0.12, 0.62)); this.audio.play("nuke", clamp(LOUD.nuke - d / 1400, LOUD.nukeFar, LOUD.nuke), 1, Math.min(1.1, d / 340)); this.audio.say("detonation", 0.7); }
+      if (once("f", b.at - WHISTLE.before)) this.audio.at("falling", { x: b.x, y: WHISTLE.height, z: b.z }, LOUD.falling, WHISTLE.range);
+      // The light is there at once; the ground shivers; the shock and its sound take their time over the distance
+      if (once("b", b.at)) { if (this.alive) this.energy.survivedBlast(); this.flashK = clamp(0.42 - d / 520, 0.08, 0.38); this.shake = Math.max(this.shake, 0.12); this.audio.play("nuke", clamp(LOUD.nuke - d / 1400, LOUD.nukeFar, LOUD.nuke), 1, soundDelay(d)); this.audio.say("detonation", 0.7); }
+      if (once("s", b.at + soundDelay(d))) { this.shake = Math.max(this.shake, clamp(0.72 - d / 280, 0.12, 0.72)); this.audio.deafen(0.8 - d / 200); }
     });
     const m = zoneMargin(z, t, c.x, c.z); if (m < 28 && this.alive && now > this.geigerAt) { this.geigerAt = now + (m < 0 ? 380 : 500 + m * 40); this.audio.play("geiger", m < 0 ? 0.32 : 0.16); }
     this.fallout += ((m < 0 ? 1 : 0) - this.fallout) * (1 - Math.exp(-5 * dt)); this.flashK = Math.max(0, this.flashK - dt * 0.85);
   }
   private fallout = 0;
+  private lens = new Lens();
+  /** No eyes of your own to look through: the lens clears. */ private dim(dt: number): void { this.lens.update(dt, null); this.view.gain = this.lens.gain; }
   private remoteShot(id: number, end: Vec3, surface: number, nx: number, ny: number, nz: number, bounced: Vec3 | null, more: boolean) {
     const a = this.view.actors.get(id), t = this.remote.tracks.get(id); if (!t) return; const w = t.out.weapon, pellet = more && !!WEAPONS[w]?.pellets, mega = (t.out.flags & FL.mega) !== 0;
     const m = bounced ? new THREE.Vector3(bounced.x, bounced.y, bounced.z) : a?.soldier.root.visible ? a.soldier.muzzle.clone() : new THREE.Vector3(t.out.x, t.out.y + (t.out.eye - 0.1) * t.out.size, t.out.z), dx = end.x - m.x, dy = end.y - m.y, dz = end.z - m.z, l = Math.hypot(dx, dy, dz) || 1;
@@ -211,7 +222,7 @@ export class Game {
     if (surface < SURFACE_BODY) { if (!pellet || Math.random() < 0.25) this.audio.at(impactSound(surface), end, w === WP.minigun || pellet ? 0.35 : 0.6, 26, 0.9 + Math.random() * 0.2); if (mega || (surface === 5 && Math.random() < 0.25)) this.audio.at("ricochet", end, 0.5, 30, mega ? 0.8 : 1); }
     // Near miss: the supersonic crack passes close to the head
     const c = this.view.camera.position, k = clamp(((c.x - m.x) * dx + (c.y - m.y) * dy + (c.z - m.z) * dz) / (l * l), 0, 1), p = { x: m.x + dx * k, y: m.y + dy * k, z: m.z + dz * k };
-    if (!pellet && l > 6 && k > 0.1 && Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z) < 2.6) this.audio.at("crack", p, 1.2, 12);
+    if (!pellet && l > 6 && k > 0.1 && Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z) < 2.6) { this.audio.at("crack", p, 1.2, 12); this.lens.underFire(); }
   }
   private onEnd(m: ServerMessages["end"]) {
     this.ended = true; this.alive = false; const row = this.row, won = m.winner === this.me && m.winner !== 0, place = row?.place ?? 0;
@@ -231,7 +242,7 @@ export class Game {
     const m = third ? new THREE.Vector3(o.ox, o.oy, o.oz) : vm.point("muzzle", new THREE.Vector3(), cam);
     if (!third) vm.fire(); else this.view.actors.get(this.me)?.soldier.fire(); this.jolt = Math.random() < 0.5 ? -1 : 1; this.audio.ownShot(s.weapon, mega); if (s.weapon !== WP.knife && !g.flight) this.startle(s); if (s.weapon === WP.sniper) { this.shake = Math.max(this.shake, 0.35); this.reloadCue.push([-BOLT_CUE, "bolt"]); } else if (s.weapon === WP.shotgun) { this.shake = Math.max(this.shake, 0.3); this.reloadCue.push([-PUMP_CUE, "pump"]); }
     if (g.flight) { const v = g.flight.speed; this.view.loose.fly({ id: 0, owner: this.me, weapon: s.weapon, x: o.ox, y: o.oy, z: o.oz, vx: o.dx * v, vy: o.dy * v, vz: o.dz * v, mega, bounces: mega ? POWER.bounces : 0 }, m); if (s.weapon === WP.launcher) fx.muzzle(m, o.dx, o.dy, o.dz, !third, 0.6); return; }
-    if (s.weapon !== WP.knife) fx.muzzle(m, o.dx, o.dy, o.dz, !third, (s.weapon === WP.minigun ? 0.5 : 1) * (mega ? 1.8 : 1)); if (!third) { const e = vm.point("eject", new THREE.Vector3(), cam); if (s.weapon !== WP.sniper && s.weapon !== WP.knife && s.weapon !== WP.revolver) fx.brass(e, Math.cos(this.input.yaw), -Math.sin(this.input.yaw), s.y); }
+    if (s.weapon !== WP.knife) fx.muzzle(m, o.dx, o.dy, o.dz, !third, (s.weapon === WP.minigun ? 0.5 : 1) * (mega ? 1.8 : 1)); if (!third) { const e = vm.point("eject", new THREE.Vector3(), cam); if (s.weapon !== WP.sniper && s.weapon !== WP.knife && s.weapon !== WP.revolver) fx.brass(e, Math.cos(this.input.yaw), -Math.sin(this.input.yaw), s.y); if (s.weapon !== WP.sniper && s.weapon !== WP.knife && s.weapon !== WP.revolver && !WEAPONS[s.weapon]?.flight) { const under = this.phys.castShot(s.x, s.y + 0.3, s.z, 0, -1, 0, 0.8); if (under) this.audio.casing(under.material); } }
     if (!g.pellets) { this.ownRay(m, o.dx, o.dy, o.dz, mega, true); return; }
     const d = { x: 0, y: 0, z: 0 }; for (let i = 0; i < g.pellets.count; i++) { pelletDirection(o, s.shots, i, g.pellets, d); this.ownRay(m, d.x, d.y, d.z, mega, i % 4 === 0); }
   }
@@ -273,7 +284,7 @@ export class Game {
     this.fps += (1000 / Math.max(1, raw) - this.fps) * 0.06; this.view.adapt(raw);
     this.input.watching = this.net.connected && this.canSwitchWatch;
     if (!this.net.connected) { this.input.sample(dt); this.menuCamera(dt); return; }
-    if (this.killcam.playing) { this.killcam.update(dt); this.talk(now); this.view.render(dt, this.phys, null, 0, 0); this.ui.hud(this, 0); return; }
+    if (this.killcam.playing) { this.dim(dt); this.killcam.update(dt); this.talk(now); this.view.render(dt, this.phys, null, 0, 0); this.ui.hud(this, 0); return; }
 
     // Simulation: fixed 60 Hz, however fast or slow frames arrive
     this.acc += dt; this.remote.update(now, dt);
@@ -284,15 +295,16 @@ export class Game {
     this.predict.relax(dt);
     const a = this.acc / DT, b = Math.max(0, a);
     this.talk(now); this.audio.chatter(now);
-    if (this.lobbyShowing()) { this.drawLobby(dt, now); return; }
+    if (this.lobbyShowing()) { this.dim(dt); this.drawLobby(dt, now); return; }
     if (this.lobby.active) this.lobby.clear();
     this.ui.lobbyHud(false);
     this.people(dt, now, a); this.streaks.update(now, dt, this.view.camera.position); this.shake = Math.max(this.shake, this.streaks.takeShake()); this.camera(dt, a, b, now); this.doomsday(now, dt);
     this.view.crates.update(this.remote.serverTick(now), now, (c) => { this.audio.at("land", c, 1, 70, 0.7); this.view.effects.slam(c, 1.4); }); const hint = this.useHint();
     this.view.loose.update(dt, now, this.view.camera.position, this.phys, (f, len, dx, dy, dz) => { if (f.owner !== this.me) return false; for (const t of this.remote.tracks.values()) if (t.shown && rayBody(t.out, f.x, f.y, f.z, dx, dy, dz, len, WEAPONS[f.weapon]!.flight!.radius + (f.mega ? POWER.megaRadius : 0))) return true; return false; });
     const s = this.predict.cur, show = this.alive && this.predict.active, ads = show ? lerp(this.predict.prev.ads, s.ads, b) : 0;
+    this.lens.update(dt, show && !outside(s) ? this.view.lightHere() : null); this.view.gain = this.lens.gain;
     this.view.render(dt, this.phys, show && !outside(s) ? s : null, ads * ads * (3 - 2 * ads), 0);
-    this.ui.overlay(Math.max(this.flashK, this.streaks.flash), this.fallout, show ? s : null); this.ui.scope(show && s.weapon === WP.sniper && ads > 0.8); this.ui.prompt(hint); this.ui.hud(this, ads);
+    this.ui.overlay(Math.max(this.flashK, this.streaks.flash), this.fallout, show ? s : null); this.ui.scope(show && s.weapon === WP.sniper && ads > 0.8); this.ui.prompt(hint); this.energy.update(now, dt, this.alive && this.phase === "live"); this.ui.hud(this, ads);
     if (this.phase === "countdown") { const c = Math.ceil(this.clock); if (c !== this.countdownBeep && c <= 3 && c > 0) this.audio.play("beep", 0.8); this.countdownBeep = c; }
   }
   private tick(now: number) {
@@ -408,13 +420,13 @@ export class Game {
     cam.position.set(20 + Math.cos(t) * 62, 27 + Math.sin(t * 1.7) * 3, 15 + Math.sin(t) * 52); cam.up.set(0, 1, 0); cam.lookAt(20, 8, 15); cam.updateMatrixWorld(); this.view.setFov(66);
     this.view.loose.update(dt, performance.now(), cam.position, this.phys, () => false); if (draw) { this.view.render(dt, this.phys, null, 0, 0); this.ui.scope(false); }
   }
-  /** Markers over people: whoever is talking, and everyone when watching. */
-  *markers(): Generator<{ id: number; x: number; y: number; name: string; dist: number; talking: boolean }> {
+  /** Markers over people: bots in sight, whoever is talking, and everyone when watching. */
+  *markers(): Generator<{ id: number; x: number; y: number; name: string; dist: number; talking: boolean; tag: Exclude<Tag, null> }> {
     const c = this.view.camera.position, now = performance.now();
     for (const [id, t] of this.remote.tracks) {
-      if (!t.shown) continue; const e = t.out, talking = this.voice.speaking(id, now); if (!talking && !this.watchingOthers) continue;
+      if (!t.shown) continue; const e = t.out, talking = this.voice.speaking(id, now), tag = tagFor({ bot: !!this.rowOf(id)?.bot, inSight: !!this.view.actors.get(id)?.soldier.root.visible, talking, watching: this.watchingOthers }, settings.botTags); if (!tag) continue;
       const p = this.view.project(e.x, e.y + (e.eye + 0.42) * e.size, e.z); if (!p) continue;
-      yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking };
+      yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking, tag };
     }
   }
   /** What the little map shows besides walls. Enemies appear only when they have just given themselves away. */
@@ -424,7 +436,7 @@ export class Game {
     for (const [id, t] of this.remote.tracks) { if (!t.shown) continue; const e = t.out, until = this.watchingOthers || uav ? now + 1e4 : this.pings.get(id) ?? 0; if (until > now) yield { x: e.x, z: e.z, yaw: e.yaw, fade: Math.min(1, (until - now) / 700) }; }
   }
   private feelPickup(kind: string) {
-    const gear = kind === "med" || kind === "armor";
+    if (this.phase === "live") this.energy.pickup(); const gear = kind === "med" || kind === "armor";
     this.audio.play(gear ? kind : "pickup", 0.95, 1.05); this.ui.pickup(ITEMS[kind as keyof typeof ITEMS]?.name ?? kind, kind); this.punch = 0.7; this.view.effects.burst(this.predict.cur, gear ? (kind === "armor" ? 0x7fb8ff : 0x7fe0a0) : 0xffd08a);
   }
   useHint(): string {

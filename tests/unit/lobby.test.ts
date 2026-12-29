@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { RULES, TIME_CHOICES, WorldPhysics, defaultSettings, initPhysics, sanitizeSettings } from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
-import { lobbyLineup } from "../../client/src/render/lobby";
+import { lobbyLineup, onStage } from "../../client/src/render/lobby";
 import type { PlayerRow } from "../../client/src/net";
 import { arena } from "./helpers";
 
@@ -48,5 +48,9 @@ describe("lobby lineup", () => {
   it("fills both wings evenly, a place each", () => {
     const placed = lobbyLineup(Array.from({ length: 20 }, (_, i) => row(i + 1)));
     expect(new Set(placed.map((p) => `${p.side},${p.back}`)).size).toBe(20); expect(placed.filter((p) => p.side > 0)).toHaveLength(10);
+  });
+  it("has room for twenty of a full house, and you are always one of them", () => {
+    const all = Array.from({ length: 50 }, (_, i) => row(i + 1)), shown = onStage(all, 47); expect(shown).toHaveLength(20); expect(shown.map((p) => p.id)).toContain(47);
+    expect(new Set(lobbyLineup(shown).map((p) => `${p.side},${p.back}`)).size).toBe(20);
   });
 });

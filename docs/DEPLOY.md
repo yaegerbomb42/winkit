@@ -49,8 +49,9 @@ WINKIT_HOST=play.example.com docker compose --profile tls up -d --build   # with
 | `PORT` | server | 2567 | |
 | `HOST` | server | 0.0.0.0 | Address to listen on |
 | `STATIC_DIR` | server | none | Folder of the built client to serve |
-| `MAX_ROOMS` | server | 15 | Matches at once; further ones are refused politely |
-| `WORKERS` | server | 1 | Game processes. Each uses one core and runs its share of `MAX_ROOMS`; `deploy/vps.sh` picks all cores but one |
+| `LOBBIES` | server | 2 | Public matches at once, up to 50 people each. When all are running, whoever comes watches one and plays the next |
+| `PRIVATE_ROOMS` | server | 2 | Private and practice matches at once; further ones are refused politely |
+| `WORKERS` | server | 1 | Game processes. Each uses one core and runs its share of the matches; `deploy/vps.sh` picks all cores but one |
 | `METRICS` | server | 0 | `1` enables `/metrics`. Caddy never exposes it publicly |
 | `NTFY_URL` | server | `https://ntfy.sh/winkit` in Docker, else empty | Where bug reports are sent as phone notifications. Anyone who knows a topic's name can read it and write to it, so a name that is hard to guess is safer. Empty: reports only go to the log |
 | `WINKIT_HOST` | compose, script | from your IP | Public name for the certificate |

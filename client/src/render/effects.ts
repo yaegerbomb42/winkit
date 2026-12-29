@@ -4,9 +4,9 @@ import type { Quality } from "../settings";
 
 const QUAD = new THREE.PlaneGeometry(1, 1);
 /** Which atlas hole each surface shows. */
-const HOLE: Record<string, number> = { concrete: 0, plaster: 0, asphalt: 0, dirt: 3, wood: 1, metal: 2, sandbag: 3, lamp: 0, brick: 0, grass: 3, rock: 0 };
+const HOLE: Record<string, number> = { concrete: 0, plaster: 0, asphalt: 0, dirt: 3, wood: 1, metal: 2, sandbag: 3, lamp: 0, brick: 0, grass: 3, rock: 0, marble: 0, tile: 0, shingle: 0, tatami: 3, shoji: 1 };
 const DUST: Record<string, [number, number, number]> = {
-  concrete: [0.62, 0.6, 0.56], plaster: [0.78, 0.75, 0.68], asphalt: [0.36, 0.35, 0.33], dirt: [0.5, 0.41, 0.29], wood: [0.6, 0.45, 0.28], metal: [0.5, 0.5, 0.5], sandbag: [0.62, 0.52, 0.36], lamp: [1, 1, 1], brick: [0.55, 0.36, 0.28], grass: [0.34, 0.3, 0.19], rock: [0.5, 0.48, 0.44],
+  concrete: [0.62, 0.6, 0.56], plaster: [0.78, 0.75, 0.68], asphalt: [0.36, 0.35, 0.33], dirt: [0.5, 0.41, 0.29], wood: [0.6, 0.45, 0.28], metal: [0.5, 0.5, 0.5], sandbag: [0.62, 0.52, 0.36], lamp: [1, 1, 1], brick: [0.55, 0.36, 0.28], grass: [0.34, 0.3, 0.19], rock: [0.5, 0.48, 0.44], marble: [0.84, 0.82, 0.78], tile: [0.8, 0.8, 0.76], shingle: [0.42, 0.46, 0.44], tatami: [0.7, 0.62, 0.42], shoji: [0.82, 0.76, 0.64],
 };
 interface Particle { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; size: number; grow: number; r: number; g: number; b: number; a: number; tile: number; rot: number; spin: number; gravity: number; drag: number; floor: number; streak: number }
 

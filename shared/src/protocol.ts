@@ -67,7 +67,7 @@ export interface ClientMessages {
   rtc: { to: number; data: unknown };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number }
 export const cleanName = (v: unknown): string => {
   const s = typeof v === "string" ? v.replace(/[^\p{L}\p{N} _.\-]/gu, "").trim().slice(0, 16) : "";

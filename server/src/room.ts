@@ -1,8 +1,8 @@
 import { randomInt } from "node:crypto";
-import { Room, ServerError, matchMaker, type Client } from "@colyseus/core";
+import { Room, ServerError, type Client } from "@colyseus/core";
 import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
 import {
-  MAX_PLAYERS, PUBLIC_SIZE, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, meridian, readCommand,
+  MAX_PLAYERS, PUBLIC_SIZE, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, crowd, meridian, readCommand,
   type ClientMessages, type JoinOptions, type LobbyInfo, type ServerMessages,
 } from "@winkit/shared";
 import { logFault } from "./faults";
@@ -44,8 +44,11 @@ const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // No 0/O or 1/I.
 export const CODE_LENGTH = 6;
 const newCode = () => Array.from({ length: CODE_LENGTH }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("");
 const SPECTATOR_SLOTS = 4;
-/** Refuse new matches rather than slow down the running ones. See docs/PERFORMANCE.md for how the default was chosen. */
-export const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 15;
+const limit = (value: string | undefined, otherwise: number): number => { const n = Number(value); return value && Number.isInteger(n) && n >= 0 ? n : otherwise; };
+/** Two big public matches, and a few small private or practice ones that never take their place. Refuse more rather than slow down the running ones. */
+export const LOBBIES = limit(process.env.LOBBIES, 2), PRIVATE_ROOMS = limit(process.env.PRIVATE_ROOMS, 2);
+/** Private and practice matches running here. */
+const sideRooms = new Set<MatchRoom>();
 
 /** Thin adapter between Colyseus and {@link Match}: seats, messages and the scoreboard state. */
 export class MatchRoom extends Room<{ state: RoomState }> {
@@ -58,17 +61,17 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   private stop: (() => void) | null = null;
 
   async onCreate(o: JoinOptions) {
-    if (matchMaker.stats.local.roomCount >= MAX_ROOMS) throw new ServerError(4110, "The server is busy");
     const practising = o?.practice === true, isPrivate = practising || o?.private === true;
+    if (isPrivate ? sideRooms.size >= PRIVATE_ROOMS : lobbies.size >= LOBBIES) throw new ServerError(4110, "The server is busy");
     this.maxClients = isPrivate ? MAX_PLAYERS + SPECTATOR_SLOTS : MAX_PLAYERS;
     this.maxMessagesPerSecond = 300;
     this.patchRate = 100;
     this.roomId = newCode(); // The room id is the invite code.
     const turn = opened++ % TURNS;
-    this.match = new Match(isPrivate ? { isPrivate, turn } : { isPrivate, turn, staff: () => this.crew?.staff(PUBLIC_SIZE) }, world(), {
+    this.match = new Match(isPrivate ? { isPrivate, turn } : { isPrivate, turn, staff: () => this.staff() }, world(), {
       send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
     });
-    if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav()); lobbies.add(this); }
+    if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav()); lobbies.add(this); } else sideRooms.add(this);
     const s = new RoomState();
     s.code = this.roomId; s.isPrivate = isPrivate; s.practice = practising; s.timeLimit = this.match.settings.timeLimit; s.sky = s.champion = 0; s.players = new MapSchema<PlayerInfo>();
     this.state = s;
@@ -110,13 +113,17 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     if (!id) throw new ServerError(4100, "This match is full");
     this.ids.set(client.sessionId, id); this.byId.set(id, client);
     this.match.join(id, this.uniqueName(cleanName(o?.name)));
-    this.sync();
+    this.restaff(); this.sync();
   }
+  /** Bots for one, two or three people; nobody but people from four on. */
+  private staff(): void { this.crew?.staff(crowd(this.match.people.length)); }
+  /** Somebody came or went after the bots were called in, but before the fight. */
+  private restaff(): void { if (this.match.phase === "countdown" && this.match.people.length) this.staff(); }
   /** The id for somebody new, or 0 when there is no place. People come first: in a full match a bot gives up its place. */
   private seat(): number {
     const m = this.match;
     if (m.people.length >= MAX_PLAYERS) return 0;
-    if (this.crew && m.players.size >= PUBLIC_SIZE) return this.crew.dismiss();
+    if (this.crew && !this.running && m.players.size >= PUBLIC_SIZE) return this.crew.dismiss();
     let id = 1; while (m.players.has(id)) id++;
     return id;
   }
@@ -138,14 +145,15 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   onLeave(client: Client) {
     const id = this.ids.get(client.sessionId);
     this.ids.delete(client.sessionId);
-    if (id) { this.byId.delete(id); this.match.leave(id); this.sync(); }
+    if (id) { this.byId.delete(id); this.match.leave(id); this.restaff(); this.sync(); }
   }
-  onDispose() { this.stop?.(); lobbies.delete(this); }
+  onDispose() { this.close(); }
+  private close(): void { this.stop?.(); lobbies.delete(this); sideRooms.delete(this); }
 
   /** A match that fails ends alone: the others in this process play on. */
   private guarded(): void {
     try { this.update(); } catch (e) {
-      logFault(`Match ${this.roomId} failed and is closed`, e); this.stop?.(); lobbies.delete(this);
+      logFault(`Match ${this.roomId} failed and is closed`, e); this.close();
       this.disconnect().catch((x: unknown) => logFault("Closing a failed match", x));
     }
   }
@@ -164,9 +172,10 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     if (m.tickNo % 6 === 0) this.sync();
     this.door();
   }
-  /** People are matched into a public match only until it starts; whoever comes later gets a new one instead of watching. */
+  private get running(): boolean { return this.match.phase === "live" || this.match.phase === "ended"; }
+  /** People are matched into a public match only until it starts, as long as they can go elsewhere. With every lobby busy they come in, watch, and play the next one. */
   private door() {
-    const p = this.match.phase, shut = this.crew !== null && (p === "live" || p === "ended" || (this.shut && this.hasReachedMaxClients())); if (shut === this.shut) return;
+    const elsewhere = lobbies.size < LOBBIES || [...lobbies].some((r) => !r.running), shut = this.crew !== null && ((this.running && elsewhere) || (this.shut && this.hasReachedMaxClients())); if (shut === this.shut) return;
     this.shut = shut; void (shut ? this.lock() : this.unlock());
   }
   /** Mirrors scoreboard facts into Colyseus state, which only transmits what changed. */

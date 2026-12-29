@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, afterEach, describe, expect, it } from "vitest";
-import { MAX_PLAYERS, PUBLIC_SIZE, RULES } from "@winkit/shared";
+import { BOTS_UP_TO, PUBLIC_SIZE, RULES } from "@winkit/shared";
 import type { MatchRoom } from "../../server/src/room";
 import { Online, until, type Guest } from "./online";
 
@@ -55,11 +55,22 @@ describe("bots in public matches", () => {
     a.room.send("rematch", { yes: true }); await until(() => m.phase === "countdown" && !r.locked);
     expect((await net.quick({})).room.roomId).toBe(a.room.roomId); expect(count(r)).toEqual({ total: PUBLIC_SIZE, bots: PUBLIC_SIZE - 2, people: 2 });
   });
-  it("sends the next person elsewhere when the rematch is full of people", async () => {
-    const all = []; for (let i = 0; i < MAX_PLAYERS; i++) all.push(await net.quick({})); const r = roomOf(all[0]!), m = r.match; await live(r); await end(r);
-    for (const g of all) g.room.send("rematch", { yes: true }); await until(() => m.phase === "countdown"); await new Promise((q) => setTimeout(q, 60));
-    expect((await net.quick({})).room.roomId).not.toBe(r.roomId); expect(count(r)).toEqual({ total: PUBLIC_SIZE, bots: PUBLIC_SIZE - MAX_PLAYERS, people: MAX_PLAYERS });
-    await all[3]!.room.leave(); await until(() => !r.locked);
+  const many = async (n: number): Promise<Guest[]> => { const all: Guest[] = []; for (let i = 0; i < n; i++) all.push(await net.quick({})); return all; };
+  it("leaves bots out when more than three people play", async () => {
+    const r = roomOf((await many(BOTS_UP_TO + 1))[0]!); await live(r); expect(count(r)).toEqual({ total: BOTS_UP_TO + 1, bots: 0, people: BOTS_UP_TO + 1 });
+  });
+  it("sends the bots away when a fourth person comes during the countdown, and calls them back when one leaves", async () => {
+    const all = await many(BOTS_UP_TO), r = roomOf(all[0]!), m = r.match; await until(() => m.phaseEnd); hurry(r); await until(() => m.phase === "countdown"); expect(count(r).bots).toBe(PUBLIC_SIZE - BOTS_UP_TO);
+    const d = await net.quick({}); expect(count(r)).toEqual({ total: BOTS_UP_TO + 1, bots: 0, people: BOTS_UP_TO + 1 });
+    await d.room.leave(); await until(() => count(r).people === BOTS_UP_TO); expect(count(r).total).toBe(PUBLIC_SIZE); expect([...m.players.values()].every((p) => p.alive)).toBe(true);
+  });
+  it("with both lobbies running, lets the next person watch one and play its next match", async () => {
+    const a = await net.quick({}), r = roomOf(a); await live(r); const b = await net.quick({}), s = roomOf(b); expect(s).not.toBe(r); await live(s);
+    await until(() => !r.locked && !s.locked); const c = await net.quick({}), host = roomOf(c); expect([r, s]).toContain(host); expect(host.match.players.get(c.id)).toMatchObject({ alive: false, late: true });
+    expect(await lobbies()).toHaveLength(2); await end(host); host.match.phaseEnd = host.match.tickNo + 2; await until(() => host.match.phase === "countdown"); expect(host.match.players.get(c.id)).toMatchObject({ alive: true, late: false });
+  });
+  it("keeps private matches out of the way of public ones", async () => {
+    const mine = () => net.guest((c) => c.create("match", { private: true })); await mine(); await mine(); await expect(mine()).rejects.toThrow(/busy/i); expect((await net.quick({})).id).toBe(1);
   });
   it("still has room when no bot is out yet, during the countdown", async () => {
     const a = await net.quick({}), r = roomOf(a); await until(() => r.match.phaseEnd); hurry(r); await until(() => r.match.phase === "countdown");

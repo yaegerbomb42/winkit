@@ -1,10 +1,14 @@
 import * as THREE from "three";
 import { blastRadius, type Zone } from "@winkit/shared";
+import { SPEED_OF_SOUND } from "../audio";
+import { Warhead } from "./warhead";
 
 const NOISE = `float h(vec3 p){ return fract(sin(dot(p, vec3(127.1,311.7,74.7))) * 43758.5453); }
   float n(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),mix(mix(h(i+vec3(0,0,1)),h(i+vec3(1,0,1)),f.x),mix(h(i+vec3(0,1,1)),h(i+vec3(1,1,1)),f.x),f.y),f.z); }
   float fbm(vec3 p){ return n(p)*.55 + n(p*2.1+3.)*.28 + n(p*4.3+7.)*.17; }`;
-interface One { dome: THREE.Mesh; cloud: THREE.Mesh; shock: THREE.Mesh; du: Record<string, THREE.IUniform>; cu: Record<string, THREE.IUniform>; su: Record<string, THREE.IUniform> }
+interface One { dome: THREE.Mesh; cloud: THREE.Mesh; shock: THREE.Mesh; du: Record<string, THREE.IUniform>; cu: Record<string, THREE.IUniform>; su: Record<string, THREE.IUniform>; warhead: Warhead }
+/** The ring of the shock travels with its sound, so it passes over you as you hear it. Seconds it lasts. */
+const SHOCK = 1.7;
 
 /**
  * The warheads of a battle royale: a flash, a mushroom cloud that keeps standing over the horizon, and a wall
@@ -12,13 +16,14 @@ interface One { dome: THREE.Mesh; cloud: THREE.Mesh; shock: THREE.Mesh; du: Reco
  */
 export class Blasts {
   private all: One[] = []; private zone: Zone | null = null; private pin: THREE.Mesh;
-  constructor(private scene: THREE.Scene) {
+  /** Everything a zone draws, so that its shaders can be made ready ahead of the first blast. */ readonly group = new THREE.Group();
+  constructor(scene: THREE.Scene) {
     this.pin = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 220, 24, 1, true).translate(0, 110, 0), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, fog: false,
       vertexShader: "varying float y; void main(){ y = uv.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }", fragmentShader: "varying float y; void main(){ gl_FragColor = vec4(vec3(.35,.85,.75) * pow(1. - y, 2.6) * .13, 1.); }" }));
-    this.pin.visible = false; scene.add(this.pin);
+    this.pin.visible = false; scene.add(this.pin, this.group);
   }
   set(z: Zone | null) {
-    for (const o of this.all) { for (const m of [o.dome, o.cloud, o.shock]) { this.scene.remove(m); (m.material as THREE.Material).dispose(); } } this.all = []; this.zone = z; this.pin.visible = !!z; if (!z) return;
+    for (const o of this.all) { o.warhead.dispose(); for (const m of [o.dome, o.cloud, o.shock]) { this.group.remove(m); (m.material as THREE.Material).dispose(); } } this.all = []; this.zone = z; this.pin.visible = !!z; if (!z) return;
     this.pin.position.set(z.x, 0, z.z); this.pin.scale.set(2, 1, 2);
     for (const b of z.blasts) {
       const du = { t: { value: 0 }, r: { value: 1 } }, cu = { t: { value: 0 }, k: { value: 0 }, sun: { value: new THREE.Vector3(-0.68, 0.5, 0.55) } }, su = { a: { value: 0 } };
@@ -40,17 +45,17 @@ export class Blasts {
         }` }));
       cloud.position.set(b.x, 0, b.z); cloud.renderOrder = 4;
       const shock = new THREE.Mesh(RING, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: su, vertexShader: "varying vec2 u; void main(){ u = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }", fragmentShader: "varying vec2 u; uniform float a; void main(){ gl_FragColor = vec4(vec3(1.,.93,.8), a * pow(1. - u.y, 1.5) * .7); }" })); shock.position.set(b.x, 0, b.z); shock.renderOrder = 7;
-      for (const m of [dome, cloud, shock]) { m.visible = false; m.frustumCulled = false; this.scene.add(m); } this.all.push({ dome, cloud, shock, du, cu, su });
+      for (const m of [dome, cloud, shock]) { m.visible = false; m.frustumCulled = false; this.group.add(m); } this.all.push({ dome, cloud, shock, du, cu, su, warhead: new Warhead(this.group, z, b) });
     }
   }
   /** `t` is seconds into the match. */
   update(t: number) {
     const z = this.zone; if (!z) return;
     z.blasts.forEach((b, i) => {
-      const o = this.all[i]!, age = t - b.at, on = age > 0; o.dome.visible = o.cloud.visible = on; o.shock.visible = on && age < 5; if (!on) return;
+      const o = this.all[i]!, age = t - b.at, on = age > 0; o.warhead.update(t); o.dome.visible = o.cloud.visible = on; o.shock.visible = on && age < SHOCK; if (!on) return;
       const r = blastRadius(z, b, t); o.dome.scale.set(r, Math.min(r, 34) + 6, r); o.du.t!.value = age; o.du.r!.value = r;
       const g = 1 - Math.exp(-age / 9), s = 14 + 46 * g; o.cloud.scale.set(s * 0.8, s * (0.7 + 0.5 * g), s * 0.8); o.cloud.position.y = 0; o.cu.t!.value = age; o.cu.k!.value = Math.min(1, age / 0.5) * 0.96;
-      if (o.shock.visible) { const q = age * 85; o.shock.scale.set(q, 5 + age * 2, q); o.su.a!.value = Math.max(0, 0.55 - age / 9); }
+      if (o.shock.visible) { const q = age * SPEED_OF_SOUND; o.shock.scale.set(q, 6 + age * 26, q); o.su.a!.value = 0.6 * Math.max(0, 1 - age / SHOCK); }
     });
   }
 }

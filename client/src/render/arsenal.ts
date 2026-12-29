@@ -1,9 +1,9 @@
 import * as THREE from "three";
-import type { Kit, V } from "./kit";
+import { WOOD, type Kit, type V } from "./kit";
 import { cut } from "./sidearms";
 
 /* Guns found lying about: shotgun, submachine gun, marksman rifle, hand cannon, grenade launcher. Built by hand, metres, -Z is forward, the origin is where the right hand is. */
-const H = Math.PI / 2, BLACK = 0x1d1f21, POLYMER = 0x24272a, STEEL = 0x33383b, BRIGHT = 0x9aa0a4, WALNUT = 0x6a3f22, TAN = 0x7d6c4c, OLIVE = 0x4d5438, RED = 0xc4392a, BRASS = 0xc79a44;
+const H = Math.PI / 2, BLACK = 0x1d1f21, POLYMER = 0x24272a, STEEL = 0x33383b, BRIGHT = 0x9aa0a4, WALNUT = 0x6a3f22, TAN = 0x7d6c4c, OLIVE = 0x4d5438, RED = 0x962b20, BRASS = 0xc79a44;
 const along = (k: Kit, r: number, z0: number, z1: number, y: number, seg: number, x = 0, r1 = r): Kit => k.cyl(r, r1, Math.abs(z1 - z0), [x, y, (z0 + z1) / 2], [H, 0, 0], seg);
 const bore = (k: Kit, r: number, z: number, y: number, seg: number): Kit => k.paint(0x050505, 0.95).cyl(r, r, 0.002, [0, y, z - 0.0005], [H, 0, 0], seg);
 /** A band of ribs across something held: `n` of them between two depths. */
@@ -11,7 +11,7 @@ const ribs = (k: Kit, n: number, z0: number, z1: number, s: V, y: number): void 
 
 /** Raked grip, trigger and guard, the same shape on every long gun. */
 function grip(k: Kit, detail: boolean, color = POLYMER, rough = 0.7): void {
-  k.paint(color, rough, 0.05); cut(k, [[-0.002, 0.006], [0.047, 0.006], [0.062, -0.03], [0.082, -0.1], [0.044, -0.112], [0.022, -0.052]], 0.031, 0.007, 0, undefined, detail);
+  if (color === WALNUT) k.paint(color, rough, 0, WOOD); else k.paint(color, rough, 0.05); cut(k, [[-0.002, 0.006], [0.047, 0.006], [0.062, -0.03], [0.082, -0.1], [0.044, -0.112], [0.022, -0.052]], 0.031, 0.007, 0, undefined, detail);
   k.paint(BLACK, 0.5, 0.4); cut(k, [[-0.066, 0.004], [-0.066, -0.03], [-0.056, -0.038], [-0.002, -0.038], [0.014, -0.02], [0.014, 0.004]], 0.011, 0.002, 0, [[-0.06, -0.002], [-0.06, -0.027], [-0.053, -0.033], [-0.004, -0.033], [0.006, -0.018], [0.006, -0.002]], detail);
   if (detail) k.paint(BRIGHT, 0.4, 0.7).rod([0, 0.002, -0.024], [0, -0.014, -0.029], 0.0032, 0.0028, 8).rod([0, -0.013, -0.029], [0, -0.025, -0.024], 0.0028, 0.002, 8);
 }
@@ -32,14 +32,14 @@ export function addShotgun(k: Kit, detail: boolean): void {
   bore(k, 0.0095, -0.721, 0.05, seg);
   k.paint(0x111314, 0.6, 0.5).round(0.004, 0.022, 0.075, 0.001, [0.0168, 0.044, -0.085]); // Ejection port
   if (detail) { k.paint(BRASS, 0.3, 0.85).cyl(0.0092, 0.0092, 0.01, [0.0145, 0.044, -0.058], [H, 0, 0], 14).paint(RED, 0.55).cyl(0.009, 0.009, 0.05, [0.0145, 0.044, -0.09], [H, 0, 0], 14); for (let i = 0; i < 4; i++) k.paint(RED, 0.55).cyl(0.0095, 0.0095, 0.05, [-0.028, 0.05, -0.15 + i * 0.026], undefined, 14).paint(BRASS, 0.3, 0.85).cyl(0.0102, 0.0102, 0.012, [-0.028, 0.024, -0.15 + i * 0.026], undefined, 14); k.paint(BLACK, 0.7).round(0.008, 0.03, 0.112, 0.002, [-0.022, 0.042, -0.11]); }
-  grip(k, detail, WALNUT, 0.5); k.paint(WALNUT, 0.45); cut(k, [[0.04, 0.05], [0.1, 0.042], [0.3, 0.03], [0.32, 0.026], [0.32, -0.085], [0.3, -0.09], [0.1, -0.012], [0.04, 0.004]], 0.036, 0.009, 0, undefined, detail);
+  grip(k, detail, WALNUT, 0.5); k.paint(WALNUT, 0.45, 0, WOOD); cut(k, [[0.04, 0.05], [0.1, 0.042], [0.3, 0.03], [0.32, 0.026], [0.32, -0.085], [0.3, -0.09], [0.1, -0.012], [0.04, 0.004]], 0.036, 0.009, 0, undefined, detail);
   k.paint(0x1a1716, 0.9).round(0.038, 0.118, 0.018, 0.006, [0, -0.031, 0.328]);
   // Ghost ring behind, brass bead in front
   k.paint(BLACK, 0.5, 0.5).box(0.014, 0.012, 0.012, [0, 0.07, -0.02]).add(new THREE.TorusGeometry(0.0072, 0.0014, 6, detail ? 24 : 8), [0, 0.083, -0.02]).box(0.003, 0.018, 0.008, [0, 0.07, -0.705]).paint(0xffb84a, 0.3, 0.6).ball(0.0032, [0, 0.0815, -0.705], undefined, undefined, detail ? 12 : 5);
 }
 /** The part the left hand works. */
 export function addPump(k: Kit, detail: boolean): void {
-  const seg = detail ? 20 : 7; k.paint(WALNUT, 0.45); along(k, 0.026, PUMP_Z - 0.075, PUMP_Z + 0.075, 0.021, seg); k.paint(0x3d2412, 0.6); if (detail) for (let i = 0; i < 9; i++) k.add(new THREE.TorusGeometry(0.0262, 0.0016, 5, 20), [0, 0.021, PUMP_Z - 0.058 + i * 0.0145]);
+  const seg = detail ? 20 : 7; k.paint(WALNUT, 0.45, 0, WOOD); along(k, 0.026, PUMP_Z - 0.075, PUMP_Z + 0.075, 0.021, seg); k.paint(0x3d2412, 0.6); if (detail) for (let i = 0; i < 9; i++) k.add(new THREE.TorusGeometry(0.0262, 0.0016, 5, 20), [0, 0.021, PUMP_Z - 0.058 + i * 0.0145]);
   k.paint(STEEL, 0.4, 0.8).box(0.003, 0.008, 0.14, [0.018, 0.026, PUMP_Z + 0.14]).box(0.003, 0.008, 0.14, [-0.018, 0.026, PUMP_Z + 0.14]);
 }
 

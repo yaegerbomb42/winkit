@@ -13,7 +13,7 @@ import { sendStatus, serveStatic, type Metrics, type WorkerInfo } from "./app";
  * address already (/<process>/<room>), so browsers need not know.
  */
 export interface FrontOptions {
-  port: number; host?: string; workers: number; maxRooms: number; staticDir?: string; metrics?: boolean; ntfyUrl?: string | null;
+  port: number; host?: string; workers: number; /** Public matches allowed at once, and private or practice ones. */ lobbies: number; privateRooms: number; staticDir?: string; metrics?: boolean; ntfyUrl?: string | null;
   /** What to start for each worker. */
   entry: string; execArgv?: string[];
 }
@@ -30,11 +30,12 @@ const MATCHMAKE = /^\/matchmake\/(\w+)\/([^/?]+)/;
 
 export async function startFront(o: FrontOptions): Promise<Front> {
   const workers: Worker[] = []; let stopping = false;
-  /** The matches allowed at once, shared out as evenly as they go. */
-  const share = (index: number) => Math.floor(o.maxRooms / o.workers) + (index < o.maxRooms % o.workers ? 1 : 0);
+  /** Matches allowed at once, shared out as evenly as they go. Private ones start from the other end, away from the big public ones. */
+  const part = (all: number, index: number): number => Math.floor(all / o.workers) + (index < all % o.workers ? 1 : 0);
+  const share = (index: number, isPrivate: boolean): number => (isPrivate ? part(o.privateRooms, o.workers - 1 - index) : part(o.lobbies, index));
   const start = (index: number): Promise<void> => new Promise((ready, failed) => {
     const port = o.port + 1 + index;
-    const child = fork(o.entry, [], { execArgv: o.execArgv ?? [], env: { ...process.env, WORKERS: "1", WORKER: "1", PORT: String(port), HOST: LOOPBACK, STATIC_DIR: "", METRICS: o.metrics ? "1" : "0", MAX_ROOMS: String(share(index)) } });
+    const child = fork(o.entry, [], { execArgv: o.execArgv ?? [], env: { ...process.env, WORKERS: "1", WORKER: "1", PORT: String(port), HOST: LOOPBACK, STATIC_DIR: "", METRICS: o.metrics ? "1" : "0", LOBBIES: String(share(index, false)), PRIVATE_ROOMS: String(share(index, true)) } });
     const w: Worker = { index, port, child, id: null }; workers[index] = w;
     const late = setTimeout(() => child.kill("SIGKILL"), START_MS);
     child.once("message", (m: { id: string }) => { clearTimeout(late); w.id = m.id; ready(); });
@@ -51,11 +52,14 @@ export async function startFront(o: FrontOptions): Promise<Front> {
   /** What every running process has open right now. */
   const survey = async () => (await Promise.all(up().map(async (w) => ({ w, info: await ask<WorkerInfo>(w, "/worker") })))).flatMap(({ w, info }) => (info ? [{ w, info }] : []));
 
-  /** An open public match comes first, wherever it is; otherwise the process with the fewest matches takes the new one. */
-  const choose = async (method: string, room: string): Promise<Worker | null> => {
+  /** An open public match comes first, wherever it is; then the process with the fewest matches takes a new one; with every lobby busy, one that is running. */
+  const choose = async (method: string, room: string, isPrivate: boolean): Promise<Worker | null> => {
     const all = await survey(); if (method !== "joinOrCreate" && method !== "create") return (all.find((x) => x.info.rooms.includes(room)) ?? all[0])?.w ?? null;
-    const waiting = method === "joinOrCreate" ? all.find((x) => x.info.matches.some((m) => (m.phase === "waiting" || m.phase === "countdown") && m.people < MAX_PLAYERS)) : undefined;
-    return (waiting ?? all.filter((x) => x.info.rooms.length < share(x.w.index)).sort((a, b) => a.info.rooms.length - b.info.rooms.length || a.info.players - b.info.players)[0])?.w ?? null;
+    const joins = method === "joinOrCreate" && !isPrivate, open = joins ? all.filter((x) => x.info.matches.some((m) => m.people < MAX_PLAYERS)) : [];
+    const waiting = open.find((x) => x.info.matches.some((m) => (m.phase === "waiting" || m.phase === "countdown") && m.people < MAX_PLAYERS));
+    const kept = (i: WorkerInfo) => (isPrivate ? i.rooms.length - i.matches.length : i.matches.length);
+    const free = all.filter((x) => kept(x.info) < share(x.w.index, isPrivate)).sort((a, b) => a.info.rooms.length - b.info.rooms.length || a.info.players - b.info.players);
+    return (waiting ?? free[0] ?? open[0])?.w ?? null;
   };
   // One after the other, so that people who come at the same moment do not open a match each.
   let line: Promise<unknown> = Promise.resolve();
@@ -70,7 +74,7 @@ export async function startFront(o: FrontOptions): Promise<Front> {
     if (q.method !== "POST") { const w = up()[0]; if (w) void pass(q, r, w, null); else busy(r); return; }
     void (async () => {
       const body = await read(q); if (!body) { r.status(413).end(); return; }
-      await inTurn(async () => { const w = await choose(m[1]!, m[2]!); if (w) await pass(q, r, w, body); else busy(r); });
+      await inTurn(async () => { const w = await choose(m[1]!, m[2]!, asksPrivate(body)); if (w) await pass(q, r, w, body); else busy(r); });
     })().catch((e: unknown) => { logFault("Matchmaking failed", e); busy(r); });
   });
   app.use(reports({ ntfyUrl: o.ntfyUrl ?? null }));
@@ -104,6 +108,10 @@ function busy(r: ServerResponse): void {
 /** The whole request body, or null when it is larger than any honest one. */
 async function read(q: IncomingMessage): Promise<Buffer | null> {
   const parts: Buffer[] = []; let n = 0; for await (const c of q as AsyncIterable<Buffer>) { n += c.length; if (n > MAX_BODY) return null; parts.push(c); } return Buffer.concat(parts);
+}
+/** Whether a request to open a match is for a private or practice one. */
+function asksPrivate(body: Buffer): boolean {
+  try { const o = JSON.parse(body.toString()) as { private?: unknown; practice?: unknown } | null; return o?.private === true || o?.practice === true; } catch { return false; } // The worker answers a broken request
 }
 /** Hands a request to a worker and its answer back. */
 function pass(q: IncomingMessage, r: ServerResponse, w: Worker, body: Buffer | null): Promise<void> {

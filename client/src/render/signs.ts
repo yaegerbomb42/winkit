@@ -12,6 +12,8 @@ const plate = (bg: string, text: string, fg = PAINT) => (c: CanvasRenderingConte
   c.fillStyle = bg; c.fillRect(0, 0, w, h); c.strokeStyle = fg; c.lineWidth = 4; c.strokeRect(8, 8, w - 16, h - 16); word(c, text, w / 2, h / 2 + 2, h * 0.56, w * 0.86, fg);
 };
 function word(c: CanvasRenderingContext2D, t: string, x: number, y: number, size: number, max: number, fill: string) { c.font = `800 ${size}px ${FONT}`; c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = fill; c.fillText(t, x, y, max); }
+/** Letters cut into a band of stone, tile or board, with a shadow along their upper edge. */
+const carved = (bg: string, text: string, fg: string) => (c: CanvasRenderingContext2D, w: number, h: number): void => { c.fillStyle = bg; c.fillRect(0, 0, w, h); word(c, text, w / 2, h / 2 + 3.5, h * 0.66, w * 0.92, "rgba(255,255,255,.35)"); word(c, text, w / 2, h / 2 + 2, h * 0.66, w * 0.92, fg); };
 /** Eats into paint so it looks sprayed on and weathered. */
 function wear(c: CanvasRenderingContext2D, w: number, h: number, n: number) { c.globalCompositeOperation = "destination-out"; for (let i = 0; i < n; i++) { c.globalAlpha = 0.2 + rnd() * 0.7; c.beginPath(); c.ellipse(rnd() * w, rnd() * h, 0.6 + rnd() ** 3 * 9, 0.6 + rnd() ** 3 * 4, rnd() * 3, 0, 7); c.fill(); } c.globalAlpha = 1; c.globalCompositeOperation = "source-over"; }
 function map(c: CanvasRenderingContext2D, w: number, h: number) {
@@ -43,6 +45,7 @@ const ART: Record<string, Art> = {
     word(c, "HOLD", w * 0.155, h * 0.5, 84, 190, PAINT); word(c, "FAST", w * 0.845, h * 0.5, 84, 190, PAINT); wear(c, w, h, 420); }],
   winkit: [0, 276, 420, 140, false, (c, w, h) => { word(c, "WINKIT", w / 2, h * 0.42, 104, w * 0.96, PAINT); word(c, "UNIT 04   MAX 24 000 KG", w / 2, h * 0.86, 24, w * 0.9, PAINT); wear(c, w, h, 260); }],
   diner: [650, 0, 370, 130, true, (c, w, h) => { c.fillStyle = "#1d2a30"; c.fillRect(0, 0, w, h); c.strokeStyle = "#ff5a4a"; c.lineWidth = 7; c.strokeRect(10, 10, w - 20, h - 20); c.shadowColor = "#ff8a5a"; c.shadowBlur = 16; word(c, "MEL'S DINER", w / 2, h * 0.44, 70, w * 0.86, "#ffd9a0"); word(c, "OPEN ALL NIGHT", w / 2, h * 0.79, 24, w * 0.7, "#7fe6ff"); c.shadowBlur = 0; }],
+  museum: [650, 134, 370, 44, false, carved("#e2dccd", "MUSEUM OF NATURAL HISTORY", "#4a453c")], baths: [650, 180, 370, 44, false, carved("#f0ead8", "MERIDIAN BATHS", "#2f5470")], pagoda: [650, 226, 370, 44, false, carved("#2a2320", "HOUSE OF THE STILL POND", "#d8a840")],
   bunker: [430, 276, 260, 64, false, plate("#3d4a35", "COMMAND BUNKER")], armoury: [430, 344, 260, 64, false, plate("#3d4a35", "ARMOURY")], medical: [700, 276, 260, 64, false, plate("#e6e6de", "MEDICAL", "#a02c22")],
   barracks: [700, 344, 260, 64, false, plate("#3d4a35", "BARRACKS")], motor: [430, 412, 260, 64, false, plate("#3d4a35", "MOTOR POOL")], hq: [700, 412, 128, 64, false, plate("#8d2f20", "HQ")],
   hazard: [0, 424, 420, 48, false, (c, w, h) => { c.fillStyle = "#d9a520"; c.fillRect(0, 0, w, h); c.fillStyle = "#191815"; for (let x = -h; x < w; x += h * 1.1) { c.beginPath(); c.moveTo(x, h); c.lineTo(x + h, 0); c.lineTo(x + h * 1.5, 0); c.lineTo(x + h * 0.5, h); c.fill(); } wear(c, w, h, 90); }],

@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { FL, WEAPONS, WP, clamp, lerp, type EntitySample, type SimState, type WorldPhysics } from "@winkit/shared";
+import { FL, WEAPONS, WP, clamp, lerp, type EntitySample, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
+import type { Light } from "../lens";
 import { QUALITY, pickPreset, settings, type Quality } from "../settings";
 import { AdaptiveScale } from "./adaptive";
 import { Effects } from "./effects";
@@ -18,6 +19,8 @@ import { ViewModel } from "./viewmodel";
 import { SUN, skyLook } from "./skies";
 import { World } from "./world";
 
+/** Degrees seen from top to bottom without a scope. */
+const FULL_VIEW = 52;
 export interface Actor { soldier: Soldier; occluded: boolean; nextCheck: number; seen: number }
 
 /** Owns the renderer and everything drawn. Knows nothing about networking or rules. */
@@ -75,6 +78,12 @@ export class View {
     const before = this.renderScale; this.adaptive.frame(frameMs, performance.now(), settings.adaptive);
     if (this.renderScale !== before) this.resize();
   }
+  /** A battle royale's warheads, or none. Their shaders are made ready now, not on the frame of the first blast. */
+  setZone(z: Zone | null): void { if (!this.blasts) return; this.blasts.set(z); if (z) void this.renderer.compileAsync(this.blasts.group, this.camera, this.scene); }
+  /** What the lens needs to know about the light where the camera is. */
+  lightHere(): Light { const c = this.camera, f = this.facing.set(0, 0, -1).applyQuaternion(c.quaternion).dot(SUN), p = c.position; return { indoors: this.indoors === 1, sun: this.light.sun === 1, sunlight: skyLook(this.sky).bright, facing: f, at: this.project(p.x + SUN.x * 100, p.y + SUN.y * 100, p.z + SUN.z * 100) }; }
+  private facing = new THREE.Vector3();
+  /** Brightness on top of the sky's own: eyes getting used to the light. */ gain = 1;
   /** 0 under open sky, 1 under a roof. */
   get indoors() { return this.light.sky < 1 ? 1 : 0; }
   get renderScale() { return this.adaptive.scale; }
@@ -103,6 +112,7 @@ export class View {
     if (now < a.nextCheck) return !a.occluded;
     a.nextCheck = now + 70 + Math.random() * 40;
     const c = this.camera.position, dx = e.x - c.x, dz = e.z - c.z, d = Math.hypot(dx, dz) || 1, rx = (-dz / d) * 1.1, rz = (dx / d) * 1.1;
+    a.soldier.setDistance(d * (this.camera.fov / FULL_VIEW));
     a.occluded = d > 4 && !phys.clear(c.x, c.y, c.z, e.x, e.y + 1.7, e.z) && !phys.clear(c.x, c.y, c.z, e.x + rx, e.y + 1.2, e.z + rz) && !phys.clear(c.x, c.y, c.z, e.x - rx, e.y + 1.2, e.z - rz)
       && !phys.clear(c.x, c.y, c.z, e.x + rx, e.y + 0.3, e.z + rz) && !phys.clear(c.x, c.y, c.z, e.x - rx, e.y + 0.3, e.z - rz) && !phys.clear(c.x, c.y, c.z, e.x, e.y + 0.8, e.z);
     if (!a.occluded) a.soldier.setAmbient(phys.rayDistance(e.x, e.y + 1.2, e.z, 0, 1, 0, 9) >= 0 ? 0.4 : 1);
@@ -121,7 +131,7 @@ export class View {
       if (c.t > 9) { c.soldier.root.position.y -= dt * 0.35; if (c.t > 10.5) { this.dispose(c.soldier); this.corpses.splice(i, 1); } }
     }
     this.effects.update(dt); this.machines.update(dt); this.birds.update(now); this.world.follow(cam.position);
-    r.info.reset(); r.clear();
+    r.info.reset(); r.clear(); r.toneMappingExposure = skyLook(this.sky).exposure * this.gain;
     if (this.quality.playerShadows && this.frameNo++ % 3 === 0) r.shadowMap.needsUpdate = true;
     r.render(this.scene, cam);
     if (!sim || (sim.weapon === WP.sniper && ads > 0.86)) return; // Behind the scope there is only the scope

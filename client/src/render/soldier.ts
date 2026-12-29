@@ -1,78 +1,20 @@
 import * as THREE from "three";
 import { FL, POWER_HEX, WP, WEAPONS, bodyJoints, clamp, lerp, wrapAngle, type EntitySample, type Joints } from "@winkit/shared";
+import { ANKLE, B, BONES, FORE, SHIN, THIGH, UPPER, buildBody, buildPlates } from "./body";
 import { Kit, kitMaterial } from "./kit";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { HOLDS, addWorldWeapon } from "./weapons";
 
-const B = { hips: 0, chest: 1, head: 2, armUL: 3, armLL: 4, armUR: 5, armLR: 6, thighL: 7, shinL: 8, footL: 9, thighR: 10, shinR: 11, footR: 12, gun: 13 } as const;
-const BONES = 14, THIGH = 0.45, SHIN = 0.44, UPPER = 0.29, FORE = 0.27, ANKLE = 0.09;
-
-const KIT = { cloth: 0x74705d, vest: 0x4d4a3d, helmet: 0x5d5947, tape: 0xd9d4c6 };
-
-/** Builds the body once; soldiers share it, joined with what they carry, so each is a single draw call. */
-function buildBody(detail: boolean): THREE.BufferGeometry {
-  const c = KIT, k = new Kit(), skin = 0x9c7458, glove = 0x2c2a26, strap = 0x2f2d27;
-  const seg = detail ? 12 : 7;
-  // Limb bones hang down their own -Y; the torso and head sit around their joint.
-  k.bone = B.hips; k.paint(c.cloth, 0.92, 0, 1).round(0.31, 0.21, 0.21, 0.08, [0, 0.03, 0]);
-  k.paint(strap, 0.8).round(0.318, 0.045, 0.236, 0.05, [0, 0.105, 0], undefined, 3);
-  k.paint(c.cloth, 0.92, 0, 1).add(new THREE.CapsuleGeometry(0.115, 0.1, 3, seg + 2), [0, 0.2, 0], undefined, [1.36, 1.1, 1]); // Abdomen: fills the bend when leaning
-  k.paint(c.vest, 0.88, 0, 1).round(0.1, 0.12, 0.06, 0.02, [-0.15, 0.03, 0.05]).round(0.06, 0.11, 0.1, 0.02, [0.18, 0.04, 0.02]);
-  k.bone = B.chest; k.paint(c.cloth, 0.92, 0, 1).turned([[0.235, 0.05], [0.215, 0.1], [0.185, 0.165], [0.13, 0.188], [0.02, 0.182], [-0.1, 0.166], [-0.2, 0.158], [-0.26, 0.15]], [0, 0, 0], seg + 4, [1, 1, 0.72]);
-  k.paint(c.vest, 0.88, 0, 1).round(0.375, 0.37, 0.29, 0.085, [0, -0.035, 0], undefined, 3).round(0.27, 0.36, 0.1, 0.04, [0, 0, 0.17]);
-  for (const x of [-0.1, 0, 0.1]) k.paint(c.vest, 0.9, 0, 1).round(0.085, 0.13, 0.055, 0.014, [x, -0.09, -0.162]);
-  k.paint(0x1f2021, 0.6).round(0.05, 0.12, 0.04, 0.01, [-0.13, 0.08, -0.152]).cyl(0.004, 0.004, 0.22, [-0.14, 0.24, -0.13], undefined, 5);
-  for (const x of [-0.115, 0.115]) k.paint(c.vest, 0.88, 0, 1).round(0.065, 0.03, 0.26, 0.012, [x, 0.17, 0]).round(0.06, 0.03, 0.05, 0.012, [x, 0.155, -0.125], [0.6, 0, 0]);
-  k.paint(c.cloth, 0.92).capsule(0.055, 0.06, [0, 0.24, 0], undefined, seg);
-  // Head: balaclava, eyewear, high-cut helmet
-  k.bone = B.head; k.paint(0x35332c, 0.95).ball(0.1, [0, 0, 0], [0.86, 1.12, 1], undefined, seg).round(0.09, 0.07, 0.08, 0.03, [0, -0.07, -0.05]);
-  k.paint(skin, 0.7).round(0.13, 0.042, 0.03, 0.012, [0, 0.015, -0.083]);
-  k.paint(0x101214, 0.12, 0.3).round(0.145, 0.044, 0.035, 0.016, [0, 0.017, -0.089]);
-  k.paint(c.helmet, 0.85, 0, 1).add(new THREE.SphereGeometry(0.128, seg + 4, 8, 0, Math.PI * 2, 0, Math.PI * 0.56), [0, 0.038, 0.008], [-0.1, 0, 0], [0.92, 0.98, 1.08]);
-  k.paint(0x222320, 0.7).round(0.045, 0.04, 0.02, 0.006, [0, 0.105, -0.122], [-0.35, 0, 0]);
-  for (const s of [-1, 1]) k.round(0.02, 0.07, 0.06, 0.012, [s * 0.112, -0.005, 0.015]);
-  k.paint(c.tape, 0.9).box(0.2, 0.014, 0.014, [0, 0.055, 0.128], [0.1, 0, 0]);
-  // Arms: shoulder, biceps and forearm under a loose sleeve
-  for (const [u, f] of [[B.armUL, B.armLL], [B.armUR, B.armLR]] as const) {
-    k.bone = u; k.paint(c.cloth, 0.92, 0, 1).turned([[0.06, 0], [0.056, 0.032], [0.036, 0.058], [0, 0.071], [-0.06, 0.07], [-0.13, 0.066], [-0.2, 0.06], [-0.27, 0.053], [-0.32, 0.047], [-0.335, 0]], [0, 0, 0], seg, [0.95, 1, 1.06]);
-    k.bone = f; k.paint(c.cloth, 0.92, 0, 1).turned([[0.05, 0], [0.04, 0.036], [0, 0.053], [-0.06, 0.0555], [-0.13, 0.048], [-0.2, 0.039], [-0.225, 0.041], [-0.24, 0.036], [-0.242, 0]], [0, 0, 0], seg, [1, 1, 1]);
-    k.paint(c.vest, 0.8).round(0.085, 0.1, 0.05, 0.022, [0, 0.005, 0.034]);
-    k.paint(glove, 0.85).turned([[-0.215, 0.034], [-0.25, 0.031]], [0, 0, 0], seg).round(0.046, 0.095, 0.082, 0.02, [0, -FORE - 0.012, 0]); for (let i = 0; i < 4; i++) k.capsule(0.0105, 0.03, [-0.012, -FORE - 0.058, -0.03 + i * 0.02], [0, 0, 0.5], 5);
-    k.capsule(0.0115, 0.032, [0.012, -FORE - 0.018, -0.05], [0.6, 0, 0], 5);
-  }
-  // Legs: thigh, knee and calf, with the trouser gathered over the boot
-  for (const [t, s, f] of [[B.thighL, B.shinL, B.footL], [B.thighR, B.shinR, B.footR]] as const) {
-    k.bone = t; k.paint(c.cloth, 0.93, 0, 1).turned([[0.09, 0], [0.08, 0.055], [0.04, 0.093], [-0.04, 0.101], [-0.14, 0.095], [-0.26, 0.082], [-0.36, 0.071], [-0.44, 0.066], [-0.49, 0.05], [-0.5, 0]], [0, 0, 0], seg, [0.93, 1, 1.06]);
-    k.paint(c.vest, 0.9, 0, 1).round(0.045, 0.15, 0.12, 0.018, [t === B.thighR ? 0.085 : -0.085, -0.21, 0.008]); // Cargo pocket
-    if (t === B.thighR) k.paint(strap, 0.8).turned([[-0.105, 0.1], [-0.13, 0.098]], [0, 0, 0], seg, [0.96, 1, 1.09]);
-    k.bone = s; k.paint(c.cloth, 0.93, 0, 1).turned([[0.055, 0], [0.045, 0.045], [0, 0.066], [-0.07, 0.07], [-0.14, 0.074], [-0.22, 0.068], [-0.29, 0.063], [-0.325, 0.07], [-0.35, 0.066], [-0.362, 0.04]], [0, 0, 0.01], seg, [0.95, 1, 1.04]);
-    k.paint(c.vest, 0.75).round(0.1, 0.13, 0.045, 0.021, [0, -0.005, -0.056]).round(0.07, 0.07, 0.03, 0.014, [0, -0.005, -0.074]);
-    k.bone = f; k.paint(0x3a3024, 0.85).turned([[0.13, 0.052], [0.06, 0.05], [0, 0.049], [-0.04, 0.047]], [0, 0, 0.012], seg, [0.92, 1, 1.12]).round(0.086, 0.07, 0.13, 0.03, [0, -0.045, 0.002]).round(0.09, 0.052, 0.15, 0.025, [0, -0.052, -0.095]); k.paint(0x17150f, 0.95).round(0.096, 0.024, 0.262, 0.011, [0, -0.08, -0.055]);
-    k.paint(0x211c15, 0.9); for (let i = 0; i < 4; i++) k.box(0.05, 0.007, 0.007, [0, 0.055 - i * 0.026, -0.043 - i * 0.005]);
-  }
-  return k.build();
-}
-
-const HEAVY = 100; let plates: THREE.BufferGeometry | null = null;
-/** What a Juggernaut wears over everything else: a bomb suit's plates, a high collar and a slit visor. */
-function buildPlates(): THREE.BufferGeometry {
-  const k = new Kit(), plate = 0x4a4d45, edge = 0x2a2c2a, gold = 0xb98a3a, plated = (w: number, h: number, d: number, p: [number, number, number], r?: [number, number, number]) => k.paint(edge, 0.6, 0.4).round(w + 0.02, h + 0.02, d * 0.7, 0.03, p, r, 3).paint(plate, 0.48, 0.5).round(w, h, d, 0.028, p, r, 3);
-  k.bone = B.chest; plated(0.43, 0.3, 0.09, [0, 0.03, -0.185], [0.08, 0, 0]); plated(0.36, 0.16, 0.08, [0, -0.19, -0.175], [-0.06, 0, 0]); plated(0.42, 0.42, 0.09, [0, -0.02, 0.19]); for (const x of [-0.225, 0.225]) plated(0.06, 0.3, 0.24, [x, -0.06, 0]);
-  k.paint(plate, 0.48, 0.5).turned([[0.34, 0.165], [0.33, 0.185], [0.24, 0.2], [0.16, 0.19]], [0, 0, 0.01], 20, [1, 1, 0.95]).turned([[0.16, 0.16], [0.24, 0.17], [0.33, 0.158], [0.34, 0.165]].reverse() as [number, number][], [0, 0, 0.01], 20, [1, 1, 0.95]).paint(gold, 0.4, 0.8).box(0.3, 0.012, 0.012, [0, 0.12, -0.226]).box(0.012, 0.09, 0.012, [0, 0.07, -0.231]);
-  k.bone = B.head; k.paint(plate, 0.45, 0.55).round(0.215, 0.12, 0.07, 0.03, [0, -0.065, -0.1], undefined, 3).round(0.225, 0.085, 0.07, 0.03, [0, 0.09, -0.1], [-0.2, 0, 0], 3).paint(0x0b0d0f, 0.1, 0.4).round(0.2, 0.05, 0.04, 0.015, [0, 0.016, -0.105]).paint(edge, 0.6, 0.4); for (const x of [-0.05, 0, 0.05]) k.cyl(0.011, 0.011, 0.012, [x, -0.075, -0.135], [Math.PI / 2, 0, 0], 10);
-  for (const [b, s] of [[B.armUL, -1], [B.armUR, 1]] as const) { k.bone = b; k.paint(edge, 0.6, 0.4).ball(0.108, [s * 0.014, -0.015, 0], [1, 0.95, 1.1], undefined, 14); plated(0.05, 0.17, 0.15, [s * 0.075, -0.12, 0]); }
-  for (const b of [B.armLL, B.armLR]) { k.bone = b; k.paint(plate, 0.48, 0.5).turned([[-0.05, 0.055], [-0.06, 0.066], [-0.2, 0.054], [-0.21, 0.046]], [0, 0, 0], 12); }
-  for (const b of [B.thighL, B.thighR]) { k.bone = b; plated(0.15, 0.25, 0.05, [0, -0.17, -0.095]); }
-  for (const b of [B.shinL, B.shinR]) { k.bone = b; plated(0.125, 0.25, 0.05, [0, -0.17, -0.075]); k.paint(plate, 0.48, 0.5).ball(0.075, [0, 0, -0.03], [1, 1, 0.9], undefined, 12); }
-  return k.build();
-}
-
+const HEAVY = 100, FAR = 1000; let plates: THREE.BufferGeometry | null = null;
 const v = () => new THREE.Vector3();
 const t1 = v(), t2 = v(), t3 = v(), qa = new THREE.Quaternion(), ma = new THREE.Matrix4();
 
-let body: THREE.BufferGeometry | null = null, arms: THREE.BufferGeometry[] = []; const joined = new Map<number, THREE.BufferGeometry>();
-export function warmSoldiers(pbr: boolean) { if (body) return; body = buildBody(pbr); arms = WEAPONS.map((_, i) => { const k = new Kit(); k.bone = B.gun; addWorldWeapon(k, i); return k.build(); }); }
-function outfit(weapon: number, heavy = false) { const key = weapon + (heavy ? HEAVY : 0); let g = joined.get(key); if (!g) joined.set(key, (g = mergeGeometries([body!, arms[weapon] ?? arms[0]!, ...(heavy ? [(plates ??= buildPlates())] : [])]))); return g; }
+let near: THREE.BufferGeometry | null = null, far: THREE.BufferGeometry, arms: THREE.BufferGeometry[] = []; const joined = new Map<number, THREE.BufferGeometry>();
+/** Bodies are built once and shared; joined with what a soldier carries, each is a single draw call. */
+export function warmSoldiers(pbr: boolean): void { if (near) return; far = buildBody(false); near = pbr ? buildBody(true) : far; arms = WEAPONS.map((_, i) => { const k = new Kit(); k.bone = B.gun; addWorldWeapon(k, i); return k.build(); }); }
+function outfit(weapon: number, heavy: boolean, plain: boolean): THREE.BufferGeometry { const key = weapon + (heavy ? HEAVY : 0) + (plain ? FAR : 0); let g = joined.get(key); if (!g) joined.set(key, (g = mergeGeometries([plain ? far : near!, arms[weapon] ?? arms[0]!, ...(heavy ? [(plates ??= buildPlates())] : [])]))); return g; }
+/** Metres at which the plain body takes over, and at which the detailed one comes back: apart, so that nobody flickers between them. */
+const PLAIN_AT = 34, SHARP_AT = 28;
 
 /** A remote player's body. All motion is procedural and derived from replicated state. */
 export class Soldier {
@@ -92,7 +34,7 @@ export class Soldier {
   constructor(pbr: boolean, private weapon = 0) {
     warmSoldiers(pbr);
     const mat = kitMaterial(pbr); this.light = mat.userData.light as { value: number };
-    this.mesh = new THREE.SkinnedMesh(outfit(weapon), mat);
+    this.mesh = new THREE.SkinnedMesh(outfit(weapon, false, false), mat);
     for (let i = 0; i < BONES; i++) { const b = new THREE.Bone(); this.bones.push(b); this.root.add(b); }
     this.root.add(this.mesh);
     this.mesh.bind(new THREE.Skeleton(this.bones, this.bones.map(() => new THREE.Matrix4())), new THREE.Matrix4());
@@ -100,7 +42,11 @@ export class Soldier {
     this.glow = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.7, 1.9, 16, 1, true), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
     this.glow.position.y = 0.95; this.root.add(this.glow);
   }
-  setWeapon(weapon: number, heavy = false): void { if (weapon === this.weapon && heavy === this.heavy) return; this.weapon = weapon; this.heavy = heavy; this.mesh.geometry = outfit(weapon, heavy); }
+  setWeapon(weapon: number, heavy = false): void { if (weapon === this.weapon && heavy === this.heavy) return; this.weapon = weapon; this.heavy = heavy; this.dress(); }
+  private plain = false;
+  private dress(): void { this.mesh.geometry = outfit(this.weapon, this.heavy, this.plain); }
+  /** `metres` as they look through the scope: somebody zoomed in on is near. */
+  setDistance(metres: number): void { const plain = metres > (this.plain ? SHARP_AT : PLAIN_AT); if (plain !== this.plain) { this.plain = plain; this.dress(); } }
   /** Gold on the head of whoever won the last match. */
   private crown: THREE.Mesh | null = null;
   setCrown(on: boolean): void { if (on === !!this.crown) return; if (!on) { this.crown!.removeFromParent(); this.crown = null; return; } this.crown = new THREE.Mesh((crownShape ??= buildCrown()), CROWN_GOLD); this.crown.position.set(0, 0.135, 0.005); this.bones[B.head]!.add(this.crown); }

@@ -44,14 +44,23 @@ Ways for bots took 85% of the slowest ticks. They are now worked out in slices. 
 
 On the live server (4-core Neoverse-N1), the version **before** this handled 2 full matches with a p99 under 16 ms: 13.6 ms with one person each, 15.1 ms with 20. At 5 matches with 20 people the p99 was 24.0 ms at 90% of a core. The new version has not been measured there yet.
 
-Filling a match takes one longer tick of about 6 ms. When all 15 fill at the same instant that adds up to 85 ms once, with 9 ticks skipped. This has **not** been measured on the virtual machine: full matches there may need a lower `MAX_ROOMS`.
+Filling a match takes one longer tick of about 6 ms. When all 15 fill at the same instant that adds up to 85 ms once, with 9 ticks skipped. This has **not** been measured on the virtual machine: that was with 15 matches; now at most two fill.
+
+Two public matches of 50 instead, 29 December 2026, one process on the same M4 Max:
+
+| In the matches | Ticks/s | Tick p50 / p99 | Late | Skipped | CPU of one core | Out |
+|---|---:|---:|---:|---:|---:|---:|
+| 2 people, 98 bots | 60.0 | not noted / 3.0 to 4.3 ms | 0 | 0 | 9 to 14% | not noted |
+| 100 people | 60.0 | 1.8 to 2.5 / 4.4 to 5.0 ms | 0 | 0 | 22 to 23% | 1.2 to 1.5 MB/s |
+
+The longest tick was 29 ms, when both matches filled with bots. The live server has not been measured with this version.
 
 ```sh
 npm run loadtest -- --stages 300 --settle 5 --seconds 10 --windows 8
 npm run loadtest -- --stages 15 --alone --settle 18 --seconds 10 --windows 8
 ```
 
-In the older run, up to 300 players it holds its rate. At 400 the core is full, and at 500 it falls behind. That is why `MAX_ROOMS` defaults to 15.
+In the older run, up to 300 players it holds its rate. At 400 the core is full, and at 500 it falls behind. The limit was 15 matches of 20 then; now it is `LOBBIES` (2) public and `PRIVATE_ROOMS` (2) private or practice ones.
 
 Bandwidth is the payload, before WebSocket, TLS and TCP headers: about 11 kB/s down and 1.4 kB/s up per player. Command to ack includes up to 33 ms spent waiting for the next snapshot, and no real network.
 
@@ -61,15 +70,26 @@ Bandwidth is the payload, before WebSocket, TLS and TCP headers: about 11 kB/s d
 npm ci && npm run build && npm run loadtest
 ```
 
-## Client, measured only in part
+## Client, measured in part
 
-The development machine had no graphics card, so **there is no frame rate from a real GPU here**. What was measured, with software rendering:
+The first development machine had no graphics card. Measured there, with software rendering:
 
 - At one spot on Meridian, 28 December 2026, after the landmarks and furniture: 324 draw calls and 488 thousand triangles on Low, 435 and 667 on Medium, 546 and 922 on High (shadow pass included when it is redrawn). That is roughly twice what the map cost before, and the first place to look if a phone struggles: `DETAIL_RANGE` in `shared/src/map/geometry.ts`
 - Low held about 36 FPS at 480 × 270 entirely on the CPU
 - No shader or script errors on any preset
 
 The targets of 120+ on a gaming PC, 60 on a normal laptop and 30 to 60 on a phone are design targets until someone checks. Turn on Settings, Show performance figures, and look.
+
+On an Apple M4 Max, 29 December 2026, High at 1280 x 720 with 20 soldiers in view, before and after the three painted buildings, new soldiers, warhead and lens:
+
+| | Before | After |
+|---|---:|---:|
+| Frame on the road, median | 3.8 ms | 4.0 ms |
+| Frame in town, median | 4.2 ms | 4.1 ms |
+| Triangles, road / town | 581,000 / 794,000 | 519,000 / 709,000 |
+| Draw calls, road / town | 158 / 328 | 159 / 338 |
+| Whole build, gzipped | 13.57 MB | 13.63 MB |
+| Page load to menu, local server (alternating loads, wide spread) | 2.5 and 3.0 s | 2.7, 3.2 and 3.4 s |
 
 ## Netcode, measured
 

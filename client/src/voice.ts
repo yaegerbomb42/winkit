@@ -10,6 +10,8 @@ import { settings } from "./settings";
 interface Signal { sdp?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit }
 interface Peer { pc: RTCPeerConnection; gain: GainNode | null; pan: PannerNode | null; meter: AnalyserNode | null; sink: HTMLAudioElement | null; ice: RTCIceCandidateInit[]; level: number; heard: number; born: number }
 export interface VoiceBody extends Vec3 { alive: boolean }
+/** Every link is a stream of its own, up and down, so a full house does not get one each. */
+const MOST_LINKS = 19;
 const ICE: RTCConfiguration = { iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }] };
 
 export class Voice {
@@ -38,6 +40,8 @@ export class Voice {
   private stop() { this.mic?.getTracks().forEach((t) => t.stop()); this.mic = this.micMeter = null; this.sending = false; for (const id of [...this.peers.keys()]) this.drop(id); }
   /** Left the match: the links go, the microphone stays ready for the next one. */
   reset() { for (const id of [...this.peers.keys()]) this.drop(id); this.announced = false; this.me = 0; }
+  /** Out of the match for good. The next one has other people behind the same numbers. */
+  leave(): void { this.reset(); this.muted.clear(); }
   private drop(id: number) { const p = this.peers.get(id); if (!p) return; this.peers.delete(id); p.pc.onicecandidate = p.pc.ontrack = p.pc.onnegotiationneeded = null; p.pc.close(); p.pan?.disconnect(); if (p.sink) p.sink.srcObject = null; }
 
   private link(id: number): Peer {
@@ -57,7 +61,7 @@ export class Voice {
   async signal(from: number, data: unknown) {
     const d = data as Signal | null; if (!this.mic || !d || typeof d !== "object") return;
     try {
-      if (d.sdp?.type === "offer") { const p = this.link(from); await p.pc.setRemoteDescription(d.sdp); await p.pc.setLocalDescription(await p.pc.createAnswer()); this.send.rtc(from, { sdp: p.pc.localDescription!.toJSON() as RTCSessionDescriptionInit }); for (const c of p.ice.splice(0)) await p.pc.addIceCandidate(c); }
+      if (d.sdp?.type === "offer") { if (!this.peers.has(from) && this.peers.size >= MOST_LINKS) return; const p = this.link(from); await p.pc.setRemoteDescription(d.sdp); await p.pc.setLocalDescription(await p.pc.createAnswer()); this.send.rtc(from, { sdp: p.pc.localDescription!.toJSON() as RTCSessionDescriptionInit }); for (const c of p.ice.splice(0)) await p.pc.addIceCandidate(c); }
       else if (d.sdp?.type === "answer") { const p = this.peers.get(from); if (p?.pc.signalingState !== "have-local-offer") return; await p.pc.setRemoteDescription(d.sdp); for (const c of p.ice.splice(0)) await p.pc.addIceCandidate(c); }
       else if (d.ice) { const p = this.peers.get(from); if (!p) return; if (p.pc.remoteDescription) await p.pc.addIceCandidate(d.ice); else if (p.ice.length < 40) p.ice.push(d.ice); }
     } catch (e) { console.warn("Voice link failed", e); }
@@ -68,6 +72,7 @@ export class Voice {
     const open = this.on && (settings.voice === "open" || talk); if (this.mic) for (const t of this.mic.getAudioTracks()) if (t.enabled !== open) t.enabled = open;
     if (this.micMeter && open && this.power(this.micMeter) > 0.012) this.loud = now; this.sending = open && now - this.loud < 260;
     if (!s || !this.me) return;
+    for (const id of this.muted) if (!s.players.has(String(id))) this.muted.delete(id);
     if (this.announced !== this.on) { this.announced = this.on; this.send.voice(this.on); }
     if (!this.on) return;
     for (const id of this.peers.keys()) { const r = s.players.get(String(id)); if (!r?.voice) this.drop(id); }
@@ -75,7 +80,7 @@ export class Voice {
     for (const r of s.players.values()) {
       if (r.id === this.me || !r.voice || !s.players.get(String(this.me))?.voice) continue; const p = this.peers.get(r.id);
       // The lower number calls; a link that dies or never forms is tried again.
-      if (this.me < r.id && (!p || p.pc.connectionState === "failed" || (p.pc.connectionState !== "connected" && now - p.born > 12000))) { void this.offer(r.id); continue; }
+      if (this.me < r.id && (!p ? this.peers.size < MOST_LINKS : p.pc.connectionState === "failed" || (p.pc.connectionState !== "connected" && now - p.born > 12000))) { void this.offer(r.id); continue; }
       if (!p?.gain || !p.meter || !c) continue;
       p.level += (this.power(p.meter) - p.level) * 0.3; if (p.level > 0.012) p.heard = now;
       const b = body(r.id); let g = 0;

@@ -1,25 +1,47 @@
 import * as THREE from "three";
 import { MATERIALS, clamp, lerp, type Material } from "@winkit/shared";
 import { fbm, noise, smooth } from "./noise";
+import { isPainted, paint, type Painted, type Pixels } from "./painted";
+import type { PaintRequest } from "./painter";
 
 export interface SurfaceSet { map: THREE.Texture; normal: THREE.Texture | null; rough: THREE.Texture | null; metal: number; bump: number; size: number }
 
 /** How each scan is laid: metres per tile, strength of its relief, metalness. */
 const SURFACES: Record<Exclude<Material, "lamp">, [size: number, bump: number, metal: number]> = {
   concrete: [3, 0.9, 0], plaster: [3.2, 0.9, 0], asphalt: [4, 1, 0], dirt: [2.6, 1, 0], wood: [1.2, 1, 0], metal: [3, 0.7, 0.3], sandbag: [0.55, 0.9, 0], brick: [2.6, 1, 0], grass: [3.4, 1, 0], rock: [3, 1.2, 0],
+  marble: [1.8, 0.7, 0], tile: [1.2, 0.8, 0], shingle: [1.5, 1, 0.05], tatami: [1.8, 0.8, 0], shoji: [1.35, 0.8, 0],
 };
 const loader = new THREE.TextureLoader();
 export async function loadTexture(name: string, srgb: boolean, aniso: number) {
   const t = await loader.loadAsync(`${import.meta.env.BASE_URL}tex/${name}.webp`);
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t;
 }
+/** Paints on a thread of its own, so that loading goes on meanwhile; here if the browser will not give one. */
+function paintAside(name: Painted, size: number): Promise<Pixels> {
+  return new Promise((done) => {
+    const here = (): void => done(paint(name, size)); let w: Worker;
+    try { w = new Worker(new URL("./painter.ts", import.meta.url), { type: "module" }); } catch { here(); return; }
+    w.onmessage = (e: MessageEvent<Pixels>) => { w.terminate(); done(e.data); }; w.onerror = () => { w.terminate(); here(); }; const ask: PaintRequest = { name, size }; w.postMessage(ask);
+  });
+}
+type Maps = Pick<SurfaceSet, "map" | "normal" | "rough">;
+/** The textures at once, still empty, and a promise of their pixels: the map is put together in the meantime. */
+function paintSurface(name: Painted, size: number, pbr: boolean, aniso: number): { maps: Maps; painted: Promise<void> } {
+  const make = (srgb: boolean): THREE.DataTexture => { const t = new THREE.DataTexture(null, size, size, THREE.RGBAFormat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = aniso; if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; };
+  const fill = (t: THREE.DataTexture | null, d: Uint8Array): void => { if (t) { t.image = { data: d, width: size, height: size }; t.needsUpdate = true; } }, map = make(true), normal = pbr ? make(false) : null, rough = pbr ? make(false) : null;
+  return { maps: { map, normal, rough }, painted: paintAside(name, size).then((p) => { fill(map, p.colour); fill(normal, p.normal); fill(rough, p.rough); }) };
+}
+export interface Surfaces { sets: Record<string, SurfaceSet>; /** Settles once the painted ones have their pixels. Wait for it before drawing. */ painted: Promise<unknown> }
 /** Loads the scanned surfaces at the size this quality level uses. Low takes colour only. */
-export async function loadSurfaces(size: number, pbr: boolean, aniso: number, progress: (f: number) => void): Promise<Record<string, SurfaceSet>> {
-  let done = 0;
-  return Object.fromEntries(await Promise.all(MATERIALS.filter((m): m is Exclude<Material, "lamp"> => m !== "lamp").map(async (name) => {
-    const [map, normal, rough] = await Promise.all([loadTexture(`${name}_${size}`, true, aniso), pbr ? loadTexture(`${name}_n_${size}`, false, aniso) : null, pbr ? loadTexture(`${name}_r`, false, 1) : null]);
-    progress(++done / (MATERIALS.length - 1)); const [s, bump, metal] = SURFACES[name]; return [name, { map, normal, rough, metal, bump, size: s }] as const;
-  })));
+export async function loadSurfaces(size: number, pbr: boolean, aniso: number, progress: (f: number) => void): Promise<Surfaces> {
+  let done = 0; const painting: Promise<void>[] = [], names = MATERIALS.filter((m): m is Exclude<Material, "lamp"> => m !== "lamp");
+  const sets = await Promise.all(names.map(async (name) => {
+    const [s, bump, metal] = SURFACES[name]; let maps: Maps;
+    if (isPainted(name)) { const p = paintSurface(name, size / 2, pbr, aniso); painting.push(p.painted); maps = p.maps; }
+    else { const [map, normal, rough] = await Promise.all([loadTexture(`${name}_${size}`, true, aniso), pbr ? loadTexture(`${name}_n_${size}`, false, aniso) : null, pbr ? loadTexture(`${name}_r`, false, 1) : null]); maps = { map, normal, rough }; }
+    progress(++done / names.length); return [name, { ...maps, metal, bump, size: s }] as const;
+  }));
+  return { sets: Object.fromEntries(sets), painted: Promise.all(painting) };
 }
 /** Plain tileable noise. Wear, stains and grass are drawn from it at unrelated scales, so nothing visibly repeats. */
 export function noiseTexture() {

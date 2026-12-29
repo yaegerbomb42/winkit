@@ -23,6 +23,8 @@ const AREAS: (Area & { ladder?: number; few?: boolean })[] = [
   { name: "diner", x0: 76, x1: 91, z0: -114, z1: -92, from: [77, -103], ladder: 3 }, { name: "glasshouse", x0: -193, x1: -163, z0: 54, z1: 69, from: [-191, 61.5] },
   { name: "graveyard", x0: -109, x1: -86, z0: 7.5, z1: 27, from: [-99, 26.5] }, { name: "hedge maze", x0: -144, x1: -104, z0: 131, z1: 146.5, from: [-143, 138.6] },
   { name: "treetop walk", x0: -40, x1: 32, z0: -143, z1: -136, from: [-39, -139] },
+  { name: "museum", x0: -104, x1: -76, z0: -45, z1: -19, from: [-90, -44.5] }, { name: "baths", x0: 74, x1: 92, z0: -42, z1: -8, from: [75, -36.6] },
+  { name: "pagoda", x0: -99.5, x1: -76.5, z0: 29, z1: 45.5, from: [-92, 45.2] },
   { name: "church", x0: -132, x1: -112, z0: -7, z1: 22, from: [-122, -6], few: true },
 ];
 

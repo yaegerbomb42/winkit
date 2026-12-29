@@ -7,6 +7,8 @@ import { addSigns } from "./signs";
 import { SKY_LOOKS, SKY_UNIFORMS, SUN, shareSky, skyLook } from "./skies";
 import { loadSurfaces, noiseTexture } from "./textures";
 
+/** Materials that keep one tone: large stains would look wrong on cloth, planks, mats and paper. */
+const SPOTLESS: ReadonlySet<string> = new Set(["sandbag", "wood", "tatami", "shoji"]);
 /** How strongly the sky fills shadows when materials do not reflect it. */
 const PLAIN_FILL = 1.6;
 
@@ -61,7 +63,7 @@ export class World {
     this.sky = makeSky(); scene.add(this.sky);
   }
   static async create(scene: THREE.Scene, renderer: THREE.WebGLRenderer, q: Quality, progress: (f: number) => void): Promise<World> {
-    const w = new World(scene, renderer, q), aniso = w.aniso, wear = noiseTexture(), surfaces = await loadSurfaces(q.texture, q.pbr, aniso, progress); w.grass = tuft(9, mulberry(31));
+    const w = new World(scene, renderer, q), aniso = w.aniso, wear = noiseTexture(), { sets: surfaces, painted } = await loadSurfaces(q.texture, q.pbr, aniso, progress); w.painted = painted; w.grass = tuft(9, mulberry(31));
     w.mats = MATERIALS.map((name) => {
       if (name === "lamp") return new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.4, 1.2) });
       const s = surfaces[name]!, rep = new THREE.Vector2(1 / s.size, 1 / s.size);
@@ -70,7 +72,7 @@ export class World {
         ? new THREE.MeshStandardMaterial({ map: s.map, normalMap: s.normal, roughnessMap: s.rough, normalScale: new THREE.Vector2(s.bump, s.bump), roughness: 1, metalness: s.metal, vertexColors: true, envMapIntensity: 0.55 })
         : new THREE.MeshLambertMaterial({ map: s.map, vertexColors: true });
       m.shadowSide = THREE.DoubleSide; // Back faces alone let light through where a wall meets a roof
-      patch(m, name !== "sandbag" && name !== "wood", name, s.size, wear, surfaces.grass!.map);
+      patch(m, !SPOTLESS.has(name), name, s.size, wear, surfaces.grass!.map);
       return m;
     });
     if (q.pbr) { // Reflections of the sky only, captured once.
@@ -78,6 +80,7 @@ export class World {
     }
     return w;
   }
+  private painted: Promise<unknown> = Promise.resolve();
   /** Builds a map once; later calls get the same one. */
   load(map: GameMap, phys: WorldPhysics) { return (this.loading ??= this.build(map, phys).then((p) => { this.scene.add(p.group); this.place = p; return p; })); }
   private async build(map: GameMap, phys: WorldPhysics): Promise<Place> {
@@ -98,7 +101,7 @@ export class World {
     }
     let turf: Turf | null = null; const d = this.q.scenery;
     await breathe(); await addFoliage(group, map, this.q.pbr, this.aniso); if (d) turf = new Turf(group, map, phys, d, this.grass);
-    addSigns(group, map, phys, this.aniso); group.add(makeHorizon()); return { map, group, details, turf };
+    addSigns(group, map, phys, this.aniso); group.add(makeHorizon()); await this.painted; return { map, group, details, turf };
   }
   /** Shows one map and hides the other. */
   show(cam: THREE.PerspectiveCamera): void {
