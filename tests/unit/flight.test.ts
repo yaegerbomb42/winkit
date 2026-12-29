@@ -32,6 +32,12 @@ describe("the fall", () => {
       expect(crash, `jump ${k}`).toBeGreaterThan(DIVE.crash); expect(time / 60).toBeGreaterThan(2.5); expect(aloft(s)).toBe(false); expect(s.grounded, `jump ${k} at ${s.x},${s.y},${s.z}`).toBe(1); expect(s.y).toBeGreaterThan(CANYON.floor - 0.2); expect(w.fits(s.x, s.y + 0.02, s.z, BODY.standHeight, BODY.radius - 0.02)).toBe(true);
     }
   });
+  it("never ends on top of the cliffs around the map", () => {
+    for (let k = 0; k < 12; k++) {
+      const { s, c } = aboard(k); let at = { x: Infinity, z: Infinity }; run(s, w, Math.ceil(flightTime(c) * 60) + 60 * 12, { my: 1, yaw: c.yaw, pitch: -(k % 3) * 0.5 }, (o) => { if (o.ev & EV.crash) at = { x: s.x, z: s.z }; });
+      expect(Math.abs(at.x), `course ${k}`).toBeLessThan(map.bounds.x - 4); expect(Math.abs(at.z), `course ${k}`).toBeLessThan(map.bounds.z - 4);
+    }
+  });
   it("is faster head first, and carries further flat", () => {
     const fall = (pitch: number) => { const { s, c } = aboard(5); run(s, w, 200, {}); s.vx = s.vz = 0; run(s, w, 1, { buttons: BTN.jump, yaw: c.yaw, pitch }); const { x, z } = s; let t = 0; while (aloft(s) && t < 2000) { run(s, w, 1, { my: 1, yaw: c.yaw, pitch }); t++; } return { t, d: Math.hypot(s.x - x, s.z - z) }; };
     const flat = fall(0), head = fall(-1.4); expect(head.t).toBeLessThan(flat.t * 0.75); expect(flat.d).toBeGreaterThan(head.d * 1.5); expect(flat.d).toBeGreaterThan(80);

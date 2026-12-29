@@ -44,7 +44,7 @@ function palm(k: Kit, x: number, z: number, tall: number, R: () => number): void
 /** Hangar, tower, crates, fuel and palms. */
 function buildings(): THREE.BufferGeometry {
   const k = new Kit(), R = mulberry(12), H = Math.PI / 2; k.corner = 1;
-  k.paint(0x7e8478, 0.7, 0.3).add(new THREE.CylinderGeometry(17, 17, 26, 28, 1, false, 0, Math.PI), [0, 3, 56], [H, 0, H]).box(34, 3.2, 26, [0, 1.5, 56]).paint(0x23282a, 0.8).box(22, 9.5, 0.3, [0, 4.6, 42.95]).paint(0x9a3f27, 0.6, 0.2).box(23.4, 1, 0.6, [0, 9.8, 42.9]).box(0.9, 10, 0.6, [-11.4, 4.9, 42.9]).box(0.9, 10, 0.6, [11.4, 4.9, 42.9]);
+  k.paint(0x7e8478, 0.7, 0.3).cyl(17, 17, 26, [0, 3, 56], [H, 0, 0], 40).box(34, 3.2, 26, [0, 1.5, 56]).paint(0x23282a, 0.8).box(22, 9.5, 0.3, [0, 4.6, 42.95]).paint(0x9a3f27, 0.6, 0.2).box(23.4, 1, 0.6, [0, 9.8, 42.9]).box(0.9, 10, 0.6, [-11.4, 4.9, 42.9]).box(0.9, 10, 0.6, [11.4, 4.9, 42.9]);
   k.paint(0x8f958a, 0.7, 0.3); for (let i = 0; i < 7; i++) k.add(new THREE.TorusGeometry(17.08, 0.16, 5, 24, Math.PI), [0, 3, 44 + i * 4]);
   k.paint(0xb9b2a0, 0.9).box(5, 13, 5, [58, 6.5, 48]).paint(0x9a3f27, 0.6, 0.2).box(7.6, 0.5, 7.6, [58, 13.2, 48]).paint(0x18252b, 0.12, 0.6).box(6.6, 2.6, 6.6, [58, 14.7, 48]).paint(0xb9b2a0, 0.9).box(7.8, 0.4, 7.8, [58, 16.2, 48]).paint(0x5b6063, 0.5, 0.7).cyl(0.06, 0.09, 6, [58, 19.3, 48], undefined, 6);
   for (let i = 0; i < 26; i++) { const x = (i % 2 ? 1 : -1) * (21 + R() * 30), z = 37 + R() * 7, s = 1.1 + R() * 0.9; k.paint([0x5b6238, 0x7a5c38, 0x9a3f27, 0x4a5358][i % 4]!, 0.8, 0.1).box(s * 1.4, s, s, [x, s / 2, z], [0, R() * 0.5, 0]); }
@@ -84,7 +84,7 @@ export class Island {
   update(t: number, dt: number, fx: Effects): Pose[] {
     for (const r of this.runners) { const b = boarder(r.plane, r.seat, t); r.soldier.root.visible = !b.aboard; if (b.aboard) continue; r.pose = { ...r.pose, x: b.x, y: b.y, z: b.z, flags: FL.grounded | (b.running ? FL.sprint : 0) }; r.soldier.update(r.pose, dt); }
     return Array.from({ length: PLANES.count }, (_, i) => {
-      const p = planeOnIsland(i, t); if (p.rolling > -1.4 && p.y < LANES.floor + 1.5 && Math.random() < dt * 34) fx.wash({ x: p.x + (Math.random() - 0.5) * 9, y: 0.2, z: p.z + 5 + Math.random() * 5 });
+      const p = planeOnIsland(i, t); if (p.rolling > -1.4 && p.y < LANES.floor + 1.5 && Math.random() < dt * 60) for (let n = 0; n < 2; n++) fx.wash({ x: p.x + (Math.random() - 0.5) * 9, y: 0.2, z: p.z + 5 + Math.random() * 5 });
       const shiver = p.rolling > -1.4 && p.y <= LANES.floor ? Math.sin(t * 61 + i) * 0.012 : 0; return { x: p.x, y: p.y + shiver, z: p.z, yaw: 0, pitch: p.pitch, roll: 0, high: false };
     });
   }

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BTN, NET, WEAPONS, WorldPhysics, initPhysics, meridian, mulberry, readCommand, readSnapshot, type EntitySample, type Snapshot } from "@winkit/shared";
+import { BTN, EV, MODE, NET, WEAPONS, WorldPhysics, initPhysics, meridian, mulberry, readCommand, readSnapshot, type EntitySample, type Snapshot } from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
 import { Predictor } from "../../client/src/predict";
 import { RemoteWorld } from "../../client/src/remote";
@@ -36,6 +36,26 @@ describe("prediction over a real network", () => {
   });
   it("heavy jitter causes few and small corrections", () => { const r = play(60, 80, 90, 5); expect(r.corrections).toBeLessThan(60); });
   it("a 100 ms freeze every five seconds is absorbed", () => { const r = play(60, 40, 10, 6, 6); expect(r.worst).toBeLessThan(0.6); });
+});
+
+describe("the fall from a plane over a real network", () => {
+  /** Jumps at once and falls. `stall` ticks out of every 60 the browser draws nothing. Gives back how often the landing was felt, and every correction on the way. */
+  function drop(delay: number, stall: number, seed: number): { felt: number; speed: number; corrections: number } {
+    const m = new Match({ isPrivate: true, seed }, world, { send: () => {} }), p = new Predictor(world), a = m.join(1, "A"); m.join(2, "B");
+    Object.assign(a.sim, { x: -100 + seed * 7, y: 168, z: 30, vx: 15, vy: 0, vz: 15, mode: MODE.seat, modeT: 5, grounded: 0 });
+    const up: [number, Uint8Array][] = [], down: [number, Uint8Array][] = []; let felt = 0, speed = 0, held = 0;
+    for (let i = 0; i < 60 * 14; i++) {
+      const now = (i * 1000) / 60; while (up[0] && up[0][0] <= now) m.command(1, readCommand(up.shift()![1])!);
+      m.tick(); if (m.snapshotDue()) { down.push([now + delay, m.snapshot(1)]); m.flushed(); }
+      if (i % 60 < stall) { held++; continue; }
+      while (down[0] && down[0][0] <= now) p.reconcile(readSnapshot(down.shift()![1]), now);
+      for (let n = Math.min(15, 1 + held); n > 0; n--) { up.push([now + delay, p.step({ buttons: i > 40 && i < 80 ? BTN.jump : 0, mx: 0, my: 1 }, 1 + i * 0.004, -0.6, m.tickNo - 8, now)]); if (p.out.ev & EV.crash) { felt++; speed = p.out.landSpeed; } }
+      held = 0;
+    }
+    return { felt, speed, corrections: p.corrections };
+  }
+  it("is felt exactly once on a smooth line, without corrections", () => { for (const seed of [1, 2, 3, 4]) { const r = drop(40, 0, seed); expect(r.felt).toBe(1); expect(r.corrections).toBe(0); } });
+  it("is felt once and at full speed even when the browser stutters", () => { for (const stall of [6, 14, 25, 40]) for (const seed of [1, 2, 3, 4, 5, 6]) { const r = drop(30, stall, seed); expect(r.felt, `stall ${stall} seed ${seed}`).toBe(1); expect(r.speed).toBeGreaterThan(15); } });
 });
 
 describe("remote interpolation across sessions", () => {

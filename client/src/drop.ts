@@ -11,6 +11,8 @@ import type { View } from "./render/view";
 const BEYOND = 14, HEARD = 260;
 /** Metres from a crash within which it is drawn at all, drawn in full, and felt. */
 const CRASH = { seen: 260, full: 70, felt: 42 } as const;
+/** Metres around my own feet that stay clear of dust, or I would see nothing at all. */
+const OWN = 2.2;
 /** How far the camera stays behind a plane, and behind somebody falling. */
 export const CHASE = { plane: 27, dive: 5.6 } as const;
 /** Sitting in a plane, as far as anybody can tell from outside. */
@@ -64,7 +66,7 @@ export class DropShow {
   /** What my own body did this tick. Gives back how hard to shake the view, 0 for not at all. */
   events(ev: number, s: SimState, speed: number): number {
     if (ev & EV.bail) { this.audio.play("hatch", 0.8); this.audio.play("jump", 0.7, 0.7); return 0.35; }
-    if (!(ev & EV.crash)) return 0; this.view.effects.crash(s, speed); this.audio.play("crash", 0.95, 1.02 - speed / 260); this.audio.play("land", 0.8, 0.6); this.audio.deafen(clamp(speed / 60, 0.3, 0.75)); return clamp(speed / 28, 0.7, 1.7);
+    if (!(ev & EV.crash)) return 0; this.view.effects.crash(s, speed, 1, OWN); this.audio.play("crash", 0.95, 1.02 - speed / 260); this.audio.play("land", 0.8, 0.6); this.audio.deafen(clamp(speed / 60, 0.3, 0.75)); return clamp(speed / 28, 0.7, 1.7);
   }
   /** Somebody hit the ground. Gives back how much of it is felt here. */
   crater(m: ServerMessages["crater"], me: number): number {

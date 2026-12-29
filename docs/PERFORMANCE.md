@@ -53,6 +53,8 @@ Two public matches of 50 instead, 29 December 2026, one process on the same M4 M
 | 2 people, 98 bots | 60.0 | not noted / 3.0 to 4.3 ms | 0 | 0 | 9 to 14% | not noted |
 | 100 people | 60.0 | 1.8 to 2.5 / 4.4 to 5.0 ms | 0 | 0 | 22 to 23% | 1.2 to 1.5 MB/s |
 
+With planes, canyon and bridge, same day and machine, 100 people, four windows of 10 s: 60.0 ticks/s, p50 1.2 to 1.4 ms, p99 4.7 to 5.3 ms, 0 late, 0 skipped, 24 to 27% of one core, 0.5 to 0.6 MB/s out.
+
 The longest tick was 29 ms, when both matches filled with bots. The live server has not been measured with this version.
 
 ```sh
@@ -90,6 +92,18 @@ On an Apple M4 Max, 29 December 2026, High at 1280 x 720 with 20 soldiers in vie
 | Draw calls, road / town | 158 / 328 | 159 / 338 |
 | Whole build, gzipped | 13.57 MB | 13.63 MB |
 | Page load to menu, local server (alternating loads, wide spread) | 2.5 and 3.0 s | 2.7, 3.2 and 3.4 s |
+
+Before and after the canyon, bridge, planes and lettering, 29 December 2026, same machine, High at 2560 x 1440, nobody else in view, the same four camera spots, drawing forced to finish, median of 120 frames, two rounds:
+
+| | Before | After |
+|---|---:|---:|
+| Middle of the map | 3.9 and 4.1 ms | 4.3 and 4.2 ms |
+| Town | 4.4 and 4.4 ms | 4.6 and 4.5 ms |
+| Airfield | 3.4 and 3.5 ms | 3.7 and 3.7 ms |
+| Across the middle, now the bridge | 3.9 and 3.9 ms | 3.9 and 3.9 ms |
+| Whole build, gzipped, same method for both | 13.00 MB | 13.03 MB |
+
+New places: looking down the canyon 4.2 to 4.3 ms, from a plane's height 4.8 to 4.9 ms. Not measured: phones, Low and Medium, and a frame with all fifty people falling at once.
 
 ## Netcode, measured
 

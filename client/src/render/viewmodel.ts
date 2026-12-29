@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { MODE, MOVE, WEAPONS, WP, clamp, horizSpeed, lerp, type SimState } from "@winkit/shared";
+import { MODE, MOVE, WEAPONS, WP, clamp, horizSpeed, lerp, spring, type SimState } from "@winkit/shared";
 import { Kit, WEBBING, kitMaterial } from "./kit";
 import { DRUM, PUMP_TRAVEL } from "./arsenal";
 import { SLIDE_TRAVEL } from "./sidearms";
@@ -93,7 +93,7 @@ export class ViewModel {
     this.raise = Math.min(1, this.raise + dt / 0.35);
     this.swayX *= Math.exp(-11 * dt); this.swayY *= Math.exp(-11 * dt);
     this.kickV *= Math.exp(-24 * dt); this.kick = to(this.kick, this.kickV, 40); this.bolt *= Math.exp(-26 * dt);
-    this.dipV += (-this.dip * 170 - this.dipV * 17) * dt; this.dip += this.dipV * dt;
+    const dip = spring(this.dip, this.dipV, 170, 17, dt); this.dip = dip.at; this.dipV = dip.v;
 
     const hip = 1 - ads, w = this.gait, amt = Math.min(1, this.speed / MOVE.walk) * (hip * 0.9 + 0.05), limp = s.leg * 0.6;
     const bobX = Math.sin(w) * 0.0105 * amt, bobY = -Math.abs(Math.cos(w)) * 0.0115 * amt * (1 + limp * Math.max(0, Math.sin(w)));

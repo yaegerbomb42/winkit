@@ -32,6 +32,12 @@
 
 **The map.** `shared/src/map/` builds Meridian from boxes in code: `rooms.ts` furnishes houses by what they are for, `landmarks.ts` holds the one-off buildings. Pieces carry a detail tier. Structure is always drawn, small decoration a little way off, and furniture, floors and paint only when you are near.
 
+**The drop.** `shared/src/planes.ts` draws five courses from a seed; the server sends them once as `flight` and nobody sends plane positions. A seat and the fall are modes of the player simulation (`fall.ts`), so the browser predicts them like walking, and `Predictor` sees to it that a landing is felt exactly once even when the server corrects it. The island before it (`boarding.ts`, `render/island.ts`) exists only in the browser, during the countdown. Planes, craters, dust and sound are drawn by each browser from the `flight` and `crater` messages.
+
+**The canyon.** `shared/src/map/canyon.ts` cuts the ground open and builds terraces, trails and the river bed; `bridge.ts` builds the bridge with its climbable cables and towers. `render/canyon.ts` and `render/water.ts` draw rock, river and waterfall. Bots find the bridge and the trails through the same `nav.ts`.
+
+**The name.** `shared/src/map/brand.ts` puts billboards, banners and ground lettering on the map; `render/brand.ts` and `signs.ts` draw them, and `weapons.ts` engraves the guns.
+
 **Lens.** `lens.ts` moves the exposure the renderer already has when you go in or out of doors, and lays the sun's glare and the dark edges over the picture as two page elements. There is no extra drawing pass. Settings can switch it off.
 
 **Warheads.** `render/warhead.ts` shows the last 10 s of the fall from the time the server has announced anyway. Its whistle, flash, shock ring and the late sound of the blast are each browser's own.

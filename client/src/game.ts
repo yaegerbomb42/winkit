@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import {
-  BELL, BTN, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, viewDir, zoneMargin,
+  BELL, BTN, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, spring, viewDir, zoneMargin,
   type Crate, type EntitySample, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
@@ -114,7 +114,7 @@ export class Game {
       bolt: (m) => this.streaks.bolt(m, performance.now()),
       park: (m) => this.streaks.park(m),
       board: (m) => { this.streaks.board(m.id); if (m.by === this.me) this.audio.play("bolt", 0.6, 0.7); },
-      flight: (m) => this.drop.set(m, this.me),
+      flight: (m) => { this.drop.set(m, this.me); const c = this.drop.course; if (c) { this.input.yaw = c.yaw; this.input.pitch = LOOK_DOWN; } },
       crater: (m) => { this.shake = Math.max(this.shake, this.drop.crater(m, this.me)); },
       dropped: () => this.ui.connection("Connection lost. Reconnecting…"),
       restored: () => { this.ui.connection(""); this.voice.reset(); this.voice.me = this.me; this.predict.reset(); this.remote.reset(); },
@@ -317,7 +317,7 @@ export class Game {
   /** The countdown of a real match: everybody runs for the planes. */
   private drawBoarding(dt: number, now: number): void {
     const c = this.view.camera; this.dim(dt); this.audio.listener(c.position, c.rotation.y, c.rotation.x); this.audio.surroundings(0, 100, now);
-    this.view.render(dt, this.phys, null, 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(false); this.ui.lobbyHud(false); this.ui.prompt(""); this.ui.hud(this, 0); this.beep();
+    this.view.render(dt, this.phys, null, 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(false); this.ui.lobbyHud(false); this.ui.prompt(""); this.energy.update(now, dt, false); this.ui.hud(this, 0); this.beep();
   }
   /** Where I am drawn: between two ticks, with what a correction left over. */
   private drawnAt(a: number): Vec3 { const s = this.predict.cur, p = this.predict.prev, e = this.predict.error; return { x: lerp(p.x, s.x, a) + e.x, y: lerp(p.y, s.y, a) + e.y, z: lerp(p.z, s.z, a) + e.z }; }
@@ -393,7 +393,7 @@ export class Game {
     } else if (this.alive && this.predict.active) {
       eyePosition(p, this.eyeA); eyePosition(s, this.eyeB); cam.position.lerpVectors(this.eyeA, this.eyeB, a);
       const e = this.predict.error; cam.position.x += e.x; cam.position.y += e.y; cam.position.z += e.z;
-      this.stepOff *= Math.exp(-15 * dt); this.landV += (-this.landDip * 220 - this.landV * 20) * dt; this.landDip += this.landV * dt; cam.position.y += -this.stepOff + this.landDip * 0.22;
+      this.stepOff *= Math.exp(-15 * dt); const dip = spring(this.landDip, this.landV, 220, 20, dt); this.landDip = dip.at; this.landV = dip.v; cam.position.y += -this.stepOff + this.landDip * 0.22;
       const ads = lerp(p.ads, s.ads, b), limp = s.leg > 0.2 && s.grounded ? Math.sin(this.stride * 3.4) * 0.012 * s.leg * Math.min(1, Math.hypot(s.vx, s.vz)) : 0;
       // Exactly the direction the simulation fires along: view plus recoil plus sway
       cam.rotation.set(clamp(this.input.pitch + lerp(p.recP + p.swP, s.recP + s.swP, b), -1.56, 1.56), this.input.yaw + lerp(p.recY + p.swY, s.recY + s.swY, b), limp);
@@ -439,7 +439,7 @@ export class Game {
   *markers(): Generator<{ id: number; x: number; y: number; name: string; dist: number; talking: boolean; tag: Exclude<Tag, null> }> {
     const c = this.view.camera.position, now = performance.now();
     for (const [id, t] of this.remote.tracks) {
-      if (!t.shown) continue; const e = t.out, talking = this.voice.speaking(id, now), tag = tagFor({ bot: !!this.rowOf(id)?.bot, inSight: !!this.view.actors.get(id)?.soldier.root.visible, talking, watching: this.watchingOthers }, settings.botTags); if (!tag) continue;
+      if (!t.shown || seated(t.out, FL.dive)) continue; const e = t.out, talking = this.voice.speaking(id, now), tag = tagFor({ bot: !!this.rowOf(id)?.bot, inSight: !!this.view.actors.get(id)?.soldier.root.visible, talking, watching: this.watchingOthers }, settings.botTags); if (!tag) continue;
       const p = this.view.project(e.x, e.y + (e.eye + 0.42) * e.size, e.z); if (!p) continue;
       yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking, tag };
     }
@@ -474,6 +474,8 @@ export class Game {
   static readonly buttons = BTN;
 }
 
+/** How the view starts in a plane: over its back, with the map below. */
+const LOOK_DOWN = -0.42;
 /** Metres above which nobody is standing on anything. */
 const SKY = 34;
 /** A scope shines only from this far off, and only when pointed this nearly at you. */
