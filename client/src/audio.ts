@@ -78,6 +78,8 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
     crackle: [0.95, () => { const h = lp(); let q = 0; return (t) => { if (Math.random() < 0.004 + t * 0.02) q = 1; q *= 0.9; const n = rnd(); return (n - h(n, 0.5)) * q * (0.3 + t) + Math.sin(6.283 * 118 * t) * 0.09 * t; }; }],
     bark: [0.32, () => { const a = reso(620, 4, sr), b = reso(1250, 5, sr); let w = 0; return (t) => { const f = 210 + 190 * Math.sin(Math.min(1, t / 0.13) * Math.PI); w += (6.283 * f) / sr; const s = (Math.sin(w) > 0.3 ? 1 : -0.4) + rnd() * 0.6; return Math.tanh((a(s) * 2.4 + b(s) * 1.7 + s * 0.12) * env(t, 0.012, 0.075) * 1.6); }; }],
     engine: [0.34, () => { const l = lp(); let w = 0; return (t) => { w += (6.283 * 58) / sr; const s = Math.sin(w) + 0.6 * Math.sin(w * 2.01) + 0.45 * Math.sin(w * 3.98) + rnd() * 0.5; return l(Math.tanh(s * 1.6), 0.16) * Math.sin(clamp(t / 0.34, 0, 1) * Math.PI) ** 2; }; }],
+    /** Overdrive's beat: a soft kick with a tick on top. */
+    pulse: [0.3, () => { const h = lp(); return (t) => { const n = rnd(); return Math.sin(6.283 * (47 * t + 2.6 * (1 - Math.exp(-t * 38)))) * env(t, 0.002, 0.075) * 1.2 + (n - h(n, 0.6)) * env(t, 0.0005, 0.012) * 0.16; }; }],
     streakReady: [0.9, bell(440, [[0, 1], [0.1, 1.25], [0.2, 1.5], [0.3, 2]], 0.24)],
     // The end of the world
     siren: [4.4, () => { let w = 0; const l = lp(); return (t) => { const f = 260 + 300 * Math.sin(clamp((t % 2.2) / 2.2, 0, 1) * Math.PI); w += (6.283 * f) / sr; return l(Math.tanh(Math.sin(w) * 2.4) + 0.3 * Math.sin(w * 1.005), 0.22) * Math.min(1, t / 0.25) * clamp((4.4 - t) / 0.7, 0, 1) * 0.7; }; }],
@@ -102,7 +104,7 @@ const SPEED_OF_SOUND = 343, NEAR_ENOUGH = 17;
 export const soundDelay = (metres: number): number => (metres < NEAR_ENOUGH ? 0 : metres / SPEED_OF_SOUND);
 /** Sounds loud enough to come back off the walls, and sounds that must never be ducked. */
 const ECHO = new Set(["bell", "shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "blast", "thunk", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
-const FEEDBACK = new Set(["mark", "markHead", "killThump", "killBell", "medal", "medalBig", "victory", "defeat", "xp", "levelUp", "heart", "hurt", "ui", "beep", "go", "med", "armor", "crate", "boom", "riser", "siren", "geiger", "streakReady"]);
+const FEEDBACK = new Set(["mark", "markHead", "killThump", "killBell", "medal", "medalBig", "victory", "defeat", "xp", "levelUp", "heart", "hurt", "ui", "beep", "go", "med", "armor", "crate", "boom", "riser", "pulse", "siren", "geiger", "streakReady"]);
 /** What a gun sounds like next to the rifle: which recording, how high, and how loud to others and to whoever fires it. */
 interface GunVoice { id: "shot" | "sniper" | "mini"; rate: number; near: number; own: number; /** A push of bass under it. */ thump?: number }
 const RIFLE_VOICE: GunVoice = { id: "shot", rate: 1, near: 1, own: 0.72 };

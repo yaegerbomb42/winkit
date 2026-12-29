@@ -21,13 +21,13 @@ export const KILL_XP = 100;
 
 export class Rewards {
   career = read();
-  xp = 0; kills = 0; headshots = 0; streak = 0; best = 0; private medals = new Map<string, number>(); private lines: [string, number][] = [];
+  xp = 0; private dares = 0; private dareXp = 0; kills = 0; headshots = 0; streak = 0; best = 0; private medals = new Map<string, number>(); private lines: [string, number][] = [];
   /** Seconds left to stretch the chain, for the HUD. */
   chainLeft(now: number) { return Math.max(0, MULTI_WINDOW - (now - this.last) / 1000); } get chained() { return this.chain; } static readonly window = MULTI_WINDOW;
   private last = -1e9; private chain = 0; private nemesis = 0; private streaks = new Map<number, number>(); private anyKill = false; private banked = false; private before = 0;
 
   /** A match is starting. */
-  reset() { this.xp = this.kills = this.headshots = this.streak = this.best = this.chain = this.nemesis = 0; this.last = -1e9; this.medals.clear(); this.lines = []; this.streaks.clear(); this.anyKill = this.banked = false; this.before = this.career.xp; }
+  reset() { this.xp = this.dares = this.dareXp = this.kills = this.headshots = this.streak = this.best = this.chain = this.nemesis = 0; this.last = -1e9; this.medals.clear(); this.lines = []; this.streaks.clear(); this.anyKill = this.banked = false; this.before = this.career.xp; }
 
   /** Feeds every kill in the match. Returns the medals when it was yours, with the length of the current chain. */
   kill(m: ServerMessages["kill"], me: number, now: number, live: boolean, s: MatchState | null): { medals: Medal[]; chain: number; xp: number; /** What the announcer says. */ line: string } | null {
@@ -54,10 +54,14 @@ export class Rewards {
     return { medals: out, chain: this.chain, xp, line };
   }
 
+  /** A dare was met. */
+  dare(xp: number): void { if (this.banked) return; this.xp += xp; this.dareXp += xp; this.dares++; }
+
   /** The match is over: adds it to the career, once. */
   bank(won: boolean) {
     if (this.banked) return; this.banked = true; this.before = this.career.xp;
-    const killXp = this.xp; this.lines = [[`${this.kills} ${this.kills === 1 ? "kill" : "kills"} and medals`, killXp]];
+    const killXp = this.xp - this.dareXp; this.lines = [[`${this.kills} ${this.kills === 1 ? "kill" : "kills"} and medals`, killXp]];
+    if (this.dares) this.lines.push([`${this.dares} ${this.dares === 1 ? "dare" : "dares"}`, this.dareXp]);
     this.lines.push(["Match finished", 150]); this.xp += 150;
     if (won) { this.lines.push(["Victory", 250]); this.xp += 250; }
     const c = this.career; c.xp += this.xp; c.kills += this.kills; c.headshots += this.headshots; c.matches++; if (won) c.wins++; c.bestStreak = Math.max(c.bestStreak, this.best);
