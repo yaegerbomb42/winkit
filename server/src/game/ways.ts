@@ -1,4 +1,4 @@
-import { BRIDGE, BTN, CANYON, DIVE, MODE, PLANES, aloft, overGap, viaBridge, wrapAngle, type GameMap, type SimState, type SpawnPoint, type Trail, type Vec3 } from "@winkit/shared";
+import { BRIDGE, BTN, CABIN, CANYON, DIVE, MODE, PLANES, aloft, clamp, overGap, viaBridge, wrapAngle, type GameMap, type SimState, type SpawnPoint, type Trail, type Vec3 } from "@winkit/shared";
 import type { Spot } from "./nav";
 
 /* What a computer opponent knows about the big things on the map: the jump from the plane, the canyon and its bridge. */
@@ -10,15 +10,24 @@ const EDGE = 1.3;
 /** Metres over the ground a fall is likely to carry, so nobody picks a place out of reach. */
 const REACH = 95;
 
+/** How often, each tick, somebody waiting in the plane looks elsewhere, and hops for no reason. */
+const FIDGET = 0.012, HOP = 0.004;
+
 /** The jump: when to leave the plane, and where to come down. */
 export class Jump {
-  private at = -1; private spot: SpawnPoint | null = null;
+  private at = -1; private spot: SpawnPoint | null = null; private gaze: number | null = null;
   constructor(private readonly rnd: () => number) {}
   /** What to do up there: which way to face, how far down to look, and what to press. */
   steer(map: GameMap, s: SimState): { yaw: number; pitch: number; go: number; buttons: number } {
-    if (s.mode === MODE.seat) { this.spot = null; if (this.at < 0) this.at = s.modeT * (0.06 + 0.86 * this.rnd()); return { yaw: s.yaw, pitch: 0, go: 0, buttons: s.modeT < this.at ? BTN.jump : 0 }; }
-    this.at = -1; const p = (this.spot ??= this.pick(map, s)), dx = p.x - s.x, dz = p.z - s.z, d = Math.hypot(dx, dz), time = Math.max(0.5, (s.y - p.y) / DIVE.flat), near = d < 5;
+    if (s.mode === MODE.seat) return this.aboard(s);
+    this.at = -1; this.gaze = null; const p = (this.spot ??= this.pick(map, s)), dx = p.x - s.x, dz = p.z - s.z, d = Math.hypot(dx, dz), time = Math.max(0.5, (s.y - p.y) / DIVE.flat), near = d < 5;
     return { yaw: near ? s.yaw : Math.atan2(-dx, -dz), pitch: d / time < DIVE.rush * 0.6 ? -1.1 : -0.25, go: near ? 0 : 1, buttons: 0 };
+  }
+  /** Looks about, hops now and then, and when the time comes walks to the back and off the ramp. */
+  private aboard(s: SimState): { yaw: number; pitch: number; go: number; buttons: number } {
+    this.spot = null; if (this.at < 0) this.at = s.modeT * (0.12 + 0.82 * this.rnd()); const back = Math.atan2(s.vx, s.vz);
+    if (s.modeT < this.at) return { yaw: s.fz > CABIN.sill ? back - clamp(s.fx * 0.5, -0.5, 0.5) : back, pitch: 0, go: 1, buttons: 0 };
+    if (this.rnd() < FIDGET) this.gaze = back + (this.rnd() * 2 - 1) * Math.PI; return { yaw: this.gaze ?? s.yaw, pitch: 0, go: 0, buttons: this.rnd() < HOP ? BTN.jump : 0 };
   }
   private pick(map: GameMap, s: SimState): SpawnPoint {
     const far = (p: SpawnPoint): number => Math.hypot(p.x - (s.x + s.vx * 0.6), p.z - (s.z + s.vz * 0.6)), near = map.spawns.filter((p) => far(p) < REACH * (s.y / PLANES.low));

@@ -91,13 +91,14 @@ export class Soldier {
     }
   }
 
-  update(e: EntitySample, dt: number) {
+  /** `carried` is the speed of the floor they stand on, which their legs have no part in. */
+  update(e: EntitySample, dt: number, carried: { x: number; z: number } | null = null) {
     this.setWeapon(e.weapon, (e.flags & FL.juggernaut) !== 0); const H = HOLDS[e.weapon] ?? HOLDS[0]!, big = e.size, f = e.flags, sinY = Math.sin(e.yaw), cosY = Math.cos(e.yaw);
     const seat = f & FL.car ? 2 : f & FL.atv ? 1 : 0, glow = f & FL.shield ? POWER_HEX[3]! : f & FL.mega ? POWER_HEX[2]! : f & FL.flash ? POWER_HEX[1]! : 0;
     const gm = this.glow.material as THREE.MeshBasicMaterial; gm.color.setHex(glow || 0xffffff); gm.opacity = glow ? 0.28 : 0; this.glow.scale.setScalar(e.size); this.glow.position.y = 0.95 * e.size;
     if (Number.isNaN(this.lx)) { this.lx = e.x; this.lz = e.z; this.speed = 0; }
     const inv = 1 / (Math.max(dt, 1e-3) * big);
-    let vx = (e.x - this.lx) * inv, vz = (e.z - this.lz) * inv; this.lx = e.x; this.lz = e.z;
+    let vx = (e.x - this.lx) * inv - (carried?.x ?? 0), vz = (e.z - this.lz) * inv - (carried?.z ?? 0); this.lx = e.x; this.lz = e.z;
     if (Number.isNaN(this.ly)) this.ly = e.y; this.vy += (clamp((e.y - this.ly) * inv / 5, -1, 1) - this.vy) * (1 - Math.exp(-12 * dt)); this.ly = e.y;
     const sp = Math.hypot(vx, vz); const diving = (f & FL.dive) !== 0; if (sp > 34 || seat || diving) { vx = vz = 0; }
     const ease = (r: number) => 1 - Math.exp(-r * dt);

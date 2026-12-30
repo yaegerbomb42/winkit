@@ -623,7 +623,7 @@ export class Match {
     const at = w.n, told = this.told; let n = 0; told.clear();
     w.u8(0);
     for (const q of this.players.values()) {
-      if (q === me || !q.alive || q.sim.mode === MODE.seat) continue;
+      if (q === me || !q.alive || (q.sim.mode === MODE.seat && !(alive && me!.sim.mode === MODE.seat))) continue;
       if (alive && !this.sight.knows(me!, q, t)) continue;
       told.add(q.id);
       const s = q.sim, e = this.pose;

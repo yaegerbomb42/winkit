@@ -80,7 +80,7 @@ export interface ClientMessages {
   rtc: { to: number; data: unknown };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 16;
+export const PROTOCOL_VERSION = 17;
 export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 /** As long as the longest name on CrazyGames. */
 export const NAME_LENGTH = 20;

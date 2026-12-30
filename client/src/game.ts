@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import {
-  BELL, BTN, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, isWeaponItem, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, spring, viewDir, zoneMargin,
+  BELL, BTN, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, spring, viewDir, zoneMargin,
   type Crate, type EntitySample, type KillClip, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
@@ -37,8 +37,8 @@ const WHISTLE = { before: 6, range: 620, height: 60 } as const;
 const stepLength = (s: { crouched: number; sprint: number; size: number; flashT: number }) => (s.crouched ? 1.5 : s.flashT > 0 ? 2.8 : s.sprint ? 2.5 : 1.85) * s.size ** 0.8;
 /** Sideways speed (m/s) at which tyres throw up dust. */
 const SKID = 2;
-/** Seen from outside: sitting on something, or not yet on the ground. */
-const outside = (s: SimState) => s.ride > 0 || aloft(s);
+/** Seen from outside: sitting on something, or falling. */
+const outside = (s: SimState) => s.ride > 0 || s.mode === MODE.dive;
 /** Size of other people's muzzle flashes, next to the rifle's. */
 const FLASH: Readonly<Record<number, number>> = { [WP.sniper]: 1.7, [WP.minigun]: 0.6, [WP.shotgun]: 1.6, [WP.smg]: 0.8, [WP.revolver]: 1.3 };
 /** Seconds after a shot at which the hands work the action. */
@@ -130,7 +130,7 @@ export class Game {
       bolt: (m) => this.streaks.bolt(m, performance.now()),
       park: (m) => this.streaks.park(m),
       board: (m) => { this.streaks.board(m.id); if (m.by === this.me) this.audio.play("bolt", 0.6, 0.7); },
-      flight: (m) => { this.drop.set(m, this.me); const c = this.drop.course; if (c) { this.input.yaw = c.yaw; this.input.pitch = LOOK_DOWN; } },
+      flight: (m) => { this.drop.set(m, this.me); const c = this.drop.course; if (c) { this.input.yaw = c.yaw + Math.PI; this.input.pitch = LOOK_DOWN; } },
       crater: (m) => { this.shake = Math.max(this.shake, this.drop.crater(m, this.me, lookOf(this.rowOf(m.id)).crater)); },
       progress: (m) => { for (const name of this.season.got(m)) this.ui.notice(`Unlocked: ${name}`); this.ui.progress(); },
       dropped: () => this.ui.connection("Connection lost. Reconnecting…"),
@@ -145,7 +145,7 @@ export class Game {
     const was = this.seenPhase; this.seenPhase = s.phase;
     if (s.phase === "countdown" || (s.phase === "waiting" && was === "ended")) { this.season.latest = null; this.replay = null; this.killcam.stop(); this.queued = null; this.ended = false; this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.countdownBeep = -1; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.streaks.reset(); this.drop.reset(); this.pings.clear(); this.deathAt = 0; this.ui.hideEnd(); }
     if (s.phase === "countdown") { this.rewards.reset(); this.energy.reset(); if (s.champion && s.champion === this.me) this.ui.notice("You won the last one, so you wear the crown. Everybody can see it."); }
-    if (s.phase === "live") { this.audio.play("go", 0.8); this.audio.say("fight"); this.ui.banner("Jump whenever you like. No parachute", "Winkit", 2.2); }
+    if (s.phase === "live") { this.audio.play("go", 0.8); this.audio.say("fight"); this.ui.banner("Pick your moment. No parachutes", "Winkit", 2.2); }
     this.ui.phase(s.phase);
   }
   private onSnapshot(s: Snapshot) {
@@ -345,7 +345,7 @@ export class Game {
     if (this.lobby.active) this.lobby.clear();
     if (this.drop.boarding(this.state, this.me, this.clock, dt)) { this.drawBoarding(dt, now); return; }
     this.ui.lobbyHud(false);
-    const self = this.alive && this.predict.active; this.drop.update(dt, this.remote.viewTick, self ? this.predict.cur : null, self ? this.drawnAt(a) : null);
+    const self = this.alive && this.predict.active; this.drop.update(dt, this.remote.viewTick, self ? this.predict.cur : null, self ? this.drawnAt(a) : null, self ? { right: lerp(this.predict.prev.fx, this.predict.cur.fx, a), fore: lerp(this.predict.prev.fz, this.predict.cur.fz, a) } : null); this.aimLanding(dt, self);
     this.people(dt, now, a); this.streaks.update(now, dt, this.view.camera.position); this.shake = Math.max(this.shake, this.streaks.takeShake()); this.camera(dt, a, b, now); this.doomsday(now, dt);
     this.view.crates.update(this.remote.serverTick(now), now, (c) => { this.audio.at("land", c, 1, 70, 0.7); this.view.effects.slam(c, 1.4); }); const hint = this.useHint();
     this.view.loose.update(dt, now, this.view.camera.position, this.phys, (f, len, dx, dy, dz) => { if (f.owner !== this.me) return false; for (const t of this.remote.tracks.values()) if (t.shown && rayBody(t.out, f.x, f.y, f.z, dx, dy, dz, len, WEAPONS[f.weapon]!.flight!.radius + (f.mega ? POWER.megaRadius : 0))) return true; return false; });
@@ -362,14 +362,18 @@ export class Game {
     this.view.render(dt, this.phys, null, 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(false); this.ui.lobbyHud(false); this.ui.prompt(""); this.energy.update(now, dt, false); this.ui.hud(this, 0); this.beep();
   }
   /** Where I am drawn: between two ticks, with what a correction left over. */
+  /** The ring where I come down. */
+  private aimLanding(dt: number, self: boolean): void { const s = this.predict.cur, { mx, my } = this.push, sin = Math.sin(this.input.yaw), cos = Math.cos(this.input.yaw), d = this.drop.flight && self && s.mode === MODE.dive ? landingSpot(s, cos * mx - sin * my, -sin * mx - cos * my, this.phys) : null; this.view.target.show(d, this.view.camera.position, dt); }
+  private push = { mx: 0, my: 0 };
   private drawnAt(a: number): Vec3 { const s = this.predict.cur, p = this.predict.prev, e = this.predict.error; return { x: lerp(p.x, s.x, a) + e.x, y: lerp(p.y, s.y, a) + e.y, z: lerp(p.z, s.z, a) + e.z }; }
   private tick(now: number) {
-    const pressed = this.input.urgent, i = this.input.sample(DT); if (pressed) this.answered = performance.now() - pressed; if (!this.me || this.ended) return;
+    const pressed = this.input.urgent, i = this.input.sample(DT); this.push = i; if (pressed) this.answered = performance.now() - pressed; if (!this.me || this.ended) return;
     this.net.command(this.predict.step(i, this.input.yaw, this.input.pitch, this.remote.viewTick, now));
     if (!this.predict.active) return;
     this.ownEvents(); const s = this.predict.cur, p = this.predict.prev;
     this.climb = climb(this.climb, p, s);
     for (let k = this.reloadCue.length - 1; k >= 0; k--) { const c = this.reloadCue[k]!; if (c[0] < 0 ? s.sinceShot >= -c[0] : s.reload <= 0) { if (c[0] < 0) { this.audio.play(c[1], c[1] === "pump" ? 0.6 : 0.7, c[1] === "pump" ? 1 : 0.8); this.reloadCue.splice(k, 1); continue; } this.reloadCue = []; break; } if (c[0] >= 0 && s.reloadDur - s.reload >= c[0]) { this.audio.play(c[1], 0.8); this.reloadCue.splice(k, 1); } }
+    if (s.grounded && s.mode === MODE.seat) { this.stride += horizSpeed(s) * DT; if (this.stride > stepLength(s)) { this.stride = 0; this.steps++; this.audio.play("step_metal", s.sprint ? 0.5 : 0.32, 0.9 + Math.random() * 0.2); } }
     if (s.grounded && s.mode === MODE.walk && !s.ride) { this.stride += Math.hypot(s.x - p.x, s.z - p.z); if (this.stride > stepLength(s)) { this.stride = 0; this.steps++; this.footstep(s, s.crouched ? LOUD.ownCrouch : s.sprint ? LOUD.ownSprint : LOUD.ownWalk, null); } }
     if (s.flashT > 0) this.view.effects.streak(s, s.vx, s.vz); if (s.spin > 0 && p.spin <= 0) this.audio.play("spin", 0.4);
   }
@@ -391,15 +395,15 @@ export class Game {
   private dressUp(s: Soldier, id: number): void { const row = this.rowOf(id); s.setSkin(lookOf(row).skin); s.setCrown(id !== 0 && id === this.state?.champion, row?.wins); }
   private people(dt: number, now: number, a01: number) {
     for (const id of [...this.view.actors.keys()]) if (id !== this.me && !this.remote.tracks.has(id)) { this.view.removeActor(id); this.strides.delete(id); }
-    if (this.alive && this.predict.active && outside(this.predict.cur) && this.predict.cur.mode !== MODE.seat) {
+    if (this.alive && this.predict.active && outside(this.predict.cur)) {
       const s = this.predict.cur, p = this.predict.prev, a = this.view.actor(this.me, s.weapon), { x, y, z } = this.drawnAt(a01); if (s.mode === MODE.dive && Math.random() < -s.vy * dt * 0.5) this.view.effects.vapour(s, s.vy, lookOf(this.row).trail);
       if (s.ride) { const v = this.view.machines.ride(this.me, s.ride, x, y, z, s.yaw, dt, p.ride === s.ride ? lerpAngle(p.rideYaw, s.rideYaw, a01) : s.rideYaw); this.streaks.engine(this.me, s.ride, s, v, true, now); if (s.grounded && Math.abs(s.vx * Math.cos(s.rideYaw) - s.vz * Math.sin(s.rideYaw)) > SKID && Math.random() < dt * 40) this.view.effects.dust(s.x + Math.sin(s.rideYaw), s.y, s.z + Math.cos(s.rideYaw), 2, 0.45); }
       a.soldier.root.visible = true; this.dressUp(a.soldier, this.me); a.soldier.update({ id: this.me, flags: (s.grounded ? FL.grounded : 0) | (s.shieldT > 0 ? FL.shield : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0) | (s.crouched ? FL.crouch : 0) | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0), x, y, z, yaw: this.input.yaw, pitch: this.input.pitch, eye: s.eye, size: s.size, weapon: s.weapon }, dt);
     } else if (this.view.actors.has(this.me)) this.view.removeActor(this.me);
     for (const [id, t] of this.remote.tracks) {
       if (!t.shown || id === this.me) continue;
-      const a = this.view.actor(id, t.out.weapon), e = t.out, s = a.soldier, visible = !seated(e, FL.dive) && this.view.cull(a, e, this.phys, now);
-      s.root.visible = visible; if (visible) { this.dressUp(s, id); s.update(e, dt); if (this.ended && id === this.state?.champion) s.strike(lookOf(this.rowOf(id)).pose, now / 1000); this.tells(e, dt); } const kind = e.flags & FL.car ? RIDE.car : e.flags & FL.atv ? RIDE.atv : RIDE.none;
+      const a = this.view.actor(id, t.out.weapon), at = this.drop.mate(t.out, FL.dive, dt), e = at ?? t.out, s = a.soldier, visible = !!at && (this.drop.inside || this.view.cull(a, e, this.phys, now));
+      s.root.visible = visible; if (visible) { this.dressUp(s, id); s.update(e, dt, this.drop.carried(t.out, FL.dive)); if (this.ended && id === this.state?.champion) s.strike(lookOf(this.rowOf(id)).pose, now / 1000); this.tells(e, dt); } const kind = e.flags & FL.car ? RIDE.car : e.flags & FL.atv ? RIDE.atv : RIDE.none;
       if (kind) { this.streaks.engine(id, kind, e, this.view.machines.ride(id, kind, e.x, e.y, e.z, e.yaw, dt, null), false, now); continue; }
       if (e.y > SKY) { this.strides.delete(id); if (visible && e.flags & FL.dive && Math.random() < dt * 5) this.view.effects.vapour(e, -30, lookOf(this.rowOf(id)).trail); continue; }
       let k = this.strides.get(id); if (!k) this.strides.set(id, (k = { d: 0, x: e.x, z: e.z, g: true }));
@@ -431,7 +435,7 @@ export class Game {
     this.heading = heading;
     if (this.alive && this.predict.active && outside(s)) {
       const d = viewDir(this.input.yaw, this.input.pitch), e = this.predict.error; eyePosition(p, this.eyeA); eyePosition(s, this.eyeB); this.eyeB.lerpVectors(this.eyeA, this.eyeB, a); this.eyeB.x += e.x; this.eyeB.y += e.y; this.eyeB.z += e.z;
-      const far = s.mode === MODE.seat ? CHASE.plane : s.mode === MODE.dive ? CHASE.dive : 5.4, r = s.mode === MODE.seat ? -1 : this.phys.rayDistance(this.eyeB.x, this.eyeB.y, this.eyeB.z, -d.x, -d.y, -d.z, far + 0.2), l = r < 0 ? far : Math.max(0.4, r - 0.25);
+      const far = s.mode === MODE.dive ? CHASE.dive : 5.4, r = this.phys.rayDistance(this.eyeB.x, this.eyeB.y, this.eyeB.z, -d.x, -d.y, -d.z, far + 0.2), l = r < 0 ? far : Math.max(0.4, r - 0.25);
       cam.position.set(this.eyeB.x - d.x * l, this.eyeB.y - d.y * l + 0.55, this.eyeB.z - d.z * l);
       cam.rotation.set(this.input.pitch, this.input.yaw, 0); this.view.setFov(settings.fov + (aloft(s) ? rushFov(s) : 6 + Math.hypot(s.vx, s.vz) * 0.5)); this.input.zoom = 1;
     } else if (this.alive && this.predict.active) {
@@ -442,7 +446,7 @@ export class Game {
       // Exactly the direction the simulation fires along: view plus recoil plus sway
       cam.rotation.set(clamp(this.input.pitch + lerp(p.recP + p.swP, s.recP + s.swP, b), -1.56, 1.56), this.input.yaw + lerp(p.recY + p.swY, s.recY + s.swY, b), limp);
       // A head and shoulders carrying it: steps, strafing and recoil roll the view about the aim line and never shift the aim
-      const mo = settings.motion * (1 - ads * 0.85), sp = s.grounded ? Math.hypot(s.vx, s.vz) : 0, side = s.vx * Math.cos(this.input.yaw) - s.vz * Math.sin(this.input.yaw), q = 1 - Math.exp(-9 * dt);
+      const mo = settings.motion * (1 - ads * 0.85), sp = s.grounded ? horizSpeed(s) : 0, side = s.mode === MODE.seat ? 0 : s.vx * Math.cos(this.input.yaw) - s.vz * Math.sin(this.input.yaw), q = 1 - Math.exp(-9 * dt);
       this.tilt += (clamp(side / 5, -1, 1) * -0.013 - this.tilt) * q; this.pace += (sp - this.pace) * q; this.gait = (this.steps + Math.min(1, this.stride / stepLength(s))) * Math.PI; // Each dip of the view is a footfall you hear
       const sl = s.mode === MODE.slide ? 1 : 0; this.slideK += (sl - this.slideK) * (1 - Math.exp(-(sl ? 13 : 8) * dt)); cam.rotation.z += this.slideK * (0.045 + Math.sin(now * 0.055) * 0.0022) * settings.motion; if (sl && Math.random() < dt * 26) this.view.effects.dust(s.x, s.y, s.z, 1); this.jolt *= Math.exp(-14 * dt);
       this.view.vm.setSkin(lookOf(this.row).skin); this.view.vm.gait = this.gait; const amt = Math.min(1.5, this.pace / 4.2); cam.position.y -= Math.abs(Math.cos(this.gait)) * 0.022 * amt * mo * s.size; cam.rotation.z += (this.tilt + Math.sin(this.gait) * 0.0045 * amt + Math.sin(now * 0.0011) * 0.0012) * mo + this.jolt * 0.012 * settings.motion;
@@ -460,7 +464,7 @@ export class Game {
       } else { this.menuCamera(dt, false); return; }
     }
     this.shake *= Math.exp(-5.5 * dt); if (this.shake > 0.01) { const k = this.shake * 0.014 * (0.3 + 0.7 * settings.motion); cam.rotation.x += Math.sin(now * 0.071) * k; cam.rotation.y += Math.sin(now * 0.053 + 1) * k; cam.rotation.z += Math.sin(now * 0.061 + 2) * k * 1.4; }
-    cam.updateMatrixWorld(); this.audio.listener(cam.position, cam.rotation.y, cam.rotation.x); this.audio.surroundings(this.view.indoors, this.alive ? this.health : 100, now);
+    this.drop.tilt(cam); cam.updateMatrixWorld(); this.audio.listener(cam.position, cam.rotation.y, cam.rotation.x); this.audio.surroundings(this.view.indoors, this.alive ? this.health : 100, now);
   }
   private fovKick = 0; private tilt = 0; private pace = 0; private gait = 0; private steps = 0; private slideK = 0; private jolt = 0;
   /** On screen and still in the match. The dead and the departed lose their track. */
@@ -500,7 +504,7 @@ export class Game {
   }
   useHint(): string {
     if (!this.alive || !this.predict.active) return "";
-    const aloftHint = this.drop.hint(this.predict.cur, isTouch ? "Jump" : this.input.usingPad ? "A" : "Space", this.predict.cur.mode === MODE.dive ? this.heightAbove(this.predict.cur) : 0); if (aloftHint) return aloftHint;
+    const aloftHint = this.drop.hint(this.predict.cur, this.predict.cur.mode === MODE.dive ? this.heightAbove(this.predict.cur) : 0); if (aloftHint) return aloftHint;
     const me: Taker = { id: this.me, health: this.health - this.shield, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : "E", drive = this.streaks.hint(this.predict.cur, key); if (drive) return drive;
     const tick = this.remote.serverTick(performance.now()); for (const c of this.view.crates.list()) if (canOpenCrate(me, c, tick)) return `[${key}] Open crate: ${crateName(c)}`;
     for (const r of this.view.loose.mine()) if (canTakeAxe(me, r)) return `[${key}] Pick up Tomahawk`;
@@ -519,7 +523,7 @@ export class Game {
 }
 
 /** How the view starts in a plane: over its back, with the map below. */
-const LOOK_DOWN = -0.42;
+const LOOK_DOWN = -0.1;
 /** Metres above which nobody is standing on anything. */
 const SKY = 34;
 /** A scope shines only from this far off, and only when pointed this nearly at you. */

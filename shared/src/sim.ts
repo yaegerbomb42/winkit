@@ -63,7 +63,8 @@ export const powerTime = (s: SimState, i: number) => (i === PW.flash ? s.flashT 
 /** What opening a crate does. */
 export function grantPower(s: SimState, i: number): void { const k = POWER_USES[i]; if (k) s[k] = Math.min(POWER.maxUses, s[k] + POWERS[i]!.uses); }
 const bodyHeight = (s: SimState) => (s.crouched ? BODY.crouchHeight : BODY.standHeight);
-export const horizSpeed = (s: SimState) => Math.hypot(s.vx, s.vz);
+/** Over the floor they stand on: in a plane that is the cabin. */
+export const horizSpeed = (s: SimState) => s.mode === MODE.seat ? Math.hypot(s.tx, s.tz) : Math.hypot(s.vx, s.vz);
 
 /** Camera and muzzle origin. Shots start exactly here, so what you see is what you can hit. */
 export function eyePosition(s: { x: number; y: number; z: number; eye: number; size: number }, out: Vec3 = v3()): Vec3 {
@@ -92,7 +93,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   s.prev = btn; s.yaw = c.yaw; s.pitch = c.pitch;
   s.time += DT;
 
-  if (aloft(s)) { plummet(s, pressed, mx, my, w, out); return; }
+  if (aloft(s)) { plummet(s, btn, pressed, mx, my, w, out); return; }
   const gun = WEAPONS[s.weapon]!;
 
   // ---- Timers
@@ -138,10 +139,10 @@ export function swapHands(s: SimState): void {
   s.holster = weapon; s.holsterAmmo = ammo; s.holsterCd = wait; s.reload = s.spin = s.ads = 0;
 }
 
-/** In the plane or falling from it: nothing to do with one's hands but steer. */
-function plummet(s: SimState, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut) {
-  const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw), f = stepFall(s, pressed, cos * mx - sin * my, -sin * mx - cos * my, w);
-  s.sprint = s.ads = s.crouched = 0; if (f.left) out.ev |= EV.bail;
+/** In the plane or falling from it: nothing to do with one's hands but walk and steer. */
+function plummet(s: SimState, btn: number, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut) {
+  const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw), f = stepFall(s, btn, pressed, cos * mx - sin * my, -sin * mx - cos * my, w);
+  if (s.mode !== MODE.seat) s.sprint = 0; s.ads = s.crouched = 0; if (f.left) out.ev |= EV.bail;
   if (f.crash > 0) { out.ev |= EV.land | (f.crash > DIVE.crash ? EV.crash : 0); out.landSpeed = f.crash; }
 }
 /** What a driver can still do with their hands. Jump is the handbrake. */

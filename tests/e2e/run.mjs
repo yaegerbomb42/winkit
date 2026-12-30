@@ -135,6 +135,15 @@ const scenarios = {
     clean(a, b); const code = await a.g((g) => g.state.code); await close(a, b); await until(() => !open(code), "room closed", 40000); ok("the match closes once both have left");
   },
 
+  async plane(ok) { // Walk about in the plane in first person, see the others, go down the ramp, land where the ring says
+    const a = await player("Ida", { w: 1280, h: 720 }); await a.click(".play"); const code = await until(() => a.g((g) => g.me && g.state?.code), "public match"), m = matchOf(code), id = await idOf(a); m.phaseEnd = Math.min(m.phaseEnd, m.tickNo + 30); await until(() => m.phase === "live", "live", 20000);
+    const p = m.players.get(id), look = (yaw, pitch) => a.g((g, v) => { g.input.yaw = v[0]; g.input.pitch = v[1]; }, [yaw, pitch]), course = m.flight.courses[m.flight.seats.findIndex((l) => l.includes(id))], back = course.yaw + Math.PI; await until(() => a.g((g) => g.drop.inside), "inside the plane"); await a.enter();
+    await sleep(700); await a.shot("plane-ramp"); const seen = await a.g((g) => [...g.view.actors.values()].filter((v) => v.soldier.root.visible).length); check(seen >= 5, "the others are aboard", seen); ok(`${seen} others stand in my plane`);
+    await look(back + Math.PI, 0); await sleep(250); await a.shot("plane-front"); await look(back + Math.PI / 2, -0.25); await sleep(250); await a.shot("plane-window"); await look(back, -0.12);
+    const fore = p.sim.fz; await a.page.keyboard.down("KeyW"); await until(() => p.sim.mode === 5 || p.sim.fz < -8, "on the ramp", 9000); await a.shot("plane-edge"); check(fore - p.sim.fz > 3 || p.sim.mode === 5, "walked", fore); await until(() => p.sim.mode === 5, "off the ramp", 4000); ok("walks down the ramp and off");
+    await a.page.keyboard.up("KeyW"); await sleep(500); await look(back + Math.PI, -1.35); await sleep(900); await a.shot("plane-dive"); const ring = await a.g((g) => ({ on: g.view.target.mesh.visible, x: g.view.target.mesh.position.x, z: g.view.target.mesh.position.z })); check(ring.on, "ring shown", ring);
+    await until(() => p.sim.mode < 4, "down", 15000); check(Math.hypot(p.sim.x - ring.x, p.sim.z - ring.z) < 9, "lands by the ring", { ring, x: p.sim.x, z: p.sim.z }); check(!(await a.g((g) => g.view.target.mesh.visible)), "ring gone"); ok("lands where the ring was"); clean(a); await close(a);
+  },
   async season(ok) { // A public match brings stars, the menu shows them, and a reward can be put on
     const a = await player("Una"), stars = () => a.g((g) => g.season.profile?.stars ?? -1); await a.page.waitForSelector(".btn.season:not([hidden])"); check(await stars() === 0, "starts with nothing"); ok("the menu shows the season");
     await a.click(".play"); const code = await until(() => a.g((g) => g.me && g.state?.code), "public match"), m = matchOf(code), id = await idOf(a); m.phaseEnd = Math.min(m.phaseEnd, m.tickNo + 30); await until(() => m.phase === "live", "live", 20000); m.zone.start = m.tickNo + 1e7; await a.enter();
