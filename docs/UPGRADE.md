@@ -44,9 +44,9 @@ What the code looked like on 30 December 2026 (`0a038709`), what that means for 
 
 ## Building, proposed
 
-- Cells of 3 x 3 x 3 m. A wall cannot be climbed over (2.15 m is the limit) and a doorway fits a body and a crate. The first piece takes its height from the ground, pieces touching it take its height.
+- Cells of 3 x 3 m, levels of 3.4 m. A jump and a pull-up reach 3.18 m, or 3.33 m from a floor piece, so a wall of 3 m could be climbed. A doorway fits a body and a crate. The first piece takes its height from the ground, pieces touching it take its height.
 - 12 charges, one back every 4 s, one per basic piece. A blueprint costs what its pieces cost and is refused as a whole when they are not there. Every number can be set by the server.
-- Wood 150 health, steel 500. With today's damage to the chest, that is seven rifle rounds (0.6 s) or two grenades for wood.
+- Wood 150 health; steel, with the kits, 500. With today's damage to the chest, that is seven rifle rounds (0.6 s) or two grenades for wood.
 - At most 1,500 pieces in a match and 120 per player; the oldest of that player goes first.
 - The server refuses pieces that are out of reach, unsupported, inside somebody, in a wall of the map, over a spawn or on top of an item.
 - The page shows a piece at once as a ghost and it becomes solid when the server says so, so nobody ever stands on something that was refused.
@@ -70,3 +70,7 @@ Apple M4 Max, 200,000 calls, best of three, two runs. Rays of 120 m from random 
 | Fork, 1,000 pieces | 2.08 to 2.12 µs | 1.96 to 1.97 µs |
 
 Six matches of 50 bots from the same seeds came out the same on both: kills, weapons held and lengths.
+
+## Measured for PR 2
+
+Same machine, while other programs kept it busy, on Meridian. 12,000 requests to build around all starting places: 42 µs each on average, the slowest 1.8 ms. A grenade among 1,500 pieces: 0.14 ms on average, the slowest 1.1 ms. A full match of 1,500 pieces adds about 32 KB to the welcome as JSON; it is sent packed, so less.

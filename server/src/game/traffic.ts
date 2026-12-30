@@ -27,6 +27,8 @@ export class Traffic {
   busy(id: number): boolean { const l = this.loose.get(id); return !!l && Math.hypot(l.vx, l.vy, l.vz) > CRASH.board; }
   /** Somebody left it while it was moving. */
   release(id: number, s: SimState, by: number): void { if (Math.hypot(s.vx, s.vz) > CRASH.rest || !s.grounded) this.loose.set(id, { vx: s.vx, vy: s.vy, vz: s.vz, spin: s.skid, grounded: !!s.grounded, by }); }
+  /** What these stood on may be gone. Those that still stand on something stop again at once. */
+  wake(which: (v: Parked) => boolean): void { for (const v of this.garage.parked) if (!this.loose.has(v.id) && which(v)) this.loose.set(v.id, { vx: 0, vy: 0, vz: 0, spin: 0, grounded: false, by: 0 }); }
   /** An explosion throws whatever stands near it. */
   blast(by: number, x: number, y: number, z: number, radius: number): void {
     for (const b of this.bodies()) {

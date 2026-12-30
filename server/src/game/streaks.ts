@@ -4,12 +4,13 @@ import {
 } from "@winkit/shared";
 import type { MatchSink } from "./match";
 import type { Player } from "./player";
+import type { Building } from "./building";
 import type { Scenery } from "./scenery";
 import { Traffic } from "./traffic";
 
 /** What this needs from the match it belongs to. */
 export interface StreakHost {
-  readonly scenery: Pick<Scenery, "shaken">;
+  readonly scenery: Pick<Scenery, "shaken">; readonly building: Pick<Building, "blast">;
   readonly players: Map<number, Player>; readonly phys: WorldPhysics; readonly sink: MatchSink; readonly tickNo: number; readonly phase: Phase;
   harm(from: Player, to: Player, cause: number, amount: number, distance?: number): void;
 }
@@ -178,6 +179,9 @@ export class Streaks {
     this.strikes.push({ ...b, at: this.m.tickNo + secs(STREAK.boltDelay) }); this.m.sink.send(null, "bolt", b);
   }
   private strike(b: Strike) {
+    this.hit(b); this.m.building.blast(b.x, b.y + 0.1, b.z, STREAK.boltRadius, STREAK.boltDamage); // Walls hold until everybody behind them is spared
+  }
+  private hit(b: Strike) {
     const from = this.m.players.get(b.by); if (!from) return;
     for (const q of [...this.m.players.values()]) {
       if (q === from || !q.alive || this.m.tickNo < q.protectedUntil) continue;
