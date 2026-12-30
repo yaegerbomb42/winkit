@@ -95,11 +95,14 @@ export function readSim(r: Reader): SimState {
 const TOLERANCE: Partial<Record<keyof SimState, number>> = {
   x: 0.004, y: 0.004, z: 0.004, vx: 0.03, vy: 0.03, vz: 0.03, eye: 0.02, mode: 0, crouched: 0, grounded: 0,
   leg: 0.01, legFloor: 0.01, ammo: 0, reload: 0.02, pounceCd: 0.05, hasPounce: 0, hasFlash: 0, hasMega: 0, hasShield: 0, flashT: 0.05, megaT: 0.05, shieldT: 0.05, size: 0.01, spin: 0.05, recP: 0.0005, recY: 0.0005, tac: 0.05, ads: 0.02,
-  shots: 0, weapon: 0, holster: 0, holsterAmmo: 0, holsterCd: 0.05, ride: 0, rideYaw: 0.01, wheel: 0.02, doubleT: 0.05, juggT: 0.1, uavT: 0.1,
+  shots: 0, weapon: 0, holster: 0, holsterAmmo: 0, holsterCd: 0.05, ride: 0, wheel: 0.02, doubleT: 0.05, juggT: 0.1, uavT: 0.1,
 };
+/** The same for the heading of a vehicle, in radians. */
+const HEADING = 0.01;
 const CHECK = Object.entries(TOLERANCE) as [keyof SimState, number][];
 export function simDiffers(a: SimState, b: SimState): boolean {
   for (const [f, tol] of CHECK) if (Math.abs(a[f] - b[f]) > tol) return true;
+  const turn = a.rideYaw - b.rideYaw; if (Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn))) > HEADING) return true; // Due south is both +π and -π
   return false;
 }
 

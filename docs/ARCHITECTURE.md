@@ -18,7 +18,7 @@
 
 **Battle Royale.** The seed picks a last circle and a list of warheads, each with a place, a time and a growing radius (`shared/src/zone.ts`). The browser gets the list once and draws the same fallout the server measures, so nothing about it is sent during play.
 
-**Kill streaks.** `server/src/game/streaks.ts` hands out rewards and runs dogs, lightning and parked vehicles. Anything that changes how a body moves or shoots (what it rides, Double Punch, Juggernaut) lives in the simulation state, so driving is predicted like walking. `steer` turns a wheel gradually, limits the turn by tyre grip and works off sideways speed; the handbrake loosens that grip. Dogs are few and are sent as short lists of positions; bolts are announced ahead of time, which is also the warning players see.
+**Kill streaks.** `server/src/game/streaks.ts` hands out rewards and runs dogs, lightning and parked vehicles. Anything that changes how a body moves or shoots (what it rides, Double Punch, Juggernaut) lives in the simulation state, so driving is predicted like walking. `steer` turns a wheel gradually, limits the turn by tyre grip and works off sideways speed; the handbrake loosens that grip. `stunts.ts` adds the turbo, the hop and the bouncing; leaning, wheelies and springs are only drawn (`machines.ts`). `strew` parks the vehicles of a public match. Dogs are few and are sent as short lists of positions; bolts are announced ahead of time, which is also the warning players see.
 
 **Power crates.** `server/src/game/crates.ts` lets one go now and then. Its height follows from the tick it was let go (`shared/src/crates.ts`), so a falling crate costs one message.
 
@@ -32,7 +32,7 @@
 
 **The map.** `shared/src/map/` builds Meridian from boxes in code: `rooms.ts` furnishes houses by what they are for, `landmarks.ts` holds the one-off buildings. Pieces carry a detail tier. Structure is always drawn, small decoration a little way off, and furniture, floors and paint only when you are near.
 
-**The drop.** `shared/src/planes.ts` draws five courses from a seed; the server sends them once as `flight` and nobody sends plane positions. A seat and the fall are modes of the player simulation (`fall.ts`), so the browser predicts them like walking, and `Predictor` sees to it that a landing is felt exactly once even when the server corrects it. The island before it (`boarding.ts`, `render/island.ts`) exists only in the browser, during the countdown. Planes, craters, dust and sound are drawn by each browser from the `flight` and `crater` messages.
+**The drop.** `shared/src/planes.ts` draws five courses from a seed; the server sends them once as `flight` and nobody sends plane positions. Inside, a player moves in the coordinates of the cabin (`cabin.ts`). A seat and the fall are modes of the player simulation (`fall.ts`), so the browser predicts them like walking, and `Predictor` sees to it that a landing is felt exactly once even when the server corrects it. The island before it (`boarding.ts`, `render/island.ts`) exists only in the browser, during the countdown. Planes, craters, dust and sound are drawn by each browser from the `flight` and `crater` messages.
 
 **The canyon.** `shared/src/map/canyon.ts` cuts the ground open and builds terraces, trails and the river bed; `bridge.ts` builds the bridge with its climbable cables and towers. `render/canyon.ts` and `render/water.ts` draw rock, river and waterfall. Bots find the bridge and the trails through the same `nav.ts`.
 

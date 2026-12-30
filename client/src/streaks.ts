@@ -3,7 +3,7 @@ import type { AudioSystem } from "./audio";
 import type { View } from "./render/view";
 import type { UI } from "./ui";
 
-const BARK_EVERY = 1100, ENGINE_EVERY = 150, HONK_EVERY = 300;
+const BARK_EVERY = 1100, ENGINE_EVERY = 150, HONK_EVERY = 300, /** How long the keys of a vehicle are shown after getting in. */ LESSON = 6000;
 
 /** The player's side of kill streaks: what is waiting to be called in, and the sight and sound of what others called. */
 export class StreakBoard {
@@ -30,9 +30,11 @@ export class StreakBoard {
   board(id: number): void { this.parked.delete(id); this.view.machines.board(id); }
   /** The spot glows and crackles first: that is the warning. */
   bolt(b: Bolt, now: number): void { this.due.push({ b, at: now + b.wait * 1000 }); this.view.effects.ring(b, 0, 1, 0, STREAK.boltRadius, b.wait, 0x9fc8ff); this.audio.at("crackle", b, 1, 70); }
+  private boarded = 0;
   /** What E would do about vehicles, if anything. */
-  hint(s: SimState, key: string): string {
-    if (s.ride) return `[${key}] Get out   [Shift] Turbo   [Space] Hop and slide   [C] Horn`;
+  hint(s: SimState, key: string, now: number): string {
+    if (!s.ride) this.boarded = 0; else if (!this.boarded) this.boarded = now;
+    if (s.ride) return now - this.boarded > LESSON ? "" : `[${key}] Get out   [Shift] Turbo   [Space] Hop and slide   [C] Horn`;
     for (const v of this.parked.values()) if (canBoard(s, v)) return `[${key}] Drive ${VEHICLES[v.kind]?.name ?? "vehicle"}`;
     return "";
   }

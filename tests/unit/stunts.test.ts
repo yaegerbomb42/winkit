@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BTN, CAUSE, EV, FL, HEALTH, RIDE, STUNT, VEHICLES, WorldPhysics, initPhysics, meridian, type SimState } from "@winkit/shared";
+import { BTN, CAUSE, EV, FL, HEALTH, RIDE, STUNT, VEHICLES, WorldPhysics, initPhysics, meridian, simDiffers, type SimState } from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
 import { at, flatWorld, run } from "./helpers";
 import { duel, loadWorlds } from "./harness";
@@ -24,6 +24,10 @@ describe("air", () => {
   it("held, it hops once and then slides", () => { const s = drive(RIDE.car); let hops = 0; road(s, 120, { my: 1 }); for (let i = 0; i < 120; i++) if (road(s, 1, { my: 1, buttons: BTN.jump }) & EV.jump) hops++; expect(hops).toBe(1); });
   it("spins in the air without changing where it flies", () => { const s = drive(RIDE.car, 30); s.vz = -15; s.y = 12; s.grounded = 0; run(s, w, 40, { mx: 1 }); expect(Math.abs(s.rideYaw)).toBeGreaterThan(0.8); expect(s.vx).toBeCloseTo(0, 3); expect(s.vz).toBeCloseTo(-15, 3); });
   it("bounces after a long drop, less each time, and stops", () => { const s = drive(RIDE.car); s.y = 9; s.grounded = 0; let landings = 0, high = 0; for (let i = 0; i < 400; i++) { const ev = run(s, w, 1, {}); if (ev & EV.land) landings++; else if (landings) high = Math.max(high, s.y); } expect(landings).toBeGreaterThanOrEqual(2); expect(high).toBeGreaterThan(0.8); expect(high).toBeLessThan(4); expect(s.grounded).toBe(1); expect(s.y).toBeLessThan(0.1); });
+});
+
+it("due south is one direction, whichever sign it is written with", () => {
+  const s = drive(RIDE.car), o = { ...s, rideYaw: -Math.PI + 1e-4 }; s.rideYaw = Math.PI; expect(simDiffers(s, o)).toBe(false); expect(simDiffers(s, { ...o, rideYaw: -Math.PI + 0.1 })).toBe(true);
 });
 
 it("bounces back off a wall hit head-on at speed, and just stops against it when slow", () => {

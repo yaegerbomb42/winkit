@@ -4,10 +4,11 @@ import { Kit, kitMaterial } from "./kit";
 
 const H = Math.PI / 2;
 /** A vehicle: one body, and wheels that turn. */
-interface Rig { root: THREE.Group; wheels: { spin: THREE.Object3D; steer: THREE.Object3D | null; radius: number }[]; bars: THREE.Object3D | null; flame: THREE.Mesh }
+interface Rig { root: THREE.Group; wheels: { spin: THREE.Object3D; steer: THREE.Object3D | null; radius: number }[]; bars: THREE.Object3D | null; flame: THREE.Object3D }
 interface Ridden { rig: Rig; kind: number; x: number; y: number; z: number; yaw: number; seen: boolean; /** Speed up and along, to tell a landing and a kick in the back. */ vy: number; v: number; /** How far the springs are pressed in, and how fast they move. */ squash: number; bounce: number }
 /** Springs and body roll, drawn far beyond what is sensible. */
 const BODY = { stiff: 170, damp: 9, hit: 0.32, most: 0.34, roll: 0.0085, lift: 0.021, wheelie: 0.3, dip: 0.75 } as const;
+const UP = new THREE.Vector3(0, 1, 0);
 /** Parked further away than this they are not drawn. */
 const PARKED_SEEN = 170;
 interface DogView { root: THREE.Group; legs: THREE.Object3D[]; head: THREE.Object3D; tail: THREE.Object3D; to: THREE.Vector3; yaw: number; phase: number; owner: number }
@@ -116,17 +117,18 @@ export class Machines {
   private mat: THREE.Material; private geo: { atv: THREE.BufferGeometry; bars: THREE.BufferGeometry; car: THREE.BufferGeometry; atvWheel: THREE.BufferGeometry; carWheel: THREE.BufferGeometry }; private dog = dogParts(); private legs = [this.dog.leg(true), this.dog.leg(false)];
   private parked = new Map<number, Rig>(); private ridden = new Map<number, Ridden>(); private dogs = new Map<number, DogView>(); private flashes: Flash[] = [];
   private drone: THREE.Mesh; private droneLeft = 0; private t = 0; private glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 6, 9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
-  private fire = new THREE.ConeGeometry(0.17, 1.3, 10, 1, true).rotateX(H).translate(0, 0, 0.65); private burn = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 1.3, 0.35), transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  private fire = new THREE.ConeGeometry(0.13, 0.9, 10, 1, true).rotateX(H).translate(0, 0, 0.45); private burn = Machines.flameOf(1.5, 0.32, 0.03, 0.75); private hot = Machines.flameOf(1.6, 1.1, 0.35, 0.8);
   constructor(private scene: THREE.Scene, pbr: boolean, private shadows: boolean) {
     this.mat = kitMaterial(pbr, 0.6); this.geo = { atv: atvBody(), bars: atvBars(), car: carBody(), atvWheel: wheel(0.3, 0.24, 18), carWheel: wheel(0.4, 0.26, 22) };
     this.drone = new THREE.Mesh(droneBody(), this.mat); this.drone.visible = false; scene.add(this.drone);
   }
+  private static flameOf(r: number, g: number, b: number, opacity: number): THREE.MeshBasicMaterial { return new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }); }
   private mesh(g: THREE.BufferGeometry): THREE.Mesh { const m = new THREE.Mesh(g, this.mat); m.castShadow = this.shadows; m.receiveShadow = true; return m; }
   private build(kind: number): Rig {
     const root = new THREE.Group(), atv = kind === RIDE.atv, r = atv ? 0.3 : 0.4, wheels: Rig["wheels"] = []; root.rotation.order = "YXZ"; root.add(this.mesh(atv ? this.geo.atv : this.geo.car));
     for (const [z, front] of [[atv ? -0.56 : -1.1, true], [atv ? 0.55 : 1.08, false]] as const) for (const x of atv ? [-0.42, 0.42] : [-0.72, 0.72]) { const steer = new THREE.Group(), spin = this.mesh(atv ? this.geo.atvWheel : this.geo.carWheel); steer.position.set(x, r, z); steer.add(spin); root.add(steer); wheels.push({ spin, steer: front ? steer : null, radius: r }); }
     let bars: THREE.Object3D | null = null; if (atv) { bars = this.mesh(this.geo.bars); bars.position.set(0, 1.02, -0.3); root.add(bars); }
-    const flame = new THREE.Mesh(this.fire, this.burn); flame.position.set(0, atv ? 0.5 : 0.42, atv ? 0.95 : 1.95); flame.visible = false; root.add(flame); this.scene.add(root); return { root, wheels, bars, flame };
+    const flame = new THREE.Group(); flame.position.set(0, atv ? 0.5 : 0.45, atv ? 0.85 : 1.6); for (const x of atv ? [0] : [-0.45, 0.45]) { const out = new THREE.Mesh(this.fire, this.burn), core = new THREE.Mesh(this.fire, this.hot); out.position.x = core.position.x = x; core.scale.set(0.5, 0.5, 0.6); flame.add(out, core); } flame.visible = false; root.add(flame); this.scene.add(root); return { root, wheels, bars, flame };
   }
 
   // ---- What the server says
@@ -161,10 +163,18 @@ export class Machines {
     if (vy - r.vy > 3) r.bounce += (vy - r.vy) * BODY.hit; const jerk = Math.max(-30, Math.min(30, (v - r.v) / step)); r.vy = vy; r.v += (v - r.v) * soft;
     for (let left = Math.min(dt, 0.1); left > 0; left -= 1 / 120) { const h = Math.min(left, 1 / 120); r.bounce += (-BODY.stiff * r.squash - BODY.damp * r.bounce) * h; r.squash = Math.max(-BODY.most, Math.min(BODY.most, r.squash + r.bounce * h)); }
     root.position.set(x, y + Math.sin(this.t * 31) * 0.004, z); root.scale.set(1 + r.squash * 0.4, 1 - r.squash, 1 + r.squash * 0.25); r.rig.flame.visible = how.turbo; r.rig.flame.scale.set(1, 1, 0.7 + Math.random() * 0.7);
-    const nose = how.grounded ? jerk * BODY.lift * 0.4 + (how.turbo ? BODY.wheelie : 0) + (moved > 0.005 ? Math.max(-0.45, Math.min(0.45, Math.atan2(climb, along))) : root.rotation.x) : Math.max(-BODY.dip, Math.min(BODY.dip, vy * 0.06));
+    const slope = moved > 0.005 ? Math.max(-0.45, Math.min(0.45, Math.atan2(climb, along))) : 0;
+    const nose = how.grounded ? jerk * BODY.lift * 0.4 + (how.turbo ? BODY.wheelie : 0) + slope : Math.max(-BODY.dip, Math.min(BODY.dip, vy * 0.06));
     root.rotation.set(root.rotation.x + (nose - root.rotation.x) * soft, r.yaw, root.rotation.z + (-turn * Math.max(-0.5 / BODY.roll / Math.max(1, Math.abs(turn)), Math.min(speed, 24)) * BODY.roll - root.rotation.z) * soft, "YXZ");
+    if (how.grounded) root.position.y += Math.sin(Math.min(1, Math.abs(root.rotation.x - slope))) * (kind === RIDE.atv ? 0.55 : 1.08); // Up on one pair of wheels, not through the road
     for (const w of r.rig.wheels) { w.spin.rotation.x -= along / w.radius; if (w.steer) w.steer.rotation.y += (steer - w.steer.rotation.y) * (1 - Math.exp(-14 * dt)); } if (r.rig.bars) r.rig.bars.rotation.y = r.rig.wheels[0]!.steer!.rotation.y;
     return speed;
+  }
+  private lean = new THREE.Quaternion(); private level = new THREE.Quaternion();
+  /** Tilts whoever drives along with the vehicle. Call it once both are placed. */
+  carry(id: number, driver: THREE.Object3D): void {
+    const r = this.ridden.get(id); if (!r) return; const { root } = r.rig; this.level.setFromAxisAngle(UP, r.yaw).invert(); this.lean.copy(root.quaternion).multiply(this.level);
+    driver.quaternion.premultiply(this.lean); driver.position.copy(root.position);
   }
   update(dt: number, eye: Vec3): void {
     for (const { root } of this.parked.values()) root.visible = Math.hypot(root.position.x - eye.x, root.position.z - eye.z) < PARKED_SEEN;

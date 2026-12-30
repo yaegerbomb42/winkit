@@ -3,7 +3,7 @@
 A multiplayer first-person shooter that runs in the browser. Twelve weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
 
 - Battle Royale, up to 50 players, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
-- Every match opens on an island: fifty people board five planes, ten in each, which cross the map on random courses. Jump whenever you like or be thrown out at the edge. There are no parachutes: you hit the ground, unhurt, and leave a crater
+- Every match opens on an island: fifty people board five planes, ten in each, which cross the map on random courses. You walk about inside in first person and leave by the ramp whenever you like, or slide out at the edge. A ring on the ground shows where you will land. There are no parachutes: you hit the ground, unhurt, and leave a crater
 - A canyon splits the map in two halves, with a river, trails down its walls and one great suspension bridge across. Its cables and towers can be climbed
 - One large map, Meridian, with furnished houses and ten landmarks to fight through: a museum, a bath house, a pagoda, a cinema, an observatory, a bus terminal, a lodge over the creek, a lighthouse, a windmill and a fire station. Around them: a diner, a glasshouse, a graveyard, a hedge maze and a walkway through the treetops
 - Another sky every match: clear, golden evening, overcast, mist, high noon or blue hour
@@ -100,7 +100,7 @@ Kills without dying earn rewards. They wait until you call them in with B, oldes
 | 8 | Dog Pack | Three attack dogs at once |
 | 10 | Thunderstorm | Six bolts look for people out in the open |
 
-Steer with A and D; the view turns with the vehicle and the mouse looks around. Hold Space for the handbrake, to slide round a corner. Press E to get out. Anyone can take one that is parked.
+Steer with A and D; the view turns with the vehicle and the mouse looks around. Hold Shift for the turbo. Space hops, and held it slides. C is the horn. Vehicles bounce off walls and hard landings, and turn in the air. Press E to get out. Fourteen stand on the map at the start of a public match, shown on the map, and anyone can take one that is parked.
 
 ## Tests
 
