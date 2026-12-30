@@ -135,6 +135,16 @@ const scenarios = {
     clean(a, b); const code = await a.g((g) => g.state.code); await close(a, b); await until(() => !open(code), "room closed", 40000); ok("the match closes once both have left");
   },
 
+  async season(ok) { // A public match brings stars, the menu shows them, and a reward can be put on
+    const a = await player("Una"), stars = () => a.g((g) => g.season.profile?.stars ?? -1); await a.page.waitForSelector(".btn.season:not([hidden])"); check(await stars() === 0, "starts with nothing"); ok("the menu shows the season");
+    await a.click(".play"); const code = await until(() => a.g((g) => g.me && g.state?.code), "public match"), m = matchOf(code), id = await idOf(a); m.phaseEnd = Math.min(m.phaseEnd, m.tickNo + 30); await until(() => m.phase === "live", "live", 20000); m.zone.start = m.tickNo + 1e7; await a.enter();
+    m.players.get(id).tally.ran = 500; alone(m); if (m.phase === "live") m.phaseEnd = m.tickNo + 1; await until(() => m.phase === "ended", "over"); await a.page.waitForSelector(".stars:not([hidden])", { timeout: 25000 }); await a.shot("stars");
+    const text = await a.page.textContent(".stars"); check(/Victory/.test(text) && /Unlocked: Pink splat/.test(text), "end screen lists the stars", text); ok(`end screen: ${text.slice(0, 90)}`);
+    await a.click(".quit"); await a.click(".btn.season"); await a.click('[data-slot="crater"][data-i="1"]'); await until(() => a.g((g) => g.season.profile.look.crater === 1), "worn"); check(await a.page.locator('[data-slot="skin"][data-i="2"]').isDisabled(), "gold stays locked"); ok("a reward can be put on, a locked one cannot");
+    await a.boot(""); await a.page.waitForSelector(".btn.season:not([hidden])"); check(await a.g((g) => g.season.profile.look.crater === 1 && g.season.profile.wins === 1), "kept after a reload"); check(!a.errors.length, "no errors", a.errors); ok("progress is still there after a reload");
+    await close(a);
+  },
+
   async standings(ok) {
     const a = await player("Ivy", { w: 1280, h: 720 }); await a.click(".play"); await until(() => a.g((g) => g.state?.code && g.me), "matched"); const m = matchOf(await a.g((g) => g.state.code)), id = await idOf(a);
     m.phaseEnd = m.tickNo + 1; await until(() => m.phase === "live", "live", 20000); m.zone.start = m.tickNo + 1e7; await a.enter(); const bots = [...m.players.values()].filter((p) => p.bot), me = m.players.get(id), fell = (from, to) => { to.protectedUntil = 0; m.harm(from, to, 104, 999); };
