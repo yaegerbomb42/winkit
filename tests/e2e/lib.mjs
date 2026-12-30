@@ -2,8 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { matchMaker } from "@colyseus/core";
 import { WEAPONS, viewDir } from "@winkit/shared";
-import { startServer } from "../../server/src/app.ts";
+import { ASIDE } from "./spots.ts";
 const { chromium } = createRequire(import.meta.url)("playwright");
+// A closed browser keeps its seat, and so its match, for a while. With the usual two private matches the next scenario would find the server busy.
+process.env.PRIVATE_ROOMS ??= "8"; const { startServer } = await import("../../server/src/app.ts"); // Read when the server is loaded, so set first
 
 export const PORT = Number(process.env.E2E_PORT ?? 2571), URL_ = `http://127.0.0.1:${PORT}/?debug`;
 /** The real server, in this process so that tests can put people in known places. Browsers still talk to it over real sockets. */
@@ -16,10 +18,16 @@ export const matchOf = (code) => matchMaker.getLocalRoomById(code).match;
 /** Puts someone at a spot on the server. Their browser finds out the way it finds out about anything: from a snapshot. */
 export function place(m, id, x, z, y = 0) { const p = m.players.get(id), s = p.sim; Object.assign(s, { x, y, z, vx: 0, vy: 0, vz: 0, mode: 0, grounded: 1, leg: 0, legFloor: 0, ammo: WEAPONS[s.weapon].magazine, reload: 0, fireCd: 0 }); p.health = 100; p.protectedUntil = 0; p.clearHistory(); p.record(m.tickNo); return p; }
 
+/** Waits until a browser stands, and looks from, where the server has its player. Aiming before that is aiming from the old place. */
+export async function arrived(p, m, id) {
+  const near = ({ x, z }) => p.g((g, [x, z]) => { const c = g.predict.cur, eye = g.view.camera.position; return Math.hypot(c.x - x, c.z - z) < 0.1 && Math.hypot(eye.x - x, eye.z - z) < 0.3; }, [x, z]);
+  await until(() => near(m.players.get(id).sim), `${p.name} arrived`, 5000);
+}
+
 /** Hands someone a loaded weapon. Everyone starts with a pistol and finds the rest. */
 export function arm(m, id, weapon) { const p = m.players.get(id); p.weapon = p.sim.weapon = weapon; Object.assign(p.sim, { ammo: WEAPONS[weapon].magazine, reload: 0, fireCd: 0, spin: 0 }); return p; }
 /** Somebody far off whom nothing can hurt, so that a kill between the others does not end the match. Join before the start. */
-export function bystander(m) { const p = m.join(99, "Zed"); return () => { place(m, 99, -160, -78); p.protectedUntil = Infinity; }; }
+export function bystander(m) { const p = m.join(99, "Zed"); return () => { place(m, 99, ...ASIDE); p.protectedUntil = Infinity; }; }
 /** Back on their feet during a live match, which only a test may do. */
 export function revive(m, id) { const p = m.players.get(id); p.place = 0; m.spawn(p); return p; }
 
