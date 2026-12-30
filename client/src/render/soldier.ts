@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { FL, POWER_HEX, WP, WEAPONS, bodyJoints, clamp, lerp, wrapAngle, type EntitySample, type Joints } from "@winkit/shared";
 import { ANKLE, B, BONES, FORE, SHIN, THIGH, UPPER, buildBody, buildPlates } from "./body";
-import { Kit, kitMaterial } from "./kit";
+import { POSES, crownSize } from "../looks";
+import { Kit, kitMaterial, setSkin } from "./kit";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { HOLDS, addWorldWeapon } from "./weapons";
 
@@ -51,7 +52,12 @@ export class Soldier {
   setDistance(metres: number): void { const plain = metres > (this.plain ? SHARP_AT : PLAIN_AT); if (plain !== this.plain) { this.plain = plain; this.dress(); } }
   /** Gold on the head of whoever won the last match. */
   private crown: THREE.Mesh | null = null;
-  setCrown(on: boolean): void { if (on === !!this.crown) return; if (!on) { this.crown!.removeFromParent(); this.crown = null; return; } this.crown = new THREE.Mesh((crownShape ??= buildCrown()), CROWN_GOLD); this.crown.position.set(0, 0.135, 0.005); this.bones[B.head]!.add(this.crown); }
+  private skin = 0;
+  setSkin(i: number): void { if (i === this.skin) return; this.skin = i; setSkin(this.mesh.material as THREE.Material, i); }
+  /** After `update`: a victory pose, `t` seconds in. */
+  strike(pose: number, t: number): void { const p = (POSES[pose] ?? POSES[0]!)(t), r = this.root; r.position.y += p.lift; r.rotation.set(p.tip, r.rotation.y + p.turn, 0, "YXZ"); }
+  /** Grows with every win. */
+  setCrown(on: boolean, wins = 0): void { this.crown?.scale.setScalar(crownSize(wins)); if (on === !!this.crown) return; if (!on) { this.crown!.removeFromParent(); this.crown = null; return; } this.crown = new THREE.Mesh((crownShape ??= buildCrown()), CROWN_GOLD); this.crown.scale.setScalar(crownSize(wins)); this.crown.position.set(0, 0.135, 0.005); this.bones[B.head]!.add(this.crown); }
   setAmbient(a: number) { this.light.value = a; }
   fire() { this.kick = 1; }
   hit() { this.flinch = 1; }

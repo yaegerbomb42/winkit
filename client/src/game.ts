@@ -126,7 +126,8 @@ export class Game {
       park: (m) => this.streaks.park(m),
       board: (m) => { this.streaks.board(m.id); if (m.by === this.me) this.audio.play("bolt", 0.6, 0.7); },
       flight: (m) => { this.drop.set(m, this.me); const c = this.drop.course; if (c) { this.input.yaw = c.yaw; this.input.pitch = LOOK_DOWN; } },
-      crater: (m) => { this.shake = Math.max(this.shake, this.drop.crater(m, this.me)); },
+      crater: (m) => { this.shake = Math.max(this.shake, this.drop.crater(m, this.me, lookOf(this.rowOf(m.id)).crater)); },
+      progress: (m) => { for (const name of this.season.got(m)) this.ui.notice(`Unlocked: ${name}`); this.ui.progress(); },
       dropped: () => this.ui.connection("Connection lost. Reconnecting…"),
       restored: () => { this.ui.connection(""); this.voice.reset(); this.voice.me = this.me; this.predict.reset(); this.remote.reset(); },
       left: (reason) => { this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.connection(""); this.ui.showMenu(reason); },
@@ -378,19 +379,21 @@ export class Game {
     this.view.camera.updateMatrixWorld(); this.audio.listener(this.view.camera.position, this.view.camera.rotation.y, this.view.camera.rotation.x);
     this.view.render(dt, this.phys, null, 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(false); this.ui.lobbyHud(true); this.ui.lobbyClock(this); this.ui.lobbyLabels(this);
   }
+  /** What a player earned, on their body. */
+  private dressUp(s: Soldier, id: number): void { const row = this.rowOf(id); s.setSkin(lookOf(row).skin); s.setCrown(id !== 0 && id === this.state?.champion, row?.wins); }
   private people(dt: number, now: number, a01: number) {
     for (const id of [...this.view.actors.keys()]) if (id !== this.me && !this.remote.tracks.has(id)) { this.view.removeActor(id); this.strides.delete(id); }
     if (this.alive && this.predict.active && outside(this.predict.cur) && this.predict.cur.mode !== MODE.seat) {
-      const s = this.predict.cur, p = this.predict.prev, a = this.view.actor(this.me, s.weapon), { x, y, z } = this.drawnAt(a01); if (s.mode === MODE.dive && Math.random() < -s.vy * dt * 0.5) this.view.effects.vapour(s, s.vy);
+      const s = this.predict.cur, p = this.predict.prev, a = this.view.actor(this.me, s.weapon), { x, y, z } = this.drawnAt(a01); if (s.mode === MODE.dive && Math.random() < -s.vy * dt * 0.5) this.view.effects.vapour(s, s.vy, lookOf(this.row).trail);
       if (s.ride) { const v = this.view.machines.ride(this.me, s.ride, x, y, z, s.yaw, dt, p.ride === s.ride ? lerpAngle(p.rideYaw, s.rideYaw, a01) : s.rideYaw); this.streaks.engine(this.me, s.ride, s, v, true, now); if (s.grounded && Math.abs(s.vx * Math.cos(s.rideYaw) - s.vz * Math.sin(s.rideYaw)) > SKID && Math.random() < dt * 40) this.view.effects.dust(s.x + Math.sin(s.rideYaw), s.y, s.z + Math.cos(s.rideYaw), 2, 0.45); }
-      a.soldier.root.visible = true; a.soldier.setCrown(this.me === this.state?.champion); a.soldier.update({ id: this.me, flags: (s.grounded ? FL.grounded : 0) | (s.shieldT > 0 ? FL.shield : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0) | (s.crouched ? FL.crouch : 0) | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0), x, y, z, yaw: this.input.yaw, pitch: this.input.pitch, eye: s.eye, size: s.size, weapon: s.weapon }, dt);
+      a.soldier.root.visible = true; this.dressUp(a.soldier, this.me); a.soldier.update({ id: this.me, flags: (s.grounded ? FL.grounded : 0) | (s.shieldT > 0 ? FL.shield : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0) | (s.crouched ? FL.crouch : 0) | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0), x, y, z, yaw: this.input.yaw, pitch: this.input.pitch, eye: s.eye, size: s.size, weapon: s.weapon }, dt);
     } else if (this.view.actors.has(this.me)) this.view.removeActor(this.me);
     for (const [id, t] of this.remote.tracks) {
       if (!t.shown || id === this.me) continue;
       const a = this.view.actor(id, t.out.weapon), e = t.out, s = a.soldier, visible = !seated(e, FL.dive) && this.view.cull(a, e, this.phys, now);
-      s.root.visible = visible; if (visible) { s.setCrown(id === this.state?.champion); s.update(e, dt); this.tells(e, dt); } const kind = e.flags & FL.car ? RIDE.car : e.flags & FL.atv ? RIDE.atv : RIDE.none;
+      s.root.visible = visible; if (visible) { this.dressUp(s, id); s.update(e, dt); if (this.ended && id === this.state?.champion) s.strike(lookOf(this.rowOf(id)).pose, now / 1000); this.tells(e, dt); } const kind = e.flags & FL.car ? RIDE.car : e.flags & FL.atv ? RIDE.atv : RIDE.none;
       if (kind) { this.streaks.engine(id, kind, e, this.view.machines.ride(id, kind, e.x, e.y, e.z, e.yaw, dt, null), false, now); continue; }
-      if (e.y > SKY) { this.strides.delete(id); if (visible && e.flags & FL.dive && Math.random() < dt * 5) this.view.effects.vapour(e, -30); continue; }
+      if (e.y > SKY) { this.strides.delete(id); if (visible && e.flags & FL.dive && Math.random() < dt * 5) this.view.effects.vapour(e, -30, lookOf(this.rowOf(id)).trail); continue; }
       let k = this.strides.get(id); if (!k) this.strides.set(id, (k = { d: 0, x: e.x, z: e.z, g: true }));
       if (e.flags & FL.flash && visible) this.view.effects.streak(e, 0, 0);
       const g = (e.flags & FL.grounded) !== 0, crouch = e.eye < 1.3, sprint = (e.flags & FL.sprint) !== 0; k.d += Math.min(1, Math.hypot(e.x - k.x, e.z - k.z)); k.x = e.x; k.z = e.z;

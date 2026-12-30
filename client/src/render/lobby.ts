@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { FL, shownName, type EntitySample } from "@winkit/shared";
 import type { MatchState, PlayerRow } from "../net";
 import type { Quality } from "../settings";
+import { lookOf } from "../season";
 import { Soldier } from "./soldier";
 
 /** Places in the line, either side of the middle: metres sideways and back from the stage. Front row, then back row. */
@@ -23,7 +24,7 @@ export function lobbyLineup(rows: PlayerRow[]) {
 
 export interface LobbyMark { id: number; x: number; y: number; z: number; name: string; host: boolean; weapon: number; me: boolean }
 
-interface Slot { soldier: Soldier; pose: EntitySample }
+interface Slot { soldier: Soldier; pose: EntitySample; /** The pose of whoever won last. */ joy: number }
 
 /** Standing figures for the waiting lobby. Reuses the match soldier meshes; no extra lights or passes. */
 export class LobbyStage {
@@ -49,17 +50,19 @@ export class LobbyStage {
         const soldier = new Soldier(this.quality.pbr, p.weapon);
         if (!this.quality.playerShadows) soldier.root.add(blob());
         this.scene.add(soldier.root);
-        s = { soldier, pose: { ...this.pose, id: p.id } };
+        s = { soldier, pose: { ...this.pose, id: p.id }, joy: 0 };
         this.people.set(p.id, s);
       }
       s.pose.x = x; s.pose.z = z; s.pose.y = 0; s.pose.yaw = this.stage.yaw; s.pose.weapon = p.weapon;
+      const look = lookOf(p), won = p.id === state.champion; s.soldier.setSkin(look.skin); s.soldier.setCrown(won, p.wins); s.joy = won || p.id === me ? look.pose : 0;
       this.marks.push({ id: p.id, x, y: 2.12, z, name: shownName(p), host: p.id === host, weapon: p.weapon, me: p.id === me });
     }
     for (const id of [...this.people.keys()]) if (!seen.has(id)) this.drop(id);
     this.active = true;
   }
 
-  update(dt: number) { for (const s of this.people.values()) { s.soldier.root.visible = true; s.soldier.update(s.pose, dt); } }
+  private t = 0;
+  update(dt: number) { this.t += dt; for (const s of this.people.values()) { s.soldier.root.visible = true; s.soldier.update(s.pose, dt); if (s.joy) s.soldier.strike(s.joy, this.t); } }
 
   /** Half the width that has to be in the picture. */
   private half = GAP + 1.3;

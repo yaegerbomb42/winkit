@@ -1,0 +1,18 @@
+import { PLAIN, SEASONS, isPass, unpackLook, type Look, type Profile } from "@winkit/shared";
+
+/* This browser's season progress. The server keeps it; here is only the secret that belongs to it, and the last answer. */
+const KEY = "winkit.pass";
+let kept = "";
+/** Thirty-two random digits, made up once. Whoever has them has the progress, so they go nowhere but to our server. */
+export function myPass(): string {
+  try { const saved = localStorage.getItem(KEY); if (isPass(saved)) return (kept = saved); } catch { /* Private browsing: the secret lasts for this visit */ }
+  if (!isPass(kept)) kept = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  try { localStorage.setItem(KEY, kept); } catch { /* As above */ }
+  return kept;
+}
+export function dropPass(): void { kept = ""; try { localStorage.removeItem(KEY); } catch { /* Nothing was stored */ } }
+export const lookOf = (row: { look?: number } | null | undefined): Look => (row?.look ? unpackLook(row.look) : PLAIN);
+
+export interface TrackRow { id: string; stars: number; owned: boolean; /** Stars still to go; 0 when it is there. */ missing: number }
+export const trackRows = (p: Profile): TrackRow[] => (SEASONS[p.season]?.track ?? []).map((t) => ({ ...t, owned: p.owned.includes(t.id), missing: Math.max(0, t.stars - p.stars) }));
+export const daysLeft = (p: Profile, now: number): number => Math.max(0, Math.ceil(((SEASONS[p.season]?.to ?? now) - now) / 86400000));

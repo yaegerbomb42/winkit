@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { SKINS } from "../looks";
 
 export type V = readonly [number, number, number];
 const UP = new THREE.Vector3(0, 1, 0);
@@ -44,25 +45,36 @@ export class Kit {
   build() { const g = mergeGeometries(this.parts); this.parts = []; return g; }
 }
 
+/** What a skin does to cloth: a colour for the uniform, one for the gear over it, a pattern, and how metallic it is. */
+export interface SkinUniforms { skinA: { value: THREE.Color }; skinB: { value: THREE.Color }; /** Pattern, metal, and whether there is a skin at all. */ skinHow: { value: THREE.Vector3 } }
+export function setSkin(m: THREE.Material, i: number): void {
+  const s = SKINS[i] ?? SKINS[0]!, u = m.userData.skin as SkinUniforms; u.skinA.value.setHex(s.a); u.skinB.value.setHex(s.b); u.skinHow.value.set(s.pattern, s.metal, i > 0 ? 1 : 0);
+}
 let cloth: THREE.Texture; export const setCloth = (t: THREE.Texture) => { cloth = t; };
 /** One material for every kit mesh: per-vertex roughness/metalness and an object-space camo on fabric. */
 export function kitMaterial(pbr: boolean, camo = 1): THREE.MeshStandardMaterial | THREE.MeshLambertMaterial {
   const m = pbr ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, envMapIntensity: 0.7 }) : new THREE.MeshLambertMaterial({ vertexColors: true });
   const light = { value: 1 };
-  m.userData.light = light;
+  const skin: SkinUniforms = { skinA: { value: new THREE.Color(1, 1, 1) }, skinB: { value: new THREE.Color(1, 1, 1) }, skinHow: { value: new THREE.Vector3() } };
+  m.userData.light = light; m.userData.skin = skin;
   m.onBeforeCompile = (s) => {
-    s.uniforms.ambientScale = light; s.uniforms.clothMap = { value: cloth };
+    Object.assign(s.uniforms, skin); s.uniforms.ambientScale = light; s.uniforms.clothMap = { value: cloth };
     s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute vec3 surf; varying vec3 vSurf; varying vec3 vObj, vObjN;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSurf = surf; vObj = position; vObjN = normal;");
     s.fragmentShader = s.fragmentShader.replace("#include <common>", `#include <common>
-      varying vec3 vSurf; varying vec3 vObj, vObjN; uniform float ambientScale; uniform sampler2D clothMap;
+      varying vec3 vSurf; varying vec3 vObj, vObjN; uniform float ambientScale; uniform sampler2D clothMap; uniform vec3 skinA, skinB, skinHow;
       float kh(vec3 p){ return fract(sin(dot(p, vec3(127.1,311.7,74.7))) * 43758.5453); }
       float kn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
         return mix(mix(mix(kh(i),kh(i+vec3(1,0,0)),f.x),mix(kh(i+vec3(0,1,0)),kh(i+vec3(1,1,0)),f.x),f.y),
                    mix(mix(kh(i+vec3(0,0,1)),kh(i+vec3(1,0,1)),f.x),mix(kh(i+vec3(0,1,1)),kh(i+vec3(1,1,1)),f.x),f.y),f.z); }`)
       .replace("#include <color_fragment>", `#include <color_fragment>
         float kitWear = 0.;
-        if (vSurf.z > .5) { // Woven, and patterned in four tones where it is a uniform
+        if (vSurf.z > .5 && skinHow.z > .5) { // Somebody's reward: its own colours, still woven and still worn
+          float uniformCloth = step(.9, vSurf.z), worn = clamp(dot(diffuseColor.rgb, vec3(.33)) * 5., .45, 1.1); vec3 q = vObj * 11.;
+          float other = skinHow.x < .5 ? 0. : skinHow.x < 1.5 ? step(.5, fract(vObj.y * 8.)) : skinHow.x < 2.5 ? mod(floor(q.x) + floor(q.y) + floor(q.z), 2.) : .5 + .5 * sin(vObj.y * 26. + vObj.x * 14.);
+          vec3 dyed = mix(skinHow.x > .5 ? mix(skinA, skinB, other) : skinA, skinB, (1. - uniformCloth) * (skinHow.x > .5 ? .35 : 1.));
+          diffuseColor.rgb = dyed * worn * mix(1., .55 + .9 * texture2D(clothMap, (abs(vObjN.x) > .6 ? vObj.zy : abs(vObjN.y) > .6 ? vObj.xz : vObj.xy) * 5.5).r, .5);
+        } else if (vSurf.z > .5) { // Woven, and patterned in four tones where it is a uniform
           float a = smoothstep(.5, .56, kn(vObj * 17.) * .7 + kn(vObj * 47.) * .3), b = smoothstep(.58, .64, kn(vObj * 25. + 9.) * .75 + kn(vObj * 61.) * .25), c = smoothstep(.66, .7, kn(vObj * vec3(34., 21., 34.) + 31.) * .8 + kn(vObj * 83.) * .2);
           vec3 tone = mix(mix(mix(vec3(1.), vec3(.6, .66, .52), a), vec3(1.34, 1.24, 1.06), b), vec3(.5, .39, .3), c);
           diffuseColor.rgb *= mix(vec3(1.), tone, ${camo.toFixed(2)} * step(.9, vSurf.z)) * mix(1., .45 + 1.1 * texture2D(clothMap, (abs(vObjN.x) > .6 ? vObj.zy : abs(vObjN.y) > .6 ? vObj.xz : vObj.xy) * 5.5).r, .8) * (.88 + .24 * kn(vObj * 7.));
@@ -71,8 +83,8 @@ export function kitMaterial(pbr: boolean, camo = 1): THREE.MeshStandardMaterial 
         } else { // Finish rubbed through to bright metal along the edges
           diffuseColor.rgb *= .9 + .2 * kn(vObj * 70.); kitWear = smoothstep(.34, .74, vSurf.z / .45 * (.1 + .6 * kn(vObj * 95.) + .5 * kn(vObj * 31.))) * smoothstep(.25, .5, vSurf.y); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.36, .36, .37), kitWear * .5);
         }`)
-      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = vSurf.z > .5 ? vSurf.x : clamp(vSurf.x * (.78 + .44 * kn(vObj * 42.)) - kitWear * .12, .06, 1.);") // Fingermarks
-      .replace("#include <metalnessmap_fragment>", "float metalnessFactor = vSurf.y;")
+      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = vSurf.z > .5 ? mix(vSurf.x, .3, skinHow.y * skinHow.z) : clamp(vSurf.x * (.78 + .44 * kn(vObj * 42.)) - kitWear * .12, .06, 1.);") // Fingermarks
+      .replace("#include <metalnessmap_fragment>", "float metalnessFactor = vSurf.z > .5 ? max(vSurf.y, skinHow.y * skinHow.z) : vSurf.y;")
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
         #ifdef STANDARD
         { // Folds in cloth and grain on hard parts, fading out with distance

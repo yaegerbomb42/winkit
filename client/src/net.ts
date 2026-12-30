@@ -1,7 +1,7 @@
 import { Client, type Room } from "@colyseus/sdk";
 import { MSG, type ClientMessages, type JoinOptions, type Phase, type ServerMessages } from "@winkit/shared";
 
-export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean; bot: boolean }
+export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean; bot: boolean; /** What they wear, packed, and how often they have won. */ look: number; wins: number }
 export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; practice: boolean; timeLimit: number; /** The weather, and who won the match before; 0 is nobody. */ sky: number; champion: number; players: Map<string, PlayerRow> }
 
 const TOKEN = "winkit.session";
@@ -13,7 +13,7 @@ export type Handlers = { [K in keyof ServerMessages]: (m: ServerMessages[K]) => 
 };
 
 /** Every message the server sends. Written as a record so that leaving one out does not compile. */
-const HEARD: Record<keyof ServerMessages, true> = { welcome: true, spawn: true, hit: true, hurt: true, kill: true, replay: true, power: true, fly: true, land: true, axe: true, item: true, drop: true, take: true, crate: true, crateOpen: true, fuel: true, bell: true, zone: true, rtc: true, end: true, notice: true, earned: true, streak: true, dogs: true, bolt: true, park: true, board: true, flight: true, crater: true };
+const HEARD: Record<keyof ServerMessages, true> = { welcome: true, spawn: true, hit: true, hurt: true, kill: true, replay: true, power: true, fly: true, land: true, axe: true, item: true, drop: true, take: true, crate: true, crateOpen: true, fuel: true, bell: true, zone: true, rtc: true, end: true, notice: true, earned: true, streak: true, dogs: true, bolt: true, park: true, board: true, flight: true, crater: true, progress: true };
 
 export class Net {
   private client = new Client(SERVER_URL);

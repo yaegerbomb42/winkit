@@ -1,3 +1,4 @@
+import { CRATER_TINTS } from "./looks";
 import { DIVE, EV, MODE, PLANES, TICK_RATE, aloft, clamp, flightTime, lerp, planeAt, seatAt, type EntitySample, type Flight, type ServerMessages, type SimState, type Vec3 } from "@winkit/shared";
 import type { AudioSystem } from "./audio";
 import { sinceCountdown } from "./boarding";
@@ -69,8 +70,9 @@ export class DropShow {
     if (!(ev & EV.crash)) return 0; this.view.effects.crash(s, speed, 1, OWN); this.audio.play("crash", 0.95, 1.02 - speed / 260); this.audio.play("land", 0.8, 0.6); this.audio.deafen(clamp(speed / 60, 0.3, 0.75)); return clamp(speed / 28, 0.7, 1.7);
   }
   /** Somebody hit the ground. Gives back how much of it is felt here. */
-  crater(m: ServerMessages["crater"], me: number): number {
-    this.view.craters.add(m, m.speed); if (m.id === me) return 0; const c = this.view.camera.position, d = Math.hypot(m.x - c.x, m.y - c.y, m.z - c.z);
+  /** `style` is the crater somebody chose, by its number. */
+  crater(m: ServerMessages["crater"], me: number, style = 0): number {
+    this.view.craters.add(m, m.speed, CRATER_TINTS[style]); if (m.id === me) return 0; const c = this.view.camera.position, d = Math.hypot(m.x - c.x, m.y - c.y, m.z - c.z);
     if (d < CRASH.seen) this.view.effects.crash(m, m.speed, d < CRASH.full ? 1 : 0.4); this.audio.at("crash", m, 0.85, 170, 0.94 + Math.random() * 0.12); return d < CRASH.felt ? 0.6 * (1 - d / CRASH.felt) : 0;
   }
   /** What to press, and how much sky is left. */

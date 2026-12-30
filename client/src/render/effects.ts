@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { TRAILS } from "../looks";
 import { DECAL, MATERIALS, SURFACE_BODY, SURFACE_NONE, type Vec3 } from "@winkit/shared";
 import type { Quality } from "../settings";
 
@@ -110,7 +111,9 @@ export class Effects {
     for (let i = 0; i < 30 * k; i++) { const a = R() * 6.283, v = 1.5 + R() * 6 * s; this.emit({ x: p.x, y: p.y + 0.1, z: p.z, vx: Math.cos(a) * v, vy: 4 + R() * 8 * s, vz: Math.sin(a) * v, life: 1.1 + R() * 0.9, max: 2, size: 0.03 + R() * 0.075, r: 0.27, g: 0.2, b: 0.13, a: 1, tile: 7, gravity: 14, floor: p.y + 0.02 }); }
   }
   /** Air torn off somebody falling fast. */
-  vapour(p: Vec3, vy: number): void { const R = Math.random; this.emit({ x: p.x + (R() - 0.5) * 0.9, y: p.y + 1.1, z: p.z + (R() - 0.5) * 0.9, vy: vy * 0.25, life: 0.75, max: 0.75, size: 0.16, grow: 0.7, r: 0.9, g: 0.92, b: 0.95, a: 0.2, drag: 1.5 }); }
+  private puffs = 0;
+  /** `trail` is what they leave behind them, by its number. */
+  vapour(p: Vec3, vy: number, trail = 0): void { const R = Math.random, hues = TRAILS[trail] ?? TRAILS[0]!, [r, g, b] = hues[this.puffs++ % hues.length]!, k = trail ? 2.2 : 1; this.emit({ x: p.x + (R() - 0.5) * 0.9, y: p.y + 1.1, z: p.z + (R() - 0.5) * 0.9, vy: vy * 0.25, life: 0.75 * k, max: 0.75 * k, size: 0.16 * k, grow: 0.7, r, g, b, a: trail ? 0.55 : 0.2, drag: 1.5 }); }
   /** Dust blown back by propellers. */
   wash(p: Vec3): void { const R = Math.random; this.emit({ ...p, vx: (R() - 0.5) * 2, vy: 0.4 + R(), vz: 7 + R() * 6, life: 1.6, max: 1.6, size: 0.7, grow: 2, r: 0.66, g: 0.58, b: 0.44, a: 0.3, drag: 1.2, spin: R() - 0.5 }); }
   /** Something went off: a ball of fire, a ring along the ground, sparks, clods and slow dark smoke. */
