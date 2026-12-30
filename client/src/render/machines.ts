@@ -4,8 +4,12 @@ import { Kit, kitMaterial } from "./kit";
 
 const H = Math.PI / 2;
 /** A vehicle: one body, and wheels that turn. */
-interface Rig { root: THREE.Group; wheels: { spin: THREE.Object3D; steer: THREE.Object3D | null; radius: number }[]; bars: THREE.Object3D | null }
-interface Ridden { rig: Rig; kind: number; x: number; y: number; z: number; yaw: number; seen: boolean }
+interface Rig { root: THREE.Group; wheels: { spin: THREE.Object3D; steer: THREE.Object3D | null; radius: number }[]; bars: THREE.Object3D | null; flame: THREE.Mesh }
+interface Ridden { rig: Rig; kind: number; x: number; y: number; z: number; yaw: number; seen: boolean; /** Speed up and along, to tell a landing and a kick in the back. */ vy: number; v: number; /** How far the springs are pressed in, and how fast they move. */ squash: number; bounce: number }
+/** Springs and body roll, drawn far beyond what is sensible. */
+const BODY = { stiff: 170, damp: 9, hit: 0.32, most: 0.34, roll: 0.0085, lift: 0.021, wheelie: 0.3, dip: 0.75 } as const;
+/** Parked further away than this they are not drawn. */
+const PARKED_SEEN = 170;
 interface DogView { root: THREE.Group; legs: THREE.Object3D[]; head: THREE.Object3D; tail: THREE.Object3D; to: THREE.Vector3; yaw: number; phase: number; owner: number }
 interface Flash { mesh: THREE.Mesh; t: number }
 
@@ -112,6 +116,7 @@ export class Machines {
   private mat: THREE.Material; private geo: { atv: THREE.BufferGeometry; bars: THREE.BufferGeometry; car: THREE.BufferGeometry; atvWheel: THREE.BufferGeometry; carWheel: THREE.BufferGeometry }; private dog = dogParts(); private legs = [this.dog.leg(true), this.dog.leg(false)];
   private parked = new Map<number, Rig>(); private ridden = new Map<number, Ridden>(); private dogs = new Map<number, DogView>(); private flashes: Flash[] = [];
   private drone: THREE.Mesh; private droneLeft = 0; private t = 0; private glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 6, 9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  private fire = new THREE.ConeGeometry(0.17, 1.3, 10, 1, true).rotateX(H).translate(0, 0, 0.65); private burn = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 1.3, 0.35), transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
   constructor(private scene: THREE.Scene, pbr: boolean, private shadows: boolean) {
     this.mat = kitMaterial(pbr, 0.6); this.geo = { atv: atvBody(), bars: atvBars(), car: carBody(), atvWheel: wheel(0.3, 0.24, 18), carWheel: wheel(0.4, 0.26, 22) };
     this.drone = new THREE.Mesh(droneBody(), this.mat); this.drone.visible = false; scene.add(this.drone);
@@ -121,7 +126,7 @@ export class Machines {
     const root = new THREE.Group(), atv = kind === RIDE.atv, r = atv ? 0.3 : 0.4, wheels: Rig["wheels"] = []; root.rotation.order = "YXZ"; root.add(this.mesh(atv ? this.geo.atv : this.geo.car));
     for (const [z, front] of [[atv ? -0.56 : -1.1, true], [atv ? 0.55 : 1.08, false]] as const) for (const x of atv ? [-0.42, 0.42] : [-0.72, 0.72]) { const steer = new THREE.Group(), spin = this.mesh(atv ? this.geo.atvWheel : this.geo.carWheel); steer.position.set(x, r, z); steer.add(spin); root.add(steer); wheels.push({ spin, steer: front ? steer : null, radius: r }); }
     let bars: THREE.Object3D | null = null; if (atv) { bars = this.mesh(this.geo.bars); bars.position.set(0, 1.02, -0.3); root.add(bars); }
-    this.scene.add(root); return { root, wheels, bars };
+    const flame = new THREE.Mesh(this.fire, this.burn); flame.position.set(0, atv ? 0.5 : 0.42, atv ? 0.95 : 1.95); flame.visible = false; root.add(flame); this.scene.add(root); return { root, wheels, bars, flame };
   }
 
   // ---- What the server says
@@ -146,18 +151,23 @@ export class Machines {
   // ---- Each frame
 
   /** Under somebody. Without a heading of their own, other people's vehicles point the way they travel. */
-  ride(id: number, kind: number, x: number, y: number, z: number, look: number, dt: number, heading: number | null): number {
+  ride(id: number, kind: number, x: number, y: number, z: number, look: number, dt: number, heading: number | null, how: { turbo: boolean; grounded: boolean } = { turbo: false, grounded: true }): number {
     let r = this.ridden.get(id); if (r && r.kind !== kind) { this.scene.remove(r.rig.root); r = undefined; }
-    if (!r) { r = { rig: this.build(kind), kind, x, z, y, yaw: heading ?? look, seen: true }; this.ridden.set(id, r); }
+    if (!r) { r = { rig: this.build(kind), kind, x, z, y, yaw: heading ?? look, seen: true, vy: 0, v: 0, squash: 0, bounce: 0 }; this.ridden.set(id, r); }
     const dx = x - r.x, dz = z - r.z, climb = y - r.y, moved = Math.hypot(dx, dz), before = r.yaw; r.x = x; r.y = y; r.z = z; r.seen = true;
     if (heading !== null) r.yaw = heading; else if (moved > 0.01 * Math.max(1, dt * 60)) { const way = Math.atan2(-dx, -dz), back = Math.cos(way - r.yaw) < 0; r.yaw = lerpAngle(r.yaw, back ? way + Math.PI : way, 1 - Math.exp(-12 * dt)); }
     const root = r.rig.root, along = -(dx * Math.sin(r.yaw) + dz * Math.cos(r.yaw)), turn = Math.atan2(Math.sin(r.yaw - before), Math.cos(r.yaw - before)) / Math.max(dt, 1e-3), steer = Math.max(-0.5, Math.min(0.5, turn * 0.22)) * (along < 0 ? -1 : 1), speed = moved / Math.max(dt, 1e-3);
-    root.position.set(x, y + Math.sin(this.t * 31) * 0.004, z); const soft = 1 - Math.exp(-8 * dt); // Nose up a slope, leaning out of a turn
-    root.rotation.set(root.rotation.x + (moved > 0.005 ? Math.max(-0.45, Math.min(0.45, Math.atan2(climb, along))) - root.rotation.x : 0) * soft, r.yaw, root.rotation.z + (-turn * Math.min(speed, 20) * 0.0035 - root.rotation.z) * soft, "YXZ");
+    const soft = 1 - Math.exp(-8 * dt), step = Math.max(dt, 1e-3), vy = climb / step, v = along / step; // Nose up a slope or under power, leaning out of a turn
+    if (vy - r.vy > 3) r.bounce += (vy - r.vy) * BODY.hit; const jerk = Math.max(-30, Math.min(30, (v - r.v) / step)); r.vy = vy; r.v += (v - r.v) * soft;
+    for (let left = Math.min(dt, 0.1); left > 0; left -= 1 / 120) { const h = Math.min(left, 1 / 120); r.bounce += (-BODY.stiff * r.squash - BODY.damp * r.bounce) * h; r.squash = Math.max(-BODY.most, Math.min(BODY.most, r.squash + r.bounce * h)); }
+    root.position.set(x, y + Math.sin(this.t * 31) * 0.004, z); root.scale.set(1 + r.squash * 0.4, 1 - r.squash, 1 + r.squash * 0.25); r.rig.flame.visible = how.turbo; r.rig.flame.scale.set(1, 1, 0.7 + Math.random() * 0.7);
+    const nose = how.grounded ? jerk * BODY.lift * 0.4 + (how.turbo ? BODY.wheelie : 0) + (moved > 0.005 ? Math.max(-0.45, Math.min(0.45, Math.atan2(climb, along))) : root.rotation.x) : Math.max(-BODY.dip, Math.min(BODY.dip, vy * 0.06));
+    root.rotation.set(root.rotation.x + (nose - root.rotation.x) * soft, r.yaw, root.rotation.z + (-turn * Math.max(-0.5 / BODY.roll / Math.max(1, Math.abs(turn)), Math.min(speed, 24)) * BODY.roll - root.rotation.z) * soft, "YXZ");
     for (const w of r.rig.wheels) { w.spin.rotation.x -= along / w.radius; if (w.steer) w.steer.rotation.y += (steer - w.steer.rotation.y) * (1 - Math.exp(-14 * dt)); } if (r.rig.bars) r.rig.bars.rotation.y = r.rig.wheels[0]!.steer!.rotation.y;
     return speed;
   }
-  update(dt: number): void {
+  update(dt: number, eye: Vec3): void {
+    for (const { root } of this.parked.values()) root.visible = Math.hypot(root.position.x - eye.x, root.position.z - eye.z) < PARKED_SEEN;
     this.t += dt; for (const [id, r] of this.ridden) { if (!r.seen) { this.scene.remove(r.rig.root); this.ridden.delete(id); } r.seen = false; }
     for (const d of this.dogs.values()) this.animate(d, dt);
     this.droneLeft -= dt; this.drone.visible = this.droneLeft > 0; if (this.drone.visible) { const a = this.t * 0.22; this.drone.position.set(Math.cos(a) * 85, 78, Math.sin(a) * 85); this.drone.rotation.set(0, -a + Math.PI, 0.3); }

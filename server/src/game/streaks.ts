@@ -1,5 +1,5 @@
 import {
-  BODY, CAUSE, DOG, DT, HEALTH, MOVE, RIDE, ST, STREAK, STREAKS, TICK_RATE, VEHICLES, canBoard, clamp, eyePosition, streakAt, viewDir,
+  BODY, CAUSE, DOG, DT, HEALTH, MOVE, RIDE, ST, STREAK, STUNT, STREAKS, TICK_RATE, VEHICLES, canBoard, clamp, eyePosition, streakAt, viewDir,
   type Bolt, type DogRow, type Parked, type Phase, type SimState, type WorldPhysics,
 } from "@winkit/shared";
 import type { MatchSink } from "./match";
@@ -15,6 +15,8 @@ interface Strike extends Bolt { at: number }
 
 const secs = (s: number) => Math.round(s * TICK_RATE);
 const TRAIL = 16, DOG_SEND_EVERY = 4, THINK_EVERY = 8, SKY = 120, FOLLOW = 4, PROBE = 2.2;
+/** Vehicles at the start of a match: how many, how far apart, and how many of eight directions must be clear for how far. */
+const LOT = { count: 14, apart: 32, room: 9, ways: 5 } as const;
 /** Dogs closer together than this nudge each other this far every tick. */
 const APART = 1.1, SHOVE = 0.02;
 const DETOURS = [0, 0.6, 1.2, 1.9, 2.6] as const;
@@ -127,8 +129,27 @@ export class Streaks {
       if (q === p || !q.alive || t < q.protectedUntil || t < (this.rammed.get(q.id) ?? 0)) continue;
       const dx = q.sim.x - s.x, dz = q.sim.z - s.z;
       if (Math.hypot(dx, dz) > v.bumper || Math.abs(q.sim.y - s.y) > 1.4 || dx * s.vx + dz * s.vz < 0) continue;
-      this.rammed.set(q.id, t + secs(RIDE.ramEvery)); this.m.harm(p, q, CAUSE.roadkill, speed * v.ram); if (this.m.phase === "ended") return;
+      this.rammed.set(q.id, t + secs(RIDE.ramEvery)); this.toss(q.sim, s); this.m.harm(p, q, CAUSE.roadkill, speed * v.ram); if (this.m.phase === "ended") return;
     }
+  }
+
+  /** Whoever survives a bumper goes where it was going, by air. */
+  private toss(q: SimState, by: SimState) {
+    if (q.ride) return; q.vx = by.vx * STUNT.fling; q.vz = by.vz * STUNT.fling; q.vy = STUNT.toss; q.grounded = 0; if (q.mode) q.mode = 0;
+  }
+  /** Vehicles for anybody, standing in the open all over the map. `rnd` picks where. */
+  strew(rnd: () => number) {
+    const all = this.m.phys.map.spawns.map((p) => ({ p, k: rnd() })).sort((a, b) => a.k - b.k), at: { x: number; z: number }[] = [];
+    for (const { p } of all) {
+      if (at.length === LOT.count) return; const kind = at.length % 2 ? RIDE.car : RIDE.atv, v = VEHICLES[kind]!, y = p.y + 0.05;
+      if (at.some((o) => flat(o, p) < LOT.apart) || !this.m.phys.fits(p.x, y, p.z, v.height, v.radius) || !this.roomy(p)) continue;
+      const parked = { id: this.nextId++, kind, x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r2(p.yaw) }; at.push(p); this.parked.push(parked); this.m.sink.send(null, "park", parked);
+    }
+  }
+  /** Open sky above, and a way to drive off in most directions. */
+  private roomy(p: { x: number; y: number; z: number }): boolean {
+    const free = (dx: number, dy: number, dz: number, d: number): boolean => this.m.phys.rayDistance(p.x, p.y + 0.7, p.z, dx, dy, dz, d) < 0; let ways = 0;
+    for (let i = 0; i < 8; i++) if (free(Math.sin(i * Math.PI / 4), 0, Math.cos(i * Math.PI / 4), LOT.room)) ways++; return ways >= LOT.ways && free(0, 1, 0, 30);
   }
 
   // ---- Lightning

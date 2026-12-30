@@ -1,6 +1,7 @@
+import { flung } from "./render/fling";
 import * as THREE from "three";
 import {
-  BELL, BTN, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, spring, viewDir, zoneMargin,
+  BELL, BTN, CAUSE, VEHICLES, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, spring, viewDir, zoneMargin,
   type Crate, type EntitySample, type KillClip, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
@@ -174,9 +175,11 @@ export class Game {
     }
     if (live) { if (m.left === 2) this.audio.say("final", 0.8); this.ui.left(m.left); }
     if (m.victim === this.me) { this.energy.died(); this.alive = false; this.deathAt = performance.now(); this.deathPos.copy(this.view.camera.position); this.killer = m.killer; this.watch = m.killer || this.watch; this.predict.reset(); this.ui.died(this.nameOf(m.killer, ""), m, live); return; }
-    if (t && !this.replaying) { this.view.kill(m.victim, t.out, dx, dz); if (!won) this.view.effects.killBurst({ x: t.out.x, y: t.out.y + 1.2 * t.out.size, z: t.out.z }, dx / l, dz / l, 0, false); }
+    if (t && !this.replaying) { const hit = m.weapon === CAUSE.roadkill ? this.bumper(m.killer) : null; this.view.kill(m.victim, t.out, dx, dz, hit && flung(hit.vx, hit.vz)); if (hit) this.audio.at("thunk", t.out, 1, 60, 0.7); if (!won) this.view.effects.killBurst({ x: t.out.x, y: t.out.y + 1.2 * t.out.size, z: t.out.z }, dx / l, dz / l, 0, false); }
     this.remote.forget(m.victim); this.strides.delete(m.victim);
   }
+  /** How fast whoever ran somebody over was going: mine is known, others' is taken from where they face. */
+  private bumper(id: number): { vx: number; vz: number } { if (id === this.me) return this.predict.cur; const e = this.remote.tracks.get(id)?.out, v = VEHICLES[RIDE.car]!.top * 0.6; return e ? { vx: -Math.sin(e.yaw) * v, vz: -Math.cos(e.yaw) * v } : { vx: 0, vz: 0 }; }
   /** What is heard of people the server does not place: steps, landings and voices behind walls. */
   private hear(noises: Noise[], now: number) {
     for (const n of noises) {
@@ -307,6 +310,7 @@ export class Game {
     if (ev & EV.reload) { const d = s.reloadDur, empty = d > WEAPONS[s.weapon]!.reload + 0.01; this.reloadCue = s.weapon === WP.bow || s.weapon === WP.tomahawk ? [[d * 0.3, "pickup"], [d * 0.8, "pickup"]] : [[d * 0.2, "magOut"], [d * 0.58, "magIn"], ...(empty ? [[d * 0.72, "bolt"] as [number, string]] : [])]; }
     if (ev & EV.jump) { this.landV -= 0.16; this.view.vm.land(3); this.audio.play("jump", 0.4); }
     if (ev & (EV.bail | EV.crash)) { const hit = this.drop.events(ev, s, this.predict.out.landSpeed); this.shake = Math.max(this.shake, hit); if (ev & EV.crash) { this.landV -= 0.9; this.view.vm.land(16); this.punch = 1.2; return; } }
+    if (ev & EV.thud) { this.audio.play("thunk", 0.9, 0.8); this.audio.play("land", 0.8, 0.7); this.shake = Math.max(this.shake, 0.7); this.view.effects.sparks({ x: s.x, y: s.y + 0.5, z: s.z }, s.vx, s.vz, 18); }
     if (ev & EV.land) { const v = this.predict.out.landSpeed; if (v > 13) { this.shake = Math.max(this.shake, 0.4); this.view.effects.slam(s, 1); } this.landV -= clamp(v * 0.05, 0, 0.5); this.view.vm.land(v); this.audio.play("land", clamp(v / 12, 0.15, 0.8)); if (v > 7) this.view.effects.dust(s.x, s.y, s.z, 4); }
     if (ev & EV.slide) { this.audio.play("slide", 0.6); this.view.effects.dust(s.x, s.y, s.z, 8, 0.28); this.fovKick += 4; const under = this.phys.castShot(s.x, s.y + 0.3, s.z, 0, -1, 0, 0.8); if (under && footSurface(under.material) !== "step_dirt") this.view.effects.sparks(s, s.vx, s.vz, 14); }
     if (ev & EV.mantle) this.audio.play("mantle", 0.6);
@@ -397,14 +401,14 @@ export class Game {
     for (const id of [...this.view.actors.keys()]) if (id !== this.me && !this.remote.tracks.has(id)) { this.view.removeActor(id); this.strides.delete(id); }
     if (this.alive && this.predict.active && outside(this.predict.cur)) {
       const s = this.predict.cur, p = this.predict.prev, a = this.view.actor(this.me, s.weapon), { x, y, z } = this.drawnAt(a01); if (s.mode === MODE.dive && Math.random() < -s.vy * dt * 0.5) this.view.effects.vapour(s, s.vy, lookOf(this.row).trail);
-      if (s.ride) { const v = this.view.machines.ride(this.me, s.ride, x, y, z, s.yaw, dt, p.ride === s.ride ? lerpAngle(p.rideYaw, s.rideYaw, a01) : s.rideYaw); this.streaks.engine(this.me, s.ride, s, v, true, now); if (s.grounded && Math.abs(s.vx * Math.cos(s.rideYaw) - s.vz * Math.sin(s.rideYaw)) > SKID && Math.random() < dt * 40) this.view.effects.dust(s.x + Math.sin(s.rideYaw), s.y, s.z + Math.cos(s.rideYaw), 2, 0.45); }
+      if (s.ride) { const v = this.view.machines.ride(this.me, s.ride, x, y, z, s.yaw, dt, p.ride === s.ride ? lerpAngle(p.rideYaw, s.rideYaw, a01) : s.rideYaw, { turbo: s.sprint === 2, grounded: !!s.grounded }); if (s.prev & BTN.crouch) this.streaks.honk(this.me, s, true, now); if (s.sprint === 2) this.shake = Math.max(this.shake, 0.12); this.streaks.engine(this.me, s.ride, s, v, true, now); if (s.grounded && Math.abs(s.vx * Math.cos(s.rideYaw) - s.vz * Math.sin(s.rideYaw)) > SKID && Math.random() < dt * 40) this.view.effects.dust(s.x + Math.sin(s.rideYaw), s.y, s.z + Math.cos(s.rideYaw), 2, 0.45); }
       a.soldier.root.visible = true; this.dressUp(a.soldier, this.me); a.soldier.update({ id: this.me, flags: (s.grounded ? FL.grounded : 0) | (s.shieldT > 0 ? FL.shield : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0) | (s.crouched ? FL.crouch : 0) | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0), x, y, z, yaw: this.input.yaw, pitch: this.input.pitch, eye: s.eye, size: s.size, weapon: s.weapon }, dt);
     } else if (this.view.actors.has(this.me)) this.view.removeActor(this.me);
     for (const [id, t] of this.remote.tracks) {
       if (!t.shown || id === this.me) continue;
       const a = this.view.actor(id, t.out.weapon), at = this.drop.mate(t.out, FL.dive, dt), e = at ?? t.out, s = a.soldier, visible = !!at && (this.drop.inside || this.view.cull(a, e, this.phys, now));
       s.root.visible = visible; if (visible) { this.dressUp(s, id); s.update(e, dt, this.drop.carried(t.out, FL.dive)); if (this.ended && id === this.state?.champion) s.strike(lookOf(this.rowOf(id)).pose, now / 1000); this.tells(e, dt); } const kind = e.flags & FL.car ? RIDE.car : e.flags & FL.atv ? RIDE.atv : RIDE.none;
-      if (kind) { this.streaks.engine(id, kind, e, this.view.machines.ride(id, kind, e.x, e.y, e.z, e.yaw, dt, null), false, now); continue; }
+      if (kind) { this.streaks.engine(id, kind, e, this.view.machines.ride(id, kind, e.x, e.y, e.z, e.yaw, dt, null, { turbo: (e.flags & FL.sprint) !== 0, grounded: (e.flags & FL.grounded) !== 0 }), false, now); if (e.flags & FL.horn) this.streaks.honk(id, e, false, now); continue; }
       if (e.y > SKY) { this.strides.delete(id); if (visible && e.flags & FL.dive && Math.random() < dt * 5) this.view.effects.vapour(e, -30, lookOf(this.rowOf(id)).trail); continue; }
       let k = this.strides.get(id); if (!k) this.strides.set(id, (k = { d: 0, x: e.x, z: e.z, g: true }));
       if (e.flags & FL.flash && visible) this.view.effects.streak(e, 0, 0);

@@ -195,7 +195,7 @@ export class Match {
   private goLive() {
     this.phase = "live"; this.phaseEnd = this.tickNo + secs(this.settings.timeLimit);
     this.zone = createZone(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.settings.timeLimit, this.tickNo);
-    this.sink.send(null, "zone", this.zone); this.crates.begin(); if (this.opts.drop) this.takeOff();
+    this.sink.send(null, "zone", this.zone); this.crates.begin(); if (this.opts.drop) { this.takeOff(); this.streaks.strew(this.rnd); }
   }
   /** Everybody into the planes, ten to each when it is full. */
   private takeOff() {

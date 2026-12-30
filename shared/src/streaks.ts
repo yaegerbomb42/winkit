@@ -1,3 +1,4 @@
+import { twirl } from "./stunts";
 import { DT, HEALTH } from "./constants";
 import type { SimState } from "./sim";
 
@@ -44,8 +45,8 @@ export interface VehicleDef {
 /** Index is `ride` in the simulation; 0 is on foot. */
 export const VEHICLES: readonly (VehicleDef | null)[] = [
   null,
-  { name: "ATV", top: 15, reverse: 5, accel: 16, brake: 26, coast: 5, circle: 2.9, grip: 19, radius: 0.62, height: 1.6, eye: 1.52, armor: 0, bumper: 1.3, ram: 8 },
-  { name: "Car", top: 22, reverse: 7, accel: 14, brake: 24, coast: 4, circle: 4, grip: 21, radius: 1, height: 1.5, eye: 1.32, armor: 0.4, bumper: 1.9, ram: 9 },
+  { name: "ATV", top: 20, reverse: 7, accel: 21, brake: 26, coast: 5, circle: 2.9, grip: 19, radius: 0.62, height: 1.6, eye: 1.52, armor: 0, bumper: 1.3, ram: 8 },
+  { name: "Car", top: 29, reverse: 9, accel: 19, brake: 24, coast: 4, circle: 4, grip: 21, radius: 1, height: 1.5, eye: 1.32, armor: 0.4, bumper: 1.9, ram: 9 },
 ];
 export const RIDE = { none: 0, atv: 1, car: 2, ramSpeed: 6, ramEvery: 0.7, reach: 2.8 } as const;
 /** A vehicle nobody is in. */
@@ -70,7 +71,7 @@ const wrap = (a: number) => (a > Math.PI ? a - Math.PI * 2 : a < -Math.PI ? a + 
 /** One tick of throttle, steering and tyre grip. Sets the horizontal velocity; the caller moves the body. */
 export function steer(s: SimState, v: VehicleDef, mx: number, my: number, handbrake: boolean): void {
   const H = HANDLING; s.wheel = towards(s.wheel, mx, (Math.abs(mx) < Math.abs(s.wheel) || mx * s.wheel < 0 ? H.wheelOut : H.wheelIn) * DT);
-  if (!s.grounded) return; // Nothing to push against
+  if (!s.grounded) { twirl(s); return; } // Nothing to push against
   let along = -s.vx * Math.sin(s.rideYaw) - s.vz * Math.cos(s.rideYaw);
   const want = my > 0 ? v.top * my : v.reverse * my, pull = v.accel * (1 - (1 - H.topPull) * Math.min(1, Math.abs(along) / v.top) ** 2);
   along = handbrake ? towards(along, 0, H.slideDrag * DT) : towards(along, want, (my === 0 ? v.coast : along * my < 0 ? v.brake : pull) * DT);

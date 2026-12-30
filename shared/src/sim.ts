@@ -3,7 +3,8 @@ import { approach, clamp, hash01, v3, viewDir, type Vec3 } from "./math";
 import { stepFall } from "./fall";
 import type { WorldPhysics } from "./physics";
 import { DIVE, MODE_DIVE, MODE_SEAT, aloft } from "./planes";
-import { STREAK, VEHICLES, scrape, steer } from "./streaks";
+import { STREAK, VEHICLES, scrape, steer, type VehicleDef } from "./streaks";
+import { boing, hop, tuned, turbo } from "./stunts";
 
 /*
  * The player simulation. The server runs it with authority; the client runs the same code to
@@ -48,7 +49,7 @@ export function copySim(from: SimState, to: SimState): SimState {
 
 export const EV = {
   fire: 1, jump: 2, land: 4, slide: 8, mantle: 16, reload: 32, reloaded: 64, pounce: 128, empty: 256,
-  flash: 512, mega: 1024, shield: 2048, /** Out of the plane. */ bail: 4096, swap: 8192, /** Hit the ground after a fall from a plane. */ crash: 16384,
+  flash: 512, mega: 1024, shield: 2048, /** Out of the plane. */ bail: 4096, swap: 8192, /** Hit the ground after a fall from a plane. */ crash: 16384, /** A vehicle bounced off a wall. */ thud: 32768,
 } as const;
 export interface StepOut { ev: number; ox: number; oy: number; oz: number; dx: number; dy: number; dz: number; landSpeed: number }
 export const createStepOut = (): StepOut => ({ ev: 0, ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 0, landSpeed: 0 });
@@ -111,15 +112,15 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   // ---- Sprint
   const wasSprinting = s.sprint;
   const canSprint = !ride && my > 0.5 && !s.crouched && !(btn & BTN.crouch) && !wantAds && !wantFire && (s.mode === MODE.walk);
-  s.sprint = 0;
+  s.sprint = 0; const lit = !!ride && turbo(s, btn, my, wasSprinting);
   if (canSprint && btn & (BTN.sprint | BTN.tac)) {
     const tac = (btn & BTN.tac) !== 0 && s.leg < 0.3 && (wasSprinting === 2 ? s.tac > 0 : s.tac > 0.6);
     s.sprint = tac ? 2 : 1;
   }
-  s.tac = s.sprint === 2 ? down(s.tac) : Math.min(MOVE.tacTime, s.tac + DT * MOVE.tacRefill);
-  if (s.sprint) s.weaponLock = gun.sprintOut;
+  if (ride) s.sprint = lit ? 2 : 0; else s.tac = s.sprint === 2 ? down(s.tac) : Math.min(MOVE.tacTime, s.tac + DT * MOVE.tacRefill);
+  if (s.sprint && !ride) s.weaponLock = gun.sprintOut;
 
-  if (ride) { s.mode = MODE.walk; s.crouched = 0; steer(s, ride, mx, my, (btn & BTN.jump) !== 0); integrate(s, w, out, ride.height, ride.radius); if (w.wallX || w.wallZ) scrape(s, w.wallX, w.wallZ); }
+  if (ride) { s.mode = MODE.walk; s.crouched = 0; drive(s, tuned(ride, lit), btn, pressed, mx, my, w, out); }
   else move(s, btn, pressed, mx, my, w, out, gun.speed);
 
   // ---- Stance and eye height
@@ -145,8 +146,13 @@ function plummet(s: SimState, btn: number, pressed: number, mx: number, my: numb
   if (s.mode !== MODE.seat) s.sprint = 0; s.ads = s.crouched = 0; if (f.left) out.ev |= EV.bail;
   if (f.crash > 0) { out.ev |= EV.land | (f.crash > DIVE.crash ? EV.crash : 0); out.landSpeed = f.crash; }
 }
-/** What a driver can still do with their hands. Jump is the handbrake. */
-const DRIVER_BUTTONS = BTN.fire | BTN.ads | BTN.reload | BTN.mega | BTN.use | BTN.swap | BTN.jump;
+/** One tick at the wheel. */
+function drive(s: SimState, v: VehicleDef, btn: number, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut) {
+  if (hop(s, pressed)) out.ev |= EV.jump; steer(s, v, mx, my, (btn & BTN.jump) !== 0); const vx = s.vx, vz = s.vz; integrate(s, w, out, v.height, v.radius);
+  if (boing(s, out.ev & EV.land ? out.landSpeed : 0, vx, vz, w.wallX, w.wallZ)) { out.ev |= EV.thud; out.landSpeed = horizSpeed(s); } else if (w.wallX || w.wallZ) scrape(s, w.wallX, w.wallZ);
+}
+/** What a driver can still do with their hands. Jump hops and then is the handbrake, crouch is the horn, and sprint the turbo. */
+const DRIVER_BUTTONS = BTN.sprint | BTN.crouch | BTN.fire | BTN.ads | BTN.reload | BTN.mega | BTN.use | BTN.swap | BTN.jump;
 
 /** The four powers. All of them are movement or state of one body, so the client predicts them outright. */
 function powers(s: SimState, pressed: number, mx: number, my: number, out: StepOut) {

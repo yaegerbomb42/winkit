@@ -66,7 +66,7 @@ export function readCommand(b: Uint8Array): Command | null {
 export const FL = {
   grounded: 1, slide: 2, mantle: 4, climb: 8, ads: 16, reload: 32, sprint: 64, limp: 128,
   flash: 256, mega: 512, protected: 1024, shield: 2048, crouch: 4096, atv: 8192, car: 16384, juggernaut: 32768,
-  /** Falling from a plane. */ dive: 65536,
+  /** Falling from a plane. */ dive: 65536, /** Leaning on it. */ horn: 131072,
 } as const;
 export interface EntitySample extends Pose { id: number; flags: number; weapon: number }
 export const ENTITY_BYTES = 17;

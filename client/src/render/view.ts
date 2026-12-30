@@ -1,3 +1,4 @@
+import { soar, type Fling } from "./fling";
 import * as THREE from "three";
 import { FL, WEAPONS, WP, clamp, lerp, type EntitySample, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
 import type { Light } from "../lens";
@@ -37,7 +38,7 @@ export class View {
   effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; crates!: SkyCrates; drums!: Drums; birds!: Birds; planes!: Planes; craters!: Craters; target!: Target; private world!: World;
   /** Pictures of the weapons, for menus. */ portraits: string[] = [];
   readonly actors = new Map<number, Actor>();
-  private corpses: { soldier: Soldier; pose: EntitySample; t: number }[] = [];
+  private corpses: { soldier: Soldier; pose: EntitySample; t: number; fly: Fling | null }[] = [];
   private adaptive = new AdaptiveScale(); private frameNo = 0;
   private light = { sun: 1, sky: 1, next: 0 };
   readonly gpu: string;
@@ -103,12 +104,12 @@ export class View {
   removeActor(id: number) { const a = this.actors.get(id); if (a) { this.dispose(a.soldier); this.actors.delete(id); } }
   private dispose(s: Soldier) { this.scene.remove(s.root); s.mesh.skeleton.dispose(); (s.mesh.material as THREE.Material).dispose(); }
   /** Turns a live body into a falling one that stays on the ground for a while. */
-  kill(id: number, pose: EntitySample | null, dx: number, dz: number) {
+  kill(id: number, pose: EntitySample | null, dx: number, dz: number, fly: Fling | null = null) {
     const a = this.actors.get(id);
     if (!a || !pose) return;
     this.actors.delete(id);
     a.soldier.root.visible = true; a.soldier.die(dx, dz);
-    this.corpses.push({ soldier: a.soldier, pose: { ...pose, flags: FL.grounded, y: pose.y }, t: 0 });
+    this.corpses.push({ soldier: a.soldier, pose: { ...pose, flags: FL.grounded, y: pose.y }, t: 0, fly });
     if (this.corpses.length > 8) this.dispose(this.corpses.shift()!.soldier);
   }
   clearPeople() { for (const id of [...this.actors.keys()]) this.removeActor(id); for (const c of this.corpses) this.dispose(c.soldier); this.corpses = []; }
@@ -131,11 +132,11 @@ export class View {
   render(dt: number, phys: WorldPhysics, sim: SimState | null, ads: number, blind: number) {
     const r = this.renderer, cam = this.camera, now = performance.now();
     for (let i = this.corpses.length - 1; i >= 0; i--) {
-      const c = this.corpses[i]!; c.t += dt;
+      const c = this.corpses[i]!; c.t += dt; if (c.fly && !soar(c.fly, c.pose, dt, phys)) c.fly = null; if (c.t < 3) c.soldier.root.position.set(c.pose.x, c.pose.y, c.pose.z);
       if (c.soldier.dead < 1.2) c.soldier.update(c.pose, dt);
       if (c.t > 9) { c.soldier.root.position.y -= dt * 0.35; if (c.t > 10.5) { this.dispose(c.soldier); this.corpses.splice(i, 1); } }
     }
-    this.effects.update(dt); this.machines.update(dt); this.birds.update(now); FLOW.value = (now / 1000) % 1000; this.world.follow(cam.position);
+    this.effects.update(dt); this.machines.update(dt, cam.position); this.birds.update(now); FLOW.value = (now / 1000) % 1000; this.world.follow(cam.position);
     r.info.reset(); r.clear(); r.toneMappingExposure = skyLook(this.sky).exposure * this.gain;
     if (this.quality.playerShadows && this.frameNo++ % 3 === 0) r.shadowMap.needsUpdate = true;
     r.render(this.scene, cam);

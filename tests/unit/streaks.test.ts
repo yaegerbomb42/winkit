@@ -54,7 +54,7 @@ describe("vehicles", () => {
     const g = ride(ST.atv); g.ticks(60, () => g.input(g.a, { my: 1, mx: 1, yaw: 2 })); expect(g.a.sim.rideYaw).toBeLessThan(-0.5); expect(g.a.sim.x).toBeGreaterThan(1); expect(g.a.sim.yaw).toBeCloseTo(2);
   });
   it("walls stop it, and it does not fit indoors", () => {
-    const g = ride(ST.car); g.ticks(400, () => g.input(g.a, { my: 1 })); expect(g.a.sim.z).toBeGreaterThan(-33); expect(g.a.sim.z).toBeLessThan(-31);
+    const g = ride(ST.car); let far = 0; g.ticks(400, () => { far = Math.min(far, g.a.sim.z); g.input(g.a, { my: 1 }); }); expect(far).toBeGreaterThan(-33); expect(far).toBeLessThan(-31);
     const h = duel(); h.place(h.a, -36.6, -17); expect(give(h, h.a, ST.car)).toBe(false); expect(h.a.earned).toEqual([ST.car]); expect(h.of("notice")).toHaveLength(1);
   });
   it("runs people over", () => {

@@ -25,3 +25,4 @@ export * from "./crates";
 export * from "./scenery";
 export * from "./noise";
 export { landingSpot } from "./fall";
+export * from "./stunts";

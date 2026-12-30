@@ -3,17 +3,17 @@ import type { AudioSystem } from "./audio";
 import type { View } from "./render/view";
 import type { UI } from "./ui";
 
-const BARK_EVERY = 1100, ENGINE_EVERY = 150;
+const BARK_EVERY = 1100, ENGINE_EVERY = 150, HONK_EVERY = 300;
 
 /** The player's side of kill streaks: what is waiting to be called in, and the sight and sound of what others called. */
 export class StreakBoard {
   list: readonly number[] = []; streak = 0;
-  private parked = new Map<number, Parked>(); private due: { b: Bolt; at: number }[] = []; private barkAt = 0; private engines = new Map<number, number>();
+  private parked = new Map<number, Parked>(); private due: { b: Bolt; at: number }[] = []; private barkAt = 0; private engines = new Map<number, number>(); private horns = new Map<number, number>();
   /** Feedback the camera adds: how bright the sky just got, and how hard the ground shook. */
   flash = 0;
   constructor(private view: View, private audio: AudioSystem, private ui: UI) {}
 
-  reset(): void { this.list = []; this.streak = 0; this.due = []; this.parked.clear(); this.engines.clear(); this.flash = 0; this.view.machines?.clear(); }
+  reset(): void { this.list = []; this.streak = 0; this.due = []; this.parked.clear(); this.engines.clear(); this.horns.clear(); this.flash = 0; this.view.machines?.clear(); }
   welcome(parked: Parked[], earned: number[]): void { this.reset(); for (const v of parked) this.park(v); this.list = earned; }
   earned(m: ServerMessages["earned"]): void {
     const fresh = m.list.length > this.list.length ? STREAKS[m.list.at(-1)!] : undefined; this.list = m.list; this.streak = m.streak;
@@ -32,7 +32,7 @@ export class StreakBoard {
   bolt(b: Bolt, now: number): void { this.due.push({ b, at: now + b.wait * 1000 }); this.view.effects.ring(b, 0, 1, 0, STREAK.boltRadius, b.wait, 0x9fc8ff); this.audio.at("crackle", b, 1, 70); }
   /** What E would do about vehicles, if anything. */
   hint(s: SimState, key: string): string {
-    if (s.ride) return `[${key}] Get out   [Space] Handbrake`;
+    if (s.ride) return `[${key}] Get out   [Shift] Turbo   [Space] Hop and slide   [C] Horn`;
     for (const v of this.parked.values()) if (canBoard(s, v)) return `[${key}] Drive ${VEHICLES[v.kind]?.name ?? "vehicle"}`;
     return "";
   }
@@ -48,6 +48,12 @@ export class StreakBoard {
   }
   private shaken = 0;
   takeShake(): number { const s = this.shaken; this.shaken = 0; return s; }
+  /** Vehicles nobody is in, for the little map. */
+  get lot(): Iterable<Parked> { return this.parked.values(); }
+  /** Every driver has a horn of their own, and most are out of tune. */
+  honk(id: number, at: Vec3, own: boolean, now: number): void {
+    if (now < (this.horns.get(id) ?? 0)) return; this.horns.set(id, now + HONK_EVERY); const rate = 0.7 + ((id * 37) % 60) / 100; if (own) this.audio.play("honk", 0.45, rate); else this.audio.at("honk", at, 0.9, 110, rate);
+  }
   /** Short overlapping grains whose pitch follows the speed. */
   engine(id: number, kind: number, at: Vec3, speed: number, own: boolean, now: number): void {
     if (now < (this.engines.get(id) ?? 0)) return; this.engines.set(id, now + ENGINE_EVERY); const top = VEHICLES[kind]?.top ?? 15, rate = (kind === RIDE.atv ? 1.15 : 0.8) * (0.62 + (Math.min(1, speed / top) % 0.34) * 1.1 + Math.min(1, speed / top) * 0.5);
