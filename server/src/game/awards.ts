@@ -1,6 +1,6 @@
 /** What one person did in one match, for the end screen. Metres and points of health. */
-export interface Tally { dealt: number; taken: number; longest: number; ran: number; crates: number; drums: number }
-export const emptyTally = (): Tally => ({ dealt: 0, taken: 0, longest: 0, ran: 0, crates: 0, drums: 0 });
+export interface Tally { dealt: number; taken: number; longest: number; ran: number; crates: number; drums: number; /** Kills with a knife or tomahawk, and with a vehicle. */ blade: number; road: number }
+export const emptyTally = (): Tally => ({ dealt: 0, taken: 0, longest: 0, ran: 0, crates: 0, drums: 0, blade: 0, road: 0 });
 export interface Award { id: number; title: string; detail: string }
 export interface Contender { id: number; bot: boolean; kills: number; headshots: number; place: number; tally: Tally }
 export const AWARDS_SHOWN = 4;

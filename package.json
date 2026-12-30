@@ -22,6 +22,7 @@
     "test": "vitest run",
     "test:e2e": "npm run build -w client && tsx tests/e2e/run.mjs",
     "test:quick": "npm run typecheck && npm run test:e2e -- practice reports terrain",
+    "counts": "ssh -o BatchMode=yes yaeger-vps 'docker exec winkit-winkit-1 node --no-warnings server/dist/counts.js 14'",
     "simulate": "tsx scripts/simulate.ts",
     "loadtest": "tsx scripts/loadtest.ts"
   },

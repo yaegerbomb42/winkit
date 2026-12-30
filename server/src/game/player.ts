@@ -24,6 +24,8 @@ export class Player {
   place = 0;
   /** Came after the start: watches this one and plays the next. */
   late = false;
+  /** What they wear and how often they have won, for others to see. */
+  look = 0; wins = 0;
   /** Has voice chat switched on. */
   voice = false;
   /** What is known of the lines to each of the others. People only; `Sight` keeps it. */

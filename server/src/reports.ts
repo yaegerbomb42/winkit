@@ -71,7 +71,7 @@ export function reports(o: ReportOptions): Router {
 }
 
 /** The nearest address outside our own machine and network: what a web server in front of us added, never what the sender claims. */
-function caller(q: Request): string {
+export function caller(q: Request): string {
   const near = [...String(q.headers["x-forwarded-for"] ?? "").split(",").map((a) => a.trim()).filter(Boolean), q.socket.remoteAddress ?? ""].reverse();
   const at = near.findIndex((a) => !OURS.test(a)); return near[at < 0 ? near.length - 1 : at] ?? "";
 }

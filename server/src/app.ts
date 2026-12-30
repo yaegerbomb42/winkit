@@ -4,8 +4,10 @@ import express, { type Application, type Response } from "express";
 import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { initPhysics, type LobbyInfo, type ServerStatus } from "@winkit/shared";
-import { MatchRoom, prepareWorld, publicMatches } from "./room";
+import { MatchRoom, prepareWorld, publicMatches, useStore } from "./room";
 import { reports } from "./reports";
+import { profiles } from "./season/routes";
+import { openStore } from "./season/store";
 import { ticker, traffic } from "./ticker";
 
 export interface AppOptions { port: number; host?: string; staticDir?: string; metrics?: boolean;
@@ -13,6 +15,8 @@ export interface AppOptions { port: number; host?: string; staticDir?: string; m
   ntfyUrl?: string | null;
   /** One of several processes behind a front, which asks it what it has open. */
   worker?: boolean;
+  /** Where season progress and play counts are kept, or null for memory only. */
+  dataDir?: string | null;
 }
 /** What a front needs to know about a process to send people to it. `rooms` holds the codes of all matches, private ones too. */
 export interface WorkerInfo { players: number; rooms: string[]; matches: LobbyInfo[] }
@@ -28,7 +32,7 @@ export function serveStatic(app: Application, dir: string): void {
 }
 
 export async function startServer(o: AppOptions) {
-  await initPhysics(); prepareWorld();
+  await initPhysics(); prepareWorld(); const store = openStore(o.dataDir ?? null); useStore(store);
   let last = { cpu: process.cpuUsage(), at: performance.now(), t: { ...traffic } };
   const server = new Server({
     greet: false,
@@ -51,7 +55,7 @@ export async function startServer(o: AppOptions) {
         } satisfies Metrics);
         last = { cpu: process.cpuUsage(), at: performance.now(), t };
       });
-      if (!o.worker) app.use(reports({ ntfyUrl: o.ntfyUrl ?? null }));
+      if (!o.worker) { app.use(reports({ ntfyUrl: o.ntfyUrl ?? null })); app.use(profiles(store)); }
       if (o.staticDir) serveStatic(app, o.staticDir);
     },
   });

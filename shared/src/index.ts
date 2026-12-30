@@ -18,6 +18,7 @@ export * from "./projectile";
 export * from "./zone";
 export * from "./planes";
 export * from "./protocol";
+export * from "./season";
 export * from "./pickups";
 export * from "./crates";
 export * from "./scenery";

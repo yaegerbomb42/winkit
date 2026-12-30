@@ -4,6 +4,7 @@ import type { KillClip } from "./killcam";
 import type { Flight } from "./planes";
 import type { Flyer, Resting } from "./projectile";
 import type { Bolt, DogRow, Parked } from "./streaks";
+import type { Progress } from "./season";
 import type { Zone } from "./zone";
 
 export type Phase = "waiting" | "countdown" | "live" | "ended";
@@ -15,7 +16,7 @@ export const REPORT_LIMITS = { text: 500, name: 16, about: 300, message: 300, st
 export interface ServerStatus { players: number; matches: LobbyInfo[] }
 /** A name as everybody sees it, so no bot passes for a person. */
 export const shownName = (p: { name: string; bot: boolean }): string => (p.bot ? `${p.name} (bot)` : p.name);
-export interface JoinOptions { name?: string; private?: boolean; spectate?: boolean; /** A private room for trying everything out, whose match never starts. */ practice?: boolean }
+export interface JoinOptions { name?: string; private?: boolean; spectate?: boolean; /** A private room for trying everything out, whose match never starts. */ practice?: boolean; /** The secret this browser made up to find its season progress again. */ pass?: string }
 
 /** Low-rate messages, server -> client. */
 export interface ServerMessages {
@@ -58,6 +59,8 @@ export interface ServerMessages {
   /** Voice chat set-up between two browsers, passed on unread. */
   rtc: { from: number; data: unknown };
   end: { winner: number; reason: "time" | "last"; clip: KillClip | null; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
+  /** What the match brought you, as soon as your place is known. */
+  progress: Progress;
   notice: { text: string };
 }
 /** Client -> server besides the binary command stream. */
@@ -71,10 +74,12 @@ export interface ClientMessages {
   /** Practice rooms only: a weapon or reward by its number, health and powers, a crate from the sky, or somebody to shoot at. */
   practice: { give: "weapon" | "streak" | "supplies" | "crate" | "target"; i: number };
   voice: { on: boolean };
+  /** Something else was put on: the server looks up what. */
+  look: Record<string, never>;
   rtc: { to: number; data: unknown };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 15;
+export const PROTOCOL_VERSION = 16;
 export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 export const cleanName = (v: unknown): string => {
   const s = typeof v === "string" ? v.replace(/[^\p{L}\p{N} _.\-]/gu, "").trim().slice(0, 16) : "";

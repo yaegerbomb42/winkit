@@ -12,6 +12,7 @@ services:
       WORKERS: ${WORKERS:-1}
       METRICS: ${METRICS:-0}
       NTFY_URL: ${NTFY_URL-https://ntfy.sh/winkit}
+    volumes: [progress:/app/data]
     logging: { options: { max-size: 10m, max-file: "3" } }
   caddy:
     image: caddy:2-alpine
@@ -26,4 +27,6 @@ services:
       - caddy_data:/data
     logging: { options: { max-size: 10m, max-file: "3" } }
 volumes:
+  # Season progress and play counts. Deleting this volume deletes everybody's skins
+  progress:
   caddy_data:

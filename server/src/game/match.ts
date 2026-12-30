@@ -3,7 +3,7 @@ import {
   REGION, REPLAY, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
   createFlight, createStepOut, createZone, aloft, board, flightTime, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
   stepPlayer, swapHands, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
-  type Command, type Drop, type EntitySample, type Flight, type Flyer, type KillClip, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
+  type Command, type Drop, type EntitySample, type Flight, type Flyer, type KillClip, type MatchFacts, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type StepOut, type Taker, type WorldPhysics, type Zone,
 } from "@winkit/shared";
 import { awardsOf, emptyTally } from "./awards";
@@ -27,6 +27,8 @@ export interface MatchOptions {
   staff?: () => void;
   /** Whether a match opens with a jump from the planes. Without it everybody starts where they stand. */
   drop?: boolean;
+  /** Called once for every person whose match is decided, when their place is known. Not for bots, late arrivals or those who left before. */
+  settled?: (id: number, facts: MatchFacts) => void;
 }
 
 const secs = (s: number) => Math.round(s * TICK_RATE);
@@ -218,6 +220,7 @@ export class Match {
     last.forEach((p, i) => { p.place = i + 1; });
     const winner = last[0]?.id ?? this.lastOut, w = this.players.get(winner);
     if (w) w.place = 1; this.champion = winner;
+    for (const p of new Set([...last, ...(w ? [w] : [])])) this.conclude(p, p === w);
     this.phase = "ended"; this.phaseEnd = this.tickNo + secs(ENDED_TIMEOUT);
     this.flyers = [];
     this.sink.send(null, "end", { winner, reason, clip: selectClip(reason === "last" ? this.winningClip : null, this.bestClip), awards: awardsOf([...this.players.values()].filter((p) => p.place > 0 && !p.late)) });
@@ -456,17 +459,22 @@ export class Match {
   private fall(to: Player) {
     const t = this.tickNo; to.alive = false; to.respawnTick = t + secs(RESPAWN_TIME); to.deaths++; this.lastOut = to.id;
     this.streaks.forget(to);
-    if (this.phase === "live") { to.place = this.left + 1; this.leaveGun(to); }
+    if (this.phase === "live") { to.place = this.left + 1; this.leaveGun(to); if (this.left) this.conclude(to, false); }
     this.deaths.push({ x: to.sim.x, z: to.sim.z, tick: t });
   }
   private lastOut = 0;
+  /** Somebody's match is decided. */
+  private conclude(p: Player, won: boolean): void {
+    if (p.bot || p.late) return; const { kills, headshots, place } = p;
+    this.opts.settled?.(p.id, { kills, headshots, place, won, ...p.tally });
+  }
   private kill(from: Player, to: Player, region: number, distance: number, lag: number, weapon: number) {
     if (!to.alive) return;
     const t = this.tickNo, dir = this.out.dy; this.fall(to);
     this.sink.send(null, "kill", { killer: from.id, victim: to.id, region, distance: Math.round(distance), weapon, left: this.left });
     this.streaks.earn(from);
     if (this.phase !== "live") return; // Warm-up kills do not count.
-    from.kills++; if (weapon < CAUSE.blast) from.tally.longest = Math.max(from.tally.longest, distance); if (region === 0) from.headshots++;
+    from.kills++; if (weapon < CAUSE.blast) from.tally.longest = Math.max(from.tally.longest, distance); if (region === 0) from.headshots++; if (weapon === WP.knife || weapon === WP.tomahawk) from.tally.blade++; if (weapon === CAUSE.roadkill) from.tally.road++;
     from.killTicks = from.killTicks.filter((k) => t - k < secs(4)); from.killTicks.push(t);
     const won = this.left <= 1;
     const score = scoreKill({

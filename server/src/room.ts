@@ -2,19 +2,20 @@ import { randomInt } from "node:crypto";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
 import {
-  MAX_PLAYERS, PUBLIC_SIZE, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, meridian, readCommand,
-  type ClientMessages, type JoinOptions, type LobbyInfo, type ServerMessages,
+  MAX_PLAYERS, PUBLIC_SIZE, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isPass, meridian, packLook, readCommand,
+  type ClientMessages, type JoinOptions, type LobbyInfo, type MatchFacts, type ServerMessages,
 } from "@winkit/shared";
 import { logFault } from "./faults";
 import { practice } from "./game/practice";
 import { Crew } from "./game/crew";
 import { Match } from "./game/match";
 import { Nav } from "./game/nav";
+import { keyOf, openStore, type Store } from "./season/store";
 import { ticker, traffic } from "./ticker";
 
 export const PlayerInfo = schema({
   id: t.uint8(), name: t.string(), weapon: t.uint8(), kills: t.uint16(), deaths: t.uint16(),
-  alive: t.boolean(), connected: t.boolean(), vote: t.boolean(), place: t.uint8(), voice: t.boolean(), bot: t.boolean(),
+  alive: t.boolean(), connected: t.boolean(), vote: t.boolean(), place: t.uint8(), voice: t.boolean(), bot: t.boolean(), look: t.uint32(), wins: t.uint16(),
 }, "PlayerInfo");
 export type PlayerInfo = SchemaType<typeof PlayerInfo>;
 export const RoomState = schema({
@@ -33,6 +34,12 @@ let ways: Nav | null = null;
 const nav = () => (ways ??= new Nav(world()));
 /** Gets the slow part over with before anybody plays. Needs the physics engine. */
 export const prepareWorld = (): void => nav().survey();
+/** Season progress. In memory until the server says where to keep it. */
+let store: Store | null = null;
+export const useStore = (s: Store): void => { store = s; };
+const saved = (): Store => (store ??= openStore(null));
+/** Progress is never worth a match: when it cannot be read or saved, the log says so and everybody plays on. */
+const attempt = <T>(what: string, job: () => T): T | null => { try { return job(); } catch (e) { logFault(what, e); return null; } };
 const SEEDS = 2 ** 32;
 /** Matches take turns with what is not done every tick. */
 const TURNS = 6;
@@ -68,7 +75,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.patchRate = 100;
     this.roomId = newCode(); // The room id is the invite code.
     const turn = opened++ % TURNS;
-    this.match = new Match({ isPrivate, turn, drop: !practising, ...(isPrivate ? {} : { staff: () => this.staff() }) }, world(), {
+    this.match = new Match({ isPrivate, turn, drop: !practising, ...(isPrivate ? {} : { staff: () => this.staff(), settled: (id, facts) => this.settled(id, facts) }) }, world(), {
       send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
     });
     if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav()); lobbies.add(this); } else sideRooms.add(this);
@@ -93,6 +100,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
       client.send("welcome", welcome);
     });
     if (practising) on<ClientMessages["practice"]>("practice", (id, msg) => { practice(this.match, id, msg); }); else on("start", (id) => this.match.requestStart(id));
+    on("look", (id) => { this.dress(id); });
     on("streak", (id) => { this.match.streaks.callIn(id); });
     on<{ yes: boolean }>("rematch", (id, m) => this.match.vote(id, m.yes === true));
     on<{ on: boolean }>("voice", (id, m) => { const p = this.match.players.get(id); if (p) { p.voice = m.on === true; this.sync(); } });
@@ -113,7 +121,24 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     if (!id) throw new ServerError(4100, "This match is full");
     this.ids.set(client.sessionId, id); this.byId.set(id, client);
     this.match.join(id, this.uniqueName(cleanName(o?.name)));
-    this.restaff(); this.sync();
+    this.recognise(id, o?.pass); this.restaff(); this.sync();
+  }
+  /** Whose progress a player here adds to, and since when they have been here. The same browser counts once in a match. */
+  private known = new Map<number, { key: string; since: number }>();
+  private recognise(id: number, pass: unknown): void {
+    if (!isPass(pass)) return; const key = keyOf(pass); if ([...this.known.values()].some((k) => k.key === key)) return;
+    this.known.set(id, { key, since: Date.now() }); attempt("A visit was not counted", () => saved().join(key)); this.dress(id);
+  }
+  private dress(id: number): void {
+    const k = this.known.get(id), p = this.match.players.get(id); if (!k || !p) return;
+    const own = attempt("Season progress could not be read", () => saved().read(k.key)); if (own) { p.look = packLook(own.look); p.wins = own.wins; this.sync(); }
+  }
+  private settled(id: number, facts: MatchFacts): void {
+    const k = this.known.get(id); if (!k) return; const r = attempt("A match was not added to somebody's progress", () => saved().settle(k.key, facts)); if (!r) return;
+    this.byId.get(id)?.send("progress", r satisfies ServerMessages["progress"]); const p = this.match.players.get(id); if (p) p.wins = r.profile.wins;
+  }
+  private forget(id: number): void {
+    const k = this.known.get(id); if (!k) return; this.known.delete(id); attempt("Time played was not counted", () => saved().stay(k.key, (Date.now() - k.since) / 1000));
   }
   /** Bots for every place nobody took. */
   private staff(): void { this.crew?.staff(PUBLIC_SIZE); }
@@ -145,7 +170,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   onLeave(client: Client) {
     const id = this.ids.get(client.sessionId);
     this.ids.delete(client.sessionId);
-    if (id) { this.byId.delete(id); this.match.leave(id); this.restaff(); this.sync(); }
+    if (id) { this.byId.delete(id); this.forget(id); this.match.leave(id); this.restaff(); this.sync(); }
   }
   onDispose() { this.close(); }
   private close(): void { this.stop?.(); lobbies.delete(this); sideRooms.delete(this); }
@@ -187,7 +212,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
       const key = String(p.id);
       let i = s.players.get(key);
       if (!i || i.name !== p.name || i.bot !== p.bot) { i = new PlayerInfo(); i.id = p.id; i.name = p.name; i.bot = p.bot; s.players.set(key, i); }
-      i.weapon = p.weapon; i.place = p.place; i.voice = p.voice; i.kills = p.kills; i.deaths = p.deaths; i.alive = p.alive; i.connected = p.connected; i.vote = p.vote;
+      i.weapon = p.weapon; i.place = p.place; i.voice = p.voice; i.kills = p.kills; i.deaths = p.deaths; i.alive = p.alive; i.connected = p.connected; i.vote = p.vote; i.look = p.look; i.wins = p.wins;
     }
     for (const key of [...s.players.keys()]) if (!m.players.has(Number(key))) s.players.delete(key);
   }
