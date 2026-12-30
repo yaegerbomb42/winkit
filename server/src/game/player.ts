@@ -35,6 +35,9 @@ export class Player {
   /** Since the last footfall. */
   readonly gait = { x: 0, z: 0, walked: 0, grounded: true };
 
+  /** Tick at which they have all their building charges again. */
+  builtFull = 0;
+
   // ---- Use button
   /** Down in the last command the client really sent; a silent spell does not count as letting go. */
   useHeld = false;

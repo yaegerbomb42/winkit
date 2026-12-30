@@ -11,6 +11,7 @@ import { Crew } from "./game/crew";
 import { Match } from "./game/match";
 import { Nav } from "./game/nav";
 import { keyOf, openStore, type Store } from "./season/store";
+import { buildRules } from "./rules";
 import { ticker, traffic } from "./ticker";
 
 export const PlayerInfo = schema({
@@ -54,6 +55,7 @@ const SPECTATOR_SLOTS = 4;
 const limit = (value: string | undefined, otherwise: number): number => { const n = Number(value); return value && Number.isInteger(n) && n >= 0 ? n : otherwise; };
 /** Two big public matches, and a few small private or practice ones that never take their place. Refuse more rather than slow down the running ones. */
 export const LOBBIES = limit(process.env.LOBBIES, 2), PRIVATE_ROOMS = limit(process.env.PRIVATE_ROOMS, 2);
+const RULES_OF_BUILDING = buildRules(process.env);
 /** Private and practice matches running here. */
 const sideRooms = new Set<MatchRoom>();
 
@@ -75,7 +77,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.patchRate = 100;
     this.roomId = newCode(); // The room id is the invite code.
     const turn = opened++ % TURNS;
-    this.match = new Match({ isPrivate, turn, drop: !practising, ...(isPrivate ? {} : { staff: () => this.staff(), settled: (id, facts) => this.settled(id, facts) }) }, world(), {
+    this.match = new Match({ isPrivate, turn, drop: !practising, build: RULES_OF_BUILDING, ...(isPrivate ? {} : { staff: () => this.staff(), settled: (id, facts) => this.settled(id, facts) }) }, world(), {
       send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
     });
     if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav()); lobbies.add(this); } else sideRooms.add(this);
@@ -96,10 +98,11 @@ export class MatchRoom extends Room<{ state: RoomState }> {
         if (id) fn(id, (msg && typeof msg === "object" ? msg : {}) as Partial<T>);
       });
     this.onMessage("hello", (client: Client) => {
-      const welcome: ServerMessages["welcome"] = { id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, crates: this.match.crates.list, burnt: this.match.scenery.spent(), flight: this.match.flight, earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
+      const welcome: ServerMessages["welcome"] = { id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, crates: this.match.crates.list, burnt: this.match.scenery.spent(), flight: this.match.flight, pieces: this.match.building.rows(), rules: this.match.building.rules, full: this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.builtFull ?? 0, earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
       client.send("welcome", welcome);
     });
     if (practising) on<ClientMessages["practice"]>("practice", (id, msg) => { practice(this.match, id, msg); }); else on("start", (id) => this.match.requestStart(id));
+    on("build", (id, msg) => { this.match.building.ask(id, msg); });
     on("look", (id) => { this.dress(id); });
     on("streak", (id) => { this.match.streaks.callIn(id); });
     on<{ yes: boolean }>("rematch", (id, m) => this.match.vote(id, m.yes === true));

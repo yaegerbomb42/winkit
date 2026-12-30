@@ -12,6 +12,12 @@ services:
       WORKERS: ${WORKERS:-1}
       METRICS: ${METRICS:-0}
       NTFY_URL: ${NTFY_URL-https://ntfy.sh/winkit}
+      # How building plays; empty keeps the defaults
+      BUILD_CHARGES: ${BUILD_CHARGES:-}
+      BUILD_RECHARGE: ${BUILD_RECHARGE:-}
+      BUILD_HEALTH: ${BUILD_HEALTH:-}
+      BUILD_PER_PLAYER: ${BUILD_PER_PLAYER:-}
+      BUILD_PER_MATCH: ${BUILD_PER_MATCH:-}
     volumes: [progress:/app/data]
     logging: { options: { max-size: 10m, max-file: "3" } }
   caddy:

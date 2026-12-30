@@ -4,6 +4,7 @@ import {
   BELL, BTN, CAUSE, VEHICLES, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, spring, viewDir, zoneMargin,
   type Crate, type EntitySample, type KillClip, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
+import { Built } from "./built";
 import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
 import { CHASE, DropShow, rushFov, seated } from "./drop";
 import { Energy } from "./energy";
@@ -50,7 +51,7 @@ const REPLAY_AFTER = 1100, SKIP_AFTER = 0.35;
 
 /** Glues input, prediction, remote players, rendering, sound and HUD into one frame. */
 export class Game {
-  readonly phys = new WorldPhysics(meridian());
+  readonly phys = new WorldPhysics(meridian()).fork(); private built = new Built(this.phys);
   get map() { return this.phys.map; }
   readonly audio = new AudioSystem(() => this.phys);
   readonly input: Input; readonly view: View; readonly net: Net; readonly predict: Predictor; readonly remote = new RemoteWorld(); readonly killcam: KillCam; readonly voice: Voice; readonly streaks: StreakBoard; readonly drop: DropShow;
@@ -93,7 +94,7 @@ export class Game {
   begin(spectating = false) { this.resetSession(); this.spectating = spectating; this.input.active = true; this.ui.enterMatch(); }
   private resetSession() {
     this.season.latest = null;
-    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
+    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
   leave() { this.net.leave(); this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.showMenu(); }
 
@@ -101,7 +102,7 @@ export class Game {
     const h: Handlers = {
       snapshot: (b) => this.onSnapshot(readSnapshot(b)),
       state: (s) => { this.state = s; this.onState(s); this.ui.roster(); },
-      welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : portal.outdated); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = this.drop.me = m.id; this.drop.set(m.flight, m.id); void this.voice.apply(); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.ui.roster(); },
+      welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : portal.outdated); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = this.drop.me = m.id; this.drop.set(m.flight, m.id); void this.voice.apply(); this.built.set(m.pieces); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.ui.roster(); },
       spawn: (m) => { this.predict.reset(); this.input.yaw = m.yaw; this.input.pitch = 0; this.input.reset(); this.view.vm.spawned(); this.climb = LEVEL; this.killer = 0; this.skipReplay(); },
       hit: (m) => { if (this.phase === "live") this.energy.hit(m, performance.now()); this.ui.hitmarker(m.region === 0, m.kill); this.audio.play(m.region === 0 ? "markHead" : "mark", m.region === 0 ? 0.75 : 0.6, 0.98 + Math.random() * 0.04 + Math.min(0.25, m.damage / 500)); this.view.actors.get(m.victim)?.soldier.hit(); const t = this.remote.tracks.get(m.victim)?.out, p = t && this.view.project(t.x, t.y + t.eye * t.size * (m.region === 0 ? 1.05 : 0.8), t.z); if (p) this.ui.damage(m.victim, p.x, p.y, m.damage, m.region === 0, m.kill); },
       hurt: (m) => { if (!m.from) { this.audio.play("hurt", 0.35); this.ui.scorch(m.damage); return; } this.ui.damageFrom(Math.atan2(-(m.x - this.predict.cur.x), -(m.z - this.predict.cur.z)), m.damage, () => this.input.yaw); this.audio.play("hurt", clamp(m.damage / 40, 0.4, 1)); },
@@ -136,6 +137,9 @@ export class Game {
       flight: (m) => { this.drop.set(m, this.me); const c = this.drop.course; if (c) { this.input.yaw = c.yaw + Math.PI; this.input.pitch = LOOK_DOWN; } },
       crater: (m) => { this.shake = Math.max(this.shake, this.drop.crater(m, this.me, lookOf(this.rowOf(m.id)).crater)); },
       progress: (m) => { for (const name of this.season.got(m)) this.ui.notice(`Unlocked: ${name}`); this.ui.progress(); },
+      piece: (m) => this.built.put(m),
+      gone: (m) => this.built.gone(m),
+      crack: () => {}, charges: () => {}, refused: () => {}, // Nothing on the page can build yet, so nobody hears these
       dropped: () => this.ui.connection("Connection lost. Reconnecting…"),
       restored: () => { this.ui.connection(""); this.voice.reset(); this.voice.me = this.me; this.predict.reset(); this.remote.reset(); },
       left: (reason) => { this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.connection(""); this.ui.showMenu(reason); },

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client, type Room } from "@colyseus/sdk";
-import { MAX_PLAYERS, MOVE, MSG, TIME_CHOICES, WEAPONS, Writer, buildMapMeshes, defaultSettings, meridian, readSnapshot, voiceGain, writeCommand, type JoinOptions, type ServerMessages, type Snapshot } from "@winkit/shared";
+import { KIND, MAX_PLAYERS, MOVE, MSG, TIME_CHOICES, WEAPONS, Writer, buildMapMeshes, defaultSettings, meridian, readSnapshot, voiceGain, writeCommand, type JoinOptions, type PieceRow, type ServerMessages, type Snapshot } from "@winkit/shared";
 import { Online, until, type Guest } from "./online";
 
 /* Real server, real sockets, no browser: matchmaking, codes, isolation and hostile input. */
@@ -11,6 +11,17 @@ const matchIn = (id: string) => net.roomOf(id)!.match, leaveAll = () => net.leav
 
 beforeAll(() => net.start());
 afterAll(() => net.stop());
+
+describe("building over the wire", () => {
+  it("reaches everybody, and whoever comes later hears of it in the welcome", async () => {
+    const a = await bot((c) => c.create("match", { private: true })), m = matchIn(a.room.roomId), p = m.players.get(a.id)!, heard: PieceRow[] = []; a.room.onMessage("piece", (r: PieceRow) => { heard.push(r); });
+    const s = p.sim, at = { kind: KIND.wall, h: Math.round(s.y * 100) }, i = Math.floor(s.x / 3), j = Math.floor(s.z / 3);
+    a.room.send("build", { kind: "wall" }); a.room.send("build", null); for (let k = 0; k < 9; k++) a.room.send("build", { ...at, i: i + (k % 3) - 1, j: j + Math.floor(k / 3) - 1, turn: k % 4 });
+    await until(() => heard.length > 0); let late: ServerMessages["welcome"] | null = null;
+    const b = net.track(await new Client(net.url).joinById(a.room.roomId, {})); b.onMessage("*", () => {}); b.onMessage("welcome", (w: ServerMessages["welcome"]) => { late = w; }); b.send("hello", {}); await until(() => late);
+    expect(late!.pieces).toEqual(m.building.rows()); expect(late!.pieces).toContainEqual(heard[0]); expect(late!.rules).toEqual(m.building.rules); await leaveAll();
+  });
+});
 
 describe("matchmaking", () => {
   it("fills a public room to 50 then opens another", async () => {

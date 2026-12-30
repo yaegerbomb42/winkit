@@ -13,6 +13,13 @@ const SHOT = 0xffff0001, MOVEABLE = 0xffff0002; // (membership << 16) | filter
 const CELL = 4;
 /** Metres taken off a box when it is tested alone, so that rounding never hides anybody. */
 const EDGE = 0.002;
+/** Metres that something new under somebody's feet may lift them. */
+const LIFT = 1;
+
+/** Yaw, then pitch, as a quaternion. */
+const turnOf = ({ yaw, pitch }: MapBox): RAPIER.Rotation => {
+  const a = yaw / 2, p = pitch / 2; return { x: Math.cos(a) * Math.sin(p), y: Math.sin(a) * Math.cos(p), z: -Math.sin(a) * Math.sin(p), w: Math.cos(a) * Math.cos(p) };
+};
 
 /**
  * World queries, shared by the server and by client prediction. The map never changes and one copy of it
@@ -64,8 +71,7 @@ export class WorldPhysics {
   get pieces(): number { return this.own?.size ?? 0; }
 
   private add(b: MapBox) {
-    const ha = b.yaw / 2, hp = b.pitch / 2;
-    const q = { x: Math.cos(ha) * Math.sin(hp), y: Math.sin(ha) * Math.cos(hp), z: -Math.sin(ha) * Math.sin(hp), w: Math.cos(ha) * Math.cos(hp) };
+    const q = turnOf(b);
     const col = this.rapier.createCollider(RAPIER.ColliderDesc.cuboid(b.sx / 2, b.sy / 2, b.sz / 2)
       .setTranslation(b.x, b.y, b.z).setRotation(q)
       .setCollisionGroups((((b.shot ? 1 : 0) | (b.move ? 2 : 0)) << 16) | 0xffff));
@@ -120,6 +126,22 @@ export class WorldPhysics {
   /** Whether this one box blocks the line. Far cheaper than asking about all of them; right at an edge it may say no. */
   blocks(s: Solid, ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
     return !s.gone && enters(s, ax, ay, az, bx - ax, by - ay, bz - az, 1, EDGE, this.entry);
+  }
+
+  // ---- Building: what the map alone says, whatever stands in this match
+
+  /** Metres down to the map, or -1. */
+  groundBelow(x: number, y: number, z: number, max: number): number {
+    const r = this.ray; r.origin.x = x; r.origin.y = y; r.origin.z = z; r.dir.x = 0; r.dir.y = -1; r.dir.z = 0;
+    return this.rapier.castRay(r, max, true, undefined, MOVEABLE)?.timeOfImpact ?? -1;
+  }
+  /** Whether any of the map is inside a box. */
+  mapIn(b: MapBox): boolean {
+    return this.rapier.intersectionWithShape(b, turnOf(b), new RAPIER.Cuboid(b.sx / 2, b.sy / 2, b.sz / 2), undefined, MOVEABLE) !== null;
+  }
+  /** Whether boxes that are not there yet would be in a body. Those that would only lift it a little are not. */
+  inBody(boxes: readonly MapBox[], x: number, y: number, z: number, h: number, r: number): boolean {
+    return boxes.some((b) => this.contact(solidOf(b), x, y, z, h, r, MOVE.stepHeight) && !(this.c.ny > MOVE.walkableNormalY && this.c.depth / this.c.ny < LIFT));
   }
 
   // ---- Capsule locomotion
