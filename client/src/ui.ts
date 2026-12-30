@@ -1,6 +1,6 @@
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css";
-import { BOTS_UP_TO, BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
+import { BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
 import type { Game } from "./game";
 import { leaderboard } from "./leaderboard";
 import { showLobbies } from "./lobbies";
@@ -123,7 +123,7 @@ export class UI {
       const kit = $(".kit", n); if (s.practice && kit.hidden) { kit.hidden = false; kit.append(practiceKit((give, i) => { g.net.send("practice", { give, i }); g.audio.unlock(); g.audio.play("ui", 0.5); })); }
       $("h2", n).textContent = s.practice ? "Practice" : waiting ? RULES.name : g.outOfIt ? "Standings" : "Paused"; $(".invite", n).hidden = !s.isPrivate; $(".invite strong", n).textContent = s.code; if (s.isPrivate) history.replaceState(null, "", `#${s.code}`);
       const starter = s.players.get(String(s.host))?.name ?? "the host";
-      $(".sub", n).textContent = g.spectating ? "You are watching this match" : s.practice ? "Take anything, then press Resume. Press Escape to come back here" : !waiting ? (s.phase === "live" && !g.alive ? "The match is still running. Watch it, and play in the next one" : "The match is still running") : s.phaseEnd ? `More players can still join. ${[...s.players.values()].length > BOTS_UP_TO ? "People only, no bots" : `Bots fill the empty places until ${BOTS_UP_TO + 1} people are here`}` : s.isPrivate ? (host ? "Share the code, then start when everyone is in" : `Waiting for ${starter} to start`) : "Waiting for more players";
+      $(".sub", n).textContent = g.spectating ? "You are watching this match" : s.practice ? "Take anything, then press Resume. Press Escape to come back here" : !waiting ? (s.phase === "live" && !g.alive ? "The match is still running. Watch it, and play in the next one" : "The match is still running") : s.phaseEnd ? `More players can still join. Bots fill the empty places` : s.isPrivate ? (host ? "Share the code, then start when everyone is in" : `Waiting for ${starter} to start`) : "Waiting for more players";
       this.lobbyClock(g); n.classList.toggle("ranking", g.outOfIt); if (g.outOfIt) this.drawStandings($(".teams", n), s); else this.set($(".teams", n), this.tables(), true);
       n.classList.toggle("lobbying", waiting); n.classList.toggle("practising", s.practice); this.drawSettings($(".matchset", n), s, host && waiting);
       const key = `${waiting && host}|${waiting}|${g.spectating}`; if (key !== shape) {

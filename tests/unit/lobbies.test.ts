@@ -12,7 +12,7 @@ describe("the live count on the start menu", () => {
     expect(describeLobby({ phase: "live", people: 1, bots: 49, startsIn: 0 })).toEqual({ state: "Playing", who: "1 person, 49 bots" });
     expect(describeLobby({ phase: "countdown", people: 2, bots: 48, startsIn: 0 })).toEqual({ state: "Starting", who: "2 people, 48 bots" });
     expect(describeLobby({ phase: "waiting", people: 2, bots: 0, startsIn: 0 })).toEqual({ state: "Waiting", who: "2 people, bots join at the start" });
-    expect(describeLobby({ phase: "waiting", people: 4, bots: 0, startsIn: 0 }).who).toBe("4 people, no bots"); expect(describeLobby({ phase: "live", people: 30, bots: 0, startsIn: 0 }).who).toBe("30 people, no bots");
+    expect(describeLobby({ phase: "waiting", people: 4, bots: 0, startsIn: 0 }).who).toBe("4 people, bots join at the start"); expect(describeLobby({ phase: "waiting", people: 50, bots: 0, startsIn: 0 }).who).toBe("50 people, no bots"); expect(describeLobby({ phase: "live", people: 50, bots: 0, startsIn: 0 }).who).toBe("50 people, no bots");
   });
   it("counts down to the first match that can still be joined", () => {
     expect(nextStart([{ phase: "live", people: 1, bots: 49, startsIn: 0 }, { phase: "waiting", people: 1, bots: 0, startsIn: 42 }, { phase: "countdown", people: 1, bots: 49, startsIn: 7 }])).toBe(7);

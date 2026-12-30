@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
 import {
-  MAX_PLAYERS, PUBLIC_SIZE, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, crowd, meridian, readCommand,
+  MAX_PLAYERS, PUBLIC_SIZE, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, meridian, readCommand,
   type ClientMessages, type JoinOptions, type LobbyInfo, type ServerMessages,
 } from "@winkit/shared";
 import { logFault } from "./faults";
@@ -115,8 +115,8 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.match.join(id, this.uniqueName(cleanName(o?.name)));
     this.restaff(); this.sync();
   }
-  /** Bots for one, two or three people; nobody but people from four on. */
-  private staff(): void { this.crew?.staff(crowd(this.match.people.length)); }
+  /** Bots for every place nobody took. */
+  private staff(): void { this.crew?.staff(PUBLIC_SIZE); }
   /** Somebody came or went after the bots were called in, but before the fight. */
   private restaff(): void { if (this.match.phase === "countdown" && this.match.people.length) this.staff(); }
   /** The id for somebody new, or 0 when there is no place. People come first: in a full match a bot gives up its place. */

@@ -10,7 +10,7 @@ A multiplayer first-person shooter that runs in the browser. Twelve weapons, fou
 - Red fuel drums that blow up and set each other off, a church bell that rings across the map when shot, crows that give away a gunfight
 - Whoever won the last match wears a crown in the next, and every match ends with awards
 - Kill streaks: drones, dogs, vehicles, lightning and heavy armour for staying alive
-- Two public matches at a time, 50 players each. They start for one person too: with up to three people bots fill them to 50, with more there are none. Bots are marked everywhere, with a tag above the head that Settings can switch off, and give up their place when a person joins. Whoever arrives after the start gets the other match, or watches and plays the next one when both are running. A match starts a minute after the first person joins, and the start menu counts down to it. The start menu shows how many people and bots are in each match
+- Two public matches at a time, 50 players each. They start for one person too: bots fill every place nobody took. Bots are marked everywhere, with a tag above the head that Settings can switch off, and give up their place when a person joins. Whoever arrives after the start gets the other match, or watches and plays the next one when both are running. A match starts a minute after the first person joins, and the start menu counts down to it. The start menu shows how many people and bots are in each match
 - Public matchmaking, and private matches without bots with a six-character code or link
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
 - Practice room: any weapon, vehicle or reward at a click, and targets to shoot at

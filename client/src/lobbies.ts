@@ -1,4 +1,4 @@
-import { BOTS_UP_TO, RULES, type LobbyInfo, type Phase } from "@winkit/shared";
+import { PUBLIC_SIZE, RULES, type LobbyInfo, type Phase } from "@winkit/shared";
 
 /* The live count on the start menu: when the next match starts, and how many people and bots are in each public one. */
 const EVERY = 4000, TICK = 250, DRIFT = 1500, TIMEOUT = 3500, MOST_ROWS = 6;
@@ -29,7 +29,7 @@ export function nextStart(all: readonly LobbyInfo[]): number | null {
   return open.length ? Math.min(...open) : null;
 }
 export function describeLobby(l: LobbyInfo): { state: string; who: string } {
-  return { state: STATES[l.phase], who: `${people(l.people)}, ${l.phase === "waiting" && l.people <= BOTS_UP_TO && !l.bots ? "bots join at the start" : l.bots ? bots(l.bots) : "no bots"}` };
+  return { state: STATES[l.phase], who: `${people(l.people)}, ${l.phase === "waiting" && l.people < PUBLIC_SIZE && !l.bots ? "bots join at the start" : l.bots ? bots(l.bots) : "no bots"}` };
 }
 
 /** Keeps `box` up to date for as long as it is on the page. Stays hidden while the server cannot be asked. */
