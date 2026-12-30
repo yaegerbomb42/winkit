@@ -74,6 +74,14 @@ describe("cheating clients", () => {
     const c = cmd({ seq: 5, mx: 0.3, my: -1, yaw: 1.2345678, pitch: -0.5, view: 99.25 }); quantizeCommand(c); expect(readCommand(enc(c))).toEqual(c);
     const g = duel(); const n = g.a.lastSeq; g.m.command(1, cmd({ seq: n, my: 1 })); expect(g.a.queue).toHaveLength(0);
   });
+  /** A browser that stuttered sends everything at once, more than the server is ready to catch up on. */
+  const burst = (g: ReturnType<typeof duel>, buttons: (i: number) => number): void => { for (let i = 0; i < 14; i++) g.input(g.a, { buttons: buttons(i) }); g.ticks(6); };
+  it("answers a button that was tapped during a stutter", () => {
+    const g = duel(); g.a.sim.hasPounce = 1; burst(g, (i) => (i === 4 ? BTN.pounce : 0)); expect(g.a.dropped).toBeGreaterThan(0); expect(g.a.sim.hasPounce).toBe(0); expect(g.a.sim.y).toBeGreaterThan(0.3);
+  });
+  it("does not go on firing when the trigger was let go during a stutter", () => {
+    const g = duel(); g.input(g.a, { buttons: BTN.fire }); g.ticks(1); const left = g.a.sim.ammo; g.a.sim.fireCd = 0; burst(g, (i) => (i < 4 ? BTN.fire : 0)); expect(g.a.dropped).toBeGreaterThan(0); expect(g.a.sim.ammo).toBe(left);
+  });
   it("dead players cannot act and a kill counts once", () => {
     const g = duel(); g.b.health = 1;
     g.ticks(12, () => { g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.input(g.b, { my: 1, buttons: BTN.fire }); });

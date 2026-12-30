@@ -32,6 +32,8 @@ export interface MatchOptions {
 }
 
 const secs = (s: number) => Math.round(s * TICK_RATE);
+/** Buttons that went down somewhere in `skipped`. What was held from before, in `held`, is no new press. */
+const pressedIn = (skipped: readonly Command[], held: number): number => skipped.reduce((all, c, i) => all | (c.buttons & ~(skipped[i - 1]?.buttons ?? held)), 0);
 const CLIP_STEP = 3;
 const sample = (): EntitySample => ({ id: 0, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 0, weapon: 0, size: 1 });
 /** Shots remembered for a killcam. */
@@ -293,6 +295,7 @@ export class Match {
     if (p.queue.length > 8) { // Hopelessly behind: skip ahead instead of adding lag forever.
       const skip = p.queue.splice(0, p.queue.length - 3);
       p.lastSeq = skip.at(-1)!.seq; p.dropped += skip.length;
+      const next = p.queue[0]!; p.queue[0] = { ...next, buttons: next.buttons | pressedIn(skip, p.sim.prev) }; // The way is lost, a press is not
     }
     if (!p.queue.length) {
       if (++p.starved > NET.starveTicks) { // Silent client: gravity still applies.
