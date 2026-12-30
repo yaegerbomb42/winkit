@@ -100,7 +100,7 @@ Kills without dying earn rewards. They wait until you call them in with B, oldes
 | 8 | Dog Pack | Three attack dogs at once |
 | 10 | Thunderstorm | Six bolts look for people out in the open |
 
-Steer with A and D; the view turns with the vehicle and the mouse looks around. Hold Shift for the turbo. Space hops, and held it slides. C is the horn. Vehicles bounce off walls and hard landings, and turn in the air. Press E to get out. Fourteen stand on the map at the start of a public match, shown on the map, and anyone can take one that is parked.
+Steer with A and D; the view turns with the vehicle and the mouse looks around. Hold Shift for the turbo. Space hops, and held it slides. C is the horn. Vehicles bounce off walls and hard landings, and turn in the air. They have weight: a car sends an ATV flying, a hit on the tail spins it, and parked ones are knocked into the next. A hard crash hurts, a harder one throws you out, and a drum of fuel in the way goes up. Jump out at speed and yours rolls on without you. Press E to get out. Fourteen stand on the map at the start of a public match, shown on the map, and anyone can take one that is parked.
 
 ## Tests
 

@@ -51,6 +51,8 @@ export const VEHICLES: readonly (VehicleDef | null)[] = [
 export const RIDE = { none: 0, atv: 1, car: 2, ramSpeed: 6, ramEvery: 0.7, reach: 2.8 } as const;
 /** A vehicle nobody is in. */
 export interface Parked { id: number; kind: number; x: number; y: number; z: number; yaw: number }
+/** One that rolls or flies by itself: id, place, heading, and 1 while it is off the ground. */
+export type RollRow = [id: number, x: number, y: number, z: number, yaw: number, air: number];
 export const canBoard = (s: SimState, v: Parked): boolean => !s.ride && Math.hypot(v.x - s.x, v.z - s.z) <= RIDE.reach && Math.abs(v.y - s.y) < 1.6;
 
 const HANDLING = {

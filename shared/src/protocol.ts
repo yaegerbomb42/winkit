@@ -4,7 +4,7 @@ import type { Crate } from "./crates";
 import type { KillClip } from "./killcam";
 import type { Flight } from "./planes";
 import type { Flyer, Resting } from "./projectile";
-import type { Bolt, DogRow, Parked } from "./streaks";
+import type { Bolt, DogRow, Parked, RollRow } from "./streaks";
 import type { Progress } from "./season";
 import type { Zone } from "./zone";
 
@@ -57,6 +57,9 @@ export interface ServerMessages {
   /** A vehicle standing somewhere, and somebody getting into it (0: it was cleared away). */
   park: Parked;
   board: { id: number; by: number };
+  /** Vehicles nobody drives that moved, and two vehicles running into each other at `hit` m/s. */
+  roll: RollRow[];
+  crash: { x: number; y: number; z: number; hit: number };
   /** Voice chat set-up between two browsers, passed on unread. */
   rtc: { from: number; data: unknown };
   end: { winner: number; reason: "time" | "last"; clip: KillClip | null; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
@@ -80,7 +83,7 @@ export interface ClientMessages {
   rtc: { to: number; data: unknown };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 17;
+export const PROTOCOL_VERSION = 18;
 export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 /** As long as the longest name on CrazyGames. */
 export const NAME_LENGTH = 20;

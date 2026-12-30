@@ -363,7 +363,7 @@ export class Match {
     const from = this.players.get(by); if (from) this.shockwave(from, x, y, z, { radius: FUEL.radius, damage: FUEL.damage, weapon: CAUSE.fuel, lag: 0, origin: [from.sim.x, from.sim.y, from.sim.z] }, null);
   }
   private shockwave(from: Player, x: number, y: number, z: number, b: { radius: number; damage: number; weapon: number; lag: number; origin: [number, number, number] }, direct: { who: Player; region: number } | null) {
-    const hits: Hits = new Map(), o = b.origin;
+    const hits: Hits = new Map(), o = b.origin; this.streaks.traffic.blast(from.id, x, y, z, b.radius);
     for (const q of this.players.values()) {
       if (!q.alive) continue; const s = q.sim, mid = s.y + 0.9 * s.size, d = Math.max(0, Math.hypot(s.x - x, mid - y, s.z - z) - 0.4); if (d >= b.radius) continue;
       if (q !== direct?.who && !this.phys.clear(x, y, z, s.x, mid, s.z) && !this.phys.clear(x, y, z, s.x, s.y + s.eye * s.size, s.z)) continue;
@@ -631,7 +631,7 @@ export class Match {
       told.add(q.id);
       const s = q.sim, e = this.pose;
       e.id = q.id; e.flags = q.flags(t);
-      e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.size = s.size; e.weapon = s.weapon;
+      e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.size = s.size; e.weapon = s.weapon; e.head = s.rideYaw;
       writeEntity(w, e); n++;
     }
     w.view.setUint8(at, n);

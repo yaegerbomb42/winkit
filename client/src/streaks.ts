@@ -1,8 +1,10 @@
-import { CAUSE, DOG, RIDE, ST, STREAK, STREAKS, VEHICLES, canBoard, type Bolt, type DogRow, type Parked, type ServerMessages, type SimState, type Vec3 } from "@winkit/shared";
+import { CAUSE, DOG, RIDE, ST, STREAK, STREAKS, VEHICLES, canBoard, type Bolt, type DogRow, type Parked, type RollRow, type ServerMessages, type SimState, type Vec3 } from "@winkit/shared";
 import type { AudioSystem } from "./audio";
 import type { View } from "./render/view";
 import type { UI } from "./ui";
 
+/** Closing speed of a crash as loud as they get. */
+const CRUNCH = 38;
 const BARK_EVERY = 1100, ENGINE_EVERY = 150, HONK_EVERY = 300, /** How long the keys of a vehicle are shown after getting in. */ LESSON = 6000;
 
 /** The player's side of kill streaks: what is waiting to be called in, and the sight and sound of what others called. */
@@ -27,6 +29,13 @@ export class StreakBoard {
   }
   setDogs(rows: DogRow[]): void { this.view.machines.setDogs(rows); }
   park(v: Parked): void { this.parked.set(v.id, v); this.view.machines.park(v); }
+  /** Vehicles nobody drives that were knocked about. */
+  roll(rows: RollRow[]): void { for (const r of rows) { const [id, x, y, z, yaw] = r, v = this.parked.get(id); if (!v) continue; this.parked.set(id, { ...v, x, y, z, yaw }); this.view.machines.roll(r); } }
+  /** Metal on metal: louder, deeper and brighter the harder it was. */
+  crash(m: ServerMessages["crash"], ear: Vec3): void {
+    const k = Math.min(1, m.hit / CRUNCH), near = Math.max(0, 1 - Math.hypot(m.x - ear.x, m.y - ear.y, m.z - ear.z) / 30); this.audio.at("thunk", m, 0.5 + k * 0.5, 130, 1.05 - k * 0.45); this.audio.at("land", m, 0.4 + k * 0.6, 110, 0.9 - k * 0.35);
+    this.view.effects.sparks(m, 0, 0, Math.round(8 + k * 40)); if (k > 0.5) this.view.effects.slam({ x: m.x, y: m.y - 0.5, z: m.z }, k * 1.5); this.shaken = Math.max(this.shaken, near * k * 1.1);
+  }
   board(id: number): void { this.parked.delete(id); this.view.machines.board(id); }
   /** The spot glows and crackles first: that is the warning. */
   bolt(b: Bolt, now: number): void { this.due.push({ b, at: now + b.wait * 1000 }); this.view.effects.ring(b, 0, 1, 0, STREAK.boltRadius, b.wait, 0x9fc8ff); this.audio.at("crackle", b, 1, 70); }

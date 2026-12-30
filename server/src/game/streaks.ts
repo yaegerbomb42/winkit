@@ -4,9 +4,12 @@ import {
 } from "@winkit/shared";
 import type { MatchSink } from "./match";
 import type { Player } from "./player";
+import type { Scenery } from "./scenery";
+import { Traffic } from "./traffic";
 
 /** What this needs from the match it belongs to. */
 export interface StreakHost {
+  readonly scenery: Pick<Scenery, "shaken">;
   readonly players: Map<number, Player>; readonly phys: WorldPhysics; readonly sink: MatchSink; readonly tickNo: number; readonly phase: Phase;
   harm(from: Player, to: Player, cause: number, amount: number, distance?: number): void;
 }
@@ -19,6 +22,9 @@ const TRAIL = 16, DOG_SEND_EVERY = 4, THINK_EVERY = 8, SKY = 120, FOLLOW = 4, PR
 const LOT = { count: 14, apart: 32, room: 9, ways: 5 } as const;
 /** Dogs closer together than this nudge each other this far every tick. */
 const APART = 1.1, SHOVE = 0.02;
+/** Seconds after getting out in which no vehicle hurts them, and the share of its speed they jump out with. */
+const SPARED = 1.2, BAIL = 0.6;
+interface Moving { x: number; y: number; z: number; vx: number; vz: number }
 const DETOURS = [0, 0.6, 1.2, 1.9, 2.6] as const;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const flat = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -31,7 +37,9 @@ export class Streaks {
   private storm: { at: number; by: number }[] = [];
   private rammed = new Map<number, number>();
   private nextId = 1; private hadDogs = false;
-  constructor(private m: StreakHost) {}
+  /** Vehicles running into each other, and those nobody drives. */
+  readonly traffic: Traffic;
+  constructor(private m: StreakHost) { this.traffic = new Traffic(m, this); }
 
   // ---- Earning and calling in
 
@@ -54,7 +62,7 @@ export class Streaks {
   /** Everything off the map. */
   clear() {
     for (const v of this.parked) this.m.sink.send(null, "board", { id: v.id, by: 0 });
-    this.parked = []; this.dogs = []; this.strikes = []; this.storm = []; this.rammed.clear();
+    this.parked = []; this.dogs = []; this.strikes = []; this.storm = []; this.rammed.clear(); this.traffic.clear();
   }
   /** The oldest reward goes off. One that cannot work here is kept for later. */
   callIn(id: number): boolean {
@@ -97,13 +105,15 @@ export class Streaks {
   private mount(p: Player, kind: number, yaw: number): boolean {
     const s = p.sim, v = VEHICLES[kind]!;
     if (s.ride || !this.m.phys.fits(s.x, s.y, s.z, v.height, v.radius)) return false;
-    s.ride = kind; s.wheel = 0; s.rideYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw)); s.vx = s.vz = 0; s.flashT = 0; s.crouched = 0; s.mode = 0;
+    s.ride = kind; s.wheel = 0; s.rideYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw)); s.skid = 0; s.vx = s.vz = 0; s.flashT = 0; s.crouched = 0; s.mode = 0;
     return true;
   }
-  private leaveVehicle(p: Player) {
+  private leaveVehicle(p: Player, by = p.id) {
     const s = p.sim, v = { id: this.nextId++, kind: s.ride, x: r2(s.x), y: r2(s.y), z: r2(s.z), yaw: r2(s.rideYaw) };
-    s.ride = RIDE.none; this.parked.push(v); this.m.sink.send(null, "park", v);
+    s.ride = RIDE.none; this.parked = [...this.parked, v]; this.m.sink.send(null, "park", v); this.traffic.release(v.id, s, by); s.skid = 0;
   }
+  /** Thrown out: what they drove rolls on, and spares them for a moment. */
+  abandon(p: Player, by: number): void { this.leaveVehicle(p, by); this.rammed.set(p.id, this.m.tickNo + secs(SPARED)); }
   /** Beside the vehicle, on whichever side has room: left, right, behind, then in front. */
   private stepDown(s: SimState, yaw: number, gap: number) {
     for (const turn of [Math.PI / 2, -Math.PI / 2, Math.PI, 0]) {
@@ -114,19 +124,19 @@ export class Streaks {
   /** E gets in and out. Returns whether this press did. */
   useVehicle(p: Player): boolean {
     const s = p.sim;
-    if (s.ride) { const v = VEHICLES[s.ride]!, yaw = s.rideYaw; this.leaveVehicle(p); s.vx = s.vz = 0; this.stepDown(s, yaw, v.bumper + BODY.radius); return true; }
-    const v = this.parked.find((q) => canBoard(s, q)); if (!v) return false;
+    if (s.ride) { const v = VEHICLES[s.ride]!, yaw = s.rideYaw; this.abandon(p, p.id); s.vx *= BAIL; s.vz *= BAIL; this.stepDown(s, yaw, v.bumper + BODY.radius); return true; }
+    const v = this.parked.find((q) => canBoard(s, q) && !this.traffic.busy(q.id)); if (!v) return false;
     const x = s.x, y = s.y, z = s.z; s.x = v.x; s.y = v.y; s.z = v.z;
     if (!this.mount(p, v.kind, v.yaw)) { s.x = x; s.y = y; s.z = z; return false; }
-    this.parked = this.parked.filter((q) => q !== v); this.m.sink.send(null, "board", { id: v.id, by: p.id });
+    this.parked = this.parked.filter((q) => q !== v); this.traffic.forget(v.id); this.m.sink.send(null, "board", { id: v.id, by: p.id });
     return true;
   }
-  /** Anyone standing where a moving vehicle is gets hit by it. */
-  private ram(p: Player) {
-    const s = p.sim, v = VEHICLES[s.ride], speed = Math.hypot(s.vx, s.vz), t = this.m.tickNo;
+  /** Anyone on foot where a moving vehicle is gets hit by it. Drivers have a crash instead: see Traffic. */
+  mow(p: Player, kind: number, s: Moving): void {
+    const v = VEHICLES[kind], speed = Math.hypot(s.vx, s.vz), t = this.m.tickNo;
     if (!v || speed < RIDE.ramSpeed) return;
     for (const q of this.m.players.values()) {
-      if (q === p || !q.alive || t < q.protectedUntil || t < (this.rammed.get(q.id) ?? 0)) continue;
+      if (q === p || !q.alive || q.sim.ride || t < q.protectedUntil || t < (this.rammed.get(q.id) ?? 0)) continue;
       const dx = q.sim.x - s.x, dz = q.sim.z - s.z;
       if (Math.hypot(dx, dz) > v.bumper || Math.abs(q.sim.y - s.y) > 1.4 || dx * s.vx + dz * s.vz < 0) continue;
       this.rammed.set(q.id, t + secs(RIDE.ramEvery)); this.toss(q.sim, s); this.m.harm(p, q, CAUSE.roadkill, speed * v.ram); if (this.m.phase === "ended") return;
@@ -134,7 +144,7 @@ export class Streaks {
   }
 
   /** Whoever survives a bumper goes where it was going, by air. */
-  private toss(q: SimState, by: SimState) {
+  private toss(q: SimState, by: Moving) {
     if (q.ride) return; q.vx = by.vx * STUNT.fling; q.vz = by.vz * STUNT.fling; q.vy = STUNT.toss; q.grounded = 0; if (q.mode) q.mode = 0;
   }
   /** Vehicles for anybody, standing in the open all over the map. `rnd` picks where. */
@@ -241,7 +251,8 @@ export class Streaks {
   /** Once a tick. Any of this may end the match, and then the rest must not happen. */
   step() {
     const t = this.m.tickNo, over = () => this.m.phase === "ended";
-    for (const p of this.m.players.values()) if (p.alive && p.sim.ride) { this.ram(p); if (over()) return; }
+    for (const p of this.m.players.values()) if (p.alive && p.sim.ride) { this.mow(p, p.sim.ride, p.sim); if (over()) return; }
+    this.traffic.step(); if (over()) return;
     for (const c of this.storm.filter((q) => q.at <= t)) { const q = this.exposed(c.by, this.storm.length); if (q) this.bolt(c.by, q.sim.x, q.sim.z); }
     this.storm = this.storm.filter((q) => q.at > t);
     const due = this.strikes.filter((b) => b.at <= t); this.strikes = this.strikes.filter((b) => b.at > t);

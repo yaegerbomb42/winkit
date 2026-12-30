@@ -130,6 +130,8 @@ export class Game {
       dogs: (m) => this.streaks.setDogs(m),
       bolt: (m) => this.streaks.bolt(m, performance.now()),
       park: (m) => this.streaks.park(m),
+      roll: (m) => this.streaks.roll(m),
+      crash: (m) => this.streaks.crash(m, this.view.camera.position),
       board: (m) => { this.streaks.board(m.id); if (m.by === this.me) this.audio.play("bolt", 0.6, 0.7); },
       flight: (m) => { this.drop.set(m, this.me); const c = this.drop.course; if (c) { this.input.yaw = c.yaw + Math.PI; this.input.pitch = LOOK_DOWN; } },
       crater: (m) => { this.shake = Math.max(this.shake, this.drop.crater(m, this.me, lookOf(this.rowOf(m.id)).crater)); },
@@ -408,7 +410,7 @@ export class Game {
       if (!t.shown || id === this.me) continue;
       const a = this.view.actor(id, t.out.weapon), at = this.drop.mate(t.out, FL.dive, dt), e = at ?? t.out, s = a.soldier, visible = !!at && (this.drop.inside || this.view.cull(a, e, this.phys, now));
       s.root.visible = visible; if (visible) { this.dressUp(s, id); s.update(e, dt, this.drop.carried(t.out, FL.dive)); if (this.ended && id === this.state?.champion) s.strike(lookOf(this.rowOf(id)).pose, now / 1000); this.tells(e, dt); } const kind = e.flags & FL.car ? RIDE.car : e.flags & FL.atv ? RIDE.atv : RIDE.none;
-      if (kind) { this.streaks.engine(id, kind, e, this.view.machines.ride(id, kind, e.x, e.y, e.z, e.yaw, dt, null, { turbo: (e.flags & FL.sprint) !== 0, grounded: (e.flags & FL.grounded) !== 0 }), false, now); this.view.machines.carry(id, s.root); if (e.flags & FL.horn) this.streaks.honk(id, e, false, now); continue; }
+      if (kind) { this.streaks.engine(id, kind, e, this.view.machines.ride(id, kind, e.x, e.y, e.z, e.yaw, dt, e.head ?? null, { turbo: (e.flags & FL.sprint) !== 0, grounded: (e.flags & FL.grounded) !== 0 }), false, now); this.view.machines.carry(id, s.root); if (e.flags & FL.horn) this.streaks.honk(id, e, false, now); continue; }
       if (e.y > SKY) { this.strides.delete(id); if (visible && e.flags & FL.dive && Math.random() < dt * 5) this.view.effects.vapour(e, -30, lookOf(this.rowOf(id)).trail); continue; }
       let k = this.strides.get(id); if (!k) this.strides.set(id, (k = { d: 0, x: e.x, z: e.z, g: true }));
       if (e.flags & FL.flash && visible) this.view.effects.streak(e, 0, 0);

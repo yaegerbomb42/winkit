@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { RIDE, lerpAngle, type DogRow, type Parked, type Vec3 } from "@winkit/shared";
+import { RIDE, lerpAngle, type DogRow, type Parked, type RollRow, type Vec3 } from "@winkit/shared";
 import { Kit, kitMaterial } from "./kit";
 
 const H = Math.PI / 2;
@@ -12,6 +12,10 @@ const UP = new THREE.Vector3(0, 1, 0);
 /** Parked further away than this they are not drawn. */
 const PARKED_SEEN = 170;
 interface DogView { root: THREE.Group; legs: THREE.Object3D[]; head: THREE.Object3D; tail: THREE.Object3D; to: THREE.Vector3; yaw: number; phase: number; owner: number }
+/** A vehicle nobody drives: where it is said to be, and how far it has turned over in the air. */
+interface Still { rig: Rig; at: THREE.Vector3; to: THREE.Vector3; yaw: number; air: boolean; tumble: number; /** Still on its way there. */ moving: boolean }
+/** How fast one turns over for each m/s, how fast it comes back onto its wheels, and the height it turns about. */
+const TUMBLE = { rate: 0.55, most: 9, settle: 7, mid: 0.65, jump: 9 } as const;
 interface Flash { mesh: THREE.Mesh; t: number }
 
 // ---- Models. Metres, -Z is forward, the origin is on the ground.
@@ -115,7 +119,7 @@ function boltShape(): THREE.BufferGeometry {
 /** Vehicles, dogs, the drone overhead and lightning: everything a kill streak puts into the world. */
 export class Machines {
   private mat: THREE.Material; private geo: { atv: THREE.BufferGeometry; bars: THREE.BufferGeometry; car: THREE.BufferGeometry; atvWheel: THREE.BufferGeometry; carWheel: THREE.BufferGeometry }; private dog = dogParts(); private legs = [this.dog.leg(true), this.dog.leg(false)];
-  private parked = new Map<number, Rig>(); private ridden = new Map<number, Ridden>(); private dogs = new Map<number, DogView>(); private flashes: Flash[] = [];
+  private parked = new Map<number, Still>(); private ridden = new Map<number, Ridden>(); private dogs = new Map<number, DogView>(); private flashes: Flash[] = [];
   private drone: THREE.Mesh; private droneLeft = 0; private t = 0; private glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 6, 9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
   private fire = new THREE.ConeGeometry(0.13, 0.9, 10, 1, true).rotateX(H).translate(0, 0, 0.45); private burn = Machines.flameOf(1.5, 0.32, 0.03, 0.75); private hot = Machines.flameOf(1.6, 1.1, 0.35, 0.8);
   constructor(private scene: THREE.Scene, pbr: boolean, private shadows: boolean) {
@@ -134,8 +138,10 @@ export class Machines {
   // ---- What the server says
 
   setParked(list: Parked[]): void { this.clear(); for (const v of list) this.park(v); }
-  park(v: Parked): void { this.board(v.id); const rig = this.build(v.kind); rig.root.position.set(v.x, v.y, v.z); rig.root.rotation.y = v.yaw; this.parked.set(v.id, rig); }
-  board(id: number): void { const r = this.parked.get(id); if (r) { this.scene.remove(r.root); this.parked.delete(id); } }
+  park(v: Parked): void { this.board(v.id); const rig = this.build(v.kind); rig.root.position.set(v.x, v.y, v.z); rig.root.rotation.y = v.yaw; this.parked.set(v.id, { rig, at: rig.root.position.clone(), to: rig.root.position.clone(), yaw: v.yaw, air: false, tumble: 0, moving: false }); }
+  /** Knocked about: it goes there over the next frames. */
+  roll([id, x, y, z, yaw, air]: RollRow): void { const p = this.parked.get(id); if (p) { p.to.set(x, y, z); p.yaw = yaw; p.air = air > 0; p.moving = true; } }
+  board(id: number): void { const r = this.parked.get(id); if (r) { this.scene.remove(r.rig.root); this.parked.delete(id); } }
   setDogs(rows: DogRow[]): void {
     const now = new Set(rows.map((r) => r[0])); for (const [id, d] of this.dogs) if (!now.has(id)) { this.scene.remove(d.root); this.dogs.delete(id); }
     for (const [id, owner, x, y, z, yaw] of rows) { let d = this.dogs.get(id); if (!d) { d = this.newDog(owner); d.root.position.set(x, y, z); d.root.rotation.y = yaw; this.dogs.set(id, d); } d.to.set(x, y, z); d.yaw = yaw; }
@@ -177,13 +183,26 @@ export class Machines {
     driver.quaternion.premultiply(this.lean); driver.position.copy(root.position);
   }
   update(dt: number, eye: Vec3): void {
-    for (const { root } of this.parked.values()) root.visible = Math.hypot(root.position.x - eye.x, root.position.z - eye.z) < PARKED_SEEN;
+    for (const p of this.parked.values()) if (p.moving) this.glide(p, dt);
+    for (const { rig: { root } } of this.parked.values()) root.visible = Math.hypot(root.position.x - eye.x, root.position.z - eye.z) < PARKED_SEEN;
     this.t += dt; for (const [id, r] of this.ridden) { if (!r.seen) { this.scene.remove(r.rig.root); this.ridden.delete(id); } r.seen = false; }
     for (const d of this.dogs.values()) this.animate(d, dt);
     this.droneLeft -= dt; this.drone.visible = this.droneLeft > 0; if (this.drone.visible) { const a = this.t * 0.22; this.drone.position.set(Math.cos(a) * 85, 78, Math.sin(a) * 85); this.drone.rotation.set(0, -a + Math.PI, 0.3); }
     for (const f of this.flashes) { f.t -= dt; f.mesh.visible = f.t > 0 && (f.t > BOLT_LIFE * 0.7 || Math.sin(f.t * 90) > 0); if (f.t <= 0) { this.scene.remove(f.mesh); f.mesh.geometry.dispose(); } }
     this.flashes = this.flashes.filter((f) => f.t > 0);
   }
+  /** Smoothly after what the server says, over and over in the air, and back on its wheels in the end. */
+  private glide(p: Still, dt: number): void {
+    const { root, wheels } = p.rig, at = p.at, k = 1 - Math.exp(-16 * dt), bx = p.at.x, bz = p.at.z;
+    if (at.distanceTo(p.to) > TUMBLE.jump) at.copy(p.to); else at.lerp(p.to, k);
+    const dx = at.x - bx, dz = at.z - bz, yaw = lerpAngle(root.rotation.y, p.yaw, k), along = -(dx * Math.sin(yaw) + dz * Math.cos(yaw)), speed = Math.hypot(dx, dz) / Math.max(dt, 1e-3);
+    const flat = Math.round(p.tumble / (Math.PI * 2)) * Math.PI * 2; p.tumble = p.air ? p.tumble - Math.sign(along || 1) * Math.min(TUMBLE.most, speed * TUMBLE.rate) * dt : flat + (p.tumble - flat) * Math.exp(-TUMBLE.settle * dt);
+    for (const w of wheels) w.spin.rotation.x -= along / w.radius; if (!p.air && at.distanceTo(p.to) < 0.01 && Math.abs(p.tumble - flat) < 0.01 && Math.abs(yaw - p.yaw) < 0.01) { p.tumble = 0; p.moving = false; }
+    root.rotation.set(p.tumble, yaw, 0, "YXZ"); root.position.copy(at).add(this.pivot(p.tumble, yaw));
+  }
+  private off = new THREE.Vector3();
+  /** Turning about the middle and not about the ground moves the foot of a vehicle this far. */
+  private pivot(tumble: number, yaw: number): THREE.Vector3 { const back = -Math.sin(tumble) * TUMBLE.mid; return this.off.set(Math.sin(yaw) * back, (1 - Math.cos(tumble)) * TUMBLE.mid, Math.cos(yaw) * back); }
   private animate(d: DogView, dt: number): void {
     const p = d.root.position, k = 1 - Math.exp(-13 * dt), bx = p.x, bz = p.z; if (p.distanceTo(d.to) > 6) p.copy(d.to); else p.lerp(d.to, k); d.root.rotation.y = lerpAngle(d.root.rotation.y, d.yaw, 1 - Math.exp(-9 * dt));
     const speed = Math.hypot(p.x - bx, p.z - bz) / Math.max(dt, 1e-3), run = Math.min(1, speed / 6); d.phase += dt * (3 + speed * 1.55); const w = d.phase * 2;
@@ -192,7 +211,7 @@ export class Machines {
     d.head.rotation.x = -0.1 + Math.sin(w + 1) * 0.1 * run; d.tail.rotation.x = 0.65 + run * 0.65; d.tail.rotation.z = Math.sin(this.t * 9) * 0.3 * (1 - run * 0.7);
   }
   clear(): void {
-    for (const r of [...this.parked.values(), ...[...this.ridden.values()].map((q) => q.rig)]) this.scene.remove(r.root); for (const d of this.dogs.values()) this.scene.remove(d.root); for (const f of this.flashes) { this.scene.remove(f.mesh); f.mesh.geometry.dispose(); }
+    for (const r of [...this.parked.values(), ...this.ridden.values()].map((q) => q.rig)) this.scene.remove(r.root); for (const d of this.dogs.values()) this.scene.remove(d.root); for (const f of this.flashes) { this.scene.remove(f.mesh); f.mesh.geometry.dispose(); }
     this.parked.clear(); this.ridden.clear(); this.dogs.clear(); this.flashes = []; this.droneLeft = 0; this.drone.visible = false;
   }
 }

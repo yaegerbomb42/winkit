@@ -34,7 +34,9 @@
 
 **The drop.** `shared/src/planes.ts` draws five courses from a seed; the server sends them once as `flight` and nobody sends plane positions. Inside, a player moves in the coordinates of the cabin (`cabin.ts`). A seat and the fall are modes of the player simulation (`fall.ts`), so the browser predicts them like walking, and `Predictor` sees to it that a landing is felt exactly once even when the server corrects it. The island before it (`boarding.ts`, `render/island.ts`) exists only in the browser, during the countdown. Planes, craters, dust and sound are drawn by each browser from the `flight` and `crater` messages.
 
-**The canyon.** `shared/src/map/canyon.ts` cuts the ground open and builds terraces, trails and the river bed; `bridge.ts` builds the bridge with its climbable cables and towers. `render/canyon.ts` and `render/water.ts` draw rock, river and waterfall. Bots find the bridge and the trails through the same `nav.ts`.
+**Crashes.** `collide` in `shared/src/crash.ts` is the arithmetic of two vehicles meeting: momentum, bounce and spin. `server/src/game/traffic.ts` decides who meets whom, moves vehicles nobody drives, and hurts or throws out drivers. Those vehicles go out as `roll` rows while they move, and the client draws them tumbling on the way. A blow to a driven vehicle lands in its simulation state (`skid`), so its driver predicts the spin after one correction. People on foot are run over by `mow` in `streaks.ts`; drivers only ever crash.
+
+**The canyon.** `shared/src/map/canyon.ts` cuts the ground open and builds terraces, trails and the river bed. `wallAt` gives the rock at any point: it bends, juts out, and its ledges widen, pinch and drift up and down, except near the bridge and trails, where it keeps to the plan so that paths fit; `bridge.ts` builds the bridge with its climbable cables and towers. `render/canyon.ts` and `render/water.ts` draw rock, river and waterfall. Bots find the bridge and the trails through the same `nav.ts`.
 
 **The name.** `shared/src/map/brand.ts` puts billboards, banners and ground lettering on the map; `render/brand.ts` and `signs.ts` draw them, and `weapons.ts` engraves the guns.
 

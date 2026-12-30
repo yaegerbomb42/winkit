@@ -59,7 +59,7 @@ export class RemoteWorld {
       let i = n - 1; while (i > 0 && t.ticks[i]! > v) i--;
       const a = t.samples[i]!, b = t.samples[Math.min(i + 1, n - 1)]!, span = (t.ticks[i + 1] ?? t.ticks[i]!) - t.ticks[i]!, k = span > 0 ? clamp((v - t.ticks[i]!) / span, 0, 1) : 0, o = t.out;
       o.id = id; o.flags = k > 0.5 ? b.flags : a.flags;
-      o.x = lerp(a.x, b.x, k); o.y = lerp(a.y, b.y, k); o.z = lerp(a.z, b.z, k); o.yaw = lerpAngle(a.yaw, b.yaw, k); o.pitch = lerp(a.pitch, b.pitch, k); o.eye = lerp(a.eye, b.eye, k); o.size = lerp(a.size, b.size, k); o.weapon = b.weapon;
+      o.x = lerp(a.x, b.x, k); o.y = lerp(a.y, b.y, k); o.z = lerp(a.z, b.z, k); o.yaw = lerpAngle(a.yaw, b.yaw, k); o.pitch = lerp(a.pitch, b.pitch, k); o.eye = lerp(a.eye, b.eye, k); o.size = lerp(a.size, b.size, k); o.weapon = b.weapon; o.head = b.head === undefined ? a.head : lerpAngle(a.head ?? b.head, b.head, k);
     }
   }
 }

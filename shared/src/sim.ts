@@ -1,5 +1,6 @@
 import { BODY, BTN, DT, LEG, MOVE, POWER, POWERS, PW, RECOIL_DELAY, WEAPONS } from "./constants";
 import { approach, clamp, hash01, v3, viewDir, type Vec3 } from "./math";
+import { slipping, swing } from "./crash";
 import { stepFall } from "./fall";
 import type { WorldPhysics } from "./physics";
 import { DIVE, MODE_DIVE, MODE_SEAT, aloft } from "./planes";
@@ -31,7 +32,7 @@ export const SIM_FIELDS = [
   "ads", "ammo", "reload", "reloadDur", "fireCd", "burst", "sinceShot", "shots", "recP", "recY", "swP", "swY", "weaponLock", "time",
   "weapon", "spin", "size", "pounceCd", "hasPounce", "hasFlash", "hasMega", "hasShield", "flashT", "megaT", "shieldT",
   "holster", "holsterAmmo", "holsterCd",
-  "ride", "rideYaw", "wheel", "doubleT", "juggT", "uavT",
+  "ride", "rideYaw", "wheel", "skid", "doubleT", "juggT", "uavT",
 ] as const;
 export type SimField = (typeof SIM_FIELDS)[number];
 export type SimState = Record<SimField, number>;
@@ -148,7 +149,7 @@ function plummet(s: SimState, btn: number, pressed: number, mx: number, my: numb
 }
 /** One tick at the wheel. */
 function drive(s: SimState, v: VehicleDef, btn: number, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut) {
-  if (hop(s, pressed)) out.ev |= EV.jump; steer(s, v, mx, my, (btn & BTN.jump) !== 0); const vx = s.vx, vz = s.vz; integrate(s, w, out, v.height, v.radius);
+  if (hop(s, pressed)) out.ev |= EV.jump; steer(s, v, mx, my, (btn & BTN.jump) !== 0 || slipping(s)); swing(s, DT); const vx = s.vx, vz = s.vz; integrate(s, w, out, v.height, v.radius);
   if (boing(s, out.ev & EV.land ? out.landSpeed : 0, vx, vz, w.wallX, w.wallZ)) { out.ev |= EV.thud; out.landSpeed = horizSpeed(s); } else if (w.wallX || w.wallZ) scrape(s, w.wallX, w.wallZ);
 }
 /** What a driver can still do with their hands. Jump hops and then is the handbrake, crouch is the horn, and sprint the turbo. */
