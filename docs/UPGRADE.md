@@ -1,0 +1,72 @@
+# Upgrade: fast building and things to throw
+
+What the code looked like on 30 December 2026 (`0a038709`), what that means for the upgrade, and the pull requests it is cut into. Numbers marked *proposed* are starting points for playtests, not findings.
+
+## What is there
+
+| | |
+|---|---|
+| Stack | TypeScript everywhere. Three.js page, Node 22 server on Colyseus, Rapier for rays, SQLite for season progress |
+| Loop | 60 ticks and 30 binary snapshots a second. The page predicts with the same `stepPlayer`; shots are judged up to 250 ms in the past |
+| Map | One, Meridian: boxes made in code, baked light. Its collision never changes and all matches of a process share it |
+| Things that react | Fuel drums, vehicles that are pushed and crash, power crates on parachutes |
+| Weapons | Twelve, all in `constants.ts`. No attachments, no loadouts |
+| Accounts | None. A random secret in the browser finds season progress; the server keeps its hash |
+| Payments | None |
+| CI | Unit tests and the build on every push. Browser tests are **not** in CI. `main` is not protected |
+
+## What that means
+
+1. **Collision was static.** Building, doors, crates and tyres all need solids that differ from match to match and that page and server agree on. That comes first.
+2. **Nothing new needs the 24-byte command.** Placing goes as a message on the same ordered connection. Only three of its 16 button bits are free.
+3. **Raising `PROTOCOL_VERSION` has a price.** GitHub Pages publishes a merge at once while winkit.live updates at 5:00, so in between that page cannot play; and the CrazyGames copy needs a new zip. PRs 2 to 7 therefore gather on `feat/building` and reach `main` as one raise.
+4. **Bots know only the map.** `nav.ts` surveys it once, so a bot would run into a player's wall for ever. Bots need an answer to walls before building reaches public matches, which are mostly bots.
+5. **Three.js draws the map as baked meshes.** Pieces need their own instanced meshes, one per kind and damage state, to stay inside the budget of draw calls.
+6. **Much can be reused:** drums for petrol, `traffic.ts` for pushed crates and tyres, power crates for loadout drops, `store.ts` for what somebody owns.
+
+## Pull requests
+
+| # | What | Can be played |
+|---:|---|---|
+| 1 | **Collision per match.** Pieces that come and go in one match; same answers for bullets, sight, walking and prediction. No change to the game | |
+| 2 | **Rules of building**, server and shared: grid, piece set, support, charges, health and damage, messages, state for late arrivals | |
+| 3 | **Building on the page:** ghost, snapping, keys, controller and touch, charge meter, meshes with damage states. Practice room first | yes |
+| 4 | **Doors** that open, close and are kicked, for built doorways. Bots go around, open or shoot what is in the way | yes |
+| 5 | **Blueprints and kits:** L-bunker, mini-shack, ramp and wall in one tap; found steel wall, blast door, peek grate, strong floor, trap | yes |
+| 6 | **Crates and tyres:** pushed, thrown, rolled, broken | yes |
+| 7 | **Petrol and fire:** cans that are poured, puddles that light, fire that climbs wood. Load test, then one merge into `main` | yes |
+| 8 | Browser tests in CI | |
+| 9 | Attachments: optic, barrel, magazine, grip. Then new weapons, only for roles the twelve leave open | yes |
+| 10 | Loadout builder, called in by timed crates | yes |
+| 11 | Map readability: landmarks, sight lines, colours for fire, petrol and doors | yes |
+| 12 | Accounts: a guest keeps everything and adds a way to sign in | |
+| 13 | Shop: Stripe Checkout in test mode, signed webhook handled once per event, ownership only from the server | |
+
+## Building, proposed
+
+- Cells of 3 x 3 x 3 m. A wall cannot be climbed over (2.15 m is the limit) and a doorway fits a body and a crate. The first piece takes its height from the ground, pieces touching it take its height.
+- 12 charges, one back every 4 s, one per basic piece. A blueprint costs what its pieces cost and is refused as a whole when they are not there. Every number can be set by the server.
+- Wood 150 health, steel 500. With today's damage to the chest, that is seven rifle rounds (0.6 s) or two grenades for wood.
+- At most 1,500 pieces in a match and 120 per player; the oldest of that player goes first.
+- The server refuses pieces that are out of reach, unsupported, inside somebody, in a wall of the map, over a spawn or on top of an item.
+- The page shows a piece at once as a ghost and it becomes solid when the server says so, so nobody ever stands on something that was refused.
+- Shots are judged against the pieces standing now, not those of 250 ms ago. A wall that is up protects.
+
+## Open questions
+
+- How people sign in: email link, passkey, or Google and Discord. It decides what personal data is kept, which is none today.
+- What skins cost, who the seller is for tax, and what the refund terms say. The shop stays in test mode until that is settled.
+- Whether the CrazyGames copy gets accounts and a shop at all. Their rules have to be read first.
+
+## Measured for PR 1
+
+Apple M4 Max, 200,000 calls, best of three, two runs. Rays of 120 m from random places on Meridian; walking from the first spawn.
+
+| | Ray | Step of a player |
+|---|---:|---:|
+| `main` | 1.30 to 1.32 µs | 1.50 to 1.54 µs |
+| Fork, no pieces | 1.28 to 1.30 µs | 1.55 µs |
+| Fork, 300 pieces | 1.97 to 1.99 µs | 1.61 to 1.62 µs |
+| Fork, 1,000 pieces | 2.08 to 2.12 µs | 1.96 to 1.97 µs |
+
+Six matches of 50 bots from the same seeds came out the same on both: kills, weapons held and lengths.

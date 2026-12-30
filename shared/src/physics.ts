@@ -1,22 +1,22 @@
 import RAPIER from "@dimforge/rapier3d-compat";
 import { materialIndex, type GameMap, type Ladder, type MapBox } from "./map/builder";
 import { MOVE } from "./constants";
+import { Pieces, type PieceHit } from "./pieces";
+import { enters, solidOf, type Entry, type Solid } from "./solid";
 
 let ready: Promise<void> | null = null;
 export const initPhysics = () => (ready ??= RAPIER.init() as Promise<void>);
 
-export interface RayHit { distance: number; nx: number; ny: number; nz: number; material: number }
+export interface RayHit { distance: number; nx: number; ny: number; nz: number; material: number; /** What stood there and can be broken, by the number it was put with; 0 is the map. */ piece: number }
 
 const SHOT = 0xffff0001, MOVEABLE = 0xffff0002; // (membership << 16) | filter
 const CELL = 4;
 /** Metres taken off a box when it is tested alone, so that rounding never hides anybody. */
 const EDGE = 0.002;
 
-/** One box of the map. */
-export interface Solid { x: number; y: number; z: number; hx: number; hy: number; hz: number; m: Float64Array; upright: boolean; yMin: number; yMax: number; stamp: number }
-
 /**
- * Static world queries, shared by the server and by client prediction.
+ * World queries, shared by the server and by client prediction. The map never changes and one copy of it
+ * serves everybody. Each match `fork`s it, and what is put up in that match exists only in its fork.
  *
  * Rapier answers rays and overlap tests. Locomotion uses the analytic capsule-vs-box solver below:
  * Rapier's character controller measured ~340 us per move on this kind of map, which would spend
@@ -29,40 +29,50 @@ export class WorldPhysics {
   private materials = new Map<number, number>();
   private walls = new Map<number, Solid>();
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
-  private hit: RayHit = { distance: 0, nx: 0, ny: 0, nz: 0, material: 0 };
-  private solids: Solid[] = [];
+  private hit: RayHit = { distance: 0, nx: 0, ny: 0, nz: 0, material: 0, piece: 0 };
+  private entry: Entry = { t: 0, axis: 0, sign: 0 };
   private grid: Solid[][] = [];
   private gw: number; private gh: number; private ox: number; private oz: number;
-  private stamp = 0;
+  /** Which look around the map a solid was last found in. Forks count together, because they mark the same solids. */
+  private looks = { n: 0 };
+  /** What stands in this match only; the shared map has none. */
+  private own: Pieces | null = null;
   private near: Solid[] = [];
 
-  constructor(readonly map: GameMap) {
+  constructor(readonly map: GameMap, base?: WorldPhysics) {
     this.ladders = map.ladders;
-    this.rapier = new RAPIER.World({ x: 0, y: 0, z: 0 });
+    this.rapier = base?.rapier ?? new RAPIER.World({ x: 0, y: 0, z: 0 });
     this.ox = -map.bounds.x - 8; this.oz = -map.bounds.z - 8;
     this.gw = Math.ceil((-this.ox * 2) / CELL); this.gh = Math.ceil((-this.oz * 2) / CELL);
+    if (base) { this.materials = base.materials; this.walls = base.walls; this.grid = base.grid; this.looks = base.looks; this.own = new Pieces(); return; }
     for (let i = 0; i < this.gw * this.gh; i++) this.grid.push([]);
     for (const b of map.boxes) if (b.move || b.shot) this.add(b);
     this.rapier.step(); // Builds the query structures; nothing ever moves after this.
   }
 
+  /** The same map for one match, which can put things up in it. Costs next to nothing. */
+  fork(): WorldPhysics { return new WorldPhysics(this.map, this); }
+  /** Puts something up in this match, or replaces what had that number. Numbers start at 1. */
+  putPiece(piece: number, boxes: readonly MapBox[]): void {
+    if (!this.own) throw new Error("The map is shared by every match: fork it before putting anything up");
+    this.own.put(piece, boxes);
+  }
+  /** Whether there was something to take away. */
+  removePiece(piece: number): boolean { return this.own?.remove(piece) ?? false; }
+  clearPieces(): void { this.own?.clear(); }
+  /** How many stand in this match. */
+  get pieces(): number { return this.own?.size ?? 0; }
+
   private add(b: MapBox) {
-    const cy = Math.cos(b.yaw), sy = Math.sin(b.yaw), cp = Math.cos(b.pitch), sp = Math.sin(b.pitch);
     const ha = b.yaw / 2, hp = b.pitch / 2;
     const q = { x: Math.cos(ha) * Math.sin(hp), y: Math.sin(ha) * Math.cos(hp), z: -Math.sin(ha) * Math.sin(hp), w: Math.cos(ha) * Math.cos(hp) };
     const col = this.rapier.createCollider(RAPIER.ColliderDesc.cuboid(b.sx / 2, b.sy / 2, b.sz / 2)
       .setTranslation(b.x, b.y, b.z).setRotation(q)
       .setCollisionGroups((((b.shot ? 1 : 0) | (b.move ? 2 : 0)) << 16) | 0xffff));
     this.materials.set(col.handle, materialIndex(b.mat));
-    const m = Float64Array.of(cy, 0, -sy, sy * sp, cp, cy * sp, sy * cp, -sp, cy * cp);
-    const hx = b.sx / 2, hy = b.sy / 2, hz = b.sz / 2;
-    const ex = Math.abs(m[0]!) * hx + Math.abs(m[3]!) * hy + Math.abs(m[6]!) * hz;
-    const ey = Math.abs(m[1]!) * hx + Math.abs(m[4]!) * hy + Math.abs(m[7]!) * hz;
-    const ez = Math.abs(m[2]!) * hx + Math.abs(m[5]!) * hy + Math.abs(m[8]!) * hz;
-    const s: Solid = { x: b.x, y: b.y, z: b.z, hx, hy, hz, m, upright: b.pitch === 0, yMin: b.y - ey, yMax: b.y + ey, stamp: 0 };
+    const { ex, ez, ...s } = solidOf(b);
     if (b.shot) this.walls.set(col.handle, s);
     if (!b.move) return;
-    this.solids.push(s);
     this.cells(b.x - ex, b.x + ex, b.z - ez, b.z + ez, (c) => c.push(s));
   }
   private cells(x0: number, x1: number, z0: number, z1: number, fn: (c: Solid[]) => void) {
@@ -73,21 +83,27 @@ export class WorldPhysics {
 
   // ---- Rays (bullets, sight, grenades)
 
+  /** The nearest piece of this match on a line, if there is any. */
+  private pieceOn(x: number, y: number, z: number, dx: number, dy: number, dz: number, max: number, movement = false): PieceHit | null {
+    return this.own?.size ? this.own.cast(x, y, z, dx, dy, dz, max, movement) : null;
+  }
   /** Nearest bullet-blocking surface. The returned object is reused by the next call. */
   castShot(x: number, y: number, z: number, dx: number, dy: number, dz: number, max: number): RayHit | null {
     const r = this.ray; r.origin.x = x; r.origin.y = y; r.origin.z = z; r.dir.x = dx; r.dir.y = dy; r.dir.z = dz;
     const h = this.rapier.castRayAndGetNormal(r, max, true, undefined, SHOT);
+    const o = this.hit, p = this.pieceOn(x, y, z, dx, dy, dz, h ? h.timeOfImpact : max);
+    if (p) { o.distance = p.distance; o.nx = p.nx; o.ny = p.ny; o.nz = p.nz; o.material = p.material; o.piece = p.piece; return o; }
     if (!h) return null;
-    const o = this.hit;
     o.distance = h.timeOfImpact; o.nx = h.normal.x; o.ny = h.normal.y; o.nz = h.normal.z;
-    o.material = this.materials.get(h.collider.handle) ?? 0;
+    o.material = this.materials.get(h.collider.handle) ?? 0; o.piece = 0;
     return o;
   }
   /** Distance to the nearest bullet-blocking surface, or -1. */
   rayDistance(x: number, y: number, z: number, dx: number, dy: number, dz: number, max: number, movement = false): number {
     const r = this.ray; r.origin.x = x; r.origin.y = y; r.origin.z = z; r.dir.x = dx; r.dir.y = dy; r.dir.z = dz;
     const h = this.rapier.castRay(r, max, true, undefined, movement ? MOVEABLE : SHOT);
-    return h ? h.timeOfImpact : -1;
+    const p = this.pieceOn(x, y, z, dx, dy, dz, h ? h.timeOfImpact : max, movement);
+    return p ? p.distance : h ? h.timeOfImpact : -1;
   }
   clear(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
     const dx = bx - ax, dy = by - ay, dz = bz - az, d = Math.hypot(dx, dy, dz);
@@ -97,23 +113,19 @@ export class WorldPhysics {
   blocker(ax: number, ay: number, az: number, bx: number, by: number, bz: number): Solid | null {
     const dx = bx - ax, dy = by - ay, dz = bz - az, d = Math.hypot(dx, dy, dz); if (d < 1e-4) return null;
     const r = this.ray; r.origin.x = ax; r.origin.y = ay; r.origin.z = az; r.dir.x = dx / d; r.dir.y = dy / d; r.dir.z = dz / d;
-    const h = this.rapier.castRay(r, d - 1e-3, true, undefined, SHOT); return h ? this.walls.get(h.collider.handle)! : null;
+    const h = this.rapier.castRay(r, d - 1e-3, true, undefined, SHOT);
+    const p = this.pieceOn(ax, ay, az, r.dir.x, r.dir.y, r.dir.z, h ? h.timeOfImpact : d - 1e-3);
+    return p ? p.solid : h ? this.walls.get(h.collider.handle)! : null;
   }
   /** Whether this one box blocks the line. Far cheaper than asking about all of them; right at an edge it may say no. */
   blocks(s: Solid, ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
-    const m = s.m, x = ax - s.x, y = ay - s.y, z = az - s.z, dx = bx - ax, dy = by - ay, dz = bz - az; let from = 0, to = 1;
-    for (let i = 0; i < 9; i += 3) {
-      const o = m[i]! * x + m[i + 1]! * y + m[i + 2]! * z, v = m[i]! * dx + m[i + 1]! * dy + m[i + 2]! * dz, h = (i === 0 ? s.hx : i === 3 ? s.hy : s.hz) - EDGE;
-      if (Math.abs(v) < 1e-9) { if (Math.abs(o) > h) return false; continue; }
-      const p = (-h - o) / v, q = (h - o) / v; from = Math.max(from, Math.min(p, q)); to = Math.min(to, Math.max(p, q)); if (from > to) return false;
-    }
-    return true;
+    return !s.gone && enters(s, ax, ay, az, bx - ax, by - ay, bz - az, 1, EDGE, this.entry);
   }
 
   // ---- Capsule locomotion
 
   private gather(x: number, z: number, y0: number, y1: number, r: number) {
-    const near = this.near, st = ++this.stamp;
+    const near = this.near, st = ++this.looks.n;
     near.length = 0;
     const i0 = Math.max(0, Math.floor((x - r - this.ox) / CELL)), i1 = Math.min(this.gw - 1, Math.floor((x + r - this.ox) / CELL));
     const j0 = Math.max(0, Math.floor((z - r - this.oz) / CELL)), j1 = Math.min(this.gh - 1, Math.floor((z + r - this.oz) / CELL));
@@ -124,6 +136,7 @@ export class WorldPhysics {
         if (s.stamp !== st && s.yMin < y1 && s.yMax > y0) { s.stamp = st; near.push(s); }
       }
     }
+    if (this.own?.size) this.own.gather(x, z, y0, y1, r, st, near);
   }
   /**
    * Contact between a body with its feet at (px, py, pz) and one solid, written to `this.c`.
