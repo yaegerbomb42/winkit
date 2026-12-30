@@ -31,7 +31,7 @@ export async function crazyGames(load: () => Promise<CrazySdk> = fetchKit): Prom
   const g = kit.game, user = await inTime(kit.user.getUser()).catch(() => null); let on = false, at = "";
   quietly(() => g.loadingStart(), undefined);
   return {
-    outdated: OUTDATED, name: user?.username ?? "", invited: quietly(() => codeOf(g.inviteParams), ""), instant: quietly(() => g.isInstantMultiplayer, false), voice: false, keeper: kit.data,
+    outdated: OUTDATED, name: user?.username ?? "", invited: quietly(() => codeOf(g.inviteParams), ""), instant: quietly(() => g.isInstantMultiplayer, false), voice: false, keeper: quietly(() => { kit.data.getItem("winkit.pass"); return kit.data; }, null),
     loaded: () => quietly(() => g.loadingStop(), undefined),
     playing: (now) => { if (now === on) return; on = now; quietly(() => (now ? g.gameplayStart() : g.gameplayStop()), undefined); },
     room: (code, open) => {
