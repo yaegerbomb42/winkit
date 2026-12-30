@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { MODE, MOVE, WEAPONS, WP, clamp, horizSpeed, lerp, spring, type SimState } from "@winkit/shared";
-import { Kit, WEBBING, kitMaterial } from "./kit";
+import { Kit, WEBBING, kitMaterial, setSkin } from "./kit";
 import { DRUM, PUMP_TRAVEL } from "./arsenal";
 import { SLIDE_TRAVEL } from "./sidearms";
 import { BOW, HOLDS, held, type Held, type Hold } from "./weapons";
@@ -24,8 +24,11 @@ export class ViewModel {
   gait = 0; private fallLag = 0;
   private t = 0; private swayX = 0; private swayY = 0; private kick = 0; private kickR = 0; private kickV = 0; private flashT = 0; private dip = 0; private dipV = 0; private raise = 1; private sprint = 0; private slide = 0; private mantle = 0; private away = 0; private lit = 1; private amb = 1; private speed = 0; private rand = 0;
 
+  private sleeves: THREE.Material; private skin = 0;
+  /** Your own arms wear what you wear. */
+  setSkin(i: number): void { if (i !== this.skin) { this.skin = i; setSkin(this.sleeves, i); } }
   constructor(private pbr: boolean, atlas: THREE.Texture) {
-    const mat = kitMaterial(pbr, 0.8);
+    const mat = kitMaterial(pbr, 0.8); this.sleeves = mat;
     const r = new THREE.Mesh(this.buildArm(CLOTH, true), mat), l = new THREE.Mesh(this.buildArm(CLOTH, false), mat);
     this.right.add(r); this.left.add(l); this.gun.add(this.right, this.left);
 

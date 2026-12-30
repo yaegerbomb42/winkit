@@ -44,7 +44,7 @@ describe("host handoff", () => {
 });
 
 describe("lobby lineup", () => {
-  const row = (id: number): PlayerRow => ({ id, name: `P${id}`, weapon: 0, kills: 0, deaths: 0, alive: true, connected: true, vote: false, voice: false, bot: false, place: 0 });
+  const row = (id: number): PlayerRow => ({ id, name: `P${id}`, weapon: 0, kills: 0, deaths: 0, alive: true, connected: true, vote: false, voice: false, bot: false, place: 0, look: 0, wins: 0 });
   it("fills both wings evenly, a place each", () => {
     const placed = lobbyLineup(Array.from({ length: 20 }, (_, i) => row(i + 1)));
     expect(new Set(placed.map((p) => `${p.side},${p.back}`)).size).toBe(20); expect(placed.filter((p) => p.side > 0)).toHaveLength(10);
