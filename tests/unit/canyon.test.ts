@@ -1,9 +1,10 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, BRIDGE, BTN, CANYON, MODE, WorldPhysics, initPhysics, lowestGround, meridian, overGap, rimAt } from "@winkit/shared";
+import { BODY, BRIDGE, BTN, CANYON, MODE, WorldPhysics, initPhysics, lowestGround, meridian, overGap, rimAt, wallAt, FACES, LEAN, riverAt, riverHalf } from "@winkit/shared";
 import { at, run } from "./helpers";
 
 const map = meridian(); let w: WorldPhysics; beforeAll(async () => { await initPhysics(); w = new WorldPhysics(map); });
 const ground = (x: number, z: number, from = 4) => from - w.rayDistance(x, from, z, 0, -1, 0, 80, true);
+const w0 = (x: number, y: number, z: number) => w.rayDistance(x, y, z, 0, -1, 0, 80, true);
 /** Walks a body toward each point in turn; false as soon as it stops getting nearer. */
 function follow(p: { x: number; y: number; z: number }, path: readonly { x: number; y: number; z: number }[]): boolean {
   for (const q of path) for (let i = 0; ; i++) {
@@ -27,6 +28,29 @@ describe("the canyon", () => {
     for (const s of [-1, 1] as const) for (let z = -140; z <= 140; z += 7) {
       if (Math.abs(z) < 9) continue; const x = rimAt(s, z); expect(ground(s * (x + 0.8), z, 0.5), `rim ${s} ${z}`).toBeGreaterThan(-0.1);
       expect(overGap(map, s * (x - 1), z)).toBe(true); expect(overGap(map, s * (x + 1), z)).toBe(false);
+    }
+  });
+  const zs = Array.from({ length: 291 }, (_, i) => i - 145), spread = (l: number[]) => Math.max(...l) - Math.min(...l);
+  it("no two stretches look alike: the rim bends, and ledges widen, pinch out, rise and fall", () => {
+    for (const s of [-1, 1] as const) {
+      expect(spread(zs.map((z) => rimAt(s, z)))).toBeGreaterThan(5);
+      for (const k of [1, 2, 3]) { const wide = zs.map((z) => { const w = wallAt(s, z); return w[k - 1]!.x - LEAN - w[k]!.x; }); expect(Math.min(...wide), `ledge ${k}`).toBeLessThan(1.2); expect(Math.max(...wide), `ledge ${k}`).toBeGreaterThan(5); expect(spread(zs.map((z) => wallAt(s, z)[k]!.y0))).toBeGreaterThan(1.3); }
+    }
+  });
+  it("no wall hangs over, reaches the river, or is too steep a ledge to walk along", () => {
+    for (const s of [-1, 1] as const) for (const z of zs) {
+      const w = wallAt(s, z), next = wallAt(s, z + 1); expect(w[0]!.x).toBeLessThan(CANYON.half - 0.3); for (const k of [1, 2, 3]) { expect(w[k]!.x).toBeLessThanOrEqual(w[k - 1]!.x - LEAN); expect(w[k]!.y0).toBeCloseTo(w[k - 1]!.y1); expect(Math.abs(next[k]!.y0 - w[k]!.y0)).toBeLessThan(0.17); }
+      expect(w[3]!.x - LEAN).toBeGreaterThan(s * riverAt(z) + riverHalf(z));
+    }
+  });
+  it("keeps to the plan where the bridge and the trails stand", () => {
+    const at = (s: -1 | 1, z: number) => wallAt(s, z).forEach((f, k) => { expect(f.x).toBeCloseTo(CANYON.rim - FACES[k]!.inset); expect(f.y0).toBeCloseTo(FACES[k]!.y0); });
+    for (const s of [-1, 1] as const) for (const z of [-9, 0, 9]) at(s, z); for (const t of map.canyon!.trails) for (const p of t.path) at(t.side, p.z);
+  });
+  it("feet stand on the ledges that are drawn", () => {
+    for (const s of [-1, 1] as const) for (let z = -138; z <= 138; z += 4.3) for (const k of [1, 2, 3]) {
+      const w = wallAt(s, z), out = w[k - 1]!.x - LEAN, wide = out - w[k]!.x; if (wide < 2.4) continue; const x = s * (w[k]!.x + wide / 2), hit = w[k]!.y0 + 1.2 - w0(x, w[k]!.y0 + 1.2, z); if (map.boxes.some((b) => b.y > w[k]!.y0 - 0.2 && b.y - b.sy / 2 < w[k]!.y0 + 2 && b.sx < 8 && Math.abs(b.x - x) < 3 && Math.abs(b.z - z) < 4)) continue;
+      expect(Math.abs(hit - w[k]!.y0), `ledge ${k} ${s} ${z}`).toBeLessThan(0.3);
     }
   });
   it("nothing to pick up, start at or hide behind hangs in the air", () => {

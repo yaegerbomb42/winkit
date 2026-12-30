@@ -1,4 +1,4 @@
-import { POWER_COLOR, RIVER, ZONE, clamp, rimAt, riverAt, type GameMap, type Material } from "@winkit/shared";
+import { POWER_COLOR, ZONE, clamp, riverAt, riverHalf, wallAt, type GameMap, type Material } from "@winkit/shared";
 import type { Game } from "./game";
 
 const GROUND: Record<Material, string> = { concrete: "#5b5d5a", plaster: "#6b655a", asphalt: "#3b3f41", dirt: "#544a39", wood: "#5d4a33", metal: "#4d5557", sandbag: "#665c44", lamp: "#777", brick: "#5c463c", grass: "#3d4a2c", rock: "#5a5850", marble: "#77736a", tile: "#4f7472", shingle: "#44544f", tatami: "#6d6444", shoji: "#74694f" };
@@ -6,7 +6,7 @@ const drawn = new Map<string, { img: HTMLCanvasElement; k: number }>();
 /** The canyon, darker toward the middle, and the river in it. */
 function gorge(c: CanvasRenderingContext2D, Z: number): void {
   const band = (half: (side: -1 | 1, z: number) => number, fill: string): void => { c.fillStyle = fill; c.beginPath(); for (let z = -Z; z <= Z; z += 3) c.lineTo(-half(-1, z), z); for (let z = Z; z >= -Z; z -= 3) c.lineTo(half(1, z), z); c.fill(); };
-  band(rimAt, "#7a4a30"); band((s, z) => rimAt(s, z) - 4.5, "#64402c"); band((s, z) => rimAt(s, z) - 8.6, "#4e3527"); band((s, z) => rimAt(s, z) - 12.8, "#3f2f25"); band((s, z) => s * riverAt(z) + RIVER.half, "#3f7f86");
+  ["#7a4a30", "#64402c", "#4e3527", "#3f2f25"].forEach((fill, k) => band((side, z) => wallAt(side, z)[k]!.x, fill)); band((side, z) => side * riverAt(z) + riverHalf(z), "#3f7f86");
 }
 /** The whole map from above, drawn once: walls bright, roofs lighter the higher they are. */
 function plan(m: GameMap) {

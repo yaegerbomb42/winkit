@@ -4,7 +4,8 @@ import { MapBuilder, type GameMap, type MapBox } from "./builder";
 /*
  * The canyon: a gorge from the north edge of the map to the south, some 54 m wide and 26 m deep, that
  * leaves two halves. Its walls step down over three ledges to a river. One function gives the shape of a
- * wall; the boxes people walk on here, and the rock the client draws, both follow it.
+ * wall; the boxes people walk on here, and the rock the client draws, both follow it. Every ledge wanders by
+ * itself: it widens, pinches out, rises and falls, except where the bridge and the trails need it in its place.
  */
 
 /** `half` is where the flat halves of the map end, on either side of x = 0; `rim` the usual distance of the edge itself. */
@@ -12,7 +13,7 @@ export const CANYON = { half: 30, rim: 27, floor: -26 } as const;
 /** The deck lies at y = 0 along x, `half` metres either side of `z`. Each cable comes down to the street at `foot`. */
 export const BRIDGE = { z: 0, half: 5.5, tower: 19.2, top: 25, cap: 1.6, sag: 15, cableZ: 6.5, foot: 48.6, footY: 0.35 } as const;
 
-/** Faces of a wall, top to bottom: from which height to which, and how far in from the rim the face stands at its top. Between two lies a ledge. */
+/** Faces of a wall as planned, top to bottom: from which height to which, and how far in from the rim the face stands at its top. Between two lies a ledge. */
 export const FACES = [{ y0: 0, y1: -5.2, inset: 0 }, { y0: -5.2, y1: -11.6, inset: 4.2 }, { y0: -11.6, y1: -18.6, inset: 8.4 }, { y0: -18.6, y1: CANYON.floor, inset: 12.4 }] as const;
 /** How much further in a face stands at its foot than at its top. */
 export const LEAN = 0.6;
@@ -28,20 +29,37 @@ export interface Canyon { trails: Trail[] }
 /** Along z: where each trail starts, and how long it is. */
 const TRAIL = { length: 18.5, width: 2.3 } as const, TRAILS = [[-1, -47], [-1, 56], [1, -80], [1, 30]] as const satisfies readonly (readonly [Side, number])[];
 /** Metres of straight rim either side of the bridge, and over how many the bends come back. */
-const STRAIGHT = 13, EASE = 9;
+const STRAIGHT = 13, EASE = 9, /** The same for rise and fall, slow enough to walk along. */ GENTLE = 20;
 
 const smooth = (t: number): number => { const k = Math.min(1, Math.max(0, t)); return k * k * (3 - 2 * k); };
 /** 0 where the rim has to be straight, for the bridge and the trails, and 1 well away from them. */
-function wander(side: Side, z: number): number {
-  let k = smooth((Math.abs(z - BRIDGE.z) - STRAIGHT) / EASE);
-  for (const [s, z0] of TRAILS) if (s === side) k = Math.min(k, smooth(Math.max(z0 - 1.5 - z, z - z0 - TRAIL.length - 1) / EASE));
+function wander(side: Side, z: number, ease: number = EASE): number {
+  let k = smooth((Math.abs(z - BRIDGE.z) - STRAIGHT) / ease);
+  for (const [s, z0] of TRAILS) if (s === side) k = Math.min(k, smooth(Math.max(z0 - 1.5 - z, z - z0 - TRAIL.length - 1) / ease));
   return k;
 }
-/** Distance from x = 0 to the edge on one side. */
-export function rimAt(side: Side, z: number): number { return CANYON.rim + wander(side, z) * (1.6 * Math.sin(z * 0.09 + side * 1.3) + 1.05 * Math.sin(z * 0.21 + side * 2.1)); }
+/** Uneven bends between -1 and 1 that do not repeat within the map. `seed` picks which, `pace` how tight they are. */
+const bends = (z: number, seed: number, pace: number): number => { const t = z * pace; return 0.5 * Math.sin(t + seed) + 0.3 * Math.sin(t * 2.17 + seed * 2.3) + 0.2 * Math.sin(t * 4.31 + seed * 3.7); };
+/** How far the rim and the faces below it wander, how far the ledges rise and fall, and the least a ledge keeps. */
+const WILD = { rim: 5.4, inward: 1.9, most: CANYON.half - 0.6, face: 5.2, lift: 1.8, ledge: 0.35, foot: 11.6 } as const;
+/** Distance from x = 0 to the edge on one side: bays, and spurs that reach out over the river. */
+export function rimAt(side: Side, z: number): number { return Math.min(WILD.most, CANYON.rim + wander(side, z) * (WILD.rim * bends(z, side * 1.9 + 4, 0.062) - WILD.inward)); }
+
+/** One face of the wall at one place along the river: how far from x = 0 it stands at its top, and its top and foot. */
+export interface Face { x: number; y0: number; y1: number }
+/** The whole wall at one place, top to bottom. */
+export function wallAt(side: Side, z: number): Face[] {
+  const k = wander(side, z), rise = wander(side, z, GENTLE), lift = (i: number): number => (i === 0 || i === FACES.length ? 0 : rise * WILD.lift * bends(z, i * 2.6 + side * 3.1, 0.034)); let x = rimAt(side, z);
+  return FACES.map((f, i) => {
+    if (i) x = Math.max(WILD.foot + (FACES.length - 1 - i) * (LEAN + WILD.ledge), Math.min(x - LEAN - k * WILD.ledge, CANYON.rim - f.inset + k * WILD.face * bends(z, i * 5.3 + side * 1.7, 0.071)));
+    return { x, y0: f.y0 + lift(i), y1: f.y1 + lift(i + 1) };
+  });
+}
 /** Middle of the river. */
 export const riverAt = (z: number): number => 4.2 * Math.sin(z * 0.045 + 0.6) + 1.3 * Math.sin(z * 0.13);
 export const RIVER = { half: 3.4, y: CANYON.floor + 0.16 } as const;
+/** Half the width of the river: pools and narrows. */
+export const riverHalf = (z: number): number => RIVER.half + 1.15 * Math.sin(z * 0.083 + 1) + 0.45 * Math.sin(z * 0.19);
 
 /** Whether there is nothing but air at street level here. */
 export function overGap(map: GameMap, x: number, z: number): boolean {
@@ -86,16 +104,16 @@ export function joined(a: GameMap, b: GameMap): GameMap {
 
 // ---- Rock
 
-const HIDDEN = { vis: false } as const, STEP = 4, SKIN = 1.7;
+const HIDDEN = { vis: false } as const, STEP = 2.5, SKIN = 1.7;
 /** Walls and floor as people and bullets meet them. The client draws the rock itself. */
 function rock(b: MapBuilder): void {
   const Z = b.map.bounds.z, out = CANYON.half + 1.5;
   for (const s of [-1, 1] as const) for (let z = -Z - 4; z < Z + 4; z += STEP) {
-    const a = rimAt(s, z), e = rimAt(s, z + STEP), yaw = Math.atan2(s * (e - a), STEP), long = Math.hypot(e - a, STEP) + 0.4, mid = (a + e) / 2;
-    for (const f of FACES) { // A skin that follows the bends, and square blocks behind it, which leave no wedges between them
-      const front = mid - f.inset - LEAN / 2, back = Math.max(a, e) - f.inset + 0.1; b.box(s * (front + (SKIN / 2) * Math.cos(yaw)), f.y1, z + STEP / 2 - s * (SKIN / 2) * Math.sin(yaw), SKIN, f.y0 - f.y1, long, "rock", { ...HIDDEN, yaw });
-      b.span(Math.min(s * back, s * out), Math.max(s * back, s * out), f.y1, f.y0, z, z + STEP, "rock", HIDDEN);
-    }
+    const from = wallAt(s, z), to = wallAt(s, z + STEP), mid = wallAt(s, z + STEP / 2);
+    mid.forEach(({ y0, y1 }, i) => { // A skin that follows the bends, and square blocks behind it, which leave no wedges between them
+      const a = from[i]!.x, e = to[i]!.x, yaw = Math.atan2(s * (e - a), STEP), long = Math.hypot(e - a, STEP) + 0.3, front = (a + e) / 2 - LEAN / 2, back = Math.max(a, e) + 0.1;
+      b.box(s * (front + (SKIN / 2) * Math.cos(yaw)), y1, z + STEP / 2 - s * (SKIN / 2) * Math.sin(yaw), SKIN, y0 - y1, long, "rock", { ...HIDDEN, yaw }); b.span(Math.min(s * back, s * out), Math.max(s * back, s * out), y1, y0, z, z + STEP, "rock", HIDDEN);
+    });
   }
   b.span(-out, out, CANYON.floor - 2, CANYON.floor, -Z - 6, Z + 6, "rock", HIDDEN);
   b.span(-out - 2, out + 2, CANYON.floor, 0, -Z - 5, -Z, "rock", HIDDEN); // The headwall the river falls over
@@ -125,14 +143,30 @@ function trail(b: MapBuilder, side: Side, z0: number): Trail {
 
 // ---- What lies about at the bottom
 
+/** Distance from x = 0 to the foot of the lowest face. */
+const footAt = (side: Side, z: number): number => wallAt(side, z).at(-1)!.x - LEAN;
+/** What has taken root, or come to rest, on the wider ledges. */
+function ledges(b: MapBuilder, rnd: () => number): void {
+  for (const s of [-1, 1] as const) for (let z = -b.map.bounds.z + 5; z < b.map.bounds.z - 5; z += 2.5 + rnd() * 3.5) {
+    if (wander(s, z) < 0.6) continue; const w = wallAt(s, z), k = 1 + Math.floor(rnd() * 3), out = w[k - 1]!.x - LEAN, wide = out - w[k]!.x; if (wide < 2) continue;
+    const y = w[k]!.y0 - 0.12, x = s * (out - 0.5 - rnd() * (wide - 1.6)), yaw = rnd() * 6, what = rnd();
+    if (what < 0.3) { const size = 0.35 + rnd() * 0.6; b.map.props.push({ kind: "rock", x, y, z, size, yaw }); b.box(x, y, z, size * 1.75, size * 1.15, size * 1.45, "rock", { ...HIDDEN, yaw }); }
+    else if (what < 0.38 && wide > 4) { b.map.props.push({ kind: "birch", x, y, z, size: 0.5 + rnd() * 0.3, yaw }); b.box(x, y, z, 0.35, 5, 0.35, "wood", HIDDEN); }
+    else b.map.props.push({ kind: "bush", x, y, z, size: 0.45 + rnd() * 0.6, yaw });
+  }
+}
 /** Seeds, items and boulders along the river, clear of the trails and the towers. */
 function floorOf(b: MapBuilder, rnd: () => number): void {
   const Z = b.map.bounds.z, y = CANYON.floor;
-  const clear = (x: number, z: number, r: number): boolean => Math.abs(x) + r < 13 && Math.abs(z - BRIDGE.z) > 9 && !TRAILS.some(([s, z0]) => x * s > 8.5 - r && z > z0 - 3 - r && z < z0 + TRAIL.length + 3 + r);
+  const clear = (x: number, z: number, r: number): boolean => LOOT.every(([, lx, lz]) => Math.hypot(lx - x, lz - z) > r + 1.8) && Math.abs(x) + r * 0.3 < footAt(x < 0 ? -1 : 1, z) && Math.abs(z - BRIDGE.z) > 9 && !TRAILS.some(([s, z0]) => x * s > 8.5 - r && z > z0 - 3 - r && z < z0 + TRAIL.length + 3 + r);
   const boulder = (x: number, z: number, size: number): void => { const yaw = rnd() * 3.14; b.map.props.push({ kind: "rock", x, y, z, size, yaw }); b.box(x, y - 0.1, z, size * 1.75, size * 1.15, size * 1.45, "rock", { ...HIDDEN, yaw }); };
-  for (let i = 0; i < 110; i++) { const x = (rnd() * 2 - 1) * 13, z = (rnd() * 2 - 1) * (Z - 8), size = 0.5 + rnd() * rnd() * 2; if (clear(x, z, size) && (size > 1 || Math.abs(x - riverAt(z)) > 2)) boulder(x, z, size); }
+  // Most of what comes down stays at the foot of the wall, in heaps: large blocks with small ones round them
+  for (let i = 0; i < 26; i++) {
+    const s = rnd() < 0.5 ? -1 : 1, z0 = (rnd() * 2 - 1) * (Z - 12); for (let j = 0, n = 2 + Math.floor(rnd() * 4); j < n; j++) { const z = z0 + (rnd() - 0.5) * 7, size = j ? 0.4 + rnd() * 0.7 : 1.2 + rnd() * 1.3, x = s * (footAt(s, z) - size * 0.35 - (j ? rnd() * 3 : 0)); if (clear(x, z, size) && Math.abs(x - riverAt(z)) > riverHalf(z)) boulder(x, z, size); }
+  }
+  for (let i = 0; i < 45; i++) { const x = (rnd() * 2 - 1) * 13, z = (rnd() * 2 - 1) * (Z - 8), size = 0.4 + rnd() * rnd() * 1.6; if (clear(x, z, size) && (size > 1 || Math.abs(x - riverAt(z)) > 2)) boulder(x, z, size); }
   for (let i = 0; i < 9; i++) boulder(-13.5 + i * 3.4, Z - 2.2 - (i % 2), 2.1 + rnd() * 0.8); // A rockfall closes the south end
-  for (let i = 0; i < 130; i++) { const x = (rnd() * 2 - 1) * 13.4, z = (rnd() * 2 - 1) * (Z - 8), off = Math.abs(x - riverAt(z)); if (!clear(x, z, 0.8) || off < RIVER.half + 0.8) continue; if (i % 9 === 0 && off > RIVER.half + 2.5) { b.map.props.push({ kind: "birch", x, y, z, size: 0.7 + rnd() * 0.4, yaw: rnd() * 6 }); b.box(x, y, z, 0.4, 6, 0.4, "wood", HIDDEN); } else b.map.props.push({ kind: "bush", x, y, z, size: 0.5 + rnd() * 0.6, yaw: rnd() * 6 }); }
+  for (let i = 0; i < 130; i++) { const x = (rnd() * 2 - 1) * 13.4, z = (rnd() * 2 - 1) * (Z - 8), off = Math.abs(x - riverAt(z)); if (!clear(x, z, 0.8) || off < riverHalf(z) + 0.8) continue; if (i % 9 === 0 && off > riverHalf(z) + 2.5) { b.map.props.push({ kind: "birch", x, y, z, size: 0.7 + rnd() * 0.4, yaw: rnd() * 6 }); b.box(x, y, z, 0.4, 6, 0.4, "wood", HIDDEN); } else b.map.props.push({ kind: "bush", x, y, z, size: 0.5 + rnd() * 0.6, yaw: rnd() * 6 }); }
 }
 const LOOT = [["sniper", -9.5, -118], ["med", 9.5, -100], ["armor", -10, -16], ["launcher", 10, 14], ["med", -9.5, 34], ["minigun", 9.5, 92], ["armor", -9, 120], ["rifle", 8.5, -30]] as const;
 
@@ -140,5 +174,5 @@ const LOOT = [["sniper", -9.5, -118], ["med", 9.5, -100], ["armor", -10, -16], [
 export function canyon(b: MapBuilder, rnd: () => number): void {
   rock(b); b.map.canyon = { trails: TRAILS.map(([s, z0]) => trail(b, s, z0)) };
   for (const [kind, x, z] of LOOT) { b.map.props = b.map.props.filter((p) => Math.hypot(p.x - x, p.z - z) > 3); b.item(kind, x, z, CANYON.floor); }
-  floorOf(b, rnd);
+  floorOf(b, rnd); ledges(b, rnd);
 }
