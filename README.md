@@ -12,6 +12,7 @@ A multiplayer first-person shooter that runs in the browser. Twelve weapons, fou
 - Kill streaks: drones, dogs, vehicles, lightning and heavy armour for staying alive
 - Two public matches at a time, 50 players each. They start for one person too: bots fill every place nobody took. Bots are marked everywhere, with a tag above the head that Settings can switch off, and give up their place when a person joins. Whoever arrives after the start gets the other match, or watches and plays the next one when both are running. A match starts a minute after the first person joins, and the start menu counts down to it. The start menu shows how many people and bots are in each match
 - Public matchmaking, and private matches without bots with a six-character code or link
+- Seasons: matches earn stars, and stars unlock uniforms, trails, craters and victory poses that change nothing about a fight. No account: a random secret in the browser stands for the player, and the server keeps only a fingerprint of it
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
 - Practice room: any weapon, vehicle or reward at a click, and targets to shoot at
 - Killcam of your own death, told from changing angles, and of the winning kill, rematch vote, spectating in private matches
@@ -41,6 +42,12 @@ or `docker compose up -d --build` for the same thing in a container.
 ## Put it online
 
 See [docs/DEPLOY.md](docs/DEPLOY.md). In short: run `./deploy/vps.sh` on the server, then point GitHub Pages at it.
+
+Set `DATA_DIR` to a folder that survives restarts, or season progress is kept in memory only; `docker-compose.yml` does this. `npm run counts` prints how many people played on each of the last days.
+
+### On CrazyGames
+
+`npm run portal` makes the zip to upload, and [portal/SUBMIT.md](portal/SUBMIT.md) has the texts, the answers to their form and what to do after each release. `npm run portal:test` plays that version inside a page that imitates theirs.
 
 ## Controls
 
