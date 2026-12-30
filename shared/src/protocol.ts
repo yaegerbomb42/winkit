@@ -1,3 +1,4 @@
+import { isRude } from "./names";
 import type { MatchSettings } from "./constants";
 import type { Crate } from "./crates";
 import type { KillClip } from "./killcam";
@@ -81,7 +82,9 @@ export interface ClientMessages {
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
 export const PROTOCOL_VERSION = 16;
 export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
+/** As long as the longest name on CrazyGames. */
+export const NAME_LENGTH = 20;
 export const cleanName = (v: unknown): string => {
-  const s = typeof v === "string" ? v.replace(/[^\p{L}\p{N} _.\-]/gu, "").trim().slice(0, 16) : "";
-  return s || "Recruit";
+  const s = typeof v === "string" ? v.replace(/[^\p{L}\p{N} _.\-]/gu, "").trim().slice(0, NAME_LENGTH) : "";
+  return s && !isRude(s) ? s : "Recruit";
 };

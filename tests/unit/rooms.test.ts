@@ -28,7 +28,7 @@ describe("matchmaking", () => {
     expect(a.room.roomId).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
     const b = await bot((c) => c.joinById(a.room.roomId, { name: "Sam" })), c = await bot((q) => q.joinById(a.room.roomId, { name: "<img onerror=x>" + "y".repeat(99) }));
     expect(matchIn(a.room.roomId).players.get(b.id)!.name).toBe("Sam 2");
-    expect(matchIn(a.room.roomId).players.get(c.id)!.name).toMatch(/^[\w .-]{1,16}$/);
+    expect(matchIn(a.room.roomId).players.get(c.id)!.name).toMatch(/^[\w .-]{1,20}$/);
     await expect(new Client(net.url).joinById("ZZZZZZ", {})).rejects.toThrow();
     await leaveAll();
   });

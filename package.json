@@ -17,6 +17,8 @@
     "dev:client": "npm run dev -w client",
     "bake": "tsx scripts/bake-lighting.ts",
     "build": "npm run typecheck && npm run bake && npm run build -w client && npm run build -w server",
+    "portal": "node scripts/portal.mjs",
+    "portal:test": "tsx tests/e2e/portal.mjs",
     "start": "npm run start -w server",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",

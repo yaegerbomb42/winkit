@@ -1,20 +1,22 @@
 import { initPhysics } from "@winkit/shared";
 import { Game } from "./game";
+import { openPortal, portal } from "./portal";
 import { reportError, watchErrors } from "./reports";
+import { keepPassIn } from "./season";
 import { UI } from "./ui";
 
 const ui = new UI();
 watchErrors(() => ui.about());
 async function boot() {
-  await initPhysics(); ui.loading(0.1);
+  await openPortal(); keepPassIn(portal.keeper); await initPhysics(); ui.loading(0.1);
   let game: Game;
   try { game = new Game(document.getElementById("view") as HTMLCanvasElement, ui); } catch (e) { console.error(e); reportError(e); ui.fatal("Winkit needs WebGL 2. Turn on hardware acceleration or try another browser."); return; }
   ui.bind(game);
   await game.view.load((f) => ui.loading(0.1 + f * 0.8), game.phys); ui.loading(1);
   // Test hook, only present when asked for.
   if (new URLSearchParams(location.search).has("debug")) (window as unknown as { winkit: Game }).winkit = game;
-  game.start(); ui.ready();
-  if (sessionStorage.getItem("winkit.session")) { game.begin(); if (await game.net.resume()) return; game.leave(); }
-  else ui.showMenu();
+  game.start(); ui.ready(); portal.loaded(); portal.onMute((m) => game.audio.hush(m)); portal.onJoin((code) => { game.leave(); ui.joinMatch(code); });
+  if (sessionStorage.getItem("winkit.session")) { game.begin(); if (await game.net.resume()) return; game.leave(); return; }
+  if (portal.invited) ui.joinMatch(portal.invited); else if (portal.instant) ui.playNow(); else ui.showMenu();
 }
 boot().catch((e) => { console.error(e); reportError(e); ui.fatal("Winkit could not start. Reload the page to try again."); });

@@ -144,6 +144,7 @@ export class AudioSystem {
 
   /** Browsers only allow sound after a gesture, so this is called from the first click or key. */
   unlock() {
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return; // Browsers refuse sound before the first click; the next one gets here again
     if (this.ctx) { if (this.ctx.state === "suspended") void this.ctx.resume(); return; }
     const c = (this.ctx = new AudioContext({ latencyHint: "interactive" }));
     this.master = c.createGain(); this.muffle = c.createBiquadFilter(); this.muffle.type = "lowpass"; this.muffle.frequency.value = 20000;
@@ -208,7 +209,10 @@ export class AudioSystem {
   }
   private windSource: AudioBufferSourceNode | null = null;
   private ambience() { this.windSource?.stop(); const s = this.ctx!.createBufferSource(), g = this.ctx!.createGain(); s.buffer = this.bufs.get("wind")![0]!; s.loop = true; s.loopEnd = this.recorded.has("wind") ? s.buffer.duration : 8.2; g.gain.value = this.inside === 1 ? 0.05 : 0.16; this.windSource = s; s.connect(g).connect(this.world); this.windGain = g; s.start(); }
-  setVolume(v: number) { this.volume = v; if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02); }
+  setVolume(v: number) { this.volume = v; if (this.ctx) this.master.gain.setTargetAtTime(this.hushed ? 0 : v, this.ctx.currentTime, 0.02); }
+  private hushed = false;
+  /** Silence from outside, whatever the volume is set to. */
+  hush(on: boolean): void { this.hushed = on; this.setVolume(this.volume); }
   listener(p: Vec3, yaw: number, pitch: number) {
     this.pos = p; const c = this.ctx; if (!c) return;
     const l = c.listener, cp = Math.cos(pitch), fx = -Math.sin(yaw) * cp, fy = Math.sin(pitch), fz = -Math.cos(yaw) * cp;

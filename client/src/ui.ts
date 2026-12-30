@@ -1,10 +1,11 @@
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css";
-import { BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
+import { BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
 import type { Game } from "./game";
 import { leaderboard } from "./leaderboard";
 import { showLobbies } from "./lobbies";
 import { Minimap } from "./minimap";
+import { portal } from "./portal";
 import { SERVER_URL, type MatchState, type PlayerRow } from "./net";
 import { Rewards, levelOf, type Medal } from "./rewards";
 import { isTouch, saveSettings, settings, type Settings } from "./settings";
@@ -86,16 +87,19 @@ export class UI {
     sel(); return n;
   }
   private careerLine() { const c = this.game.rewards.career; if (!c.matches) return ""; const l = levelOf(c.xp); return `<div class="career"><b>Level ${l.level}</b><div class="lvl"><i style="width:${(l.into / l.need) * 100}%"></i></div><span>${c.kills} kills, ${c.wins} ${c.wins === 1 ? "win" : "wins"}, best run ${c.bestStreak}</span></div>`; }
+  /** Straight into a match, as if the button on the menu was pressed. */
+  playNow(): void { this.showMenu(); $(".play", this.screens).click(); }
+  joinMatch(code: string): void { this.showMenu(); $<HTMLInputElement>(".code", this.screens).value = code; $<HTMLFormElement>(".joinf", this.screens).requestSubmit(); }
   showMenu(error = "") {
     this.hudEl.hidden = true; $("#touch").hidden = true; this.endTitle = ""; this.letterbox(null); this.lobbyOpen = false;
     const invite = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
     const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1><p class="lede">${ARSENAL} weapons. Four powers falling from the sky. No excuses.</p>${this.careerLine()}
-      <label class="field"><span>Name</span><input type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
+      <label class="field"><span>Name</span><input type="text" maxlength="${NAME_LENGTH}" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
       <div class="stack"><button class="btn go play">Play</button><div class="row"><button class="btn create">Create private match</button><button class="btn practice">Practice</button></div><button class="btn joinb">Join match</button>
       <form class="row joinf" hidden><input type="text" class="code" maxlength="6" autocomplete="off" aria-label="Match code" placeholder="CODE"><button class="btn fit">Join</button><button type="button" class="btn fit watch">Watch</button></form>
-      <button class="btn season" hidden></button><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button></div></div><p class="error" role="alert"></p><div class="live" hidden></div></section></main>`);
+      <button class="btn season" hidden></button><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button></div></div><p class="error" role="alert"></p><a class="small" href="privacy.html" target="_blank" rel="noopener">Privacy</a><div class="live" hidden></div></section></main>`);
     n.append(el(`<section class="pick"><h2>${RULES.name}</h2><p>Everyone starts with a pistol and a knife. Find guns and plates on the ground and inside buildings. Press E to pick them up. Powers come down in crates now and then: everybody sees them on the map, and whoever opens one first keeps it.</p>${POWER_LIST}${STREAK_LIST}</section>`));
-    const name = $<HTMLInputElement>("input", n), code = $<HTMLInputElement>(".code", n), err = $(".error", n), form = $<HTMLFormElement>(".joinf", n); name.value = settings.name; err.textContent = error;
+    const name = $<HTMLInputElement>("input", n), code = $<HTMLInputElement>(".code", n), err = $(".error", n), form = $<HTMLFormElement>(".joinf", n); if (portal.name) { settings.name = portal.name; name.closest<HTMLElement>(".field")!.hidden = true; } name.value = settings.name; err.textContent = error;
     name.oninput = () => { settings.name = name.value; saveSettings(); };
     const go = async (fn: (o: JoinOptions) => Promise<void>, spectate = false) => {
       this.game.audio.unlock(); const all = n.querySelectorAll<HTMLButtonElement>(".btn"); all.forEach((b) => (b.disabled = true)); err.textContent = "Connecting…";
@@ -122,8 +126,8 @@ export class UI {
   lobby() {
     this.lobbyOpen = true; const g = this.game;
     const n = el(`<div class="screen dimmed"><div class="labels"></div><div class="panel"><div class="starts" role="timer" hidden><b></b><span>until the match starts</span></div><h2></h2><p class="sub"></p><div class="invite" hidden><strong></strong><button class="btn fit copy">Copy invite link</button></div><div class="matchset" hidden></div><div class="kit" hidden></div><div class="v"></div><div class="teams"></div><div class="stack"><div class="row main"></div><div class="row"><button class="btn season">Season</button><button class="btn set">Settings</button><button class="btn bug">Report a bug</button><button class="btn quit">Leave</button></div></div></div></div>`);
-    this.show(n); $(".v", n).replaceWith(this.voiceSwitch());
-    $(".copy", n).onclick = async (e) => { const url = `${location.origin}${location.pathname}#${g.state?.code}`; try { await navigator.clipboard.writeText(url); (e.target as HTMLElement).textContent = "Copied"; } catch { prompt("Invite link", url); } };
+    this.show(n); if (portal.voice) $(".v", n).replaceWith(this.voiceSwitch());
+    $(".copy", n).onclick = async (e) => { const url = portal.invite(g.state?.code ?? "") ?? `${location.origin}${location.pathname}#${g.state?.code}`; try { await navigator.clipboard.writeText(url); (e.target as HTMLElement).textContent = "Copied"; } catch { prompt("Invite link", url); } };
     $(".quit", n).onclick = () => { history.replaceState(null, "", location.pathname); g.leave(); }; $(".set", n).onclick = () => this.settings(() => this.lobby()); $(".bug", n).onclick = () => this.report(() => this.lobby()); $(".season", n).onclick = () => this.season(() => this.lobby());
     const main = $(".main", n); let shape = "";
     this.refresh = () => {
@@ -195,7 +199,7 @@ export class UI {
     const n = el(`<div class="screen dimmed"><div class="panel"><h2>Settings</h2><p class="sub">Changes apply right away unless noted</p><div class="opts"></div><div class="keys">${CONTROLS.map(([k, v]) => `<span><b>${k}</b> ${v}</span>`).join("")}</div><button class="btn go">Done</button></div></div>`), o = $(".opts", n);
     const range = (label: string, k: "sensitivity" | "adsSensitivity" | "fov" | "volume" | "voiceVolume" | "motion", min: number, max: number, step: number, f: (v: number) => string) => { const r = el(`<label class="opt"><span>${label}</span><input type="range" min="${min}" max="${max}" step="${step}" value="${settings[k]}"><output>${f(settings[k])}</output></label>`); const i = $<HTMLInputElement>("input", r); i.oninput = () => { settings[k] = Number(i.value); $("output", r).textContent = f(settings[k]); if (k === "volume") this.game.audio.setVolume(settings.volume); saveSettings(); }; o.append(r); };
     const check = (label: string, k: "invertY" | "toggleAds" | "toggleCrouch" | "adaptive" | "showFps" | "radio" | "announcer" | "botTags" | "energy" | "lens") => { const r = el(`<label class="opt"><span>${label}</span><input type="checkbox" ${settings[k] ? "checked" : ""}><output></output></label>`); $<HTMLInputElement>("input", r).onchange = (e) => { settings[k] = (e.target as HTMLInputElement).checked; saveSettings(); }; o.append(r); };
-    range("Look sensitivity", "sensitivity", 0.1, 4, 0.05, (v) => v.toFixed(2)); range("Aiming sensitivity", "adsSensitivity", 0.2, 2, 0.05, (v) => v.toFixed(2)); range("Field of view", "fov", 70, 110, 1, (v) => `${v}°`); range("Camera motion", "motion", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`); range("Volume", "volume", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`); range("Voice volume", "voiceVolume", 0, 1.5, 0.05, (v) => `${Math.round(v * 100)}%`); o.prepend(this.voiceSwitch());
+    range("Look sensitivity", "sensitivity", 0.1, 4, 0.05, (v) => v.toFixed(2)); range("Aiming sensitivity", "adsSensitivity", 0.2, 2, 0.05, (v) => v.toFixed(2)); range("Field of view", "fov", 70, 110, 1, (v) => `${v}°`); range("Camera motion", "motion", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`); range("Volume", "volume", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`); if (portal.voice) range("Voice volume", "voiceVolume", 0, 1.5, 0.05, (v) => `${Math.round(v * 100)}%`); if (portal.voice) o.prepend(this.voiceSwitch());
     const q = el(`<label class="opt"><span>Graphics (reloads the page)</span><select>${["auto", "low", "medium", "high"].map((p) => `<option value="${p}" ${settings.preset === p ? "selected" : ""}>${p === "auto" ? `Automatic (${this.game.view.quality.preset})` : p[0]!.toUpperCase() + p.slice(1)}</option>`).join("")}</select><output></output></label>`); $<HTMLSelectElement>("select", q).onchange = (e) => { settings.preset = (e.target as HTMLSelectElement).value as Settings["preset"]; saveSettings(); location.reload(); }; o.append(q);
     check("Lower resolution to keep frame rate", "adaptive"); check("Invert vertical look", "invertY"); check("Toggle aim instead of hold", "toggleAds"); check("Toggle crouch instead of hold", "toggleCrouch"); check("Radio chatter in the background", "radio"); check("Announcer", "announcer"); check("Mark bots above their heads", "botTags"); check("Overdrive, dares and flying XP", "energy"); check("Camera effects: glare, adapting eyes, darker edges", "lens"); check("Show performance figures", "showFps");
     $(".btn", n).onclick = back; this.show(n);
