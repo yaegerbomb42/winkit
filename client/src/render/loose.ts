@@ -4,12 +4,13 @@ import type { Quality } from "../settings";
 import { scanMaterial, scans } from "./gun";
 import { Kit, kitMaterial } from "./kit";
 import { addGrenade } from "./arsenal";
+import { PILLAR, pillarScale } from "./pillar";
 import { addWorldWeapon, worldArrow } from "./weapons";
 
 interface Air { f: Flyer; id: number; acc: number; turn: number; age: number; done: boolean; /** Where it appeared to leave from, blended away over the first metres. */ ox: number; oy: number; oz: number }
 const ARROWS = 60, AXES = 60, SHELLS = 16, NEAR = 24, KINDS = ["med", "armor"] as const, FWD = new THREE.Vector3(0, 0, -1), UP = new THREE.Vector3(0, 1, 0);
-/** Metres within which a gun on the ground is drawn, and the pillar of light, in times the usual glow, over one whose owner died. */
-const GUN_RANGE = 75, PILLAR = { range: 140, width: 1.3, height: 5, color: 0xffb020 } as const;
+/** Metres within which a gun on the ground is drawn. */
+const GUN_RANGE = 75;
 const GLOW: Record<string, number> = { med: 0x7fe0a0, armor: 0x7fb8ff };
 
 /** Everything that lies about or flies: arrows, tomahawks, and things to pick up. Each kind is one instanced draw. */
@@ -87,7 +88,7 @@ export class Loose {
     for (const d of this.dropped.values()) {
       const far = Math.hypot(d.x - cam.x, d.y - cam.y, d.z - cam.z); if (h >= NEAR * 4 || far > (d.fallen ? PILLAR.range : GUN_RANGE)) continue;
       this.q.setFromAxisAngle(UP, t + d.id); if (far < GUN_RANGE) { this.m.compose(this.p.set(d.x, d.y + 0.35, d.z), this.q, this.s.setScalar(1)); lie(d.weapon); }
-      if (d.fallen) this.s.set(PILLAR.width, PILLAR.height, PILLAR.width); else this.s.setScalar(1);
+      if (d.fallen) { const { width, height } = pillarScale(far); this.s.set(width, height, width); } else this.s.setScalar(1);
       this.halos.setMatrixAt(h, this.m.compose(this.p.set(d.x, d.y + 0.02, d.z), this.q, this.s)); this.halos.setColorAt(h++, this.c.setHex(d.fallen ? PILLAR.color : 0xffd08a));
     }
     for (const k of KINDS) { this.things[k].count = n[k]; this.things[k].instanceMatrix.needsUpdate = true; }

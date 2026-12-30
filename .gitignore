@@ -7,3 +7,5 @@ portal/*.zip
 .DS_Store
 tests/e2e/output/
 tests/e2e/.*.tmp.mjs
+portal/*.mp4
+portal/raw/
