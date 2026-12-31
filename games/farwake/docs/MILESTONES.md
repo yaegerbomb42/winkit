@@ -7,7 +7,7 @@ Evidence is a test, a run of the `farwake` workflow or a picture drawn by the re
 - Not captured: Battle Royale's own browser scenarios. The build machine can't install a browser.
 - Own folder, lock file, port, save and page. Lobby tab only with `VITE_FARWAKE=1`.
 
-## 2. Prove the game: nearly done
+## 2. Prove the game: done, except feel
 - `tests/`: movement, stitch, collapse, damage, death, one pack to one person, turbine event, restart. 18 pass.
 - `tests/browser/run.mjs loop`: two real browsers join, choose a landing, walk, shoot the far bank, stitch a crossing, cross it, shoot it down, fight, die, return with the same receiver, take the pack, and find what stands after a server restart.
 - Next: feel. Nobody has played it with a real mouse at a real frame rate.
