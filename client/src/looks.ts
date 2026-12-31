@@ -1,3 +1,4 @@
+import { FIRST_CRATE_SKIN, crateSkin } from "@winkit/shared";
 /*
  * What the rewards of a season look like, in the order of COSMETICS. Bright on purpose: whoever wears one is
  * easier to see, never harder.
@@ -8,6 +9,14 @@ export const SKINS: readonly Skin[] = [
   { name: "cone", a: 0xff6a13, b: 0xf6f3ea, pattern: 0, metal: 0 }, { name: "flamingo", a: 0xff7fb0, b: 0xffc4d8, pattern: 0, metal: 0 }, { name: "bee", a: 0xffd21f, b: 0x2a2622, pattern: 1, metal: 0 },
   { name: "picnic", a: 0xf4efe4, b: 0xd8352c, pattern: 2, metal: 0 }, { name: "disco", a: 0xff5fd2, b: 0x5fe0ff, pattern: 3, metal: 0.5 },
 ];
+/** What the shader is told about a skin. Patterns from this one on belong to skins from crates. */
+const CRATE_PATTERNS = 4;
+export interface Dye { a: number; b: number; c: number; pattern: number; metal: number; pearl: number; glow: number }
+/** The colours and finish of any skin, a season's or one from a crate. */
+export function dyeOf(i: number): Dye {
+  const c = i >= FIRST_CRATE_SKIN ? crateSkin(i) : null; if (c) { const { metal, pearl, glow } = c.finish; return { a: c.palette.a, b: c.palette.b, c: c.palette.c, pattern: CRATE_PATTERNS + c.pattern, metal, pearl, glow }; }
+  const s = SKINS[i] ?? SKINS[0]!; return { a: s.a, b: s.b, c: s.b, pattern: s.pattern, metal: s.metal, pearl: 0, glow: 0 };
+}
 type Rgb = readonly [number, number, number];
 /** Multiplied into the brown of the churned-up earth. */
 export const CRATER_TINTS: readonly Rgb[] = [[1, 1, 1], [9, 1.6, 7], [8, 8.5, 1], [2, 9, 1.6]];

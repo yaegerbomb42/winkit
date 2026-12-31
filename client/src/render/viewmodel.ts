@@ -5,7 +5,7 @@ import { DRUM, PUMP_TRAVEL } from "./arsenal";
 import { SLIDE_TRAVEL } from "./sidearms";
 import { BOW, HOLDS, held, type Held, type Hold } from "./weapons";
 
-const CLOTH = 0x706a55;
+const CLOTH = 0x706a55, SKIN_FINE = 2.4;
 
 /** Tapered cylinder between two points. */
 function limb(k: Kit, a: [number, number, number], b: [number, number, number], ra: number, rb: number) {
@@ -28,7 +28,7 @@ export class ViewModel {
   /** Your own arms wear what you wear. */
   setSkin(i: number): void { if (i !== this.skin) { this.skin = i; setSkin(this.sleeves, i); } }
   constructor(private pbr: boolean, atlas: THREE.Texture) {
-    const mat = kitMaterial(pbr, 0.8); this.sleeves = mat;
+    const mat = kitMaterial(pbr, 0.8, SKIN_FINE); this.sleeves = mat;
     const r = new THREE.Mesh(this.buildArm(CLOTH, true), mat), l = new THREE.Mesh(this.buildArm(CLOTH, false), mat);
     this.right.add(r); this.left.add(l); this.gun.add(this.right, this.left);
 

@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { SKINS } from "../looks";
+import { dyeOf } from "../looks";
+import { SKIN_DYE, SKIN_PEARL } from "./dye";
 
 export type V = readonly [number, number, number];
 const UP = new THREE.Vector3(0, 1, 0);
@@ -45,34 +46,37 @@ export class Kit {
   build() { const g = mergeGeometries(this.parts); this.parts = []; return g; }
 }
 
-/** What a skin does to cloth: a colour for the uniform, one for the gear over it, a pattern, and how metallic it is. */
-export interface SkinUniforms { skinA: { value: THREE.Color }; skinB: { value: THREE.Color }; /** Pattern, metal, and whether there is a skin at all. */ skinHow: { value: THREE.Vector3 } }
+/** What a skin does to cloth: a colour for the uniform, one for the gear over it, an accent, a pattern and a finish. */
+export interface SkinUniforms { skinA: { value: THREE.Color }; skinB: { value: THREE.Color }; skinC: { value: THREE.Color }; /** Pattern, metal, and whether there is a skin at all. */ skinHow: { value: THREE.Vector3 }; /** Pearl and glow. */ skinFx: { value: THREE.Vector2 } }
 export function setSkin(m: THREE.Material, i: number): void {
-  const s = SKINS[i] ?? SKINS[0]!, u = m.userData.skin as SkinUniforms; u.skinA.value.setHex(s.a); u.skinB.value.setHex(s.b); u.skinHow.value.set(s.pattern, s.metal, i > 0 ? 1 : 0);
+  const d = dyeOf(i), u = m.userData.skin as SkinUniforms; u.skinA.value.setHex(d.a); u.skinB.value.setHex(d.b); u.skinC.value.setHex(d.c); u.skinHow.value.set(d.pattern, d.metal, i > 0 ? 1 : 0); u.skinFx.value.set(d.pearl, d.glow);
 }
 let cloth: THREE.Texture; export const setCloth = (t: THREE.Texture) => { cloth = t; };
 /** One material for every kit mesh: per-vertex roughness/metalness and an object-space camo on fabric. */
-export function kitMaterial(pbr: boolean, camo = 1): THREE.MeshStandardMaterial | THREE.MeshLambertMaterial {
+/** `fine` shrinks the patterns of skins: for arms seen from up close. */
+export function kitMaterial(pbr: boolean, camo = 1, fine = 1): THREE.MeshStandardMaterial | THREE.MeshLambertMaterial {
   const m = pbr ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, envMapIntensity: 0.7 }) : new THREE.MeshLambertMaterial({ vertexColors: true });
   const light = { value: 1 };
-  const skin: SkinUniforms = { skinA: { value: new THREE.Color(1, 1, 1) }, skinB: { value: new THREE.Color(1, 1, 1) }, skinHow: { value: new THREE.Vector3() } };
+  const skin: SkinUniforms = { skinA: { value: new THREE.Color(1, 1, 1) }, skinB: { value: new THREE.Color(1, 1, 1) }, skinC: { value: new THREE.Color(1, 1, 1) }, skinHow: { value: new THREE.Vector3() }, skinFx: { value: new THREE.Vector2() } };
   m.userData.light = light; m.userData.skin = skin;
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, skin); s.uniforms.ambientScale = light; s.uniforms.clothMap = { value: cloth };
     s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute vec3 surf; varying vec3 vSurf; varying vec3 vObj, vObjN;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSurf = surf; vObj = position; vObjN = normal;");
     s.fragmentShader = s.fragmentShader.replace("#include <common>", `#include <common>
-      varying vec3 vSurf; varying vec3 vObj, vObjN; uniform float ambientScale; uniform sampler2D clothMap; uniform vec3 skinA, skinB, skinHow;
+      varying vec3 vSurf; varying vec3 vObj, vObjN; uniform float ambientScale; uniform sampler2D clothMap; uniform vec3 skinA, skinB, skinC, skinHow; uniform vec2 skinFx;
       float kh(vec3 p){ return fract(sin(dot(p, vec3(127.1,311.7,74.7))) * 43758.5453); }
       float kn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
         return mix(mix(mix(kh(i),kh(i+vec3(1,0,0)),f.x),mix(kh(i+vec3(0,1,0)),kh(i+vec3(1,1,0)),f.x),f.y),
-                   mix(mix(kh(i+vec3(0,0,1)),kh(i+vec3(1,0,1)),f.x),mix(kh(i+vec3(0,1,1)),kh(i+vec3(1,1,1)),f.x),f.y),f.z); }`)
+                   mix(mix(kh(i+vec3(0,0,1)),kh(i+vec3(1,0,1)),f.x),mix(kh(i+vec3(0,1,1)),kh(i+vec3(1,1,1)),f.x),f.y),f.z); }
+      ${SKIN_DYE}`)
       .replace("#include <color_fragment>", `#include <color_fragment>
-        float kitWear = 0.;
+        float kitWear = 0.; vec3 skinLit = vec3(0.);
         if (vSurf.z > .5 && skinHow.z > .5) { // Somebody's reward: its own colours, still woven and still worn
           float uniformCloth = step(.9, vSurf.z), worn = clamp(dot(diffuseColor.rgb, vec3(.33)) * 5., .45, 1.1); vec3 q = vObj * 11.;
           float other = skinHow.x < .5 ? 0. : skinHow.x < 1.5 ? step(.5, fract(vObj.y * 8.)) : skinHow.x < 2.5 ? mod(floor(q.x) + floor(q.y) + floor(q.z), 2.) : .5 + .5 * sin(vObj.y * 26. + vObj.x * 14.);
           vec3 dyed = mix(skinHow.x > .5 ? mix(skinA, skinB, other) : skinA, skinB, (1. - uniformCloth) * (skinHow.x > .5 ? .35 : 1.));
+          if (skinHow.x > 3.5) { vec4 d = skinDye(vObj, vObjN, uniformCloth, ${fine.toFixed(2)}); dyed = d.rgb; worn = mix(worn, 1., .45); skinLit = d.rgb * d.a * skinFx.y; }
           diffuseColor.rgb = dyed * worn * mix(1., .55 + .9 * texture2D(clothMap, (abs(vObjN.x) > .6 ? vObj.zy : abs(vObjN.y) > .6 ? vObj.xz : vObj.xy) * 5.5).r, .5);
         } else if (vSurf.z > .5) { // Woven, and patterned in four tones where it is a uniform
           float a = smoothstep(.5, .56, kn(vObj * 17.) * .7 + kn(vObj * 47.) * .3), b = smoothstep(.58, .64, kn(vObj * 25. + 9.) * .75 + kn(vObj * 61.) * .25), c = smoothstep(.66, .7, kn(vObj * vec3(34., 21., 34.) + 31.) * .8 + kn(vObj * 83.) * .2);
@@ -95,13 +99,15 @@ export function kitMaterial(pbr: boolean, camo = 1): THREE.MeshStandardMaterial 
             normal = normalize(abs(det) * normal - sign(det) * (dFdx(ht) * r1 + dFdy(ht) * r2));
           }
         }
-        #endif`)
+        #endif
+        ${SKIN_PEARL}`)
+      .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += skinLit;")
       .replace("#include <lights_fragment_maps>", `#include <lights_fragment_maps>
         irradiance *= ambientScale;
         #if defined( RE_IndirectSpecular )
           radiance *= ambientScale;
         #endif`);
   };
-  m.customProgramCacheKey = () => `kit${pbr}${camo}`;
+  m.customProgramCacheKey = () => `kit${pbr}${camo}${fine}`;
   return m;
 }
