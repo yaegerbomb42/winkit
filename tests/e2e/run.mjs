@@ -311,7 +311,8 @@ const scenarios = {
     await key("q"); await turn(yaw, 0); const before = pieces().length; await a.g((g) => g.net.send("practice", { give: "weapon", i: 0 })); await sleep(600); await until(async () => { await a.shoot(120); return pieces().some((r) => r[6] > 0) || pieces().length < before; }, "the wall is cracked"); await sleep(150); await a.shot("build-cracked");
     for (let k = 0; k < 8 && pieces().some((r) => r[1] === 0); k++) await a.shoot(900); await until(() => !pieces().some((r) => r[1] === 0), "the wall is down"); await until(async () => (await a.g((g) => g.phys.pieces)) === pieces().length, "gone on the page too"); await a.shot("build-gone"); ok("building: bullets crack it and bring it down");
     const drawn = () => a.g((g) => ({ pieces: [...g.view.built.meshes.values()].reduce((n, x) => n + (x.visible ? x.count : 0), 0), ghosts: g.view.built.ghosts.filter((x) => x.visible).length }));
-    await key("q"); await until(async () => { const d = await drawn(); return d.pieces > 0 && d.ghosts === 1; }, "pieces and a ghost before leaving"); await a.g((g) => g.leave()); await sleep(300); const left = await drawn(); check(left.pieces === 0 && left.ghosts === 0, "nothing built is left behind the menu", left); ok("building: leaving takes it all off the screen");
+    await key("q"); await key("1"); await turn(yaw, 0); await a.shoot(); // Whatever leaned on the first wall came down with it, so there may be nothing left
+    await until(async () => { const d = await drawn(); return d.pieces > 0 && d.ghosts === 1; }, "pieces and a ghost before leaving"); await a.g((g) => g.leave()); await sleep(300); const left = await drawn(); check(left.pieces === 0 && left.ghosts === 0, "nothing built is left behind the menu", left); ok("building: leaving takes it all off the screen");
     check(!a.errors.length, "no errors", a.errors.join("; "));
   },
   async "building-touch"(ok) {
