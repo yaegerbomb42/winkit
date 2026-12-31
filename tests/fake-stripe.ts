@@ -17,6 +17,7 @@ export class FakeStripe {
   async stop(): Promise<void> { this.server?.closeAllConnections(); await new Promise((done) => { this.server?.close(done); }); }
   private async answer(q: IncomingMessage): Promise<{ status: number; headers: Record<string, string>; body: string }> {
     const u = new URL(q.url ?? "/", this.url), json = (status: number, v: unknown) => ({ status, headers: { "Content-Type": "application/json" }, body: JSON.stringify(v) });
+    if (u.pathname === "/favicon.ico") return { status: 204, headers: {}, body: "" }; // Browsers ask by themselves
     if (u.pathname.startsWith("/pay/")) {
       const s = this.sessions.get(u.pathname.slice(5)); if (!s) return json(404, {}); if (q.method === "POST") { await this.pay(s, new URLSearchParams(await read(q)).get("country") ?? "US"); return { status: 303, headers: { Location: s.form.success_url! }, body: "" }; }
       return { status: 200, headers: { "Content-Type": "text/html" }, body: `<h1>Fake payment page</h1><p>${s.form["line_items[0][price_data][product_data][name]"]}: ${Number(s.form["line_items[0][price_data][unit_amount]"]) / 100} ${s.form["line_items[0][price_data][currency]"]}</p><form method="post"><input name="country" value="US"><button>Pay</button></form><a href="${s.form.cancel_url}">Back</a>` };
