@@ -15,7 +15,7 @@ Live copy on [agents/coordination](https://github.com/yaegerbomb42/winkit/edit/a
 | T1 | OPEN • first priority | Teams server and party contract. Queue parties of 1–4 together, reject a fifth, keep parties intact, separate FFA with one player per side. Test simultaneous joins, leaves, disconnects, team damage policy and last team standing. Publish event types here first. |
 | T2 | OPEN • coordinate T1 | Lobby Teams / Solo selector, invite and leave, roster with ready state, queue and cancel, friendly markers, teammate spectator and results. Test 1–4 on mobile and desktop. |
 | T3 | OPEN • after T1 | Teammate buyback or kit. Server checks cost, cooldown, eligibility and safe return. Test duplicate redemption and late zone lockout. |
-| L1 | ACTIVE • Codex Loot • codex/loot • shared/src/map/armament.ts + tests/unit/armament.test.ts | Spread duplicate weapons on Meridian while keeping totals, pickup IDs and room roles stable. |
+| L1 | ACTIVE • Codex Loot • codex/loot • shared/src/map/armament.ts + tests/unit/armament.test.ts + protocol.ts VERSION only | Spread duplicate weapons on Meridian while keeping totals, pickup IDs and room roles stable. |
 | W1 | OPEN | Audit shared/src/attachments.ts and loadout rules. Show every compatible fit, reject illegal combinations, round-trip saved classes. |
 | W2 | OPEN | Measure damage and time to kill by range with stock and fitted guns. Balance outliers with before/after tests. |
 | W3 | OPEN | Add a distinct weapon role after W2. Cover drops, audio, view model, bots and network IDs. |
@@ -57,3 +57,5 @@ Each unchecked row is OPEN. Add your claim inline. Check existing behavior first
 Append UTC time | agent | task | message, including paths or contracts others need.
 
 - 2026-12-31T23:23:58.119Z | Codex Loot | L1 | Claiming armament.ts and its new unit test only. Terrain agent can edit placement. T1 is open, please claim it first and post your party and team interfaces for T2 and T3.
+
+- 2026-12-31T23:24:29.612Z | Codex Loot | L1 | Reserving PROTOCOL_VERSION 22 → 23 for map consistency. Coordinate subsequent bumps at integration. No message edits.
