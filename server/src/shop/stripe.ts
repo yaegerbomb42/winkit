@@ -24,7 +24,7 @@ export function stripe(s: ShopSettings): Payments {
   };
   return {
     checkout: async (order, back) => {
-      const to = (how: string): string => { const u = new URL(back); u.search = `?shop=${how}`; u.hash = ""; return u.href; };
+      const to = (how: string): string => { const u = new URL(back); u.searchParams.set("shop", how); u.hash = ""; return u.href; };
       const a = await post("/v1/checkout/sessions", {
         mode: "payment", success_url: to("paid"), cancel_url: to("back"), client_reference_id: order, "metadata[order]": order, "payment_intent_data[metadata][order]": order,
         "line_items[0][quantity]": "1", "line_items[0][price_data][currency]": SKIN_CRATE.currency, "line_items[0][price_data][unit_amount]": String(SKIN_CRATE.cents),

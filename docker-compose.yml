@@ -18,6 +18,13 @@ services:
       BUILD_HEALTH: ${BUILD_HEALTH:-}
       BUILD_PER_PLAYER: ${BUILD_PER_PLAYER:-}
       BUILD_PER_MATCH: ${BUILD_PER_MATCH:-}
+      # Skin crates. Nothing is sold without the first two; see docs/DEPLOY.md
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      SHOP_LIVE: ${SHOP_LIVE:-}
+      SHOP_CONTACT: ${SHOP_CONTACT:-}
+      SHOP_PAGES: ${SHOP_PAGES:-https://${WINKIT_HOST:-winkit.live}}
+      SHOP_COUNTRIES_OFF: ${SHOP_COUNTRIES_OFF:-BE,NL}
     volumes: [progress:/app/data]
     logging: { options: { max-size: 10m, max-file: "3" } }
   caddy:
