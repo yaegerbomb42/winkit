@@ -1,5 +1,6 @@
 export * from "./constants";
 export * from "./math";
+export * from "./loadout";
 export * from "./map/builder";
 export * from "./map/geometry";
 export * from "./map/props";

@@ -1,5 +1,6 @@
 import { BODY, BTN, DT, LEG, MOVE, POWER, POWERS, PW, RECOIL_DELAY, WEAPONS } from "./constants";
 import { approach, hash01, v3, viewDir, type Vec3 } from "./math";
+import { gunOf } from "./loadout";
 import { slipping, swing } from "./crash";
 import { stepFall } from "./fall";
 import type { WorldPhysics } from "./physics";
@@ -34,6 +35,7 @@ export const SIM_FIELDS = [
   "weapon", "spin", "size", "pounceCd", "hasPounce", "hasFlash", "hasMega", "hasShield", "flashT", "megaT", "shieldT",
   "holster", "holsterAmmo", "holsterCd",
   "ride", "rideYaw", "wheel", "skid", "doubleT", "juggT", "uavT",
+  "fit", "holsterFit", "perks",
 ] as const;
 export type SimField = (typeof SIM_FIELDS)[number];
 export type SimState = Record<SimField, number>;
@@ -97,7 +99,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   s.time += DT;
 
   if (aloft(s)) { plummet(s, btn, pressed, mx, my, w, out); return; }
-  const gun = WEAPONS[s.weapon]!;
+  const gun = gunOf(s.weapon, s.fit);
 
   // ---- Timers
   s.slideCd = down(s.slideCd); s.fireCd = Math.max(s.fireCd - DT, -DT); if (Math.abs(s.fireCd) < 1e-5) s.fireCd = 0;
@@ -137,9 +139,9 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
 
 /** The gun at one's side comes to hand. Each keeps its own wait until the next shot, so swapping back and forth never saves any. */
 export function swapHands(s: SimState): void {
-  const weapon = s.weapon, ammo = s.ammo, wait = Math.max(0, s.fireCd);
+  const weapon = s.weapon, ammo = s.ammo, fit = s.fit, wait = Math.max(0, s.fireCd);
   s.weapon = s.holster; s.ammo = s.holsterAmmo; s.fireCd = s.holsterCd;
-  s.holster = weapon; s.holsterAmmo = ammo; s.holsterCd = wait; s.reload = s.spin = s.ads = 0;
+  s.fit = s.holsterFit; s.holsterFit = fit; s.holster = weapon; s.holsterAmmo = ammo; s.holsterCd = wait; s.reload = s.spin = s.ads = 0;
 }
 
 /** In the plane or falling from it: nothing to do with one's hands but walk and steer. */
@@ -278,7 +280,7 @@ function integrate(s: SimState, w: WorldPhysics, out: StepOut, height: number, r
   } else { s.grounded = 0; s.air += DT; }
 }
 function weapon(s: SimState, pressed: number, out: StepOut, wantAds: boolean, wantFire: boolean) {
-  const g = WEAPONS[s.weapon]!, busy = s.mode === MODE.climb || s.weaponLock > 0;
+  const g = gunOf(s.weapon, s.fit), busy = s.mode === MODE.climb || s.weaponLock > 0;
   s.ads = approach(s.ads, wantAds && !busy && s.mode !== MODE.mantle ? 1 : 0, DT / g.adsTime);
 
   // Reload. Moving, sliding and vaulting never cancel it; firing does if a round is left.

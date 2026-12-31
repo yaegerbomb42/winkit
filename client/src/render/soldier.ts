@@ -1,7 +1,8 @@
 import * as THREE from "three";
-import { FL, POWER_HEX, WP, WEAPONS, bodyJoints, clamp, lerp, wrapAngle, type EntitySample, type Joints } from "@winkit/shared";
+import { FL, POWER_HEX, WP, WEAPONS, bodyJoints, clamp, lerp, wrapAngle, type EntitySample, type Joints, type Ladder, type WorldPhysics } from "@winkit/shared";
 import { ANKLE, B, BONES, FORE, SHIN, THIGH, UPPER, buildBody, buildPlates } from "./body";
 import { POSES, crownSize } from "../looks";
+import { REACH_OFF, edgeAhead, grasp, groundUnder, handApart, ladderHere, ladderYaw, onRungs, oneHanded, rung, slidingDown, type Edge } from "../footholds";
 import { Kit, kitMaterial, setSkin } from "./kit";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { HOLDS, addWorldWeapon } from "./weapons";
@@ -30,6 +31,8 @@ export class Soldier {
   private j: Joints = { hip: 0.95, hipZ: 0, chest: 1.2, neck: 1.5, head: 1.66, headZ: 0 };
   private phase = 0; private speed = 0; private dirX = 0; private dirZ = 0; private legYaw = 0; private reload = 0; private kick = 0; private flinch = 0; private air = 0; private run = 0; private aim = 0; private slide = 0; private dive = 0;
   private ly = NaN; private vy = 0;
+  /** What they hold on to, how firmly, and how far the ground is from level under each foot and the hips. */
+  private ladder: Ladder | null = null; private grip = 0; private rate = 0; private edge: Edge | null = null; private over = false; private hang = 0; private single = false; private under = [0, 0]; private sink = 0;
   private lx = NaN; private lz = 0;
   /** Seconds since death, or -1. */
   dead = -1; private fallX = 0; private fallZ = 1; private twist = 0;
@@ -91,17 +94,39 @@ export class Soldier {
     }
   }
 
-  /** `carried` is the speed of the floor they stand on, which their legs have no part in. */
-  update(e: EntitySample, dt: number, carried: { x: number; z: number } | null = null) {
+  /** A point of the world in body space. */
+  private local(p: THREE.Vector3, e: EntitySample): THREE.Vector3 { const s = Math.sin(e.yaw), c = Math.cos(e.yaw), x = p.x - e.x, z = p.z - e.z; return p.set(x * c - z * s, p.y - e.y, x * s + z * c).divideScalar(e.size); }
+  /** Finds the ladder they are on and the edge they climb over. */
+  private holds(e: EntitySample, w: WorldPhysics | null, dt: number, vx: number, vz: number): void {
+    const on = (e.flags & FL.climb) !== 0, over = (e.flags & FL.mantle) !== 0, k = 1 - Math.exp(-14 * dt);
+    if (on && w) this.ladder = ladderHere(w.ladders, e.x, e.y, e.z) ?? this.ladder;
+    this.grip += (Number(on && !!this.ladder) - this.grip) * k; if (this.grip < 0.01 && !on) this.ladder = null;
+    if (over && !this.over && w) { const v = Math.hypot(vx, vz), run = v > 1, ax = run ? vx / v : -Math.sin(e.yaw), az = run ? vz / v : -Math.cos(e.yaw); this.edge = edgeAhead(w, e.x, e.y, e.z, ax, az); this.single = !!this.edge && oneHanded(this.edge, v); }
+    this.over = over; this.hang += ((over && this.edge ? grasp(this.edge, e.x, e.z) : 0) - this.hang) * (1 - Math.exp(-22 * dt)); if (!over && this.hang < 0.01) this.edge = null;
+  }
+  /** Where a hand is on the edge they climb over, in body space. */
+  private onEdge(e: EntitySample, g: Edge, side: number, out: THREE.Vector3): THREE.Vector3 { return this.local(out.set(g.x + g.ax * 0.05 - g.az * side * 0.22, g.y + 0.035, g.z + g.az * 0.05 + g.ax * side * 0.22), e); }
+  /** Where a hand or foot is on the ladder, in body space. */
+  private onLadder(e: EntitySample, l: Ladder, foot: boolean, side: number, out: THREE.Vector3): THREE.Vector3 {
+    const h = rung(l, e.y, foot, side > 0), slide = slidingDown(this.rate), y = lerp(h.y, e.y + (foot ? 0.3 : 1.45 + side * 0.08) * e.size, slide), n = 0.04 + h.off * REACH_OFF * (1 - slide);
+    onRungs(l, side * (foot ? lerp(0.13, 0.26, slide) : handApart(slide)), y + (foot ? ANKLE * 0.7 : 0), out); out.x += l.nx * n; out.z += l.nz * n;
+    if (foot) { out.x += l.nx * 0.05; out.z += l.nz * 0.05; } return this.local(out, e);
+  }
+
+  /** `carried` is the speed of the floor they stand on, which their legs have no part in. `ground` is what they can hold on to and step on. */
+  update(e: EntitySample, dt: number, carried: { x: number; z: number } | null = null, ground: WorldPhysics | null = null) {
     this.setWeapon(e.weapon, (e.flags & FL.juggernaut) !== 0); const H = HOLDS[e.weapon] ?? HOLDS[0]!, big = e.size, f = e.flags, sinY = Math.sin(e.yaw), cosY = Math.cos(e.yaw);
     const seat = f & FL.car ? 2 : f & FL.atv ? 1 : 0, glow = f & FL.shield ? POWER_HEX[3]! : f & FL.mega ? POWER_HEX[2]! : f & FL.flash ? POWER_HEX[1]! : 0;
     const gm = this.glow.material as THREE.MeshBasicMaterial; gm.color.setHex(glow || 0xffffff); gm.opacity = glow ? 0.28 : 0; this.glow.scale.setScalar(e.size); this.glow.position.y = 0.95 * e.size;
     if (Number.isNaN(this.lx)) { this.lx = e.x; this.lz = e.z; this.speed = 0; }
     const inv = 1 / (Math.max(dt, 1e-3) * big);
     let vx = (e.x - this.lx) * inv - (carried?.x ?? 0), vz = (e.z - this.lz) * inv - (carried?.z ?? 0); this.lx = e.x; this.lz = e.z;
-    if (Number.isNaN(this.ly)) this.ly = e.y; this.vy += (clamp((e.y - this.ly) * inv / 5, -1, 1) - this.vy) * (1 - Math.exp(-12 * dt)); this.ly = e.y;
+    if (Number.isNaN(this.ly)) this.ly = e.y; this.rate += ((e.y - this.ly) / Math.max(dt, 1e-3) - this.rate) * (1 - Math.exp(-14 * dt)); this.vy += (clamp((e.y - this.ly) * inv / 5, -1, 1) - this.vy) * (1 - Math.exp(-12 * dt)); this.ly = e.y;
     const sp = Math.hypot(vx, vz); const diving = (f & FL.dive) !== 0; if (sp > 34 || seat || diving) { vx = vz = 0; }
-    const ease = (r: number) => 1 - Math.exp(-r * dt);
+    const ease = (r: number) => 1 - Math.exp(-r * dt); this.holds(e, ground, dt, vx, vz);
+    const ladder = this.dead < 0 ? this.ladder : null, grip = ladder ? this.grip : 0, edge = this.dead < 0 ? this.edge : null, hang = edge ? this.hang : 0;
+    /** How far the body turns from where they look, towards what they hold on to. */
+    const facing = ladder ? wrapAngle(ladderYaw(ladder) - e.yaw) : edge ? wrapAngle(Math.atan2(-edge.ax, -edge.az) - e.yaw) : 0;
     // Velocity in body space, smoothed
     this.dirX += (vx * cosY - vz * sinY - this.dirX) * ease(14); this.dirZ += (vx * sinY + vz * cosY - this.dirZ) * ease(14);
     this.speed = Math.hypot(this.dirX, this.dirZ);
@@ -117,19 +142,23 @@ export class Soldier {
     // Hips turn part-way toward travel so strafing does not look like skating.
     const back = this.dirZ > 0.4 ? -1 : 1;
     const travel = this.speed > 0.4 ? wrapAngle(Math.atan2(-this.dirX * back, -this.dirZ * back)) : 0;
-    this.legYaw += (clamp(travel, -0.9, 0.9) * 0.75 - this.legYaw) * ease(9);
+    this.legYaw += wrapAngle((ladder && f & FL.climb ? facing : edge && this.over ? clamp(facing, -1.4, 1.4) : clamp(travel, -0.9, 0.9) * 0.75) - this.legYaw) * ease(ladder || edge ? 16 : 9);
     const down01 = this.dead >= 0 ? fall(this.dead) : 0;
 
     this.root.position.set(e.x, e.y, e.z); this.root.scale.setScalar(big); this.root.rotation.set(0, e.yaw, 0);
-    const hy = J.hip + bob - down01 * (J.hip - 0.14), hip = hv.set(0, hy, J.hipZ + this.run * 0.02);
+    const hy = J.hip + bob + this.sink - down01 * (J.hip - 0.14), hip = hv.set(0, hy, J.hipZ + this.run * 0.02);
     const lean = -this.run * 0.24 - m * 0.05 - (this.dirZ < 0 ? 0.03 : 0) + this.slide * 0.42, pitch = clamp(e.pitch, -1.2, 1.2);
 
     const hb = this.bones[B.hips]!; hb.position.copy(hip); hb.rotation.set(lean * 0.4, this.legYaw, Math.sin(w) * 0.03 * m);
     // Chest sits between hip and neck; the head and chest match the hitbox joints.
-    const cb = this.bones[B.chest]!; cb.position.set(0, lerp(J.neck - 0.2, hy + 0.36, down01) + bob * 0.6, J.hipZ * 0.35 + lean * 0.12 - this.run * 0.05);
+    const cb = this.bones[B.chest]!; cb.position.set(0, lerp(J.neck - 0.2, hy + 0.36, down01) + bob * 0.6 + this.sink * 0.8, J.hipZ * 0.35 + lean * 0.12 - this.run * 0.05);
     cb.rotation.set(lean + pitch * 0.32 + this.flinch * 0.16 - Math.atan2(J.hipZ, 0.6) * 0.8, this.legYaw * 0.25 - 0.12 + Math.sin(w) * (0.05 * m + 0.13 * this.run), -Math.atan2(cb.position.x - hip.x, 0.34)); // Bent at the waist, spine still attached
+    if (grip > 0) { // Turned to the ladder and leaning in, the hips swaying over the foot that holds
+      const sway = Math.sin((e.y / 0.8) * Math.PI * 2) * 0.035 * grip, s = Math.sin(this.legYaw), c = Math.cos(this.legYaw); cb.rotation.set(lerp(cb.rotation.x, -0.14, grip), lerp(cb.rotation.y, this.legYaw, grip), lerp(cb.rotation.z, sway * 2, grip), "YXZ");
+      cb.position.x += (-s * 0.1 + c * sway * 0.4) * grip; cb.position.z += (-c * 0.1 - s * sway * 0.4) * grip; hip.x += (-s * 0.03 + c * sway) * grip; hip.z += (-c * 0.03 - s * sway) * grip; hb.position.copy(hip); hb.rotation.set(-0.05, this.legYaw, -sway * 1.6, "YXZ");
+    } else { cb.rotation.order = hb.rotation.order = "XYZ"; }
     const nb = this.bones[B.head]!; nb.position.set(0, lerp(J.head, hy + 0.66, down01) + bob * 0.6, J.headZ - this.run * 0.09 - lean * 0.1);
-    nb.rotation.set(pitch * 0.85 + this.flinch * 0.2, 0, -this.aim * 0.1);
+    nb.rotation.set(pitch * 0.85 + this.flinch * 0.2, wrapAngle(this.legYaw - clamp(this.legYaw, -NECK, NECK)) * grip, -this.aim * 0.1, "YXZ"); nb.position.x += (cb.position.x) * grip; nb.position.z += (cb.position.z - J.headZ) * 0.6 * grip;
 
     // ---- Rifle, in body space
     const gb = this.bones[B.gun]!, sh = J.neck - 0.1 + bob * 0.6, k = this.kick * 0.035;
@@ -138,32 +167,36 @@ export class Soldier {
     ge.set(pitch * aimed + (1 - aimed) * -0.35 + this.reload * 0.28 + this.kick * (e.weapon === WP.tomahawk ? -1.7 : 0.03), (1 - aimed) * (0.95 + Math.sin(w) * 0.16) + this.reload * 0.2, this.reload * -0.35 + (1 - aimed) * Math.sin(w) * 0.1, "YXZ");
     // Swing the weapon about the shoulder as the view pitches.
     gb.position.set(gx, gy + Math.sin(pitch) * 0.26 * aimed, gz * lerp(1, Math.cos(pitch), aimed)); gb.quaternion.setFromEuler(ge);
-    if (f & FL.climb) { gb.position.set(0.05, sh - 0.12, 0.24); gb.rotation.set(0.4, 0.3, 1.2); }
+    if (grip > 0.02) { gb.position.lerp(h2.set(0.05, sh - 0.12, 0.24).applyAxisAngle(Y, this.legYaw), grip); gb.quaternion.slerp(qb.setFromEuler(ge.set(0.4, 0.3, 1.2, "XYZ")).premultiply(qa.setFromAxisAngle(Y, this.legYaw)), grip); } // Slung across the back
 
     // ---- Arms reach for the weapon (or the rungs)
     const sR = sv.set(0.2, 0.16, 0).applyQuaternion(cb.quaternion).add(cb.position), handR = h1.copy(H.grip).applyQuaternion(gb.quaternion).add(gb.position);
     const elbowR = pv.set(0.75, -0.8, 0.35).normalize();
-    if (f & FL.climb) handR.set(0.2, J.neck + 0.2 + Math.sin(e.y * 4.5) * 0.22, -0.4);
+    if (ladder) handR.lerp(this.onLadder(e, ladder, false, 1, h2), grip); if (edge && !this.single) handR.lerp(this.onEdge(e, edge, 1, h2), hang); if (ladder || edge) elbowR.applyAxisAngle(Y, this.legYaw);
     this.limb(B.armUR, B.armLR, sR, handR, UPPER, FORE, elbowR);
     const sL = sv.set(-0.2, 0.16, 0).applyQuaternion(cb.quaternion).add(cb.position), handL = h1.copy(H.guard).applyQuaternion(gb.quaternion).add(gb.position);
     if (this.reload > 0.02) { // Hand travels magazine well <-> pouch
       const c = Math.sin(performance.now() / 260) * 0.5 + 0.5; h2.copy(H.mag).applyQuaternion(gb.quaternion).add(gb.position).lerp(h3.set(-0.1, J.chest - 0.12, -0.18), c); handL.lerp(h2, this.reload);
     }
-    if (f & FL.climb) handL.set(-0.2, J.neck + 0.2 - Math.sin(e.y * 4.5) * 0.22, -0.4);
-    if (e.weapon === WP.tomahawk && !(f & FL.climb)) handL.set(-0.3 + Math.sin(w) * 0.02, J.hip + 0.12 + bob, -0.16 - Math.sin(w) * 0.24 * m); // Free arm swings
-    this.limb(B.armUL, B.armLL, sL, handL, UPPER, FORE, pv.set(-0.6, -0.85, 0.2).normalize());
+    if (e.weapon === WP.tomahawk) handL.set(-0.3 + Math.sin(w) * 0.02, J.hip + 0.12 + bob, -0.16 - Math.sin(w) * 0.24 * m); // Free arm swings
+    if (ladder) handL.lerp(this.onLadder(e, ladder, false, -1, h2), grip); if (edge) handL.lerp(this.onEdge(e, edge, -1, h2), hang);
+    const elbowL = pv.set(-0.6, -0.85, 0.2).normalize(); if (ladder || edge) elbowL.applyAxisAngle(Y, this.legYaw);
+    this.limb(B.armUL, B.armLL, sL, handL, UPPER, FORE, elbowL);
 
     // ---- Legs
     const dx = this.speed > 0.05 ? this.dirX / this.speed : 0, dz = this.speed > 0.05 ? this.dirZ / this.speed : 0, crouch = clamp((0.95 - J.hip) / 0.43, 0, 1);
+    const steps = ground && f & FL.grounded && !seat && !this.plain && this.dead < 0 && !(f & FL.slide) ? ground : null; let lowest = 0;
     for (const side of [-1, 1]) {
       const L = side < 0, a = w + (L ? 0 : Math.PI), bad = limp && !L ? 0.55 : 1;
       let sw = Math.sin(a) * stride * 0.5 * bad, lift = Math.max(0, Math.cos(a)) * (0.07 + this.speed * 0.024 + this.run * 0.13) * m * bad;
       const foot = h1.set(side * lerp(0.115, 0.15, crouch) + dx * sw, ANKLE + lift, (side < 0 ? -0.07 : 0.09) * (1 - m) + dz * sw + 0.02);
       if (crouch > 0.02) foot.z += (L ? -0.2 : 0.2) * crouch * (1 - m * 0.7);
+      const n = L ? 0 : 1, wx = foot.x * cosY + foot.z * sinY, wz = -foot.x * sinY + foot.z * cosY; // Each foot on its own step
+      this.under[n] = toward(this.under[n]!, steps ? groundUnder(steps, e.x + wx * big, e.y, e.z + wz * big) / big : 0, 26); foot.y += this.under[n]!; lowest = Math.min(lowest, this.under[n]!);
       if (this.air > 0.02) foot.lerp(h2.set(side * 0.13, 0.2 + Math.max(0, this.vy) * 0.1 + (L ? 0.16 : 0) * (0.5 + this.vy * 0.5), lerp(L ? -0.12 : 0.02, L ? -0.24 : 0.34, this.vy * 0.5 + 0.5)), this.air);
       if (this.slide > 0.02) foot.lerp(h2.set(side * 0.12, L ? 0.1 : 0.12, L ? -0.95 : -0.35), this.slide);
-      if (f & FL.climb) foot.set(side * 0.13, 0.25 + side * Math.sin(e.y * 4.5) * 0.2, -0.3);
-      if (f & FL.mantle) foot.set(side * 0.14, 0.35 + (L ? 0.2 : 0), -0.12);
+      if (ladder) foot.lerp(this.onLadder(e, ladder, true, side, h2), grip);
+      if (f & FL.mantle) foot.copy(h2.set(side * (this.single ? 0.2 : 0.14), 0.35 + (L ? 0.2 : 0), this.single ? (L ? -0.34 : 0.1) : L ? -0.2 : 0.08).applyAxisAngle(Y, this.legYaw)); // One knee over first
       if (seat && down01 === 0) foot.set(side * (seat === 1 ? 0.36 : 0.16), seat === 1 ? 0.42 : 0.66, seat === 1 ? -0.02 : -0.5);
       if (down01 > 0) foot.lerp(h2.set(side * 0.2, 0.09, side * 0.2 - 0.62), down01);
       const yaw = this.legYaw, h = sv.set(side * 0.1, -0.02, 0).applyQuaternion(hb.quaternion).add(hip);
@@ -172,6 +205,7 @@ export class Soldier {
       const fb = this.bones[L ? B.footL : B.footR]!; fb.position.copy(F);
       fb.rotation.set(-Math.max(0, -Math.sin(a)) * 0.7 * m * (1 - this.slide) - this.air * 0.5 + this.slide * 0.9 + (L ? 0 : -crouch * 0.6), yaw - side * 0.12, 0);
     }
+    this.sink = toward(this.sink, Math.max(-0.16, lowest * 0.75), 16);
 
     if (this.dive > 0.01) this.soar(e, J, this.dive);
     // ---- Death: topple along the shot, no input can bring it back
@@ -190,6 +224,8 @@ export class Soldier {
 }
 /** How far head first somebody falls when they look straight down, on top of lying flat. */
 const PLUNGE = 1.15;
+/** How far a head turns on its shoulders. */
+const NECK = 1.35;
 const fall = (t: number) => { const k = clamp(t / 0.62, 0, 1); return k * k * (3 - 2 * k); };
 const ax = v(), ay = v(), az = v(), hv = v(), sv = v(), pv = v(), h1 = v(), h2 = v(), h3 = v(), ad = v(), Y = new THREE.Vector3(0, 1, 0), ge = new THREE.Euler(), qb = new THREE.Quaternion();
 let crownShape: THREE.BufferGeometry | null = null;

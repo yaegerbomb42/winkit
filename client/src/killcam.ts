@@ -89,7 +89,7 @@ export class KillCam {
     for (const { id } of c.frames.at(-1)!) {
       const e = this.frame(tick, id); if (!e || (id === c.victim && this.struck)) continue;
       const s = this.view.actor(id, e.weapon).soldier, inside = act === 2 ? this.cut.hit === "eyes" && id === c.victim : act === 1 && this.cut.ride === "pov" && id === c.killer;
-      s.root.visible = !inside; s.update(e, dt);
+      s.root.visible = !inside; s.update(e, dt, null, this.phys);
     }
   }
   /** Fires the killer's gun again. The pellets of one shell are one shot. */
