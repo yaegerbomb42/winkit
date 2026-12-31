@@ -19,7 +19,7 @@ export function practice(m: Match, id: number, ask: Partial<ClientMessages["prac
 function arm(p: Player, i: number): boolean {
   const w = WEAPONS[i], s = p.sim; if (!w) return false;
   const other = i === WP.knife ? WP.pistol : WP.knife;
-  Object.assign(s, { weapon: i, ammo: w.magazine, holster: other, holsterAmmo: WEAPONS[other]!.magazine, reload: 0, fireCd: 0, holsterCd: 0, spin: 0, ads: 0 }); p.weapon = i; return true;
+  Object.assign(s, { weapon: i, fit: 0, holsterFit: 0, ammo: w.magazine, holster: other, holsterAmmo: WEAPONS[other]!.magazine, reload: 0, fireCd: 0, holsterCd: 0, spin: 0, ads: 0 }); p.weapon = i; return true;
 }
 function reward(m: Match, p: Player, i: number): boolean {
   if (!STREAKS[i]) return false; const before = p.earned; p.earned = [i];

@@ -1,7 +1,8 @@
+import { ClassCall } from "./class-call";
 import { flung } from "./render/fling";
 import * as THREE from "three";
 import {
-  BELL, BTN, CAUSE, VEHICLES, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, boxesOf, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, spring, viewDir, zoneMargin,
+  BELL, BTN, CAUSE, VEHICLES, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, packPerks, tuningOf, boxesOf, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, spring, viewDir, zoneMargin,
   type Crate, type EntitySample, type KillClip, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { whyNot } from "./build-bar";
@@ -41,6 +42,8 @@ const WHISTLE = { before: 6, range: 620, height: 60 } as const;
 const stepLength = (s: { crouched: number; sprint: number; size: number; flashT: number }) => (s.crouched ? 1.5 : s.flashT > 0 ? 2.8 : s.sprint ? 2.5 : 1.85) * s.size ** 0.8;
 /** Sideways speed (m/s) at which tyres throw up dust. */
 const SKID = 2;
+/** How far soft soles are heard, next to others. */
+const QUIET = tuningOf(packPerks([0, 0, 1])).steps;
 /** Seen from outside: sitting on something, or falling. */
 const outside = (s: SimState) => s.ride > 0 || s.mode === MODE.dive;
 /** Size of other people's muzzle flashes, next to the rifle's. */
@@ -57,7 +60,7 @@ export class Game {
   readonly building = new BuildMode(this.phys, this.built, { ask: (p) => this.net.send("build", p), refused: (why) => { this.ui.notice(whyNot(why)); this.audio.play("dry", 0.5); } });
   get map() { return this.phys.map; }
   readonly audio = new AudioSystem(() => this.phys);
-  readonly input: Input; readonly view: View; readonly net: Net; readonly predict: Predictor; readonly remote = new RemoteWorld(); readonly killcam: KillCam; readonly voice: Voice; readonly streaks: StreakBoard; readonly drop: DropShow;
+  readonly input: Input; readonly view: View; readonly net: Net; readonly predict: Predictor; readonly remote = new RemoteWorld(); readonly killcam: KillCam; readonly voice: Voice; readonly streaks: StreakBoard; readonly drop: DropShow; readonly classCall: ClassCall;
   readonly rewards = new Rewards(); readonly season = new SeasonState(); readonly energy = new Energy(this.audio, this.rewards); readonly lobby: LobbyStage; private punch = 0;
   state: MatchState | null = null;
   me = 0; health = 100; /** What of it is a Shield. */ shield = 0; alive = false; protectedT = 0;
@@ -70,6 +73,7 @@ export class Game {
     this.view = new View(canvas); this.lobby = new LobbyStage(this.view.scene, this.view.quality); this.input = new Input(canvas); this.predict = new Predictor(this.phys); this.killcam = new KillCam(this.view, this.phys, this.audio); this.audio.volume = settings.volume;
     this.input.onGesture = () => this.audio.unlock(); this.input.onLook = (dx, dy) => this.view.vm?.look(dx, dy);
     this.drop = new DropShow(this.view, this.audio); this.streaks = new StreakBoard(this.view, this.audio, ui); this.input.onStreak = () => { if (this.alive && this.streaks.list.length) this.net.send("streak", {}); };
+    this.classCall = new ClassCall(document.getElementById("hud")!, () => { this.ui.streakReady("Your class", "class"); this.audio.play("streakReady", 0.6); }); this.input.onClass = () => { if (this.alive) this.net.send("callClass", {}); };
     this.input.onBuild = (act, i) => this.onBuild(act, i);
     this.input.onWatch = (dir) => this.cycleWatch(dir);
     this.net = new Net(this.handlers());
@@ -98,7 +102,7 @@ export class Game {
   begin(spectating = false) { this.resetSession(); this.spectating = spectating; this.input.active = true; this.ui.enterMatch(); }
   private resetSession() {
     this.season.latest = null;
-    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
+    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.classCall.reset(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
   leave() { this.net.leave(); this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.showMenu(); }
 
@@ -131,6 +135,7 @@ export class Game {
       end: (m) => this.onEnd(m),
       notice: (m) => this.ui.notice(m.text),
       earned: (m) => this.streaks.earned(m),
+      kit: (m) => this.classCall.tell(m),
       streak: (m) => this.streaks.called(this.nameOf(m.by, "Someone"), m.by === this.me, m.streak, m.by === this.me ? this.predict.cur : this.remote.tracks.get(m.by)?.out ?? null),
       dogs: (m) => this.streaks.setDogs(m),
       bolt: (m) => this.streaks.bolt(m, performance.now()),
@@ -216,11 +221,13 @@ export class Game {
 
   private crateDropped(c: Crate): void {
     this.view.crates.add(c); if (this.phase !== "live") return; const p = this.view.camera.position;
-    this.audio.play("streakReady", 0.4); this.ui.alert(`${crateName(c)} crate falling, ${compass(c.x - p.x, c.z - p.z)}, ${Math.round(Math.hypot(c.x - p.x, c.z - p.z))} m`, false);
+    if (c.owner && c.owner !== this.me) return; // Somebody else's class: the beam and the map show it
+    this.audio.play("streakReady", 0.4); this.ui.alert(`${c.owner ? "Your class" : `${crateName(c)} crate`} falling, ${compass(c.x - p.x, c.z - p.z)}, ${Math.round(Math.hypot(c.x - p.x, c.z - p.z))} m`, false);
   }
   private crateOpened(id: number, by: number): void {
     const c = this.view.crates.remove(id); if (!c || !by) return; const color = POWER_HEX[c.power] ?? 0xffffff; this.view.effects.burst(c, color);
     if (by !== this.me) { this.audio.at("crate", c, 0.8, 45); this.pings.set(by, performance.now() + 2500); return; }
+    if (c.owner) { this.audio.play("crate", 0.8); this.ui.pickup("Your class", "crate"); this.punch = 1; return; }
     this.audio.play("crate", 0.8); if (this.phase === "live") this.energy.crate(); this.ui.pickup(`${crateName(c)}, press ${POWERS[c.power]?.key ?? ""}`, "crate"); this.punch = 1;
   }
   /** Crows get up when something bangs near them. */
@@ -344,7 +351,7 @@ export class Game {
     const ev = this.predict.out.ev, s = this.predict.cur; if (!ev) return;
     if (ev & EV.fire) this.ownShot();
     if (ev & EV.empty) this.audio.play("dry", 0.7);
-    if (ev & EV.reload) { const d = s.reloadDur, empty = d > WEAPONS[s.weapon]!.reload + 0.01; this.reloadCue = s.weapon === WP.bow || s.weapon === WP.tomahawk ? [[d * 0.3, "pickup"], [d * 0.8, "pickup"]] : [[d * 0.2, "magOut"], [d * 0.58, "magIn"], ...(empty ? [[d * 0.72, "bolt"] as [number, string]] : [])]; }
+    if (ev & EV.reload) { const d = s.reloadDur, empty = s.ammo === 0; this.reloadCue = s.weapon === WP.bow || s.weapon === WP.tomahawk ? [[d * 0.3, "pickup"], [d * 0.8, "pickup"]] : [[d * 0.2, "magOut"], [d * 0.58, "magIn"], ...(empty ? [[d * 0.72, "bolt"] as [number, string]] : [])]; }
     if (ev & EV.jump) { this.landV -= 0.16; this.view.vm.land(3); this.audio.play("jump", 0.4); }
     if (ev & (EV.bail | EV.crash)) { const hit = this.drop.events(ev, s, this.predict.out.landSpeed); this.shake = Math.max(this.shake, hit); if (ev & EV.crash) { this.landV -= 0.9; this.view.vm.land(16); this.punch = 1.2; return; } }
     if (ev & EV.thud) { this.audio.play("thunk", 0.9, 0.8); this.audio.play("land", 0.8, 0.7); this.shake = Math.max(this.shake, 0.7); this.view.effects.sparks({ x: s.x, y: s.y + 0.5, z: s.z }, s.vx, s.vz, 18); }
@@ -388,7 +395,7 @@ export class Game {
     this.ui.lobbyHud(false);
     const self = this.alive && this.predict.active; this.drop.update(dt, this.remote.viewTick, self ? this.predict.cur : null, self ? this.drawnAt(a) : null, self ? { right: lerp(this.predict.prev.fx, this.predict.cur.fx, a), fore: lerp(this.predict.prev.fz, this.predict.cur.fz, a) } : null); this.aimLanding(dt, self);
     this.people(dt, now, a); this.streaks.update(now, dt, this.view.camera.position); this.shake = Math.max(this.shake, this.streaks.takeShake()); this.camera(dt, a, b, now); this.build(now); this.doomsday(now, dt);
-    this.view.crates.update(this.remote.serverTick(now), now, (c) => { this.audio.at("land", c, 1, 70, 0.7); this.view.effects.slam(c, 1.4); }); const hint = this.useHint();
+    this.view.crates.update(this.remote.serverTick(now), now, (c) => { this.audio.at("land", c, 1, 70, 0.7); this.view.effects.slam(c, 1.4); }); this.classCall.draw(this.remote.serverTick(now), self && this.phase === "live" && !aloft(this.predict.cur), this.input.usingPad); const hint = this.useHint();
     this.view.loose.update(dt, now, this.view.camera.position, this.phys, (f, len, dx, dy, dz) => { if (f.owner !== this.me) return false; for (const t of this.remote.tracks.values()) if (t.shown && rayBody(t.out, f.x, f.y, f.z, dx, dy, dz, len, WEAPONS[f.weapon]!.flight!.radius + (f.mega ? POWER.megaRadius : 0))) return true; return false; });
     const s = this.predict.cur, show = this.alive && this.predict.active, ads = show ? lerp(this.predict.prev.ads, s.ads, b) : 0;
     this.lens.update(dt, show && !outside(s) ? this.view.lightHere() : null); this.view.gain = this.lens.gain;
@@ -451,7 +458,7 @@ export class Game {
       if (e.flags & FL.flash && visible) this.view.effects.streak(e, 0, 0);
       const g = (e.flags & FL.grounded) !== 0, crouch = e.eye < 1.3, sprint = (e.flags & FL.sprint) !== 0; k.d += Math.min(1, Math.hypot(e.x - k.x, e.z - k.z)); k.x = e.x; k.z = e.z;
       if (g && !k.g && !k.fell) { this.audio.at("land", e, 0.6, 20); } k.g = g; k.fell = (e.flags & FL.dive) !== 0;
-      if (g && !(e.flags & FL.slide) && k.d > strideLength({ crouched: crouch, sprint, size: e.size })) { k.d = 0; this.footstep({ x: e.x, y: e.y, z: e.z }, sprint ? LOUD.sprint : LOUD.walk, crouch ? SOUND.crouchStep : sprint ? SOUND.sprintStep : SOUND.footstep); }
+      if (g && !(e.flags & FL.slide) && k.d > strideLength({ crouched: crouch, sprint, size: e.size })) { k.d = 0; this.footstep({ x: e.x, y: e.y, z: e.z }, sprint ? LOUD.sprint : LOUD.walk, (crouch ? SOUND.crouchStep : sprint ? SOUND.sprintStep : SOUND.footstep) * (e.flags & FL.quiet ? QUIET : 1)); }
     }
   }
   /** What gives somebody away: light off a scope pointed at you, and dust from under a slide. */
@@ -547,7 +554,7 @@ export class Game {
     if (!this.alive || !this.predict.active) return "";
     const aloftHint = this.drop.hint(this.predict.cur, this.predict.cur.mode === MODE.dive ? this.heightAbove(this.predict.cur) : 0); if (aloftHint) return aloftHint;
     const me: Taker = { id: this.me, health: this.health - this.shield, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : "E", drive = this.streaks.hint(this.predict.cur, key, performance.now()); if (drive) return drive;
-    const tick = this.remote.serverTick(performance.now()); for (const c of this.view.crates.list()) if (canOpenCrate(me, c, tick)) return `[${key}] Open crate: ${crateName(c)}`;
+    const tick = this.remote.serverTick(performance.now()); for (const c of this.view.crates.list()) if (canOpenCrate(me, c, tick)) return c.owner ? `[${key}] Take your class` : `[${key}] Open crate: ${crateName(c)}`;
     for (const r of this.view.loose.mine()) if (canTakeAxe(me, r)) return `[${key}] Pick up Tomahawk`;
     const items = this.map.items;
     for (let i = 0; i < items.length; i++) {

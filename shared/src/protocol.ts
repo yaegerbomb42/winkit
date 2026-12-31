@@ -1,7 +1,9 @@
 import { isRude } from "./names";
 import type { BuildRules, PieceRow, Place, Refusal } from "./building";
 import type { MatchSettings } from "./constants";
+import type { KitState } from "./classes";
 import type { Crate } from "./crates";
+import type { ClassSetup } from "./loadout";
 import type { KillClip } from "./killcam";
 import type { Flight } from "./planes";
 import type { Flyer, Resting } from "./projectile";
@@ -18,7 +20,7 @@ export const REPORT_LIMITS = { text: 500, name: 16, about: 300, message: 300, st
 export interface ServerStatus { players: number; matches: LobbyInfo[] }
 /** A name as everybody sees it, so no bot passes for a person. */
 export const shownName = (p: { name: string; bot: boolean }): string => (p.bot ? `${p.name} (bot)` : p.name);
-export interface JoinOptions { name?: string; private?: boolean; spectate?: boolean; /** A private room for trying everything out, whose match never starts. */ practice?: boolean; /** The secret this browser made up to find its season progress again. */ pass?: string }
+export interface JoinOptions { name?: string; private?: boolean; spectate?: boolean; /** A private room for trying everything out, whose match never starts. */ practice?: boolean; /** The secret this browser made up to find its season progress again. */ pass?: string; /** What they want to play with, once they may. */ class?: ClassSetup }
 
 /** Low-rate messages, server -> client. */
 export interface ServerMessages {
@@ -52,6 +54,8 @@ export interface ServerMessages {
   bell: Record<string, never>;
   /** Streak rewards waiting to be called in, oldest first, and kills since the last death. */
   earned: { list: number[]; streak: number };
+  /** To one player: how far along their class is. */
+  kit: KitState;
   streak: { by: number; streak: number };
   dogs: DogRow[];
   bolt: Bolt;
@@ -83,6 +87,9 @@ export interface ClientMessages {
   settings: Partial<MatchSettings>;
   /** Call in the next streak reward. */
   streak: Record<string, never>;
+  /** Another class was chosen or changed, and: send it down to me. */
+  class: ClassSetup;
+  callClass: Record<string, never>;
   /** Practice rooms only: a weapon or reward by its number, health and powers, a crate from the sky, or somebody to shoot at. */
   practice: { give: "weapon" | "streak" | "supplies" | "crate" | "target"; i: number };
   /** Put this up here. The server finds the exact height and may refuse. */

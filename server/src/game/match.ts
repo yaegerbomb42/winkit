@@ -1,13 +1,14 @@
 import {
   ARMOR_MAX, CAUSE, DIVE, DT, FILM, FUEL, MODE, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
   REGION, REPLAY, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
-  createFlight, createStepOut, createZone, aloft, board, flightTime, defaultBuildRules, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
+  createFlight, createStepOut, createZone, aloft, board, flightTime, defaultBuildRules, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName, tuningOf,
   stepPlayer, swapHands, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type EntitySample, type Flight, type Flyer, type KillClip, type MatchFacts, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type BuildRules, type StepOut, type Taker, type WorldPhysics, type Zone,
 } from "@winkit/shared";
 import { awardsOf, emptyTally } from "./awards";
 import { Building } from "./building";
+import { Classes } from "./classes";
 import { Crates } from "./crates";
 import { Noises } from "./noises";
 import { Player } from "./player";
@@ -76,6 +77,8 @@ export class Match {
   readonly streaks = new Streaks(this);
   /** Powers coming down from the sky. */
   readonly crates: Crates;
+  /** The classes people set up, and the crates that bring them. */
+  readonly classes = new Classes(this);
   /** Drums of fuel and the church bell. */
   readonly scenery = new Scenery(this);
   /** What people have put up. */
@@ -119,7 +122,7 @@ export class Match {
   leave(id: number) {
     const p = this.players.get(id);
     if (!p) return;
-    this.streaks.forget(p); this.players.delete(id); this.building.disown(id);
+    this.streaks.forget(p); this.classes.forget(p); this.players.delete(id); this.building.disown(id);
     this.sight.forget(id); for (const q of this.players.values()) q.visible.delete(id);
     if (this.hostId === id) this.hostId = this.people[0]?.id ?? 0;
     if (this.champion === id) this.champion = 0;
@@ -208,6 +211,7 @@ export class Match {
     this.phase = "live"; this.phaseEnd = this.tickNo + secs(this.settings.timeLimit);
     this.zone = createZone(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.settings.timeLimit, this.tickNo);
     this.sink.send(null, "zone", this.zone); this.crates.begin(); if (this.opts.drop) { this.takeOff(); this.streaks.strew(this.rnd); }
+    this.classes.begin();
   }
   /** Everybody into the planes, ten to each when it is full. */
   private takeOff() {
@@ -254,7 +258,7 @@ export class Match {
     p.spawnTick = this.tickNo; p.protectedUntil = this.tickNo + secs(SPAWN_PROTECTION);
     p.loudUntil = -1; Object.assign(p.gait, { x: s.x, z: s.z, walked: 0, grounded: true });
     p.queue.length = 0; p.clearUse(); p.clearHistory(); p.record(this.tickNo);
-    this.sink.send(p.id, "spawn", { x: s.x, y: s.y, z: s.z, yaw: s.yaw });
+    this.sink.send(p.id, "spawn", { x: s.x, y: s.y, z: s.z, yaw: s.yaw }); this.classes.spawned(p);
   }
 
   // ---- Input
@@ -377,7 +381,7 @@ export class Match {
     for (const q of this.players.values()) {
       if (!q.alive) continue; const s = q.sim, mid = s.y + 0.9 * s.size, d = Math.max(0, Math.hypot(s.x - x, mid - y, s.z - z) - 0.4); if (d >= b.radius) continue;
       if (q !== direct?.who && !this.phys.clear(x, y, z, s.x, mid, s.z) && !this.phys.clear(x, y, z, s.x, s.y + s.eye * s.size, s.z)) continue;
-      const k = 1 - d / b.radius, amount = b.damage * k;
+      const k = 1 - d / b.radius, amount = b.damage * k * tuningOf(s.perks).blast;
       if (q === from) { this.singe(q, amount * SELF_BLAST); if (!s.ride) { const l = Math.hypot(s.x - x, s.z - z) || 1; s.vx += (s.x - x) / l * BLAST_PUSH * k; s.vz += (s.z - z) / l * BLAST_PUSH * k; s.vy = Math.max(s.vy, 0) + BLAST_PUSH * k; s.grounded = 0; } continue; }
       hits.set(q, { amount: amount + (q === direct?.who ? weaponDamage(b.weapon, direct.region, 0) : 0), region: REGION.chest, distance: Math.hypot(s.x - o[0], s.y - o[1], s.z - o[2]) });
     }
@@ -474,7 +478,7 @@ export class Match {
   /** Common to every death. */
   private fall(to: Player) {
     const t = this.tickNo; to.alive = false; to.respawnTick = t + secs(RESPAWN_TIME); to.deaths++; this.lastOut = to.id;
-    this.streaks.forget(to);
+    this.streaks.forget(to); this.classes.forget(to);
     if (this.phase === "live") { to.place = this.left + 1; this.leaveGun(to); if (this.left) this.conclude(to, false); }
     this.deaths.push({ x: to.sim.x, z: to.sim.z, tick: t });
   }
@@ -490,7 +494,8 @@ export class Match {
     this.sink.send(null, "kill", { killer: from.id, victim: to.id, region, distance: Math.round(distance), weapon, left: this.left });
     this.streaks.earn(from);
     if (this.phase !== "live") return; // Warm-up kills do not count.
-    from.kills++; if (weapon < CAUSE.blast) from.tally.longest = Math.max(from.tally.longest, distance); if (region === 0) from.headshots++; if (weapon === WP.knife || weapon === WP.tomahawk) from.tally.blade++; if (weapon === CAUSE.roadkill) from.tally.road++;
+    from.kills++; if (from.alive) { from.body = Math.max(from.body, Math.min(HEALTH, from.body + tuningOf(from.sim.perks).rally)); this.classes.tell(from); }
+    if (weapon < CAUSE.blast) from.tally.longest = Math.max(from.tally.longest, distance); if (region === 0) from.headshots++; if (weapon === WP.knife || weapon === WP.tomahawk) from.tally.blade++; if (weapon === CAUSE.roadkill) from.tally.road++;
     from.killTicks = from.killTicks.filter((k) => t - k < secs(4)); from.killTicks.push(t);
     const won = this.left <= 1;
     const score = scoreKill({
@@ -566,8 +571,9 @@ export class Match {
       const it = items[i]!;
       for (const p of this.users) {
         if (!canTakeItem(this.taker(p), it)) continue;
-        if (it.kind === "med") { p.body = Math.max(p.body, Math.min(HEALTH, p.body + 60)); this.heal(p); }
-        else if (it.kind === "armor") p.body = Math.max(p.body, Math.min(ARMOR_MAX, p.body + 50));
+        const more = tuningOf(p.sim.perks).supplies;
+        if (it.kind === "med") { p.body = Math.max(p.body, Math.min(HEALTH, p.body + 60 * more)); this.heal(p); }
+        else if (it.kind === "armor") p.body = Math.max(p.body, Math.min(ARMOR_MAX, p.body + 50 * more));
         else { if (!p.canTake) continue; this.giveWeapon(p, weaponOfItem(it.kind), WEAPONS[weaponOfItem(it.kind)]!.magazine); }
         this.taken[i] = t + secs(ITEMS[it.kind].respawn); this.sink.send(null, "item", { i, on: false, by: p.id }); break;
       }
@@ -585,15 +591,17 @@ export class Match {
     const s = p.sim; p.canTake = false;
     if (s.weapon === weapon) { s.ammo = Math.max(s.ammo, ammo); s.reload = 0; p.weapon = s.weapon; return; }
     if (s.holster === weapon) { swapHands(s); s.ammo = Math.max(s.ammo, ammo); p.weapon = s.weapon; return; }
+    const second = s.weapon !== WP.knife && weapon !== WP.knife && s.holster >= 0 && s.holster !== WP.knife; // Somebody with a class has a real gun at their side, and keeps it
     if (s.weapon !== WP.knife) this.leaveDrop(s.weapon, s.ammo, s.x, s.y, s.z);
     else if (s.holster >= 0 && s.holster !== WP.knife) this.leaveDrop(s.holster, s.holsterAmmo, s.x, s.y, s.z);
     const knifeAmmo = s.weapon === WP.knife ? s.ammo : s.holster === WP.knife ? s.holsterAmmo : WEAPONS[WP.knife]!.magazine;
     if (weapon === WP.knife) { s.holster = s.weapon === WP.knife ? s.holster : s.weapon; s.holsterAmmo = s.weapon === WP.knife ? s.holsterAmmo : s.ammo; s.weapon = WP.knife; s.ammo = ammo; }
-    else { s.weapon = weapon; s.ammo = ammo; s.holster = WP.knife; s.holsterAmmo = knifeAmmo; }
+    else { s.weapon = weapon; s.ammo = ammo; if (!second) { s.holster = WP.knife; s.holsterAmmo = knifeAmmo; } }
+    s.fit = 0; if (!second) s.holsterFit = 0; // Attachments are only on guns that came with a class
     s.fireCd = Math.max(0, s.fireCd, s.holsterCd); s.holsterCd = s.reload = s.spin = s.ads = 0; p.weapon = s.weapon;
   }
   /** The gun of somebody who died, on the ground below them. Nobody needs another pistol or knife. */
-  private leaveGun(p: Player): void {
+  leaveGun(p: Player): void {
     const s = p.sim, spare = (w: number): boolean => w < 0 || w === WP.knife || w === WP.pistol, held = !spare(s.weapon); if (!held && spare(s.holster)) return;
     const down = this.phys.rayDistance(s.x, s.y + KNEE, s.z, 0, -1, 0, DEEP); if (down < 0) return;
     this.leaveDrop(held ? s.weapon : s.holster, held ? s.ammo : s.holsterAmmo, s.x, s.y + KNEE - down, s.z, true);
@@ -627,10 +635,10 @@ export class Match {
 
   /** Ten times a second: fallout hurts, more as the match goes on. Nobody survives below the map, or a match could never end. */
   private stepZone() {
-    const z = this.zone; if (!z || this.phase !== "live") return; const t = (this.tickNo - z.start) / TICK_RATE, dmg = zoneDamage(z, t) * 0.1;
+    const z = this.zone; if (!z || this.phase !== "live") return; const t = (this.tickNo - z.start) / TICK_RATE, full = zoneDamage(z, t) * 0.1;
     for (const p of [...this.players.values()]) {
       if (!p.alive || aloft(p.sim)) continue; const lost = p.sim.y < THE_VOID; if (!lost && zoneMargin(z, t, p.sim.x, p.sim.z) >= 0) continue;
-      p.hurt(lost ? p.health : dmg); if (this.tickNo % 60 < 6) this.sink.send(p.id, "hurt", { from: 0, x: p.sim.x, z: p.sim.z, damage: Math.round(dmg * 10), region: REGION.chest });
+      const dmg = full * tuningOf(p.sim.perks).fallout; p.hurt(lost ? p.health : dmg); if (this.tickNo % 60 < 6) this.sink.send(p.id, "hurt", { from: 0, x: p.sim.x, z: p.sim.z, damage: Math.round(dmg * 10), region: REGION.chest });
       if (p.health > 0) continue;
       p.health = 0; this.fall(p); this.sink.send(null, "kill", { killer: 0, victim: p.id, region: REGION.chest, distance: 0, weapon: CAUSE.blast, left: this.left });
       if (this.left <= 1) { this.finish("last"); return; }

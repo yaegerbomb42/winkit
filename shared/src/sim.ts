@@ -1,6 +1,7 @@
 import { BODY, BTN, DT, LEG, MOVE, POWER, POWERS, PW, RECOIL_DELAY, WEAPONS } from "./constants";
 import { approach, hash01, v3, viewDir, type Vec3 } from "./math";
 import { gunOf } from "./loadout";
+import { perkGun, tuningOf } from "./perks";
 import { slipping, swing } from "./crash";
 import { stepFall } from "./fall";
 import type { WorldPhysics } from "./physics";
@@ -99,13 +100,13 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   s.time += DT;
 
   if (aloft(s)) { plummet(s, btn, pressed, mx, my, w, out); return; }
-  const gun = gunOf(s.weapon, s.fit);
+  const gun = perkGun(gunOf(s.weapon, s.fit), s.perks), perk = tuningOf(s.perks);
 
   // ---- Timers
   s.slideCd = down(s.slideCd); s.fireCd = Math.max(s.fireCd - DT, -DT); if (Math.abs(s.fireCd) < 1e-5) s.fireCd = 0;
   s.holsterCd = down(s.holsterCd);
   s.sinceShot = Math.min(9, s.sinceShot + DT); s.weaponLock = down(s.weaponLock);
-  if (s.leg > s.legFloor) s.leg = Math.max(s.legFloor, s.leg - DT * LEG.recoverPerSecond);
+  if (s.leg > s.legFloor) s.leg = Math.max(s.legFloor, s.leg - DT * LEG.recoverPerSecond * perk.mend);
 
   s.doubleT = down(s.doubleT); s.juggT = down(s.juggT); s.uavT = down(s.uavT);
   powers(s, pressed, mx, my, out);
@@ -121,7 +122,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
     const tac = (btn & BTN.tac) !== 0 && s.leg < 0.3 && (wasSprinting === 2 ? s.tac > 0 : s.tac > 0.6);
     s.sprint = tac ? 2 : 1;
   }
-  if (ride) s.sprint = lit ? 2 : 0; else s.tac = s.sprint === 2 ? down(s.tac) : Math.min(MOVE.tacTime, s.tac + DT * MOVE.tacRefill);
+  if (ride) s.sprint = lit ? 2 : 0; else s.tac = s.sprint === 2 ? down(s.tac) : Math.min(MOVE.tacTime * perk.tac, s.tac + DT * MOVE.tacRefill);
   if (s.sprint && !ride) s.weaponLock = gun.sprintOut;
 
   if (ride) { s.mode = MODE.walk; s.crouched = 0; drive(s, tuned(ride, lit), btn, pressed, mx, my, w, out); }
@@ -172,13 +173,13 @@ function powers(s: SimState, pressed: number, mx: number, my: number, out: StepO
     s.vx = x * v; s.vz = z * v; s.vy = POWER.pounceUp; s.mode = MODE.walk; s.grounded = 0; s.air = MOVE.coyote; s.jumpBuf = 0;
     s.hasPounce--; s.pounceCd = POWER.pounceGap; out.ev |= EV.pounce;
   }
-  if (pressed & BTN.flash && s.hasFlash > 0 && s.flashT <= 0) { s.flashT = POWERS[PW.flash]!.duration; s.hasFlash--; s.tac = MOVE.tacTime; out.ev |= EV.flash; }
+  if (pressed & BTN.flash && s.hasFlash > 0 && s.flashT <= 0) { s.flashT = POWERS[PW.flash]!.duration; s.hasFlash--; s.tac = MOVE.tacTime * tuningOf(s.perks).tac; out.ev |= EV.flash; }
   if (pressed & BTN.mega && s.hasMega > 0 && s.megaT <= 0) { s.megaT = POWERS[PW.mega]!.duration; s.hasMega--; out.ev |= EV.mega; }
   if (pressed & BTN.shield && s.hasShield > 0 && s.shieldT <= 0) { s.shieldT = POWERS[PW.shield]!.duration; s.hasShield--; out.ev |= EV.shield; }
 }
 
 function move(s: SimState, btn: number, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut, carry: number) {
-  const radius = BODY.radius, stand = BODY.standHeight, flash = s.flashT > 0;
+  const radius = BODY.radius, stand = BODY.standHeight, flash = s.flashT > 0, perk = tuningOf(s.perks);
   const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw);
   const wx = cos * mx - sin * my, wz = -sin * mx - cos * my; // World-space wish direction
   s.jumpBuf = pressed & BTN.jump ? MOVE.jumpBuffer : down(s.jumpBuf);
@@ -203,7 +204,7 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
   if (s.grounded) s.air = 0;
   if (s.mode === MODE.slide) {
     s.modeT += DT;
-    if (s.modeT > MOVE.slideTime || speed < MOVE.slideEnd) { s.mode = MODE.walk; s.slideCd = MOVE.slideCooldown; }
+    if (s.modeT > MOVE.slideTime * perk.slide || speed < MOVE.slideEnd) { s.mode = MODE.walk; s.slideCd = MOVE.slideCooldown; }
   }
 
   // ---- Stance: standing up needs headroom
@@ -214,13 +215,13 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
   }
 
   // ---- Horizontal velocity
-  const legSpeed = 1 - s.leg * LEG.speedPenalty, legAccel = 1 - s.leg * LEG.accelPenalty;
+  const legSpeed = 1 - s.leg * LEG.speedPenalty * perk.limp, legAccel = 1 - s.leg * LEG.accelPenalty * perk.limp;
   if (s.grounded && s.mode === MODE.slide) {
-    const f = Math.max(0, speed - MOVE.slideFriction * DT) / (speed || 1);
+    const f = Math.max(0, speed - (MOVE.slideFriction / perk.slide) * DT) / (speed || 1);
     s.vx = s.vx * f + wx * 3 * DT; s.vz = s.vz * f + wz * 3 * DT;
   } else if (s.grounded) {
-    let max: number = s.crouched ? MOVE.crouch : s.sprint === 2 ? MOVE.tacSprint : s.sprint ? MOVE.sprint : MOVE.walk;
-    if (!s.sprint) max = Math.min(max, max + (MOVE.ads - max) * s.ads);
+    let max: number = s.crouched ? MOVE.crouch * perk.creep : s.sprint === 2 ? MOVE.tacSprint : s.sprint ? MOVE.sprint : MOVE.walk;
+    if (!s.sprint) max = Math.min(max, max + (MOVE.ads * perk.creep - max) * s.ads);
     if (my < 0) max *= 0.86;
     max *= legSpeed * carry;
     if (flash) max = POWER.flashSpeed;
@@ -280,7 +281,7 @@ function integrate(s: SimState, w: WorldPhysics, out: StepOut, height: number, r
   } else { s.grounded = 0; s.air += DT; }
 }
 function weapon(s: SimState, pressed: number, out: StepOut, wantAds: boolean, wantFire: boolean) {
-  const g = gunOf(s.weapon, s.fit), busy = s.mode === MODE.climb || s.weaponLock > 0;
+  const g = perkGun(gunOf(s.weapon, s.fit), s.perks), busy = s.mode === MODE.climb || s.weaponLock > 0;
   s.ads = approach(s.ads, wantAds && !busy && s.mode !== MODE.mantle ? 1 : 0, DT / g.adsTime);
 
   // Reload. Moving, sliding and vaulting never cancel it; firing does if a round is left.

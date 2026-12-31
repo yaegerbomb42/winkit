@@ -1,4 +1,4 @@
-import { mulberry } from "@winkit/shared";
+import { STARTING_CLASSES, mulberry } from "@winkit/shared";
 import { Bot } from "./bot";
 import type { Match } from "./match";
 import { Nav } from "./nav";
@@ -15,6 +15,8 @@ const NAMES = [
 /** From somebody's first match to a good player. Nobody is perfect. */
 /** Rays spent each tick on finding ways, for this match and any other that shares them. */
 const WAY_RAYS = 150;
+/** One bot in so many brings a class and calls it in. */
+const CLASS_EVERY = 4;
 const EASIEST = 0.05, HARDEST = 0.7;
 
 export class Crew {
@@ -29,7 +31,7 @@ export class Crew {
   fill(ids: readonly number[]) {
     const taken = new Set([...this.m.players.values()].map((p) => p.name)), free = NAMES.map((n) => [this.rnd(), n] as const).sort((a, b) => a[0] - b[0]).map(([, n]) => n).filter((n) => !taken.has(n));
     const added = ids.map((id, i) => {
-      this.m.join(id, free[i] ?? `Recruit ${id}`, true);
+      const p = this.m.join(id, free[i] ?? `Recruit ${id}`, true); if (id % CLASS_EVERY === 0) p.setup = STARTING_CLASSES[(id / CLASS_EVERY) % STARTING_CLASSES.length]!;
       return new Bot(id, EASIEST + (HARDEST - EASIEST) * ((i + this.rnd()) / ids.length), Math.floor(this.rnd() * 2 ** 32), this.nav, (target) => this.after(target));
     });
     this.bots = [...this.bots, ...added];
