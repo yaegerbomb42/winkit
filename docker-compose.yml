@@ -2,7 +2,10 @@
 # docker compose --profile tls up -d --build     plus HTTPS on 80/443 for WINKIT_HOST
 services:
   winkit:
-    build: .
+    build:
+      context: .
+      args:
+        WINKIT_RELEASE: ${WINKIT_RELEASE:-}
     restart: unless-stopped
     init: true
     ports: ["127.0.0.1:${WINKIT_PORT:-2567}:2567"]

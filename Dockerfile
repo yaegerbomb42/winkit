@@ -7,10 +7,13 @@ COPY server/package.json server/
 COPY client/package.json client/
 RUN npm ci
 COPY . .
-RUN npm run build
+ARG WINKIT_RELEASE
+RUN VITE_WINKIT_RELEASE="$WINKIT_RELEASE" npm run build
 
 FROM node:22-slim
 WORKDIR /app
+ARG WINKIT_RELEASE
+ENV WINKIT_RELEASE=$WINKIT_RELEASE
 ENV NODE_ENV=production PORT=2567 STATIC_DIR=client/dist DATA_DIR=/app/data
 COPY package.json package-lock.json ./
 COPY shared/package.json shared/
