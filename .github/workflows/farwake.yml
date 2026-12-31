@@ -68,8 +68,10 @@ jobs:
         working-directory: games/farwake
         env: { SHOTS: output/shots }
       - name: Battle Royale while Farwake is full, dead and back
+        if: always()
         run: node games/farwake/tests/stack.mjs
       - name: The way back
+        if: always()
         run: FARWAKE=0 ./deploy/vps.sh && curl -fsS localhost:2567/health && test "$(curl -s -o /dev/null -w '%{http_code}' localhost:2567/farwake/)" = 404 && docker volume ls | grep farwake
       - if: always()
         run: docker compose --profile farwake logs --tail 40
