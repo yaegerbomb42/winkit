@@ -101,7 +101,7 @@ export class UI {
       <label class="field"><span>Name</span><input type="text" maxlength="${NAME_LENGTH}" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
       <div class="stack"><button class="btn go play">Play</button><div class="row"><button class="btn create">Create private match</button><button class="btn practice">Practice</button></div><button class="btn joinb">Join match</button>
       <form class="row joinf" hidden><input type="text" class="code" maxlength="6" autocomplete="off" aria-label="Match code" placeholder="CODE"><button class="btn fit">Join</button><button type="button" class="btn fit watch">Watch</button></form>
-      <button class="btn season classcard">${cardLine(loadClasses())}</button><button class="btn season mine" hidden></button><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button></div></div><p class="error" role="alert"></p><a class="small" href="privacy.html" target="_blank" rel="noopener">Privacy</a><div class="live" hidden></div></section></main>`);
+      <button class="btn classcard card">${cardLine(loadClasses())}</button><button class="btn season" hidden></button><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button></div></div><p class="error" role="alert"></p><a class="small" href="privacy.html" target="_blank" rel="noopener">Privacy</a><div class="live" hidden></div></section></main>`);
     n.append(el(`<section class="pick"><h2>${RULES.name}</h2><p>Everyone starts with a pistol and a knife. Find guns and plates on the ground and inside buildings. Press E to pick them up. Powers come down in crates now and then: everybody sees them on the map, and whoever opens one first keeps it. Later on you can call in the class you set up, once.</p>${POWER_LIST}${STREAK_LIST}</section>`));
     const name = $<HTMLInputElement>("input", n), code = $<HTMLInputElement>(".code", n), err = $(".error", n), form = $<HTMLFormElement>(".joinf", n); if (portal.name) { settings.name = portal.name; name.closest<HTMLElement>(".field")!.hidden = true; } name.value = settings.name; err.textContent = error;
     name.oninput = () => { settings.name = name.value; saveSettings(); };
@@ -115,7 +115,7 @@ export class UI {
     const join = (spec: boolean) => { const c = code.value.trim().toUpperCase(); if (c.length < 6) { err.textContent = "Codes are six characters"; return; } void go((o) => this.game.net.join(c, o), spec); };
     form.onsubmit = (e) => { e.preventDefault(); join(false); }; $(".watch", n).onclick = () => join(true); $(".set", n).onclick = () => this.settings(() => this.showMenu()); $(".bug", n).onclick = () => this.report(() => this.showMenu());
     if (invite) { code.value = invite; openJoin(); err.textContent = error || "You have been invited. Join when you are ready."; }
-    this.screens.replaceChildren(n); showLobbies($(".live", n), SERVER_URL); this.seasonCard($(".mine", n)); $(".classcard", n).onclick = () => this.classes(() => this.showMenu());
+    this.screens.replaceChildren(n); showLobbies($(".live", n), SERVER_URL); this.seasonCard($(".season", n)); $(".classcard", n).onclick = () => this.classes(() => this.showMenu());
   }
   /** Stays away until the server has answered, so nobody sees an empty season. */
   private seasonCard(b: HTMLElement): void {
