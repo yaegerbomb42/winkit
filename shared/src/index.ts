@@ -6,6 +6,7 @@ export * from "./perks";
 export * from "./classes";
 export * from "./lethals";
 export * from "./chat";
+export * from "./teams";
 export { TRAITS, benchParts, type Change, type FittedPart, type PartLook, type Trait } from "./attachments";
 export * from "./map/builder";
 export * from "./map/geometry";

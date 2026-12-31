@@ -12,18 +12,19 @@ import type { Flyer, Resting } from "./projectile";
 import type { Danger, RigRow, Shell, Wreck } from "./callins";
 import type { Bolt, DogRow, Parked, RollRow } from "./streaks";
 import type { Progress } from "./season";
+import type { MateRow, Mode, TeamJoin } from "./teams";
 import type { Zone } from "./zone";
 
 export type Phase = "waiting" | "countdown" | "live" | "ended";
 /** One public match, as the start menu shows it. */
-export interface LobbyInfo { phase: Phase; people: number; bots: number; /** Seconds until it starts, while people are gathering. */ startsIn: number }
+export interface LobbyInfo { mode: Mode; phase: Phase; people: number; bots: number; /** Seconds until it starts, while people are gathering. */ startsIn: number }
 /** The most characters of each part of a bug report or a browser error. */
 export const REPORT_LIMITS = { text: 500, name: 16, about: 300, message: 300, stack: 1500 };
 /** Answer of the server's /status address. */
 export interface ServerStatus { players: number; matches: LobbyInfo[] }
 /** A name as everybody sees it, so no bot passes for a person. */
 export const shownName = (p: { name: string; bot: boolean }): string => (p.bot ? `${p.name} (bot)` : p.name);
-export interface JoinOptions { name?: string; private?: boolean; spectate?: boolean; /** A private room for trying everything out, whose match never starts. */ practice?: boolean; /** The secret this browser made up to find its season progress again. */ pass?: string; /** What they want to play with, once they may. */ class?: ClassSetup }
+export interface JoinOptions extends TeamJoin { name?: string; private?: boolean; spectate?: boolean; /** A private room for trying everything out, whose match never starts. */ practice?: boolean; /** The secret this browser made up to find its season progress again. */ pass?: string; /** What they want to play with, once they may. */ class?: ClassSetup }
 
 /** Low-rate messages, server -> client. */
 export interface ServerMessages {
@@ -31,7 +32,7 @@ export interface ServerMessages {
   spawn: { x: number; y: number; z: number; yaw: number };
   hit: { region: number; damage: number; kill: boolean; victim: number };
   hurt: { from: number; x: number; z: number; damage: number; region: number };
-  kill: { killer: number; victim: number; region: number; distance: number; weapon: number; /** Players still standing. */ left: number };
+  kill: { killer: number; victim: number; region: number; distance: number; weapon: number; /** Players still standing, and how many sides they are: in teams, teams. */ left: number; sides: number };
   /** How you died, to you alone and only while the others fight on. */
   replay: PackedClip;
   power: { id: number; power: number };
@@ -85,7 +86,9 @@ export interface ServerMessages {
   refused: { why: Refusal };
   /** Voice chat set-up between two browsers, passed on unread. */
   rtc: { from: number; data: unknown };
-  end: { winner: number; reason: "time" | "last"; clip: KillClip | null; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
+  /** To a team: how each of them is doing. */
+  squad: MateRow[];
+  end: { winner: number; /** The team that won; 0 where everybody is on their own. */ team: number; reason: "time" | "last"; clip: KillClip | null; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
   /** What the match brought you, as soon as your place is known. */
   progress: Progress;
   notice: { text: string };
@@ -113,6 +116,8 @@ export interface ClientMessages {
   /** Another class was chosen or changed, and: send it down to me. */
   class: ClassSetup;
   callClass: Record<string, never>;
+  /** Private matches only, while waiting: over to this team. */
+  team: { team: number };
   /** Practice rooms only: a weapon or reward by its number, health and powers, a crate from the sky, or somebody to shoot at. */
   practice: { give: "weapon" | "lethal" | "streak" | "supplies" | "crate" | "target"; i: number; /** Attachments to go on the weapon. */ fit?: number };
   /** Put this up here. The server finds the exact height and may refuse. */

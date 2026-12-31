@@ -1,5 +1,5 @@
 import {
-  BTN, HEALTH, RIG, RIG_BODY, ST, aloft, crossesGap, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE, gunOf,
+  BTN, HEALTH, RIG, allied, RIG_BODY, ST, aloft, crossesGap, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE, gunOf,
   type Command, type Drop, type ItemKind, type Vec3, type WeaponDef,
 } from "@winkit/shared";
 import { Breach, inTheWay, type Answer, type Obstacle } from "./breach";
@@ -36,6 +36,10 @@ const LIKES = [22, 60, 28, 12, 12, 1.2, 14, 6, 11, 45, 20, 24, 32, 28, 4, 26, 16
 const WARNING = 5, SETTLE = 1.1 * TICK_RATE;
 /** Never more than this many after the same person, unless that person is on top of them. */
 const CROWD = 2;
+/** In a team: how far one lets their leader get ahead, and how close they stay when there is nothing better to do. */
+const LEASH = 20, BESIDE = 9;
+/** Ticks one keeps running after a leader before looking again. */
+const FOLLOW = 2 * TICK_RATE;
 /** Health at which somebody breaks off to patch up, and how far they will run for it. */
 const HURT = 42, MED_RANGE = 40;
 /** How long somebody who slipped away is worth following. */
@@ -110,13 +114,18 @@ export class Bot {
 
   /** In the plane, and on the way down. The quiet opening begins on the ground. */
   private fall(m: Match, p: Player): Command {
-    this.liveSince = Infinity; this.seq = Math.max(this.seq, p.lastSeq); this.jump = this.leap = false; const j = this.jumper.steer(m.phys.map, p.sim);
+    this.liveSince = Infinity; this.seq = Math.max(this.seq, p.lastSeq); this.jump = this.leap = false; const j = this.jumper.steer(m.phys.map, p.sim, this.leader(m, p)?.sim);
     this.turn(j.yaw, j.pitch, 0.08); this.heading = this.yaw; this.markX = p.sim.x; this.markZ = p.sim.z; return this.command(m, j.buttons, 0, j.go, this.yaw);
   }
 
   private reborn(p: Player) {
     this.spawned = p.spawnTick; this.met = null; this.answer = "walk"; this.breach.reset(); this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.crate = this.skipped = 0; this.loot = 0; this.stay(); this.given.clear(); this.left.clear(); this.stuck = 0; this.health = p.health;
     this.yaw = this.heading = p.sim.yaw; this.pitch = 0; this.markX = p.sim.x; this.markZ = p.sim.z; this.lastSeen = -999;
+  }
+  /** Whom one goes along with: a person on the team, or else the first of its bots. */
+  private leader(m: Match, p: Player): Player | null {
+    if (!p.team) return null; const mates = m.mates(p), person = mates.find((q) => !q.bot); if (person) return person;
+    const first = mates.reduce<Player | null>((a, b) => (a && a.id < b.id ? a : b), null); return first && first.id < p.id ? first : null;
   }
   private enemy(m: Match): Player | null { const q = this.target ? m.players.get(this.target) : undefined; return q?.alive ? q : null; }
 
@@ -125,7 +134,7 @@ export class Bot {
   private look(m: Match, p: Player) {
     const eye = eyePosition(p.sim), hurt = p.health < this.health; this.health = p.health;
     if (!hurt && !this.target && m.tickNo - this.liveSince < OPENING) return;
-    const near = [...m.players.values()].filter((q) => q !== p && q.alive && flat(q.sim, p.sim) < SIGHT)
+    const near = [...m.players.values()].filter((q) => q !== p && q.alive && !allied(q, p) && flat(q.sim, p.sim) < SIGHT)
       .sort((a, b) => flat(a.sim, p.sim) - flat(b.sim, p.sim)).slice(0, LOOKS);
     const seen = near.find((q) => {
       const away = Math.abs(wrapAngle(Math.atan2(-(q.sim.x - eye.x), -(q.sim.z - eye.z)) - this.yaw));
@@ -176,8 +185,11 @@ export class Bot {
     if (this.crate) return;
     const drop = m.crates.list.filter((c) => (!c.owner || c.owner === p.id) && c.id !== this.skipped && Math.abs(c.y - s.y) < 1 && flat(c, s) < CRATE_RANGE && !crossesGap(m.phys.map, s, c)).sort((a, b) => flat(a, s) - flat(b, s))[0];
     if (drop) { this.goTo(m, drop.x, drop.z); this.ask(s, drop); this.crate = drop.id; return; }
+    const lead = this.leader(m, p), gap = lead && !aloft(lead.sim) ? flat(lead.sim, s) : 0;
+    if (lead && gap > LEASH && (!this.goal || flat(this.goal, lead.sim) > LEASH)) { this.goTo(m, lead.sim.x + (this.rnd() - 0.5) * BESIDE, lead.sim.z + (this.rnd() - 0.5) * BESIDE); if (Math.abs(s.y) < 0.6) this.ask(s, this.goal!); this.huntUntil = m.tickNo + FOLLOW; return; }
     if (this.goal && flat(this.goal, s) > GOAL_REACHED && m.tickNo - this.goalSince < GOAL_TIME) return;
-    const others = [...m.players.values()].filter((q) => q !== p && q.alive), loud = others.filter((q) => this.hears(p, q)), from = loud.length ? loud : others;
+    if (lead && gap > 0) { this.goTo(m, lead.sim.x + (this.rnd() - 0.5) * BESIDE * 2, lead.sim.z + (this.rnd() - 0.5) * BESIDE * 2); return; }
+    const others = [...m.players.values()].filter((q) => q !== p && q.alive && !allied(q, p)), loud = others.filter((q) => this.hears(p, q)), from = loud.length ? loud : others;
     if (from.length && this.rnd() < (loud.length ? 0.85 : others.length < 4 ? 0.8 : 0.45)) { // Heads for the nearest gunfire; without any, now and then has a feeling. Roughly, never exactly
       const q = from.reduce((a, b) => (flat(a.sim, s) < flat(b.sim, s) ? a : b)), off = loud.length ? 8 + flat(q.sim, s) * EARSHOT : 24; this.goTo(m, q.sim.x + (this.rnd() - 0.5) * off, q.sim.z + (this.rnd() - 0.5) * off); return;
     }
@@ -300,7 +312,7 @@ export class Bot {
   /** A sentry or a drone of somebody else, near and in plain view. */
   private nuisance(m: Match, p: Player): Vec3 | null {
     const s = p.sim, all = m.streaks.rigs.list; if (!all.length || s.ammo <= 0 || REACH[s.weapon]! < NUISANCE / 2) return null; const y = s.y + s.eye;
-    const r = all.find((q) => q.owner !== p.id && (q.kind === RIG.sentry || q.kind === RIG.drone) && flat(q, s) < Math.min(NUISANCE, REACH[s.weapon]!) && m.phys.clear(s.x, y, s.z, q.x, q.y + RIG_BODY[q.kind]!.mid, q.z)); return r ? { x: r.x, y: r.y + RIG_BODY[r.kind]!.mid, z: r.z } : null;
+    const r = all.find((q) => !m.friendly(q.owner, p.id) && (q.kind === RIG.sentry || q.kind === RIG.drone) && flat(q, s) < Math.min(NUISANCE, REACH[s.weapon]!) && m.phys.clear(s.x, y, s.z, q.x, q.y + RIG_BODY[q.kind]!.mid, q.z)); return r ? { x: r.x, y: r.y + RIG_BODY[r.kind]!.mid, z: r.z } : null;
   }
   private shootDown(m: Match, p: Player, at: Vec3): Command {
     const s = p.sim, e = eyePosition(s), d = Math.max(1, flat(at, s)), yaw = Math.atan2(-(at.x - e.x), -(at.z - e.z)) + this.missYaw; this.turn(yaw, Math.atan2(at.y - e.y, d), lerp(0.05, 0.12, this.skill));

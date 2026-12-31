@@ -3,7 +3,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { request, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import { connect, type Socket } from "node:net";
 import express from "express";
-import { MAX_PLAYERS, type ServerStatus } from "@winkit/shared";
+import { MAX_PLAYERS, PARTY_ROOM, cleanMode, mayOpen, type Mode, type ServerStatus } from "@winkit/shared";
 import { logFault } from "./faults";
 import { neighbourFiles, neighbourSockets, type Neighbour } from "./neighbour";
 import { reports } from "./reports";
@@ -61,12 +61,12 @@ export async function startFront(o: FrontOptions): Promise<Front> {
   const survey = async () => (await Promise.all(up().map(async (w) => ({ w, info: await ask<WorkerInfo>(w, "/worker") })))).flatMap(({ w, info }) => (info ? [{ w, info }] : []));
 
   /** An open public match comes first, wherever it is; then the process with the fewest matches takes a new one; with every lobby busy, one that is running. */
-  const choose = async (method: string, room: string, isPrivate: boolean): Promise<Worker | null> => {
-    const all = await survey(); if (method !== "joinOrCreate" && method !== "create") return (all.find((x) => x.info.rooms.includes(room)) ?? all[0])?.w ?? null;
-    const joins = method === "joinOrCreate" && !isPrivate, open = joins ? all.filter((x) => x.info.matches.some((m) => m.people < MAX_PLAYERS)) : [];
-    const waiting = open.find((x) => x.info.matches.some((m) => (m.phase === "waiting" || m.phase === "countdown") && m.people < MAX_PLAYERS));
-    const kept = (i: WorkerInfo) => (isPrivate ? i.rooms.length - i.matches.length : i.matches.length);
-    const free = all.filter((x) => kept(x.info) < share(x.w.index, isPrivate)).sort((a, b) => a.info.rooms.length - b.info.rooms.length || a.info.players - b.info.players);
+  const choose = async (method: string, room: string, { isPrivate, mode }: Asked): Promise<Worker | null> => {
+    const all = await survey(); if (room === PARTY_ROOM) return all.sort((a, b) => a.info.parties - b.info.parties)[0]?.w ?? null; if (method !== "joinOrCreate" && method !== "create") return (all.find((x) => x.info.rooms.includes(room)) ?? all[0])?.w ?? null;
+    const joins = method === "joinOrCreate" && !isPrivate, fits = (m: { mode: Mode; people: number }): boolean => m.mode === mode && m.people < MAX_PLAYERS, open = joins ? all.filter((x) => x.info.matches.some(fits)) : [];
+    const waiting = open.find((x) => x.info.matches.some((m) => (m.phase === "waiting" || m.phase === "countdown") && fits(m)));
+    const kept = (i: WorkerInfo) => (isPrivate ? i.rooms.length - i.matches.length - i.parties : i.matches.length), allowed = isPrivate || mayOpen(mode, all.flatMap((x) => x.info.matches.map((m) => m.mode)), o.lobbies);
+    const free = !allowed ? [] : all.filter((x) => kept(x.info) < share(x.w.index, isPrivate)).sort((a, b) => a.info.rooms.length - b.info.rooms.length || a.info.players - b.info.players);
     return (waiting ?? free[0] ?? open[0])?.w ?? null;
   };
   // One after the other, so that people who come at the same moment do not open a match each.
@@ -87,7 +87,7 @@ export async function startFront(o: FrontOptions): Promise<Front> {
     if (q.method !== "POST") { const w = up()[0]; if (w) void pass(q, r, w, null); else busy(r); return; }
     void (async () => {
       const body = await read(q); if (!body) { r.status(413).end(); return; }
-      await inTurn(async () => { const w = await choose(m[1]!, m[2]!, asksPrivate(body)); if (w) await pass(q, r, w, body); else busy(r); });
+      await inTurn(async () => { const w = await choose(m[1]!, m[2]!, askedFor(body)); if (w) await pass(q, r, w, body); else busy(r); });
     })().catch((e: unknown) => { logFault("Matchmaking failed", e); busy(r); });
   });
   app.use(reports({ ntfyUrl: o.ntfyUrl ?? null })); app.use(profiles(store)); app.use(shop(store, o.shop ?? null));
@@ -124,9 +124,10 @@ function busy(r: ServerResponse): void {
 async function read(q: IncomingMessage): Promise<Buffer | null> {
   const parts: Buffer[] = []; let n = 0; for await (const c of q as AsyncIterable<Buffer>) { n += c.length; if (n > MAX_BODY) return null; parts.push(c); } return Buffer.concat(parts);
 }
-/** Whether a request to open a match is for a private or practice one. */
-function asksPrivate(body: Buffer): boolean {
-  try { const o = JSON.parse(body.toString()) as { private?: unknown; practice?: unknown } | null; return o?.private === true || o?.practice === true; } catch { return false; } // The worker answers a broken request
+interface Asked { isPrivate: boolean; mode: Mode }
+/** What kind of match a request is for. Private ones include practice. */
+function askedFor(body: Buffer): Asked {
+  try { const o = JSON.parse(body.toString()) as { private?: unknown; practice?: unknown; mode?: unknown } | null; return { isPrivate: o?.private === true || o?.practice === true, mode: cleanMode(o?.mode) }; } catch { return { isPrivate: false, mode: "solo" }; } // The worker answers a broken request
 }
 /** Hands a request to a worker and its answer back. */
 function pass(q: IncomingMessage, r: ServerResponse, w: Worker, body: Buffer | null): Promise<void> {
