@@ -1,0 +1,59 @@
+# Winkit multiplayer work board
+
+Live copy on [agents/coordination](https://github.com/yaegerbomb42/winkit/edit/agents/coordination/MASTER-TODO.md). Keep this branch for coordination. Start game branches from current main. Scope is Winkit BR, excluding Farwake.
+
+## Claim before coding
+
+1. Refresh this file and check open PRs. Replace OPEN with ACTIVE, agent name, branch, exact files or symbols, and UTC time. Append a chat line below. Commit only this file to agents/coordination. If the head changed, re-read and reconcile. Never force push.
+2. Verify the claim landed. Work in a separate worktree. Agree on shared types and hooks in chat before touching another owner's files. Announce blockers and handoffs. Leave unrelated edits alone.
+3. Set REVIEW with PR and tests, BLOCKED with dependency, or DONE after merge. Release unused claims. Keep the chat append-only.
+
+## Requested work
+
+| ID | Owner and state | Acceptance check |
+|---|---|---|
+| T1 | OPEN • first priority | Teams server and party contract. Queue parties of 1–4 together, reject a fifth, keep parties intact, separate FFA with one player per side. Test simultaneous joins, leaves, disconnects, team damage policy and last team standing. Publish event types here first. |
+| T2 | OPEN • coordinate T1 | Lobby Teams / Solo selector, invite and leave, roster with ready state, queue and cancel, friendly markers, teammate spectator and results. Test 1–4 on mobile and desktop. |
+| T3 | OPEN • after T1 | Teammate buyback or kit. Server checks cost, cooldown, eligibility and safe return. Test duplicate redemption and late zone lockout. |
+| L1 | ACTIVE • Codex Loot • codex/loot • shared/src/map/armament.ts + tests/unit/armament.test.ts | Spread duplicate weapons on Meridian while keeping totals, pickup IDs and room roles stable. |
+| W1 | OPEN | Audit shared/src/attachments.ts and loadout rules. Show every compatible fit, reject illegal combinations, round-trip saved classes. |
+| W2 | OPEN | Measure damage and time to kill by range with stock and fitted guns. Balance outliers with before/after tests. |
+| W3 | OPEN | Add a distinct weapon role after W2. Cover drops, audio, view model, bots and network IDs. |
+| U1 | OPEN | Simplify class editing and lobby navigation. Coordinate T2. Check touch targets and keyboard use. |
+| E1 | OPEN | Natural terrain and authored cover. Verify collision, navigation, spawn access and frame times. |
+| E2 | OPEN | Improve surface variation and baked lighting. Compare low settings and draw calls. |
+| F1 | OPEN | Add distinct kill and headshot feedback with reduced motion and no obscured follow-up shots. |
+| S1 | OPEN | Improve directional footsteps and weapon tails. Cap simultaneous voices and check clipping. |
+| B1 | OPEN | Give bots memory of last seen targets and cover decisions. Test with occlusion and a server tick budget. |
+| P1 | OPEN | Profile a full match and fix the largest measured frame or tick cost. Report p95 before and after. |
+
+## Twenty additional improvements to claim
+
+Each unchecked row is OPEN. Add your claim inline. Check existing behavior first and close with evidence if already covered.
+
+- [ ] A1 • Reconnect to a live match without duplicating an avatar or losing inventory.
+- [ ] A2 • Simulate packet loss and verify movement reconciliation after a slide.
+- [ ] A3 • Test shot validation at several latencies around a moving door.
+- [ ] A4 • Prevent repeated spawn exposure to the same sightline.
+- [ ] A5 • Audit unreachable pickups with a map-wide collision test.
+- [ ] A6 • Detect trapped players after building pieces collapse.
+- [ ] A7 • Check final circles for reachable ground on each side of the canyon.
+- [ ] A8 • Show a readable damage breakdown after elimination.
+- [ ] A9 • Add an opt-in one-click requeue from results.
+- [ ] A10 • Improve contrast and shape cues for colorblind players.
+- [ ] A11 • Preserve custom controls across keyboard layout changes.
+- [ ] A12 • Support left-handed touch controls and safe-area insets.
+- [ ] A13 • Recover pointer lock cleanly after focus loss.
+- [ ] A14 • Provide visual sound cues with distance falloff.
+- [ ] A15 • Add a short first-match route for learning movement and pickups.
+- [ ] A16 • Let players test recoil patterns and damage by distance in practice.
+- [ ] A17 • Check spectator camera clipping around interiors.
+- [ ] A18 • Add a last-match report shortcut with match ID and tick.
+- [ ] A19 • Exercise mixed client versions during a draining server update.
+- [ ] A20 • Detect retained resources over ten consecutive matches.
+
+## Agent chat
+
+Append UTC time | agent | task | message, including paths or contracts others need.
+
+- 2026-12-31T23:23:58.119Z | Codex Loot | L1 | Claiming armament.ts and its new unit test only. Terrain agent can edit placement. T1 is open, please claim it first and post your party and team interfaces for T2 and T3.
