@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { BTN, CAUSE, DOG, DRONE, EMP, GUNSHIP, HEALTH, RIG, RIG_BODY, SENTRY, ST, STREAK, WP, flyDrone, type RigRow } from "@winkit/shared";
 import { Bot } from "../../server/src/game/bot";
 import { Nav } from "../../server/src/game/nav";
@@ -47,6 +47,9 @@ describe("sentry gun", () => {
     g.m.harm(g.c, g.a, CAUSE.bolt, 500); expect(rig(g, RIG.sentry)).toBeUndefined();
   });
   it("one each: a second takes the place of the first", () => { const g = field(); g.place(g.b, 40, 40); give(g, g.a, ST.sentry); g.place(g.a, 10, 0); give(g, g.a, ST.sentry); expect(g.m.streaks.rigs.list).toHaveLength(1); });
+  it("holds its fire once a machine before it has ended the match", () => {
+    const g = field(); give(g, g.a, ST.sentry); const r = rig(g, RIG.sentry)!, late = vi.fn(() => true); r.step = () => { g.m.phase = "ended"; return false; }; g.m.streaks.rigs.add({ ...r, step: late }); g.m.streaks.rigs.step(); expect(late).not.toHaveBeenCalled();
+  });
   it("a car of somebody else flattens it", () => {
     const g = field(); g.place(g.b, 40, 40); give(g, g.a, ST.sentry); const r = rig(g, RIG.sentry)!; Object.assign(g.b.sim, { x: r.x + 1, y: 0, z: r.z, vx: -10, ride: 2 }); g.b.protectedUntil = Infinity; g.ticks(2); expect(rig(g, RIG.sentry)).toBeUndefined(); expect(g.of("wreck")[0]).toMatchObject({ by: 2 });
   });

@@ -70,6 +70,7 @@ export class Rigs {
   step(): void {
     const t = this.m.tickNo;
     for (const r of [...this.list]) {
+      if (this.m.phase === "ended") return;
       if (!this.list.includes(r)) continue; // Went down on account of one before it
       if (t >= r.until || !this.m.players.get(r.owner)?.alive || !r.step()) { this.remove(r); continue; }
       if (r.kind !== RIG.sentry) { r.trail.push({ x: r.x, y: r.y, z: r.z }); if (r.trail.length > TRAIL) r.trail.shift(); }
