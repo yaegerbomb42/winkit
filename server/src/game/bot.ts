@@ -3,6 +3,7 @@ import {
   type Command, type Drop, type ItemKind, type Vec3, type WeaponDef,
 } from "@winkit/shared";
 import { Breach, inTheWay, type Answer, type Obstacle } from "./breach";
+import { findCover } from "./cover";
 import type { Match } from "./match";
 import type { Nav, Plan, Spot } from "./nav";
 import type { Player } from "./player";
@@ -66,6 +67,10 @@ export class Bot {
   private rnd: () => number;
   private seq = 0;
   private target = 0; private seenSince = 0; private reaction = 0; private lastSeen = -999; private seenAt: Vec3 = { x: 0, y: 0, z: 0 };
+  private inSight = false;
+  private readonly observed = { vx: 0, vz: 0, height: 0 };
+  private shelter: Spot | null = null;
+  private leaveCover = 0; private checkCover = 0;
   private goal: Spot | null = null; private goalSince = 0; private path: Spot[] = []; private plan: Plan | null = null;
   /** The item being fetched, by its place in the map's list, and those that could not be reached. */
   private item = -1; private given = new Set<number>(); private liveSince = Infinity;
@@ -103,6 +108,12 @@ export class Bot {
     else if (this.path.length) this.heading = this.route(m, p); // Corners need a steady hand
     const enemy = this.enemy(m);
     if (this.fleeing && (this.item < 0 || p.health > HURT * 1.5)) this.fleeing = false;
+    // A long reload can outlast target memory. Stay tucked in without extending the hunt.
+    if (this.shelter && !this.inSight && !this.fleeing && p.sim.reload > 0 && flat(p.sim, this.shelter) < 0.7 &&
+        (!m.zone || zoneMargin(m.zone, (m.tickNo - m.zone.start) / TICK_RATE + 1, p.sim.x, p.sim.z) > 1)) {
+      return this.command(m, 0, 0, 0, this.yaw);
+    }
+    if (!enemy || this.fleeing) this.shelter = null;
     if (enemy && !this.fleeing) return this.fight(m, p, enemy);
     if (this.met && this.answer !== "walk") return this.force(m, p, this.met);
     const machine = this.fleeing ? null : this.nuisance(m, p); return machine ? this.shootDown(m, p, machine) : this.travel(m, p);
@@ -115,6 +126,7 @@ export class Bot {
   }
 
   private reborn(p: Player) {
+    this.inSight = false; this.shelter = null; this.checkCover = 0;
     this.spawned = p.spawnTick; this.met = null; this.answer = "walk"; this.breach.reset(); this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.crate = this.skipped = 0; this.loot = 0; this.stay(); this.given.clear(); this.left.clear(); this.stuck = 0; this.health = p.health;
     this.yaw = this.heading = p.sim.yaw; this.pitch = 0; this.markX = p.sim.x; this.markZ = p.sim.z; this.lastSeen = -999;
   }
@@ -131,6 +143,7 @@ export class Bot {
       const away = Math.abs(wrapAngle(Math.atan2(-(q.sim.x - eye.x), -(q.sim.z - eye.z)) - this.yaw));
       return (q.id === this.target || hurt || away < FIELD_OF_VIEW || flat(q.sim, p.sim) < NOTICE) && (q.id === this.target || flat(q.sim, p.sim) < NOTICE || this.crowd(q.id, this.id) < CROWD) && this.visible(m, eye, q);
     });
+    this.inSight = !!seen;
     if (!seen) {
       const lost = this.enemy(m);
       if (lost && m.tickNo - this.lastSeen > TICK_RATE * 1.5) { this.target = 0; if (!this.fleeing) { this.goTo(m, this.seenAt.x, this.seenAt.z); if (Math.abs(p.sim.y) < 0.6) this.ask(p.sim, this.seenAt); this.huntUntil = m.tickNo + HUNT; } } // Goes and looks where they went
@@ -139,10 +152,23 @@ export class Bot {
     }
     const fresh = seen.id !== this.target;
     if (fresh) {
+      this.shelter = null; this.checkCover = 0;
       this.target = seen.id; this.seenSince = m.tickNo; this.reaction = between(this.rnd(), 0.8, 1.2) * lerp(48, 18, this.skill);
     }
+    // After a long peek behind cover, allow a shorter reaction than a first encounter.
+    if (!fresh && m.tickNo - this.lastSeen >= 0.4 * TICK_RATE) {
+      this.seenSince = m.tickNo;
+      this.reaction = lerp(0.32, 0.14, this.skill) * TICK_RATE;
+    }
     this.lastSeen = m.tickNo; this.seenAt = { x: seen.sim.x, y: seen.sim.y, z: seen.sim.z };
+    this.observed.vx = seen.sim.vx; this.observed.vz = seen.sim.vz; this.observed.height = seen.sim.eye * seen.sim.size;
     if (p.health < HURT && !this.fleeing) this.breakOff(m, p);
+    const s = p.sim;
+    if (!this.fleeing && m.tickNo >= this.checkCover && (s.ammo <= 0 || s.reload > 0.4 || p.health < HURT)) {
+      this.shelter = findCover(m, this.nav, s, eyePosition(seen.sim), this.side);
+      this.leaveCover = m.tickNo + TICK_RATE;
+      this.checkCover = m.tickNo + (this.shelter ? TICK_RATE : TICK_RATE / 2);
+    }
     const wild = lerp(WARNING, 1, clamp((m.tickNo - this.seenSince - this.reaction) / SETTLE, 0, 1));
     const spread = lerp(0.055, 0.016, this.skill) * (1 + horizSpeed(seen.sim) * 0.06) * wild * WIDER;
     this.driftYaw = (this.rnd() + this.rnd() - 1) * spread; this.driftPitch = (this.rnd() + this.rnd() - 1) * spread * 0.6;
@@ -248,7 +274,7 @@ export class Bot {
 
   // ---- What to press
 
-  private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && (!AIMED.has(next) || this.target) && (next !== ST.drone || !this.target) && this.rnd() < 0.03) m.streaks.callIn(p.id); if (p.setup && !this.target && m.classes.canCall(p) && this.rnd() < CALLS) m.classes.callIn(p.id); }
+  private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && (!AIMED.has(next) || this.inSight) && (next !== ST.drone || !this.target) && this.rnd() < 0.03) m.streaks.callIn(p.id); if (p.setup && !this.target && m.classes.canCall(p) && this.rnd() < CALLS) m.classes.callIn(p.id); }
 
   private travel(m: Match, p: Player): Command {
     const s = p.sim, g = gunOf(s.weapon, s.fit); const fetching = (this.item >= 0 || this.crate > 0 || this.loot > 0) && this.goal !== null, away = fetching ? flat(this.goal!, s) : Infinity; let b: number = away > 3 && !this.climbing && (fetching || m.tickNo < this.huntUntil || this.pace(m)) ? BTN.sprint : 0;
@@ -277,20 +303,32 @@ export class Bot {
   private pace(m: Match): boolean { return (m.tickNo + this.id * 97) % 600 < 420; }
 
   private fight(m: Match, p: Player, q: Player): Command {
-    const s = p.sim, eye = eyePosition(s), g = gunOf(s.weapon, s.fit), d = flat(q.sim, s), fresh = m.tickNo - this.lastSeen < THINK_EVERY * 2;
-    if (!fresh) return this.watch(m, p);
+    const s = p.sim, eye = eyePosition(s), g = gunOf(s.weapon, s.fit);
+    if (this.shelter && (m.tickNo >= this.leaveCover || (p.health >= HURT && s.ammo > 0 && s.reload <= 0))) this.shelter = null;
+    if (!this.inSight) return this.watch(m, p);
     this.missYaw += (this.driftYaw - this.missYaw) * DRIFT; this.missPitch += (this.driftPitch - this.missPitch) * DRIFT;
-    const lead = g.flight ? d / g.flight.speed : 0, x = q.sim.x + q.sim.vx * lead, z = q.sim.z + q.sim.vz * lead;
-    const y = q.sim.y + q.sim.eye * 0.76 * q.sim.size + (g.flight ? 0.5 * g.flight.gravity * lead * lead : 0);
+    // Between scans predict from the last observation. Never aim using a hidden player's live movement.
+    const at = this.seenAt, d = flat(at, s), flight = g.flight ? d / g.flight.speed : 0;
+    const lead = flight + (m.tickNo - this.lastSeen) / TICK_RATE;
+    const x = at.x + this.observed.vx * lead, z = at.z + this.observed.vz * lead;
+    const y = at.y + this.observed.height * 0.76 + (g.flight ? 0.5 * g.flight.gravity * flight * flight : 0);
     const yaw = Math.atan2(-(x - eye.x), -(z - eye.z)) + this.missYaw, pitch = Math.atan2(y - eye.y, Math.hypot(x - eye.x, z - eye.z)) + this.missPitch;
     this.turn(yaw, pitch, lerp(0.05, 0.12, this.skill));
     let b = 0;
     const steady = Math.abs(wrapAngle(yaw - this.yaw)) < 0.05 + 0.4 / Math.max(1, d), ready = m.tickNo - this.seenSince > this.reaction;
     if (d > 9 && s.weapon !== WP.knife) b |= BTN.ads;
-    if (ready && steady && d < REACH[s.weapon]! && s.ammo > 0) b |= this.trigger(m, g, d);
+    if (ready && steady && d < REACH[s.weapon]! && s.ammo > 0 && s.reload <= 0) {
+      const fire = this.trigger(m, g, d);
+      if (fire && m.tickNo !== this.lastSeen && !this.visible(m, eye, q)) {
+        this.inSight = false;
+        return this.watch(m, p);
+      }
+      b |= fire;
+    }
     if (s.ammo <= 0 && s.reload <= 0) b |= this.pulse(m, BTN.reload);
     if (ready && s.hasMega > 0 && s.megaT <= 0 && this.rnd() < 0.02) b |= BTN.mega;
     if (ready && p.health < HEALTH * 0.75 && s.hasShield > 0 && this.rnd() < 0.02) b |= BTN.shield;
+    if (this.shelter) return this.takeCover(m, p, b, this.shelter);
     if (ready && d < 18 && s.grounded && this.rnd() < 0.012 * this.skill) this.jump = true;
     if (ready && this.slide < m.tickNo && this.rnd() < 0.006 * this.skill) this.slide = m.tickNo + 30;
     if (this.slide > m.tickNo && this.strafe) b |= BTN.crouch; // Ducks out of the line of fire
@@ -306,11 +344,17 @@ export class Bot {
     const s = p.sim, e = eyePosition(s), d = Math.max(1, flat(at, s)), yaw = Math.atan2(-(at.x - e.x), -(at.z - e.z)) + this.missYaw; this.turn(yaw, Math.atan2(at.y - e.y, d), lerp(0.05, 0.12, this.skill));
     const [mx, my, along] = this.footwork(m, s.weapon, d); return this.command(m, Math.abs(wrapAngle(yaw - this.yaw)) < 0.05 + 0.3 / d ? this.trigger(m, gunOf(s.weapon, s.fit), d) : 0, mx, my, along);
   }
+  /** Keep facing the threat while moving, then hold still behind the obstacle. */
+  private takeCover(m: Match, p: Player, buttons: number, at: Spot): Command {
+    const s = p.sim, yaw = Math.atan2(s.x - at.x, s.z - at.z);
+    return this.command(m, buttons & ~BTN.ads, 0, flat(s, at) > 0.45 ? 1 : 0, yaw);
+  }
   /** Lost sight of them: keeps the gun on the place they went, and reloads if it can be spared. */
   private watch(m: Match, p: Player): Command {
     const s = p.sim, eye = eyePosition(s), at = this.seenAt, d = flat(at, s), g = gunOf(s.weapon, s.fit);
     this.turn(Math.atan2(-(at.x - eye.x), -(at.z - eye.z)), Math.atan2(at.y + 1.2 - eye.y, Math.max(1, d)), lerp(0.05, 0.12, this.skill));
-    return this.command(m, s.ammo < g.magazine * 0.35 && s.reload <= 0 ? this.pulse(m, BTN.reload) : d > 9 && s.weapon !== WP.knife ? BTN.ads : 0, this.strafe * 0.6, 0, this.yaw);
+    const b = s.ammo < g.magazine * 0.35 && s.reload <= 0 ? this.pulse(m, BTN.reload) : d > 9 && s.weapon !== WP.knife ? BTN.ads : 0;
+    return this.shelter ? this.takeCover(m, p, b, this.shelter) : this.command(m, b, this.strafe * 0.6, 0, this.yaw);
   }
   /** Holds the trigger in bursts at a distance; guns that fire once per press are released in between. */
   private trigger(m: Match, g: WeaponDef, d: number): number {
