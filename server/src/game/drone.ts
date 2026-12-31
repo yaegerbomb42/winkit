@@ -7,7 +7,7 @@ const secs = (s: number): number => Math.round(s * TICK_RATE);
 /** Ticks between looks at who is in front of it, how far those reach, and how long somebody stays known after one. */
 const LOOK_EVERY = 6, SIGHT = 90, KNOWN = 24;
 /** A computer pilot sets it off this near to somebody, and flies this high above them on the way. */
-const BOT = { near: 2, over: 3.5 } as const;
+const BOT = { near: 1.7, over: 3.5, dash: 12 } as const;
 /** It starts above the pilot's head, if that is free. */
 const LIFT = 0.55;
 /** Share of a blast that sets off drums of fuel. */
@@ -55,9 +55,9 @@ export class Drones {
   private autopilot(p: Player, rig: Plan, c: Craft & { end: boolean }): void {
     const gap = (q: Player): number => Math.hypot(q.sim.x - rig.x, q.sim.z - rig.z);
     const q = [...this.m.players.values()].filter((o) => o !== p && o.alive && this.m.tickNo >= o.protectedUntil && !aloft(o.sim)).sort((a, b) => gap(a) - gap(b))[0]; if (!q) return;
-    const y = q.sim.y + 1, d = Math.hypot(gap(q), y - rig.y); if (d < BOT.near) { c.end = true; return; }
-    const open = this.m.phys.clear(rig.x, rig.y, rig.z, q.sim.x, y, q.sim.z), aim = open ? y : Math.max(y + BOT.over, rig.y), yaw = Math.atan2(-(q.sim.x - rig.x), -(q.sim.z - rig.z));
+    const y = q.sim.y + 1, open = this.m.phys.clear(rig.x, rig.y, rig.z, q.sim.x, y, q.sim.z); if (open && Math.hypot(gap(q), y - rig.y) < BOT.near) { c.end = true; return; }
+    const aim = open ? y : Math.max(y + BOT.over, rig.y), yaw = Math.atan2(-(q.sim.x - rig.x), -(q.sim.z - rig.z));
     const stuck = !open && Math.hypot(c.vx, c.vz) < 2, pitch = Math.atan2(aim - rig.y, Math.max(0.5, gap(q)));
-    Object.assign(c, { x: rig.x, y: rig.y, z: rig.z }); flyDrone(c, { buttons: stuck ? BTN.jump : 0, mx: 0, my: 1, yaw, pitch }, p.sim, this.m.phys); Object.assign(rig, { x: c.x, y: c.y, z: c.z, yaw, pitch });
+    Object.assign(c, { x: rig.x, y: rig.y, z: rig.z }); flyDrone(c, { buttons: (stuck ? BTN.jump : 0) | (gap(q) > BOT.dash ? BTN.sprint : 0), mx: 0, my: 1, yaw, pitch }, p.sim, this.m.phys); Object.assign(rig, { x: c.x, y: c.y, z: c.z, yaw, pitch });
   }
 }

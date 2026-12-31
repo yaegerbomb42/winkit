@@ -25,8 +25,8 @@ export const DRONE = {
   blast: 5.5, damage: 150, /** Seconds the owner still looks through it after the end, hands on the controls. */ linger: 0.6, /** Heard and warned about this near. */ near: 22,
 } as const;
 export const GUNSHIP = {
-  height: 44, speed: 26, run: 150, /** It fires this near to the mark, at people in the open this near to it. */ reach: 75, width: 22,
-  every: 0.3, /** Seconds a shell is on its way: long enough to run out from under it. */ fall: 0.6, blast: 3.2, damage: 42, miss: 1.2,
+  height: 44, speed: 24, run: 150, /** It fires this near to the mark, at people in the open this near to it. */ reach: 85, width: 28,
+  every: 0.3, /** Seconds a shell is on its way: long enough to run out from under it. */ fall: 0.6, blast: 4, damage: 55, miss: 1, /** How far ahead of somebody it aims, as a share of what they will have walked by then. */ lead: 0.4,
 } as const;
 /** Everybody else's machines go dark for this long, and nothing new comes when called. */
 export const EMP = { time: 15 } as const;

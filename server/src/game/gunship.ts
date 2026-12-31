@@ -24,11 +24,11 @@ export class Gunships {
     });
     for (const q of this.m.players.values()) if (q !== p && q.alive && Math.hypot(q.sim.x - mark.x, q.sim.z - mark.z) < GUNSHIP.width) this.rigs.warn(q, { streak: ST.gunship, x: rig.x, z: rig.z });
   }
-  /** At somebody it can see near the mark, taking turns, to where they are now: whoever keeps moving is elsewhere when it lands. */
+  /** At somebody it can see near the mark, taking turns, a little ahead of where they are: whoever runs is past it when it lands, whoever strolls is not. */
   private fire(p: Player, rig: Plan & { id: number }, mark: { x: number; z: number }, turn: number): void {
     const seen = [...this.m.players.values()].filter((q) => q !== p && q.alive && this.m.tickNo >= q.protectedUntil && !aloft(q.sim) && Math.hypot(q.sim.x - mark.x, q.sim.z - mark.z) < GUNSHIP.width && this.m.phys.clear(rig.x, rig.y, rig.z, q.sim.x, q.sim.y + 1, q.sim.z));
     const q = seen.length ? seen[turn % seen.length]! : null, wide = q ? GUNSHIP.miss : RAKE, a = this.rnd() * Math.PI * 2, off = Math.sqrt(this.rnd()) * wide;
-    const x = (q?.sim.x ?? mark.x) + Math.cos(a) * off, z = (q?.sim.z ?? mark.z) + Math.sin(a) * off, y = q?.sim.y ?? 0, dx = x - rig.x, dy = y - rig.y, dz = z - rig.z, d = Math.hypot(dx, dy, dz);
+    const x = (q ? q.sim.x + q.sim.vx * GUNSHIP.fall * GUNSHIP.lead : mark.x) + Math.cos(a) * off, z = (q ? q.sim.z + q.sim.vz * GUNSHIP.fall * GUNSHIP.lead : mark.z) + Math.sin(a) * off, y = q?.sim.y ?? 0, dx = x - rig.x, dy = y - rig.y, dz = z - rig.z, d = Math.hypot(dx, dy, dz);
     const hit = this.m.phys.castShot(rig.x, rig.y, rig.z, dx / d, dy / d, dz / d, d * 1.5); if (!hit) return; const k = (hit.distance - 0.15) / d; // The first thing in its way: a roof takes it
     const s: Shell = { id: rig.id, x: r2(rig.x + dx * k), y: r2(rig.y + dy * k), z: r2(rig.z + dz * k), wait: GUNSHIP.fall };
     this.shells = [...this.shells, { ...s, by: p.id, at: this.m.tickNo + secs(GUNSHIP.fall) }]; this.m.sink.send(null, "shell", s);
