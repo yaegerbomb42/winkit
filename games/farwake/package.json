@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "node tools/dev.mjs",
+    "benchmark": "node tools/play.mjs --benchmark",
     "play": "node tools/play.mjs",
     "build": "tsc -p . && vite build --logLevel warn && node tools/bundle.mjs",
     "test": "vitest run",

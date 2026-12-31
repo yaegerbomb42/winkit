@@ -12,6 +12,7 @@ npm run play        # builds, then http://localhost:2568/farwake/ with the world
 |---|---|
 | `npm run play` | the whole game on one port, saved between runs |
 | `npm run dev` | page with instant reload on 5174, server restarting on 2568 |
+| `npm run benchmark` | a fixed flight of a minute and a half with frame times at 1920 by 1080, to copy |
 | `npm test` | rules, physics and server tests |
 | `npm run build` | types, page (`dist/site/farwake`) and server (`dist/server.mjs`) |
 | `npm run test:browser` | two real browsers play the loop. Needs Chrome installed; `CHROME=/path` picks another |
