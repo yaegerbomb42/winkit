@@ -31,8 +31,8 @@ const scenarios = {
     const [a, b] = await Promise.all([player("Ana"), player("Ben")]);
     const { code, m } = await privateMatch(a, [b]); ok(`private match ${code} created and joined by code from two browsers`);
     const ia = await idOf(a), ib = await idOf(b);
-    await a.enter(); await b.enter(); place(m, ia, ...A); place(m, ib, ...B); await sleep(2000);
-    for (const [p, id, q] of [[a, ib, B], [b, ia, A]]) { const s = await seen(p, id); check(s && Math.hypot(s.x - q[0], s.z - q[1]) < 0.3, `${p.name} sees the other player in the right place`, s); }
+    await a.enter(); await b.enter(); place(m, ia, ...A); place(m, ib, ...B);
+    for (const [p, id, q] of [[a, ib, B], [b, ia, A]]) { let s = null; await until(async () => (s = await seen(p, id)) && Math.hypot(s.x - q[0], s.z - q[1]) < 0.3, `${p.name} sees the other player`, 15000).catch(() => {}); check(s && Math.hypot(s.x - q[0], s.z - q[1]) < 0.3, `${p.name} sees the other player in the right place`, s); }
     ok("both players see each other where the server says they are");
     // Warm-up is the only time anyone comes back
     await sleep(700); await finish(a, m.players.get(ib), B); await until(() => !m.players.get(ib).alive, "warm-up kill", 3000); const t0 = Date.now(); await until(() => b.g((g) => !g.alive), "victim's browser dead", 2000); await sleep(300); await b.shot("dead"); check(await a.page.$eval(".feed", (e) => /Ana.*shot.*Ben/.test(e.textContent)), "kill feed");
