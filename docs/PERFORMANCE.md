@@ -115,6 +115,15 @@ Before and after dressed buildings (sills, shutters, awnings, cornices, pipes, s
 
 Low leaves out rain streaks, mud and whole plaster, and shows small trim to 38 m instead of 62.
 
+Soldiers before and after hands, faces and four different bodies, 30 December 2026, counted and not timed. Each is still one draw call:
+
+| | Before | After |
+|---|---:|---:|
+| Triangles up close (limit 18,000) | 17,540 | 15,796 to 17,812 |
+| Triangles from a distance (limit 7,000) | 6,519 | 4,860 to 5,704 |
+| Points to skin up close | 52,620 | 8,722 to 10,034 |
+| Bones | 14 | 16 |
+
 New places: looking down the canyon 4.2 to 4.3 ms, from a plane's height 4.8 to 4.9 ms. Not measured: phones, Low and Medium, and a frame with all fifty people falling at once.
 
 ### Somebody coming into view
