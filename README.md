@@ -64,6 +64,8 @@ Set `DATA_DIR` to a folder that survives restarts, or season progress is kept in
 | Reload | R | X |
 | Boost Jump, Adrenaline, Heavy Rounds, Shield | F, X, Z, G (or 1 to 4) | RB, LB, Y, R3 |
 | Talk, when set to push to talk | hold V | |
+| Build, and stop building | Q | D-pad left |
+| While building: choose a piece, place, turn | 1 to 7 or mouse wheel, left click, R or right click | RB / LB, RT, X |
 | Large map | M | |
 | Scoreboard | Tab | Back |
 

@@ -72,6 +72,10 @@ export function boxesOf(p: Place): MapBox[] {
     default: return [solid({ x, y: p.h / 100 + SLAB / 2, z, sx: CELL_SIDE, sy: SLAB, sz: CELL_SIDE, yaw: 0, pitch: 0 })];
   }
 }
+/** Metres from the eyes to the middle of a piece, which is what the reach is measured to. */
+export function farFrom(eye: { x: number; y: number; z: number }, p: Place): number {
+  const { x, z } = middleOf(p), boxes = boxesOf(p), y = boxes.reduce((sum, b) => sum + b.y, 0) / boxes.length; return Math.hypot(eye.x - x, eye.y - y, eye.z - z);
+}
 
 // ---- Charges. One number says it all: the tick at which somebody has all of them again
 

@@ -1,5 +1,5 @@
 import {
-  BODY, MODE, Structure, VEHICLES, boxesOf, middleOf, nearestOn, placeOf, siteOf, solidOf, spendCharges, eyePosition, aloft,
+  BODY, MODE, Structure, VEHICLES, boxesOf, middleOf, nearestOn, placeOf, siteOf, solidOf, spendCharges, eyePosition, farFrom, aloft,
   type BuildRules, type Phase, type PieceRow, type Place, type Refusal, type ServerMessages, type WorldPhysics,
 } from "@winkit/shared";
 import type { Player } from "./player";
@@ -60,9 +60,7 @@ export class Building {
     return null;
   }
   private free(p: Player): boolean { return p.alive && !p.sim.ride && !aloft(p.sim) && p.sim.mode !== MODE.seat && (this.m.phase === "live" || this.m.phase === "waiting"); }
-  private reaches(p: Player, place: Place): boolean {
-    const e = eyePosition(p.sim), { x, z } = middleOf(place), boxes = boxesOf(place), y = boxes.reduce((sum, b) => sum + b.y, 0) / boxes.length; return Math.hypot(e.x - x, e.y - y, e.z - z) <= this.rules.reach;
-  }
+  private reaches(p: Player, place: Place): boolean { return farFrom(eyePosition(p.sim), place) <= this.rules.reach; }
   /** Somebody, a vehicle, a place where people start or something to pick up is in the way. */
   private blocked(place: Place, boxes: ReturnType<typeof boxesOf>): Refusal | null {
     const at = middleOf(place), phys = this.m.phys, hits = (q: { x: number; y: number; z: number }, height: number, radius: number): boolean => Math.hypot(q.x - at.x, q.z - at.z) < NEAR && phys.inBody(boxes, q.x, q.y, q.z, height, radius);

@@ -74,3 +74,15 @@ Six matches of 50 bots from the same seeds came out the same on both: kills, wea
 ## Measured for PR 2
 
 Same machine, while other programs kept it busy, on Meridian. 12,000 requests to build around all starting places: 42 µs each on average, the slowest 1.8 ms. A grenade among 1,500 pieces: 0.14 ms on average, the slowest 1.1 ms. A full match of 1,500 pieces adds about 32 KB to the welcome as JSON; it is sent packed, so less.
+
+## Measured for PR 3
+
+`npm run loadtest -- --stages 100 --settle 45 --windows 4 --seconds 15`, 30 December 2026, Apple M4 Max, busy with other programs. Two public matches of 50 simulated players; ranges are over the four windows.
+
+| | Ticks/s | Tick p50 | Tick p99 | Longest tick | Late ticks | Out |
+|---|---:|---:|---:|---:|---:|---:|
+| `main` | 60.0 | 0.6 to 2.2 ms | 1.5 to 7.1 ms | 80.7 ms | 4 | 0.8 to 2.1 MB/s |
+| Building, nobody builds | 60.0 | 0.7 to 1.6 ms | 1.3 to 7.5 ms | 127.1 ms | 7 | 0.6 to 2.0 MB/s |
+| Building, `--build` | 60.0 | 0.7 to 1.4 ms | 3.2 to 6.8 ms | 12.1 ms | 0 | 1.0 to 1.9 MB/s |
+
+With `--build` 782 pieces went up in the 60 s measured and 8,686 requests were refused. That is below the limit of 1,500 pieces in a match, and it was not measured on the server winkit.live runs on.

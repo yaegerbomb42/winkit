@@ -40,7 +40,30 @@ describe("E", () => {
     key("KeyE", true); for (let i = 0; i < 3; i++) expect(buttons()).toBe(BTN.use); key("KeyE", false); expect(buttons()).toBe(0);
     key("KeyE", true); key("KeyE", false); expect(input.urgent).toBeGreaterThan(0); expect(buttons()).toBe(BTN.use); expect(buttons()).toBe(0);
   });
-  it("Q does nothing any more: nobody leans", () => { key("KeyQ", true); expect(buttons()).toBe(0); });
+});
+
+describe("building", () => {
+  let acts: string[];
+  beforeEach(() => { acts = []; input.onBuild = (act, i) => { acts.push(i === undefined ? act : `${act}${i}`); if (act === "toggle") input.building = !input.building; }; });
+  const tap = (code: string) => { key(code, true); key(code, false); };
+  it("Q starts and ends it, without pressing anything in the game", () => { tap("KeyQ"); expect(buttons()).toBe(0); expect(input.building).toBe(true); tap("KeyQ"); expect(input.building).toBe(false); expect(acts).toEqual(["toggle", "toggle"]); });
+  it("numbers and the wheel choose pieces, R and the right button turn them; powers keep their letters", () => {
+    tap("KeyQ"); tap("Digit1"); tap("Digit7"); web.fire("wheel", { deltaY: 5 }); web.fire("wheel", { deltaY: -5 }); tap("KeyR"); web.fire("mousedown", { button: 2 });
+    expect(acts).toEqual(["toggle", "pick0", "pick6", "next", "prev", "turn", "turn"]); expect(buttons()).toBe(0); tap("KeyF"); expect(buttons()).toBe(BTN.pounce);
+  });
+  it("the trigger builds and never fires, also a click shorter than a tick", () => {
+    tap("KeyQ"); web.fire("mousedown", { button: 0 }); web.fire("mouseup", { button: 0 }); expect(buttons()).toBe(0); expect(input.takePlacing()).toBe(true); buttons(); expect(input.takePlacing()).toBe(false);
+  });
+  it("a click is not lost when one slow frame covers several ticks, and counts once", () => { tap("KeyQ"); web.fire("mousedown", { button: 0 }); web.fire("mouseup", { button: 0 }); buttons(); buttons(); buttons(); expect(input.takePlacing()).toBe(true); expect(input.takePlacing()).toBe(false); });
+  it("a held trigger counts in every frame, also in one without a tick", () => { tap("KeyQ"); web.fire("mousedown", { button: 0 }); buttons(); expect(input.takePlacing()).toBe(true); expect(input.takePlacing()).toBe(true); });
+  it("a trigger still held when it ends does not go off", () => { tap("KeyQ"); web.fire("mousedown", { button: 0 }); buttons(); tap("KeyQ"); expect(buttons()).toBe(0); expect(input.takePlacing()).toBe(false); });
+  it("outside of it everything is as it was", () => { tap("Digit1"); expect(buttons()).toBe(BTN.pounce); web.fire("mousedown", { button: 0 }); expect(buttons()).toBe(BTN.fire); expect(acts).toEqual([]); });
+  it("ends with the body", () => { tap("KeyQ"); input.reset(); expect(input.building).toBe(false); });
+  it("on a controller: D-pad left, shoulders, X and the trigger", () => {
+    const pad = (...down: number[]) => vi.stubGlobal("navigator", { getGamepads: () => [{ connected: true, mapping: "standard", axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: down.includes(i) })) }] });
+    pad(); buttons(); for (const b of [14, 5, 4, 2, 7]) { pad(b); expect(buttons()).toBe(0); if (b === 7) expect(input.takePlacing()).toBe(true); pad(); buttons(); } expect(acts).toEqual(["toggle", "next", "prev", "turn"]);
+    pad(7); buttons(); pad(7, 14); expect(buttons()).toBe(0); expect(input.building).toBe(false); pad(7); expect(buttons()).toBe(0); pad(); buttons(); pad(7); expect(buttons()).toBe(BTN.fire);
+  });
 });
 
 describe("losing the game", () => {
