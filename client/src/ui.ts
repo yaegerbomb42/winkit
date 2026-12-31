@@ -33,6 +33,8 @@ const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fi
 const MOST_ROWS = 14, END_ROWS = 7;
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** The way into the other game, a page of its own under /farwake/. Only in builds that carry it. */
+const FARWAKE = import.meta.env.VITE_FARWAKE === "1" ? `<a class="farwake" href="${import.meta.env.BASE_URL}farwake/">Play Farwake</a>` : "";
 export class UI {
   private buildBar!: BuildBar; private map!: Minimap; private hits = new Map<number, { e: HTMLElement; sum: number; t: number }>(); private talkers = "";
   private screens = $("#screens"); private hudEl = $("#hud"); private game!: Game; private h: Record<string, HTMLElement> = {}; private cache = new Map<HTMLElement, string>(); private marks = new Map<number, HTMLElement>(); private pilotHud!: PilotHud; private hurtT = 0; private lobbyOpen = false; private endTitle = ""; private film: HTMLElement | null = null; private refresh: (() => void) | null = null;
@@ -93,7 +95,7 @@ export class UI {
   showMenu(error = "") {
     this.hudEl.hidden = true; $("#touch").hidden = true; this.endTitle = ""; this.letterbox(null); this.lobbyOpen = false;
     const invite = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
-    const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1><p class="lede">${WEAPONS.length} weapons. Last one standing wins.</p>${this.careerLine()}
+    const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1>${FARWAKE}<p class="lede">${WEAPONS.length} weapons. Last one standing wins.</p>${this.careerLine()}
       <label class="field"><span>Name</span><input type="text" maxlength="${NAME_LENGTH}" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
       <div class="stack">${choice("play", "Play", "", "go")}<div class="row">${choice("create", "Create private match")}${choice("joinb", "Join match")}</div>${choice("practice", "Practice", "Try every weapon, streak and car")}
       <form class="row joinf" hidden><input type="text" class="code" maxlength="6" autocomplete="off" aria-label="Match code" placeholder="CODE"><button class="btn fit">Join</button><button type="button" class="btn fit watch">Watch</button></form>
