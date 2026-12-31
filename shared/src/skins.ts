@@ -60,3 +60,8 @@ export const CRATE_SKIN_COUNT = CRATE_SKINS.reduce((n, l) => n + l.length, 0);
 /** What a crate is. The same numbers are used to draw and to tell people beforehand. */
 export const SKIN_CRATE = { cents: 100, currency: "usd", skins: 3, /** Chance of each rarity for each skin, in hundredths of a percent. */ odds: [6000, 2500, 1000, 400, 100] } as const;
 export const ODDS_TOTAL = 10000;
+
+/** What the page is told about the shop. `off` holds countries it does not sell to. */
+export interface ShopInfo { open: boolean; /** No real money. */ test: boolean; off: readonly string[]; contact: string }
+/** What somebody bought: skins, crates that are still shut, and whether a payment was sent back lately. */
+export interface Holding { owned: number[]; crates: string[]; refused: boolean }
