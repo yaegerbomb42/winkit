@@ -8,6 +8,7 @@ import { cleanName, wanderer } from "../../shared/src/places.ts";
 import { CELL, packSelf, packSnap, POSE, PROTOCOL, readCommands, OP_CMD, SEE, STEPS, TICK, type EventState, type Pose, type Record0, type ToPage, type ToServer, type Where } from "../../shared/src/protocol.ts";
 import { clamp, hash2 } from "../../shared/src/rng.ts";
 import { BODY_KEYS, BTN, eyePoint, heightOf, newBody, newOut, RADIUS, step, type Body, type StepOut } from "../../shared/src/sim.ts";
+import { Grove } from "../../shared/src/flora.ts";
 import { Build, CELL_LIMIT, OWNER_LIMIT, plan, SPEC, solidsOf, type Anchor, type Part, SHAPES } from "../../shared/src/stitch.ts";
 import { GEN_VERSION } from "../../shared/src/terrain.ts";
 import { makeWorld, WORLD_SEED, type World } from "../../shared/src/world.ts";
@@ -23,6 +24,7 @@ export interface RegionOptions { seed?: number; now?: () => number; most?: numbe
 /** One piece of the world and everybody in it. No sockets and no clock of its own, so a test can run it as fast as it likes. */
 export class Region {
   readonly world: World; readonly build: Build; readonly people = new Map<number, Person>(); readonly byKey = new Map<string, Person>(); private nextId = 1; private nextThing: number; tick = 0; readonly boot = randomBytes(6).toString("hex");
+  private grove: Grove;
   private bullets: Bullet[] = []; readonly drops = new Map<number, DropRow>(); readonly spent = new Map<number, number>(); readonly boxes = new Map<number, Pack>(); readonly places = new Map<number, Place>(); private wear = new Map<string, { i: number; j: number; n: number }>(); private records: { grp: number; r: Record0 }[] = [];
   private dirtyParts = new Set<number>(); private goneParts = new Set<number>(); private dirtyBoxes = new Set<number>(); private dirtyDrops = new Set<number>(); private goneDrops = new Set<number>(); private dirtySpent = new Set<number>(); private dirtyWear = new Set<string>(); private dirtyPlaces = new Set<number>(); private gonePlaces = new Set<number>();
   readonly event: EventState = { phase: "quiet", hoist: 0, breaker: 0, until: 0, held: 0, need: 60, pattern: false, power: false, shut: true }; private gate: Solid; private gateShut = true; private hit = newHit(); private now: () => number; readonly most: number; private quiet: number; private friends = new Map<string, Set<string>>();
@@ -30,7 +32,7 @@ export class Region {
 
   constructor(readonly store: Store, o: RegionOptions = {}) {
     this.now = o.now ?? Date.now; this.most = o.most ?? 32; this.quiet = o.quiet ?? QUIET; const seed = Number(store.meta("seed") ?? o.seed ?? WORLD_SEED); store.setMeta("seed", String(seed)); store.setMeta("gen", store.meta("gen") ?? String(GEN_VERSION));
-    this.world = makeWorld(seed); this.build = new Build(this.world.space); this.nextThing = Number(store.meta("next") ?? 1);
+    this.world = makeWorld(seed); this.build = new Build(this.world.space); this.grove = new Grove(this.world.space, this.world.terrain); this.nextThing = Number(store.meta("next") ?? 1);
     for (const p of store.parts()) { this.build.add(p); this.index(p); } for (const [id, p] of store.boxes()) this.boxes.set(id, p); for (const d of store.drops()) this.drops.set(d.id, d); for (const [id, back] of store.spent()) this.spent.set(id, back); for (const p of store.places()) this.places.set(p.id, p); for (const [i, j, n] of store.wear()) this.wear.set(`${i},${j}`, { i, j, n });
     this.gate = this.world.space.add(box(GATE.x, GATE.y, GATE.z, GATE.w, GATE.h, 0.16, MAT.steel)); this.event.until = this.now() + this.quiet * 1000 * 0.25; this.weather();
   }
@@ -224,7 +226,7 @@ export class Region {
     const t0 = performance.now(); this.tick++;
     for (const p of [...this.people.values()]) {
       p.talk = Math.min(50, p.talk + 22 / TICK); if (p.left > 0 && (p.left -= 1 / TICK) <= 0) { this.remove(p); continue; }
-      if (!p.alive) continue; if (p.combat > 0) p.combat -= 1 / TICK; this.move(p); if (!p.alive) continue;
+      if (!p.alive) continue; this.grove.wake(p.body.x, p.body.z); if (p.combat > 0) p.combat -= 1 / TICK; this.move(p); if (!p.alive) continue;
       p.past.push({ tick: this.tick, x: p.body.x, y: p.body.y, z: p.body.z, crouch: p.body.crouch, lean: p.body.lean, yaw: p.body.yaw }); if (p.past.length > 16) p.past.shift(); this.condition(p); if ((this.tick + p.id) % 10 === 0) this.moved(p);
     }
     this.fly(); this.runEvent(); if (this.tick % 90 === 0) this.tidy(); if (this.tick % 15 === 0) for (const p of this.people.values()) if (p.squad) this.squadTell(p);

@@ -69,7 +69,7 @@ void over(inout Lay a, Lay b, float w) { float k = clamp((w * 2. - 1.) + (b.h - 
   float worn = max(vKind.x, 0.); vec2 wu = (P.xz - wearAt) / 256.; if (all(greaterThan(wu, vec2(0.))) && all(lessThan(wu, vec2(1.)))) worn = max(worn, texture(wear, wu).r * .95); worn *= .82 + .36 * sm;
   Lay tr = lay(u / 1.6 + .3, 5., slow); tr.c *= vec3(.62, .57, .52) * (.85 + .3 * mid); over(a, tr, clamp(worn, 0., 1.)); if (vKind.w > .5) { Lay as_ = lay(u / 3., 7., slow); as_.c *= .95; over(a, as_, clamp(worn * smoothstep(.36, .6, mid + .1), 0., 1.) * .8); }
   Lay st = lay(u / 2.6, 4., slow); st.c *= vec3(.6, .62, .64); over(a, st, vKind.y * (.55 + .5 * sm)); // Stones the river has washed
-  float snow = smoothstep(fwSnow - 16., fwSnow + 26., P.y + big * 46. + mid * 20.) * smoothstep(.62, .32, steep + (sm - .5) * .16);
+  float snow = smoothstep(fwSnow - 16., fwSnow + 26., P.y + big * 46. + mid * 20.) * smoothstep(.62, .32, steep + (sm - .5) * .16); snow *= 1. - .92 * smoothstep(.13, .3, steep + (fwFbm(vec2(P.x * .8 + P.z * .6, P.y * 2.6) * .016) - .5) * .34 + (mid - .5) * .12);
   vec3 bn = a.n * 2. - 1.; vec3 n = normalize(vec3(N.x + bn.x * .8, N.y, N.z + bn.y * .8)); float r = a.n.z; vec3 c = a.c; float rk = smoothstep(.2, .36, steep + (mid - .5) * .16 + (a.h - .2) * .12);
   if (rk > .002) { vec3 aw = pow(abs(N), vec3(5.)); aw /= aw.x + aw.y + aw.z; float sc = 1. / 5.; vec3 rc = vec3(0.); vec3 rn = vec3(0.); float rr = 0.;
     if (aw.x > .03) { vec3 q = fwNrm2(P.zy * sc, 4., slow); rc += fwAlb2(P.zy * sc, 4., slow) * aw.x; rn += vec3(0., q.y * 2. - 1., q.x * 2. - 1.) * aw.x; rr += q.z * aw.x; }

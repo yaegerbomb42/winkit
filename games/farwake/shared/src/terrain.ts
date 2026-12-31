@@ -100,7 +100,7 @@ export class Terrain {
     let best = 0, y = 0, core = 0, road = false;
     if (x > -190 && x < 70 && z > -70 && z < 165) for (const t of TRAILS) for (let i = 1; i < t.pts.length; i++) {
       const p = t.pts[i - 1]!, q = t.pts[i]!, dx = q[0] - p[0], dz = q[2] - p[2], u = clamp(((x - p[0]) * dx + (z - p[2]) * dz) / (dx * dx + dz * dz), 0, 1);
-      const ex = x - p[0] - dx * u, ez = z - p[2] - dz * u, d = Math.sqrt(ex * ex + ez * ez), on = 1 - smooth(t.w, t.w + 3.4, d);
+      const ex = x - p[0] - dx * u, ez = z - p[2] - dz * u, d = Math.sqrt(ex * ex + ez * ez), on = 1 - smooth(t.w, t.w + (t.kind === "road" ? 9 : 4.5), d);
       if (on > best) { best = on; y = p[1] + (q[1] - p[1]) * u; core = 1 - smooth(t.w * 0.55, t.w + 0.5, d); road = t.kind === "road"; }
     }
     return { on: best, y, core, road };
