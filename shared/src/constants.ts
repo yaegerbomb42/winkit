@@ -1,4 +1,5 @@
 import { LATER_WEAPONS } from "./armoury";
+import { SNIPER_WEAPONS } from "./snipers";
 
 /** Every number that defines how Winkit plays. Client and server import the same values. */
 
@@ -16,8 +17,8 @@ export const NET = {
   interpTicks: 5,
   /** The server never rewinds further than this (250 ms). */
   maxRewindTicks: 15,
-  /** Pose history kept per player: enough for rewind and for a killcam clip. */
-  historyTicks: 180,
+  /** Pose history kept per player: enough for rewind and for the ten seconds of a killcam, seen with a slow line. */
+  historyTicks: 660,
   /** Commands a client may bank after a network hiccup. Caps speed-hack gain. */
   maxCommandBudget: 12,
   maxQueuedCommands: 40,
@@ -77,7 +78,9 @@ export const MOVE = {
 
 export type WeaponId = "rifle" | "sniper" | "bow" | "tomahawk" | "minigun" | "knife" | "pistol"
   | "shotgun" | "smg" | "marksman" | "revolver" | "launcher"
-  | "lmg" | "burst" | "double" | "crossbow" | "carbine" | "lever" | "machine" | "rail";
+  | "lmg" | "burst" | "double" | "crossbow" | "carbine" | "lever" | "machine" | "rail"
+  | "stars" | "smoker" | "blowdart"
+  | "skyglass" | "sixfoot" | "desert" | "slug" | "whisper" | "saddle" | "coil" | "stitch" | "quarrel" | "needle";
 export interface WeaponDef {
   id: WeaponId; name: string; summary: string;
   /** What finished someone, for the kill feed. */
@@ -118,6 +121,10 @@ export interface WeaponDef {
   oneByOne?: number;
   /** How many times its damage it does to what people build. */
   breach?: number;
+  /** Goes on hurting after the hit: health per second, and for how long. Another hit starts the time again, it does not add up. */
+  poison?: { perSecond: number; seconds: number };
+  /** Leaves a cloud nobody sees through where it lands: how wide in metres, and for how long. */
+  smoke?: { radius: number; seconds: number };
 }
 const RIFLE_RECOIL: WeaponDef["recoil"] = [
   [0.0075, 0], [0.0085, 0.0008], [0.0092, -0.0012], [0.0092, 0.0016], [0.0088, 0.0024], [0.008, 0.0032],
@@ -223,11 +230,18 @@ export const WEAPONS: readonly WeaponDef[] = [
     speed: 0.95, spin: 0, flight: { speed: 40, gravity: 14, radius: 0.12 }, sound: 90, blast: { radius: 5.5, damage: 78 }, oneByOne: 0.75,
   },
   ...LATER_WEAPONS,
+  ...SNIPER_WEAPONS,
 ];
 export const WP = { rifle: 0, sniper: 1, bow: 2, tomahawk: 3, minigun: 4, knife: 5, pistol: 6, shotgun: 7, smg: 8, marksman: 9, revolver: 10, launcher: 11,
-  lmg: 12, burst: 13, double: 14, crossbow: 15, carbine: 16, lever: 17, machine: 18, rail: 19 } as const satisfies Record<WeaponId, number>;
+  lmg: 12, burst: 13, double: 14, crossbow: 15, carbine: 16, lever: 17, machine: 18, rail: 19,
+  stars: 20, smoker: 21, blowdart: 22,
+  skyglass: 23, sixfoot: 24, desert: 25, slug: 26, whisper: 27, saddle: 28, coil: 29, stitch: 30, quarrel: 31, needle: 32 } as const satisfies Record<WeaponId, number>;
+/** Scoped snipers hide the gun behind the glass and throw a glint when they aim. */
+export const SCOPED: ReadonlySet<number> = new Set([WP.sniper, WP.skyglass, WP.sixfoot, WP.desert, WP.slug, WP.whisper, WP.saddle, WP.coil, WP.stitch, WP.quarrel, WP.needle]);
+/** One round to the chest is enough. */
+export const ONE_SHOT: ReadonlySet<number> = new Set([WP.sniper, WP.skyglass, WP.sixfoot]);
 /** Kills that no weapon made. Sent where a weapon index would be. */
-export const CAUSE = { blast: 101, bolt: 102, dog: 103, roadkill: 104, fuel: 105, sentry: 106, drone: 107, gunship: 108 } as const;
+export const CAUSE = { blast: 101, bolt: 102, dog: 103, roadkill: 104, fuel: 105, sentry: 106, drone: 107, gunship: 108, camera: 109 } as const;
 /** Metres. A gun heard less far than this does not mark whoever fires it on anybody's map. */
 export const QUIET = 60;
 export const RECOIL_DELAY = 0.11;
@@ -238,10 +252,10 @@ export const clampWeapon = (a: unknown) => (Number.isInteger(a) && (a as number)
 export type PowerId = "pounce" | "flash" | "mega" | "shield";
 export interface PowerDef { id: PowerId; name: string; key: string; /** Uses in one crate. */ uses: number; duration: number; summary: string }
 export const POWERS: readonly PowerDef[] = [
-  { id: "pounce", name: "Boost Jump", key: "F", uses: 3, duration: 0, summary: "Three jumps high enough for a low roof, the way you are heading." },
-  { id: "flash", name: "Adrenaline", key: "X", uses: 1, duration: 9, summary: "Nine seconds of running half again as fast as a sprint." },
-  { id: "mega", name: "Heavy Rounds", key: "Z", uses: 1, duration: 18, summary: "Eighteen seconds of bullets that hit a quarter harder and glance off a wall once." },
-  { id: "shield", name: "Shield", key: "G", uses: 1, duration: 21, summary: "75 extra health for twenty-one seconds. What is left of it fades." },
+  { id: "pounce", name: "Boost Jump", key: "F", uses: 3, duration: 0, summary: "Three huge jumps." },
+  { id: "flash", name: "Adrenaline", key: "X", uses: 1, duration: 9, summary: "Run 50% faster." },
+  { id: "mega", name: "Heavy Rounds", key: "Z", uses: 1, duration: 18, summary: "+25% damage. Bullets bounce." },
+  { id: "shield", name: "Shield", key: "G", uses: 1, duration: 21, summary: "+75 health." },
 ];
 /** Distinct colours for HUD icons and the glow around a player using that power. */
 export const POWER_COLOR = ["#5ad0ff", "#ffe14a", "#ff7a2e", "#7dff6a"] as const;
@@ -265,6 +279,10 @@ export const ITEMS: Record<ItemKind, { name: string; respawn: number }> = {
   shotgun: { name: "Pump Shotgun", respawn: 180 }, smg: { name: "Submachine Gun", respawn: 180 }, marksman: { name: "Marksman Rifle", respawn: 180 }, revolver: { name: "Hand Cannon", respawn: 180 }, launcher: { name: "Grenade Launcher", respawn: 180 },
   lmg: { name: "Light Machine Gun", respawn: 180 }, burst: { name: "Burst Rifle", respawn: 180 }, double: { name: "Double Barrel", respawn: 180 }, crossbow: { name: "Crossbow", respawn: 180 },
   carbine: { name: "Silenced Carbine", respawn: 180 }, lever: { name: "Lever-Action", respawn: 180 }, machine: { name: "Machine Pistol", respawn: 180 }, rail: { name: "Charge Rifle", respawn: 180 },
+  stars: { name: "Ninja Stars", respawn: 180 }, smoker: { name: "Smoke Machine", respawn: 180 }, blowdart: { name: "Blowgun", respawn: 180 },
+  skyglass: { name: "Observatory Glass", respawn: 180 }, sixfoot: { name: "Six-Foot Rifle", respawn: 180 }, desert: { name: "Desert Scope", respawn: 180 }, slug: { name: "Slug Lance", respawn: 180 },
+  whisper: { name: "Whisper Needle", respawn: 180 }, saddle: { name: "Saddle Glass", respawn: 180 }, coil: { name: "Coil Eye", respawn: 180 }, stitch: { name: "Stitch Scope", respawn: 180 },
+  quarrel: { name: "Quarrel Glass", respawn: 180 }, needle: { name: "Needle Drum", respawn: 180 },
 };
 export const ITEM_REACH = 1.7, ARMOR_MAX = 175;
 export const isWeaponItem = (k: ItemKind): k is WeaponId => k in WP;

@@ -26,14 +26,14 @@ function build(k: Kit, m: Model, p: Piece, l: Looks, detail: boolean, first = k.
 const farOf = (p: Piece): Far | null => (p.scan === "rifle" ? gun.far : p.name === "bolt" || p.scan === "magazine" || !p.scan ? null : scans[p.scan].far);
 /** The copy other players carry, added to a soldier's body so it costs no extra draw call. */
 export function addWorldWeapon(k: Kit, i: number, fit = 0): void {
-  const m = modelOf(i), l = dressed(i, fit), was = k.plain; k.plain = true; if (i === WP.bow || i === WP.crossbow) addString(k, i, l);
+  const m = modelOf(i), l = dressed(i, fit), was = k.plain; k.plain = true; if (i === WP.bow || i === WP.crossbow || i === WP.quarrel) addString(k, i, l);
   const first = k.count; for (const p of m.pieces) { const from = p.scan === "magazine" ? first : k.count, far = farOf(p); if (far) addFar(k, far, i === WP.tomahawk ? 0.5 : undefined); if (p.name === "arrow") { const was = k.base.clone(); k.base.makeTranslation(0, 0, i === WP.bow ? -0.14 : NOCKED); build(k, m, p, l, false); k.base.copy(was); } else build(k, m, p, l, false, from); }
   k.plain = was;
 }
 const NOCKED = -0.12;
-function addString(k: Kit, i: number, l: Looks): void { k.paint(0xe9e4d2, 0.8); for (const s of [1, -1]) k.rod(tieOf(i, l, s).toArray(), i === WP.bow ? [0, 0, -0.14] : [0, STRING_Y, NOCKED], 0.0022, 0.0022, 4); }
+function addString(k: Kit, i: number, l: Looks): void { k.paint(0xe9e4d2, 0.8); for (const s of [1, -1]) k.rod(tieOf(i, l, s).toArray(), i === WP.bow ? [0, 0, -0.14] : [0, i === WP.quarrel ? 0.04 : STRING_Y, NOCKED], 0.0022, 0.0022, 4); }
 /** Where the string of a bow or a crossbow is tied, on one side. */
-const tieOf = (i: number, l: Looks, s: number): THREE.Vector3 => { if (i === WP.bow) { const t = tipOf(l); return v(0, s * t[1], t[2]); } return v(s * (SPAN * (l.barrel === "short" ? 0.8 : 1) - 0.018), STRING_Y - 0.012, TIP_Z + 0.012); };
+const tieOf = (i: number, l: Looks, s: number): THREE.Vector3 => { if (i === WP.bow) { const t = tipOf(l); return v(0, s * t[1], t[2]); } if (i === WP.quarrel) return v(s * ((l.barrel === "short" ? 0.22 : 0.3) - 0.018), 0.04, -0.22); return v(s * (SPAN * (l.barrel === "short" ? 0.8 : 1) - 0.018), STRING_Y - 0.012, TIP_Z + 0.012); };
 export const worldArrow = () => { const k = new MakeKit(); addArrow(k, false); return k.build(); };
 
 /** What one looks through when aiming, and where that is. */
@@ -75,7 +75,7 @@ function assemble(i: number, pbr: boolean, fit: number): Held {
     if (p.pivot) { for (const c of g.children) (c as THREE.Mesh).geometry.translate(-p.pivot[0], -p.pivot[1], -p.pivot[2]); g.position.set(...p.pivot); }
     if (p.carries?.includes("optic") || (!p.name && !m.pieces.some((q) => q.carries?.includes("optic")))) lens(g, m, l, p, i); root.add(g); if (p.name) h[p.name] = g;
   }
-  if (h.arrow) string(h, i, l); if (i === WP.rail) h.glow = glow(root, muzzleShift(m.mount, l.barrel)); if (m.mark) (i === WP.pistol ? h.slide! : root).add(engraving(m.mark, pbr)); return h;
+  if (h.arrow) string(h, i, l); if (i === WP.rail || i === WP.coil) h.glow = glow(root, muzzleShift(m.mount, l.barrel)); if (m.mark) (i === WP.pistol || i === WP.desert ? h.slide! : root).add(engraving(m.mark, pbr)); return h;
 }
 const GLASS_TINT = new THREE.MeshBasicMaterial({ color: 0x7f9fb8, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide });
 /** The pane in a sight. */
@@ -85,7 +85,7 @@ function lens(g: THREE.Group, m: Model, l: Looks, p: Piece, i: number): void {
 }
 const UP = v(0, 1, 0);
 function string(h: Held, i: number, l: Looks): void {
-  const cord = new THREE.MeshStandardMaterial({ color: 0xe9e4d2, roughness: 0.8 }), thin = i === WP.bow ? 0.0007 : 0.0014, g = new THREE.CylinderGeometry(thin, thin, 1, 6), sides = [1, -1].map((s) => ({ tie: tieOf(i, l, s), mesh: new THREE.Mesh(g, cord) })), y = i === WP.bow ? 0 : STRING_Y; h.root.add(...sides.map((s) => s.mesh)); const p = v(0, 0, 0), d = v(0, 0, 0);
+  const cord = new THREE.MeshStandardMaterial({ color: 0xe9e4d2, roughness: 0.8 }), thin = i === WP.bow ? 0.0007 : 0.0014, g = new THREE.CylinderGeometry(thin, thin, 1, 6), sides = [1, -1].map((s) => ({ tie: tieOf(i, l, s), mesh: new THREE.Mesh(g, cord) })), y = i === WP.bow ? 0 : i === WP.quarrel ? 0.04 : STRING_Y; h.root.add(...sides.map((s) => s.mesh)); const p = v(0, 0, 0), d = v(0, 0, 0);
   h.string = (z) => { p.set(0, y, z); for (const { tie, mesh } of sides) { mesh.position.lerpVectors(tie, p, 0.5); mesh.scale.y = tie.distanceTo(p); mesh.quaternion.setFromUnitVectors(UP, d.subVectors(tie, p).normalize()); } h.arrow!.position.set(0, 0, z); }; h.string(i === WP.bow ? -0.34 : NOCKED);
 }
 /** The light between the rails brightens as it charges. */

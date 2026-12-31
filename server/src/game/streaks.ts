@@ -26,7 +26,9 @@ interface Strike extends Bolt { at: number }
 const secs = (s: number) => Math.round(s * TICK_RATE);
 const TRAIL = 16, DOG_SEND_EVERY = 4, THINK_EVERY = 8, SKY = 120, FOLLOW = 4, PROBE = 2.2;
 /** Vehicles at the start of a match: how many, how far apart, and how many of eight directions must be clear for how far. */
-const LOT = { count: 14, apart: 32, room: 9, ways: 5 } as const;
+const LOT = { count: 26, apart: 22, room: 9, ways: 5 } as const;
+/** What stands on them, over and over. */
+const LINE_UP: readonly number[] = [RIDE.hotrod, RIDE.car, RIDE.monster, RIDE.atv, RIDE.car, RIDE.hotrod];
 /** Dogs closer together than this nudge each other this far every tick. */
 const APART = 1.1, SHOVE = 0.02;
 /** The middle of a dog above the ground, and how near one is when its prey hears of it. */
@@ -197,7 +199,7 @@ export class Streaks {
   strew(rnd: () => number) {
     const all = this.m.phys.map.spawns.map((p) => ({ p, k: rnd() })).sort((a, b) => a.k - b.k), at: { x: number; z: number }[] = [];
     for (const { p } of all) {
-      if (at.length === LOT.count) return; const kind = at.length % 2 ? RIDE.car : RIDE.atv, v = VEHICLES[kind]!, y = p.y + 0.05;
+      if (at.length === LOT.count) return; const kind = LINE_UP[at.length % LINE_UP.length]!, v = VEHICLES[kind]!, y = p.y + 0.05;
       if (at.some((o) => flat(o, p) < LOT.apart) || !this.m.phys.fits(p.x, y, p.z, v.height, v.radius) || !this.roomy(p)) continue;
       const parked = { id: this.nextId++, kind, x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r2(p.yaw) }; at.push(p); this.parked.push(parked); this.m.sink.send(null, "park", parked);
     }

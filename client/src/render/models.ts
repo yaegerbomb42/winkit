@@ -9,7 +9,9 @@ import { BRASS, BRIGHT, H, OLIVE, RED, at } from "./gunparts";
 import { addArrow, addBarrels, addBow, addMinigun } from "./handmade";
 import { BREAK, LEVER, RAIL_Y, STRING_Y, addBarrelPair, addCell, addCrossbow, addDouble, addLever, addLoop, addQuarrel, addRail, addShells, addSpares } from "./oddities";
 import { OPTIC_Z, addOptic } from "./rifle";
+import { addBlowgun, addSmoker, addStar } from "./trinkets";
 import { addKnife, addPistolFrame, addPistolMagazine, addPistolSlide } from "./sidearms";
+import { SADDLE_LEVER, SIXFOOT, addCoil, addCoilCell, addDesertFrame, addDesertMag, addDesertSlide, addNeedle, addNeedleMag, addQuarrel as addQuarrelGlass, addQuarrelBolt, addSaddle, addSaddleLever, addSaddleTube, addSixfoot, addSixfootMag, addSkyglass, addSkyglassMag, addSlug, addSlugTube, addStitch, addStitchMag, addWhisper, addWhisperMag } from "./snipers";
 
 /* What every weapon is made of: a body, the parts that move, and where attachments go. Everything is given where it sits on the gun. */
 export type PartName = "mag" | "slide" | "pump" | "drum" | "lid" | "lever" | "breech" | "barrels" | "arrow" | "knife" | "shells" | "axe" | "bolt";
@@ -71,6 +73,29 @@ export const MODELS: Readonly<Record<number, Model>> = {
     pieces: [{ add: (k, d, l) => { addMachine(k, d, bare(l)); if (l.grip === "stock") k.paint(0x33383b, 0.42, 0.75).rod([-0.016, 0.044, 0.058], [-0.016, 0.034, 0.23], 0.004, 0.004, 8).rod([0.016, 0.044, 0.058], [0.016, 0.034, 0.23], 0.004, 0.004, 8).round(0.042, 0.096, 0.012, 0.005, [0, -0.008, 0.234]); } }, { name: "slide", add: addMachineBolt }, { name: "mag", add: addMachineMagazine, carries: ["magazine"] }] },
   [WP.rail]: { own: "scope2", mount: { rail: [0.096, -0.07], muzzle: [RAIL_Y, -0.73, 0.031], from: -0.26, under: [-0.024, -0.34], side: [0.034, 0.0, -0.34], mag: box(-0.02, -0.12, 0.036, 0.066, -0.086) }, mark: { y: 0.034, z: -0.12, half: 0.0268, long: 0.085 },
     pieces: [{ add: addRail }, { name: "mag", add: addCell, carries: ["magazine"] }] },
+  [WP.stars]: { mount: {}, pieces: [{ name: "axe", add: addStar }] },
+  [WP.smoker]: { mount: { rail: [0.092, -0.07] }, pieces: [{ add: addSmoker }] },
+  [WP.blowdart]: { mount: {}, pieces: [{ add: addBlowgun }] },
+  [WP.skyglass]: { own: "scope4", mount: { rail: [0.073, -0.08], muzzle: [0.042, -1.02, 0.011], from: -0.55, under: [0.012, -0.48], side: [0.028, 0.04, -0.46], mag: box(-0.02, -0.12, 0.024, 0.066, -0.08), stock: 0.1, butt: [-0.04, 0.29] },
+    pieces: [{ add: addSkyglass }, { name: "mag", add: addSkyglassMag, carries: ["magazine"] }] },
+  [WP.sixfoot]: { own: "scope4", mount: { rail: [0.077, -0.08], muzzle: [0.046, -SIXFOOT, 0.0135], from: -0.7, under: [0.014, -0.62], side: [0.03, 0.042, -0.58], mag: box(-0.02, -0.13, 0.028, 0.066, -0.09), stock: 0.1, butt: [-0.045, 0.31] },
+    pieces: [{ add: addSixfoot }, { name: "mag", add: addSixfootMag, carries: ["magazine"] }] },
+  [WP.desert]: { own: "scope4", mount: { rail: [0.058, -0.05], muzzle: [0.034, -0.78, 0.014], from: -0.28, side: [0.018, 0.012, -0.1], mag: box(-0.04, 0.028, 0.022, 0.034, -0.11, 0.03), fist: { from: -0.05, at: [0, -0.055, 0.03], lean: 0.28 } },
+    pieces: [{ add: addDesertFrame, carries: ["grip"] }, { name: "slide", add: addDesertSlide, carries: ["optic", "barrel"] }, { name: "mag", add: addDesertMag, carries: ["magazine"] }] },
+  [WP.slug]: { own: "scope4", mount: { rail: [0.071, -0.07], muzzle: [0.046, -0.92, 0.014], from: -0.5, under: [0.006, -0.36], side: [0.028, 0.036, -0.34], tube: [0.02, -0.7, -0.22, 0.012], tubeTo: -0.82, stock: 0.08, butt: [-0.03, 0.3] },
+    pieces: [{ add: addSlug }, { name: "mag", add: addSlugTube, carries: ["magazine"] }] },
+  [WP.whisper]: { own: "scope4", mount: { rail: [0.071, -0.07], muzzle: [0.04, -0.86, 0.018], from: -0.48, under: [0.01, -0.34], side: [0.028, 0.034, -0.32], mag: box(-0.02, -0.11, 0.024, 0.066, -0.1), stock: 0.1, butt: [-0.03, 0.27] },
+    pieces: [{ add: addWhisper }, { name: "mag", add: addWhisperMag, carries: ["magazine"] }] },
+  [WP.saddle]: { own: "scope4", mount: { rail: [0.071, -0.06], muzzle: [0.046, -0.95, 0.013], from: -0.56, side: [0.03, 0.02, -0.34], tube: [0.02, -0.72, -0.17, 0.01], tubeTo: -0.84, stock: 0.08, butt: [-0.034, 0.3] },
+    pieces: [{ add: addSaddle, carries: ["optic", "barrel", "grip"] }, { name: "lever", pivot: [...SADDLE_LEVER], add: addSaddleLever }, { name: "mag", add: addSaddleTube, carries: ["magazine"] }] },
+  [WP.coil]: { own: "scope4", mount: { rail: [0.087, -0.07], muzzle: [0.044, -0.96, 0.016], from: -0.4, under: [-0.01, -0.38], side: [0.03, 0.02, -0.36], mag: box(-0.02, -0.12, 0.03, 0.06, -0.08) },
+    pieces: [{ add: addCoil }, { name: "mag", add: addCoilCell, carries: ["magazine"] }] },
+  [WP.stitch]: { own: "scope4", mount: { rail: [0.075, -0.07], irons: [-0.32, 0.03], muzzle: [0.04, -0.88, 0.011], from: -0.5, under: [0.008, -0.34], side: [0.028, 0.034, -0.32], mag: box(-0.03, 0.1, 0.024, 0.066, -0.11, 0.1), stock: 0.08, butt: [-0.03, 0.28] },
+    pieces: [{ add: addStitch }, { name: "mag", add: addStitchMag, carries: ["magazine"] }] },
+  [WP.quarrel]: { own: "scope4", mount: { rail: [0.054, -0.04], muzzle: [0.04, -0.42, 0.008], from: -0.28, under: [-0.01, -0.22], side: [0.028, 0.012, -0.2], mag: box(0.0, -0.06, 0.03, 0.08, -0.04) },
+    pieces: [{ add: (k, d, l) => addQuarrelGlass(k, d, l) }, { name: "arrow", add: addQuarrelBolt }] },
+  [WP.needle]: { own: "scope4", mount: { rail: [0.067, -0.06], muzzle: [0.036, -0.78, 0.009], from: -0.42, under: [0.006, -0.28], side: [0.026, 0.03, -0.26], mag: box(-0.02, -0.1, 0.024, 0.05, -0.09), stock: 0.08, butt: [-0.02, 0.23] },
+    pieces: [{ add: addNeedle }, { name: "mag", add: addNeedleMag, carries: ["magazine"] }] },
 };
 /** Middle of the scope that belongs to the scan. */
 const SCOPE_Y = 0.0885;

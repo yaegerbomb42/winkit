@@ -9,6 +9,7 @@ import {
 import { logFault } from "./faults";
 import { practice } from "./game/practice";
 import { Crew } from "./game/crew";
+import { Chat } from "./game/chat";
 import { Match } from "./game/match";
 import { Nav } from "./game/nav";
 import { keyOf, openStore, type Store } from "./season/store";
@@ -66,6 +67,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   /** The bots of a public match; private ones have none. */
   private crew: Crew | null = null;
   private shut = false;
+  private readonly chat = new Chat();
   private ids = new Map<string, number>(); // sessionId -> player id; 0 for spectators
   private byId = new Map<number, Client>();
   private stop: (() => void) | null = null;
@@ -100,11 +102,13 @@ export class MatchRoom extends Room<{ state: RoomState }> {
         if (id) fn(id, (msg && typeof msg === "object" ? msg : {}) as Partial<T>);
       });
     this.onMessage("hello", (client: Client) => {
-      const welcome: ServerMessages["welcome"] = { id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, crates: this.match.crates.list, burnt: this.match.scenery.spent(), flight: this.match.flight, pieces: this.match.building.rows(), rules: this.match.building.rules, full: this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.builtFull ?? 0, earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
+      const welcome: ServerMessages["welcome"] = { chat: this.chat.lines, cams: this.match.gadgets.cams, smoke: this.match.gadgets.smoke, id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, crates: this.match.crates.list, burnt: this.match.scenery.spent(), flight: this.match.flight, pieces: this.match.building.rows(), rules: this.match.building.rules, full: this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.builtFull ?? 0, earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
       client.send("welcome", welcome); const p = this.match.players.get(welcome.id); if (p) this.match.classes.tell(p);
     });
     if (practising) on<ClientMessages["practice"]>("practice", (id, msg) => { practice(this.match, id, msg); }); else on("start", (id) => this.match.requestStart(id));
     on("build", (id, msg) => { this.match.building.ask(id, msg); });
+    on<ClientMessages["lethal"]>("lethal", (id, m) => { this.match.gadgets.act(id, m.act); });
+    on<ClientMessages["chat"]>("chat", (id, m) => { this.say(id, m.text); });
     on("look", (id) => { this.dress(id); });
     on("streak", (id) => { this.match.streaks.callIn(id); });
     on("class", (id, msg) => { this.match.classes.choose(id, msg); }); on("callClass", (id) => { this.match.classes.callIn(id); });
@@ -135,6 +139,11 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   private recognise(id: number, pass: unknown): void {
     if (!isPass(pass)) return; const key = keyOf(pass); if ([...this.known.values()].some((k) => k.key === key)) return;
     this.known.set(id, { key, since: Date.now() }); attempt("A visit was not counted", () => saved().join(key)); this.dress(id);
+  }
+  /** Everybody in the room reads it, the dead and those who only watch as well. */
+  private say(id: number, text: unknown): void {
+    const p = this.match.players.get(id); if (!p) return; const line = this.chat.say(id, p.name, text, Date.now() / 1000);
+    if (line === "slow") this.byId.get(id)?.send("notice", { text: "Slow down a little" } satisfies ServerMessages["notice"]); else if (line) this.broadcast("chat", line);
   }
   private dress(id: number): void {
     const k = this.known.get(id), p = this.match.players.get(id); if (!k || !p) return;
@@ -177,7 +186,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   onLeave(client: Client) {
     const id = this.ids.get(client.sessionId);
     this.ids.delete(client.sessionId);
-    if (id) { this.byId.delete(id); this.forget(id); this.match.leave(id); this.restaff(); this.sync(); }
+    if (id) { this.byId.delete(id); this.chat.forget(id); this.forget(id); this.match.leave(id); this.restaff(); this.sync(); }
   }
   onDispose() { this.close(); }
   private close(): void { this.stop?.(); lobbies.delete(this); sideRooms.delete(this); }

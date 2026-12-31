@@ -1,4 +1,4 @@
-import { ARMOR_MAX, BODY, CRATE, MOVE, POWERS, POWER_USES, STREAKS, WEAPONS, WP, cleanFit, gunOf, packFit, unpackFit, type ClientMessages } from "@winkit/shared";
+import { ARMOR_MAX, BODY, CRATE, LETHALS, MOVE, POWERS, POWER_USES, STREAKS, WEAPONS, WP, cleanFit, gunOf, packFit, unpackFit, type ClientMessages } from "@winkit/shared";
 import type { Match } from "./match";
 import type { Player } from "./player";
 
@@ -11,6 +11,7 @@ export function practice(m: Match, id: number, ask: Partial<ClientMessages["prac
   const p = m.players.get(id), i = ask.i ?? 0; if (!p?.alive || m.phase !== "waiting" || !Number.isInteger(i)) return false;
   if (ask.give === "weapon") return arm(p, i, ask.fit ?? 0);
   if (ask.give === "streak") return reward(m, p, i);
+  if (ask.give === "lethal") { if (!LETHALS[i]) return false; m.gadgets.give(p, i); return true; }
   if (ask.give === "supplies") { supply(p); return true; }
   if (ask.give === "crate") return crate(m, p);
   if (ask.give === "target") { target(m, p); return true; }

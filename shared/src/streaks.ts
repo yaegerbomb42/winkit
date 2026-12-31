@@ -9,19 +9,19 @@ import type { SimState } from "./sim";
 export type StreakId = "uav" | "double" | "atv" | "dog" | "lightning" | "car" | "juggernaut" | "pack" | "storm" | "sentry" | "drone" | "emp" | "gunship";
 export interface StreakDef { id: StreakId; name: string; kills: number; summary: string }
 export const STREAKS: readonly StreakDef[] = [
-  { id: "uav", name: "UAV", kills: 1, summary: "Everyone shows on your map for 30 seconds, until somebody shoots it down." },
-  { id: "double", name: "Double Punch", kills: 2, summary: "Shoot twice as fast for 25 seconds." },
-  { id: "atv", name: "ATV", kills: 3, summary: "A quad bike, delivered under you. Anyone can take it once you get off." },
-  { id: "dog", name: "Attack Dog", kills: 4, summary: "Hunts the nearest enemy for 45 seconds." },
-  { id: "lightning", name: "Lightning Strike", kills: 5, summary: "A real bolt, where you are looking. A roof stops it." },
-  { id: "car", name: "Car", kills: 6, summary: "Fast, armoured, and hard on anyone in front of it." },
-  { id: "juggernaut", name: "Juggernaut", kills: 10, summary: "200% health for 3 minutes." },
-  { id: "pack", name: "Dog Pack", kills: 11, summary: "Three attack dogs at once." },
-  { id: "storm", name: "Thunderstorm", kills: 13, summary: "Six bolts look for people out in the open." },
-  { id: "sentry", name: "Sentry Gun", kills: 7, summary: "Stands where you put it for a minute and fires at anyone it sees. It turns slowly and can be destroyed." },
-  { id: "drone", name: "Strike Drone", kills: 8, summary: "You fly it, and fire sets it off. Your body stays behind, so find cover first." },
-  { id: "emp", name: "EMP", kills: 9, summary: "Everybody else's machines go dead, and none of their rewards come for 15 seconds." },
-  { id: "gunship", name: "Gunship", kills: 12, summary: "One pass over the spot you look at, firing at whoever is out in the open. A roof helps, and it can be shot down." },
+  { id: "uav", name: "UAV", kills: 1, summary: "See everyone on the map for 30 s." },
+  { id: "double", name: "Double Punch", kills: 2, summary: "Shoot twice as fast for 25 s." },
+  { id: "atv", name: "ATV", kills: 3, summary: "A quad bike, right under you." },
+  { id: "dog", name: "Attack Dog", kills: 4, summary: "Hunts the nearest enemy." },
+  { id: "lightning", name: "Lightning Strike", kills: 5, summary: "Strikes where you look." },
+  { id: "car", name: "Car", kills: 6, summary: "Fast, and hard on people." },
+  { id: "juggernaut", name: "Juggernaut", kills: 10, summary: "Double health for 3 minutes." },
+  { id: "pack", name: "Dog Pack", kills: 11, summary: "Three dogs at once." },
+  { id: "storm", name: "Thunderstorm", kills: 13, summary: "Six bolts from the sky." },
+  { id: "sentry", name: "Sentry Gun", kills: 7, summary: "Guards a spot for a minute." },
+  { id: "drone", name: "Strike Drone", kills: 8, summary: "Fly it in. Fire sets it off." },
+  { id: "emp", name: "EMP", kills: 9, summary: "Shuts down enemy machines." },
+  { id: "gunship", name: "Gunship", kills: 12, summary: "Sweeps the spot you look at." },
 ];
 /** The same in the order they are earned. The list above only ever grows at its end: its order is what goes over the wire. */
 export const LADDER: readonly StreakDef[] = [...STREAKS].sort((a, b) => a.kills - b.kills);
@@ -47,14 +47,18 @@ export interface VehicleDef {
   armor: number;
   /** Reach and force of running somebody over. */
   bumper: number; ram: number;
+  /** Upward speed of its hop, the share of a hard landing its springs give back, and how fast it spins in the air. STUNT has the ordinary ones. */
+  hop?: number; springs?: number; spin?: number;
 }
 /** Index is `ride` in the simulation; 0 is on foot. */
 export const VEHICLES: readonly (VehicleDef | null)[] = [
   null,
   { name: "ATV", top: 20, reverse: 7, accel: 21, brake: 26, coast: 5, circle: 2.9, grip: 19, radius: 0.62, height: 1.6, eye: 1.52, armor: 0, bumper: 1.3, ram: 8 },
   { name: "Car", top: 29, reverse: 9, accel: 19, brake: 24, coast: 4, circle: 4, grip: 21, radius: 1, height: 1.5, eye: 1.32, armor: 0.4, bumper: 1.9, ram: 9 },
+  { name: "Hot Rod", top: 38, reverse: 10, accel: 30, brake: 26, coast: 4, circle: 4.2, grip: 15, radius: 0.95, height: 1.5, eye: 1.3, armor: 0.25, bumper: 1.9, ram: 9, hop: 6, springs: 0.5, spin: 4.6 },
+  { name: "Monster Truck", top: 27, reverse: 11, accel: 22, brake: 24, coast: 4, circle: 4.4, grip: 24, radius: 1.2, height: 2.3, eye: 2.1, armor: 0.5, bumper: 2.4, ram: 12, hop: 9.5, springs: 0.74, spin: 2.6 },
 ];
-export const RIDE = { none: 0, atv: 1, car: 2, ramSpeed: 6, ramEvery: 0.7, reach: 2.8 } as const;
+export const RIDE = { none: 0, atv: 1, car: 2, hotrod: 3, monster: 4, ramSpeed: 6, ramEvery: 0.7, reach: 2.8 } as const;
 /** A vehicle nobody is in. */
 export interface Parked { id: number; kind: number; x: number; y: number; z: number; yaw: number }
 /** One that rolls or flies by itself: id, place, heading, and 1 while it is off the ground. */
@@ -79,7 +83,7 @@ const wrap = (a: number) => (a > Math.PI ? a - Math.PI * 2 : a < -Math.PI ? a + 
 /** One tick of throttle, steering and tyre grip. Sets the horizontal velocity; the caller moves the body. */
 export function steer(s: SimState, v: VehicleDef, mx: number, my: number, handbrake: boolean): void {
   const H = HANDLING; s.wheel = towards(s.wheel, mx, (Math.abs(mx) < Math.abs(s.wheel) || mx * s.wheel < 0 ? H.wheelOut : H.wheelIn) * DT);
-  if (!s.grounded) { twirl(s); return; } // Nothing to push against
+  if (!s.grounded) { twirl(s, v.spin); return; } // Nothing to push against
   let along = -s.vx * Math.sin(s.rideYaw) - s.vz * Math.cos(s.rideYaw);
   const want = my > 0 ? v.top * my : v.reverse * my, pull = v.accel * (1 - (1 - H.topPull) * Math.min(1, Math.abs(along) / v.top) ** 2);
   along = handbrake ? towards(along, 0, H.slideDrag * DT) : towards(along, want, (my === 0 ? v.coast : along * my < 0 ? v.brake : pull) * DT);

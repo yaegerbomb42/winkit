@@ -6,8 +6,8 @@ import type { ItemSpot } from "./builder";
  * whichever of those does the most similar job, so a room for close fighting still arms you for one.
  */
 const TURNS: Readonly<Partial<Record<ItemKind, readonly ItemKind[]>>> = {
-  rifle: ["rifle", "burst", "lmg"], smg: ["smg", "machine", "carbine"], shotgun: ["shotgun", "double"], marksman: ["marksman", "lever"],
-  tomahawk: ["tomahawk", "crossbow"], minigun: ["minigun", "lmg"], sniper: ["sniper", "rail", "sniper"],
+  rifle: ["rifle", "burst", "lmg", "quarrel"], smg: ["smg", "machine", "carbine", "whisper", "needle"], shotgun: ["shotgun", "double", "slug"], marksman: ["marksman", "lever", "saddle"],
+  tomahawk: ["tomahawk", "crossbow", "stars"], pistol: ["pistol", "smoker"], bow: ["bow", "blowdart", "stars"], minigun: ["minigun", "lmg"], sniper: ["sniper", "rail", "skyglass", "sixfoot", "coil"], revolver: ["revolver", "desert"], launcher: ["launcher", "stitch"],
 };
 /** The same places, with the guns dealt out. The same map always deals the same way. */
 export function dealt(items: readonly ItemSpot[]): ItemSpot[] {

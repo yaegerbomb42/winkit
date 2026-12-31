@@ -127,7 +127,7 @@ export class ViewModel {
     );
     const it = this.item; if (it.mag) { it.mag.position.set(0, rel.mag, rel.mag * -0.25); it.mag.rotation.x = rel.mag * -1.4; it.mag.visible = rel.mag > -0.42; if (s.weapon === WP.lmg && this.sinceFire < 0.1) it.mag.position.y += Math.sin(this.sinceFire * 70) * 0.0022; }
     if (it.barrels) { this.turn += dt * s.spin * 46; it.barrels.rotation.z = this.turn; if (s.spin > 0.05) { g.position.x += (Math.random() - 0.5) * 0.0016 * s.spin; g.position.y += (Math.random() - 0.5) * 0.0016 * s.spin; } }
-    this.left.position.copy(H.guard).add(rel.hand); this.left.rotation.set(H.left[0] + rel.hx, H.left[1], H.left[2] + rel.hz); this.left.visible = s.weapon !== WP.knife && (s.weapon !== WP.tomahawk || s.reload > 0);
+    this.left.position.copy(H.guard).add(rel.hand); this.left.rotation.set(H.left[0] + rel.hx, H.left[1], H.left[2] + rel.hz); this.left.visible = s.weapon !== WP.knife && ((s.weapon !== WP.tomahawk && s.weapon !== WP.stars) || s.reload > 0);
     this.action(s, rel, c);
     this.right.position.copy(c.right); this.right.rotation.set(0, 0, 0); this.right.rotation.z = c.wrist;
 
@@ -150,7 +150,7 @@ export class ViewModel {
     if (it.shells) { it.shells.rotation.x = -rel.breech * 0.62; it.shells.visible = rel.shells !== null; const z = rel.shells ?? 0; it.shells.position.set(0, 0.008 + z * 0.55, -0.13 + z); }
     if (it.lever) { const down = Math.max(u(0.1, 0.24) - u(0.28, 0.44), rel.lever); it.lever.rotation.x = down * 0.95; c.right.y -= down * 0.045; c.right.z -= down * 0.05; }
     if (it.glow) { it.glow(Math.max(s.spin, 1 - f * 3)); if (s.spin > 0.05) { const shake = 0.0011 * s.spin; this.gun.position.x += (Math.random() - 0.5) * shake; this.gun.position.y += (Math.random() - 0.5) * shake; } }
-    if (s.weapon === WP.crossbow) { const at = rel.string ?? (s.ammo > 0 ? NUT : SLACK + Math.sin(f * 170) * 0.014 * Math.exp(-f * 26)); it.string!(at); it.arrow!.visible = s.reload > 0 ? rel.bolt !== null : s.ammo > 0; it.arrow!.position.z = NUT + (rel.bolt ?? 0) - 0.004; }
+    if (s.weapon === WP.crossbow || s.weapon === WP.quarrel) { const at = rel.string ?? (s.ammo > 0 ? NUT : SLACK + Math.sin(f * 170) * 0.014 * Math.exp(-f * 26)); it.string!(at); it.arrow!.visible = s.reload > 0 ? rel.bolt !== null : s.ammo > 0; it.arrow!.position.z = NUT + (rel.bolt ?? 0) - 0.004; }
     if (!it.drum) return;
     const step = s.weapon === WP.launcher ? (Math.PI * 2) / 6 : Math.PI / 3, goal = (w.magazine - s.ammo) * step; this.drum += (goal - this.drum) * Math.min(1, s.reload > 0 ? 0.2 : u(0.05, 0.16)); it.drum.rotation.z = this.drum;
     if (s.weapon === WP.revolver) { const t = s.reload > 0 ? 1 - s.reload / s.reloadDur : 0, out = ramp(t, 0.12, 0.2) - ramp(t, 0.78, 0.86); it.drum.position.set(DRUM[0] - out * 0.036, DRUM[1] - out * 0.016, DRUM[2]); }

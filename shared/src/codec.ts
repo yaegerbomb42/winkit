@@ -67,9 +67,13 @@ export const FL = {
   grounded: 1, slide: 2, mantle: 4, climb: 8, ads: 16, reload: 32, sprint: 64, limp: 128,
   flash: 256, mega: 512, protected: 1024, shield: 2048, crouch: 4096, atv: 8192, car: 16384, juggernaut: 32768,
   /** Falling from a plane. */ dive: 65536, /** Leaning on it. */ horn: 131072, /** Steps that carry less far. */ quiet: 1 << 22,
+  /** Third part of the vehicle's number, see rideFlags. */ truck: 1 << 18,
 } as const;
 export interface EntitySample extends Pose { id: number; flags: number; weapon: number; /** What is on that weapon, packed. */ fit?: number; /** Which way their vehicle points, when they are in one. */ head?: number }
-const RIDING = FL.atv | FL.car;
+const RIDING = FL.atv | FL.car | FL.truck;
+/** Which vehicle, spread over three flags: the number of its kind in binary. */
+export const rideFlags = (kind: number): number => (kind & 1 ? FL.atv : 0) | (kind & 2 ? FL.car : 0) | (kind & 4 ? FL.truck : 0);
+export const rideOf = (flags: number): number => (flags & FL.atv ? 1 : 0) + (flags & FL.car ? 2 : 0) + (flags & FL.truck ? 4 : 0);
 /** Set on the weapon's number when two bytes about its attachments follow. A bare gun costs nothing extra. */
 const FITTED = 128;
 export const ENTITY_BYTES = 17;

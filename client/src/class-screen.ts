@@ -1,5 +1,5 @@
 import { FIT_SLOTS, type ClassSetup, type Fit, type GunSlot, type Perks } from "@winkit/shared";
-import { RULES_TEXT, WORKSHOP, bodyHtml, type ClassView, type Page, type Workshop } from "./class-html";
+import { RULES_TEXT, WORKSHOP, bodyHtml, isGunPage, type ClassView, type Page, type Workshop } from "./class-html";
 import { activeClass, addClass, chooseClass, copyClass, deleteClass, editClass, moveClass, renameClass, type ClassSet } from "./classes";
 
 export interface ClassScreen { set: ClassSet; pictures: readonly string[]; /** Keeps a change. False when it will be gone after a reload. */ keep: (s: ClassSet) => boolean; back: () => void; shop?: Workshop }
@@ -22,8 +22,9 @@ export function press(v: ClassView, act: string): ClassView {
     case "delete": return v.sure ? next(deleteClass(set)) : { ...v, sure: true };
     case "page": return { ...v, page: a as Page, slot: 0, sure: false };
     case "slot": return { ...v, slot: n, sure: false };
-    case "gun": return v.page === "perks" ? v : next(editClass(set, changeGun(c, v.page, n, v.shop)));
-    case "part": { if (v.page === "perks") return v; const gun = c[v.page]; return next(editClass(set, { [v.page]: { ...gun, fit: four(gun.fit.map((p, i) => (i === n ? Number(b) : p))) } })); }
+    case "gun": return isGunPage(v.page) ? next(editClass(set, changeGun(c, v.page, n, v.shop))) : v;
+    case "part": { if (!isGunPage(v.page)) return v; const gun = c[v.page]; return next(editClass(set, { [v.page]: { ...gun, fit: four(gun.fit.map((p, i) => (i === n ? Number(b) : p))) } })); }
+    case "lethal": return next(editClass(set, { lethal: n }));
     case "perk": return next(editClass(set, { perks: three(c.perks.map((p, i) => (i === n ? (p === Number(b) ? 0 : Number(b)) : p))) })); // Pressed again, it comes off
     default: return v;
   }

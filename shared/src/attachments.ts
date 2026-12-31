@@ -130,6 +130,66 @@ const BENCHES: Readonly<Record<WeaponDef["id"], Bench>> = {
     barrel: [part(1, "Overwound Coils", "coil", { damage: 1.08, spin: 1.35 }), part(2, "Light Coils", "short", { spin: 0.72, damage: 0.88 }), part(3, "Dampers", "suppressor", { sound: 0.45, recoil: 1.15, aimTime: 1.06 })],
     magazine: [part(1, "Twin Cells", "extended", { magazine: 1.6, reload: 1.25, speed: 0.97 }), part(2, "Hot-Swap Cell", "quick", { reload: 0.62, magazine: 0.6 })], grip: [VERTICAL, ANGLED, BIPOD],
   } },
+  stars: { names: { optic: "Aiming Mark", barrel: "Points", magazine: "Pouch", grip: "Edge" }, parts: {
+    optic: [part(1, "Notched Point", "pins", { zoom: 0.84, aimTime: 1.35 }), part(2, "Painted Edge", "lens", { aimTime: 0.75, sway: 1.35 })], barrel: [part(1, "Heavy Steel", "heavy", { damage: 1.1, flightSpeed: 0.84, interval: 1.12 }), part(2, "Thin Steel", "short", { flightSpeed: 1.2, damage: 0.86 })],
+    magazine: [part(1, "Deep Pouch", "extended", { magazine: 1.5, reload: 1.3, speed: 0.97 }), part(2, "Wrist Band", "quick", { reload: 0.55, magazine: 0.5 })], grip: [part(1, "Cord Wrap", "wrap", { spread: 0.7, interval: 1.1 }), part(2, "Finger Rings", "weight", { interval: 0.88, spread: 1.4 })],
+  } },
+  smoker: { names: { optic: "Sight", barrel: "Nozzle", magazine: "Tank", grip: "Handle" }, parts: {
+    optic: [part(1, "Ring Sight", "reflex", { aimedSpread: 0.7, aimTime: 1.2 }), part(2, "Window Sight", "holo", { aimTime: 0.8, sway: 1.35 })], barrel: [part(1, "Long Nozzle", "long", { flightSpeed: 1.35, aimTime: 1.2 }), part(2, "Wide Nozzle", "short", { interval: 0.82, spread: 1.5 })],
+    magazine: [part(1, "Big Tank", "extended", { magazine: 1.6, speed: 0.94 }), part(2, "Small Tank", "quick", { reload: 0.6, magazine: 0.7 })], grip: [part(1, "Rubber Grip", "wrap", { sprintOut: 0.6, sway: 1.4 }), part(2, "Steady Handle", "weight", { sway: 0.6, sprintOut: 1.3 })],
+  } },
+  blowdart: { names: { optic: "Sight", barrel: "Pipe", magazine: "Darts", grip: "Grip" }, parts: {
+    optic: [part(1, "Bead", "pins", { aimTime: 0.8, sway: 1.35 }), part(2, "Lens Sight", "lens", { zoom: 0.7, aimTime: 1.3 })], barrel: [part(1, "Long Pipe", "long", { flightSpeed: 1.25, aimTime: 1.2 }), part(2, "Short Pipe", "short", { interval: 0.84, flightSpeed: 0.8 })],
+    magazine: [part(1, "Dart Case", "extended", { magazine: 1.6, reload: 1.25 }), part(2, "Loose Darts", "quick", { reload: 0.6, magazine: 0.6 })], grip: [part(1, "Cord Wrap", "wrap", { sway: 0.6, sprintOut: 1.3 }), part(2, "Bare Bamboo", "weight", { sprintOut: 0.65, sway: 1.4 })],
+  } },
+  skyglass: { parts: {
+    optic: [part(6, "Starlight Glass", "scope2", { zoom: 0.7, sway: 0.82, aimTime: 1.22 }), part(7, "Finderscope", "reflex", { aimTime: 0.8, sprintOut: 0.86, zoom: 1.8 })],
+    barrel: [SUPPRESSOR, BRAKE, part(5, "Dew Shield", "heavy", { sway: 0.78, speed: 0.96 }), SHORT],
+    magazine: [part(1, "Four-Round Box", "extended", { magazine: 1.5, reload: 1.22, aimTime: 1.06 }), QUICK], grip: [part(6, "Cheek Rest", "wrap", { sway: 0.58, sprintOut: 1.22 }), BIPOD, STOCK],
+  } },
+  sixfoot: { parts: {
+    optic: [part(7, "Long-Range Glass", "scope2", { zoom: 0.62, sway: 0.85, aimTime: 1.2 }), part(6, "Low-Power Glass", "reflex", { aimTime: 0.82, sprintOut: 0.85, zoom: 1.7 })],
+    barrel: [part(3, "Muzzle Crown", "long", { reach: 1.12, aimTime: 1.14, sprintOut: 1.18 }), BRAKE, part(5, "Fluted Jacket", "heavy", { speed: 1.05, sway: 1.22 }), SHORT],
+    magazine: [part(1, "Five-Round Box", "extended", { magazine: 1.66, reload: 1.28, aimTime: 1.06 }), QUICK], grip: [BIPOD, part(6, "Bag Rider", "wrap", { sway: 0.55, sprintOut: 1.25 }), STOCK],
+  } },
+  desert: { names: { ...ORDINARY, magazine: "Magazine" }, parts: {
+    optic: [part(4, "Pistol Scope", "scope2", { zoom: 0.7, aimTime: 1.18, sprintOut: 1.12 }), TWO, REFLEX],
+    barrel: [part(3, "Hunting Barrel", "long", { reach: 1.24, aimTime: 1.12, sprintOut: 1.1 }), BRAKE, SUPPRESSOR],
+    magazine: [EXTENDED, QUICK, HOT], grip: SIDEARM_GRIPS,
+  } },
+  slug: { names: { ...ORDINARY, magazine: "Tube" }, parts: {
+    optic: [part(4, "Slug Glass", "scope2", { zoom: 0.64, sway: 0.9, aimTime: 1.2 }), TWO, REFLEX],
+    barrel: [part(3, "Rifled Tube", "long", { reach: 1.22, aimTime: 1.12 }), BRAKE, SHORT],
+    magazine: [part(1, "Extended Tube", "extended", { magazine: 1.5, aimTime: 1.1, speed: 0.98 }), part(2, "Side Saddle", "pouch", { reload: 0.76, sway: 1.28, aimTime: 1.04 })], grip: [VERTICAL, STOCK, BIPOD],
+  } },
+  whisper: { names: { ...ORDINARY, barrel: "Suppressor" }, parts: {
+    optic: [part(4, "Night Glass", "scope2", { zoom: 0.66, aimTime: 1.18 }), TWO, HOLO],
+    barrel: [part(1, "Long Can", "long", { sound: 0.62, recoil: 0.94, aimTime: 1.12 }), part(2, "Vented Can", "brake", { reach: 1.18, recoil: 0.94, sound: 2.1 }), part(4, "Stub Can", "short", { aimTime: 0.86, sprintOut: 0.82, sound: 1.45 })],
+    magazine: [EXTENDED, QUICK, HOT], grip: [VERTICAL, ANGLED, BIPOD, STOCK],
+  } },
+  saddle: { names: { ...ORDINARY, magazine: "Tube", grip: "Lever" }, parts: {
+    optic: [part(4, "Saddle Scope", "scope2", { zoom: 0.66, aimTime: 1.16 }), TWO, REFLEX],
+    barrel: [SUPPRESSOR, BRAKE, LONG, SHORT], magazine: [part(1, "Full-Length Tube", "extended", { magazine: 1.28, aimTime: 1.1 }), part(2, "Shell Sleeve", "pouch", { reload: 0.75, speed: 0.97 }), HOT],
+    grip: [part(6, "Big Loop", "rod", { interval: 0.9, aimedSpread: 1.4, sway: 1.2 }), part(7, "Leather Wrap", "wrap", { recoil: 0.84, interval: 1.07 }), LASER],
+  } },
+  coil: { names: { optic: "Sight", barrel: "Coils", magazine: "Cells", grip: "Grip" }, parts: {
+    optic: [part(4, "Coil Glass", "scope2", { zoom: 0.62, aimTime: 1.2, sprintOut: 1.15 }), part(2, "Holographic Sight", "holo", { aimTime: 0.82, sway: 0.85, zoom: 1.7 })],
+    barrel: [part(1, "Overwound Coils", "coil", { damage: 1.08, spin: 1.35 }), part(2, "Light Coils", "short", { spin: 0.72, damage: 0.88 }), part(3, "Dampers", "suppressor", { sound: 0.45, recoil: 1.15, aimTime: 1.06 })],
+    magazine: [part(1, "Twin Cells", "extended", { magazine: 1.5, reload: 1.25, speed: 0.97 }), part(2, "Hot-Swap Cell", "quick", { reload: 0.62, magazine: 0.6 })], grip: [VERTICAL, ANGLED, BIPOD],
+  } },
+  stitch: { parts: {
+    optic: [part(4, "Burst Glass", "scope2", { zoom: 0.64, aimTime: 1.18 }), TWO, HOLO, IRONS],
+    barrel: [SUPPRESSOR, BRAKE, LONG, SHORT], magazine: [EXTENDED, QUICK, HOT], grip: [VERTICAL, ANGLED, LASER, BIPOD],
+  } },
+  quarrel: { names: { optic: "Sight", barrel: "Prod", magazine: "Bolts", grip: "Foregrip" }, parts: {
+    optic: [part(4, "Stalking Glass", "scope2", { zoom: 0.66, aimTime: 1.22, sprintOut: 1.12 }), TWO, REFLEX],
+    barrel: [part(1, "Steel Prod", "long", { flightSpeed: 1.22, reload: 1.15 }), part(2, "Short Prod", "short", { reload: 0.84, aimTime: 0.9, flightSpeed: 0.8 })],
+    magazine: [part(1, "Broadhead Bolts", "tip", { damage: 1.28, blastDamage: 0.55, blastRadius: 0.72 }), part(2, "Demolition Bolts", "extended", { blastRadius: 1.3, damage: 0.72, drop: 1.28 })], grip: [part(6, "Foot Stirrup", "rod", { reload: 0.86, sprintOut: 1.3 }), VERTICAL, LASER],
+  } },
+  needle: { parts: {
+    optic: [part(4, "Drum Glass", "scope2", { zoom: 0.68, aimTime: 1.16 }), TWO, HOLO],
+    barrel: [SUPPRESSOR, BRAKE, LONG, SHORT], magazine: [EXTENDED, QUICK, DRUM], grip: [VERTICAL, ANGLED, LASER, STOCK],
+  } },
 };
 
 export const benchParts = (weapon: number, slot: FitSlot): readonly FittedPart[] => BENCHES[WEAPONS[weapon]?.id ?? "rifle"].parts[slot];

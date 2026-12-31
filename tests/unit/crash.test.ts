@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BTN, CAUSE, CRASH, RIDE, VEHICLES, collide, hullOf, readEntity, readSnapshot, Reader, Writer, writeEntity, FL, type Hull } from "@winkit/shared";
+import { BTN, CAUSE, CRASH, RIDE, VEHICLES, collide, hullOf, readEntity, readSnapshot, Reader, Writer, writeEntity, FL, type Hull, rideFlags, rideOf } from "@winkit/shared";
 import { duel, loadWorlds } from "./harness";
 
 beforeAll(loadWorlds);
@@ -62,5 +62,7 @@ describe("crashes in a match", () => {
 });
 
 it("others see which way a vehicle points, also while it spins", () => {
-  const w = new Writer(), e = { id: 3, flags: FL.car, x: 1, y: 2, z: 3, yaw: 1, pitch: 0.2, eye: 1.3, weapon: 1, size: 1, head: -2.4 }; w.reset(); writeEntity(w, e); writeEntity(w, { ...e, id: 4, flags: 0 }); const r = new Reader(w.bytes()), a = readEntity(r), b = readEntity(r); expect(a.head).toBeCloseTo(-2.4, 2); expect(b.id).toBe(4); expect(b.head).toBeUndefined(); expect(CRASH.hull[RIDE.car]!.mass).toBeGreaterThan(CRASH.hull[RIDE.atv]!.mass); expect(VEHICLES).toHaveLength(3);
+  const w = new Writer(), e = { id: 3, flags: FL.car, x: 1, y: 2, z: 3, yaw: 1, pitch: 0.2, eye: 1.3, weapon: 1, size: 1, head: -2.4 }; w.reset(); writeEntity(w, e); writeEntity(w, { ...e, id: 4, flags: 0 }); const r = new Reader(w.bytes()), a = readEntity(r), b = readEntity(r); expect(a.head).toBeCloseTo(-2.4, 2); expect(b.id).toBe(4); expect(b.head).toBeUndefined(); expect(CRASH.hull[RIDE.car]!.mass).toBeGreaterThan(CRASH.hull[RIDE.atv]!.mass); expect(VEHICLES).toHaveLength(5);
 });
+
+it("tells every kind of vehicle apart by its flags", () => { for (const kind of [RIDE.atv, RIDE.car, RIDE.hotrod, RIDE.monster]) expect(rideOf(rideFlags(kind))).toBe(kind); expect(rideOf(0)).toBe(0); });

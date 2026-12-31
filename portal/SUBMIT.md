@@ -30,8 +30,8 @@ Everything to upload is made. What is left needs you: an account, agreeing to th
 
 > WASD move, mouse look, left click fire, right click aim
 > Shift sprint (twice for a tactical sprint), C crouch or slide, Space jump, climb, or leave the plane
-> E pick up or get in and out, R reload, T or mouse wheel swap weapon
-> B call in a kill streak, F X Z G powers, M map, Tab scoreboard
+> E pick up, open doors, or get in and out, R reload, T or mouse wheel swap weapon, Q build
+> B call in a kill streak, H call in your class, F X Z G powers, I inspect weapon, M map, Tab scoreboard
 > Controllers and touch screens work too
 
 **Category and tags, where offered:** Shooting; battle royale, FPS, multiplayer, 3D, first person shooter

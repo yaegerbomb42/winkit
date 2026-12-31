@@ -18,7 +18,7 @@ const DARES: readonly Dare[] = [
   { id: "crate", text: "Open a power crate", goal: 1, counts: (f) => f.kind === "crate" },
   { id: "heads", text: "Hit 3 heads", goal: 3, counts: (f) => f.kind === "hit" && f.region === 0 },
   { id: "quick", text: "Kill again within 10 seconds", goal: 1, counts: (f) => f.kind === "kill" && f.gap <= QUICK },
-  { id: "blade", text: "Kill with a knife or tomahawk", goal: 1, counts: (f) => f.kind === "kill" && (f.kill.weapon === WP.knife || f.kill.weapon === WP.tomahawk) },
+  { id: "blade", text: "Kill with a knife, tomahawk or ninja star", goal: 1, counts: (f) => f.kind === "kill" && (f.kill.weapon === WP.knife || f.kill.weapon === WP.tomahawk || f.kill.weapon === WP.stars) },
   { id: "blast", text: "Live through the next warhead", goal: 1, counts: (f) => f.kind === "blast" },
 ];
 

@@ -1,6 +1,6 @@
 # Winkit
 
-A multiplayer first-person shooter that runs in the browser. Twelve weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
+A multiplayer first-person shooter that runs in the browser. Thirty-three weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
 
 - Battle Royale, up to 50 players, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
 - Every match opens on an island: fifty people board five planes, ten in each, which cross the map on random courses. You walk about inside in first person and leave by the ramp whenever you like, or slide out at the edge. A ring on the ground shows where you will land. There are no parachutes: you hit the ground, unhurt, and leave a crater
@@ -14,8 +14,9 @@ A multiplayer first-person shooter that runs in the browser. Twelve weapons, fou
 - Public matchmaking, and private matches without bots with a six-character code or link
 - Seasons: matches earn stars, and stars unlock uniforms, trails, craters and victory poses that change nothing about a fight. No account: a random secret in the browser stands for the player, and the server keeps only a fingerprint of it
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
+- Text chat in every match, in the lobby and during play (Enter), and a sticky camera to throw, look through and blow up
 - Practice room: any weapon, vehicle or reward at a click, and targets to shoot at
-- Killcam of your own death, told from changing angles, and of the winning kill, rematch vote, spectating in private matches
+- Killcam of your own death: ten seconds through the killer's eyes, then slow motion with the bullet from the barrel into you, and of the winning kill, rematch vote, spectating in private matches
 
 ## Run it
 
@@ -73,7 +74,7 @@ Phones and tablets get on-screen controls.
 
 ## Weapons and powers
 
-Everyone starts with a pistol and a knife. The rest lies on the ground and inside buildings: Assault Rifle, Submachine Gun, Pump Shotgun, Marksman Rifle, Bolt-Action Sniper (its scope glints at whoever it points at), Hand Cannon, Grenade Launcher, Hunting Bow, Tomahawks and Pocket Minigun.
+Everyone starts with a pistol and a knife. The rest lies on the ground and inside buildings: Assault Rifle, Submachine Gun, Pump Shotgun, Marksman Rifle, Bolt-Action Sniper (its scope glints at whoever it points at), Hand Cannon, Grenade Launcher, Hunting Bow, Tomahawks, Pocket Minigun, Light Machine Gun, Burst Rifle, Double Barrel, Crossbow, Silenced Carbine, Lever-Action, Machine Pistol, Charge Rifle, and ten one-off snipers built from other guns: Observatory Glass (absurd zoom), Six-Foot Rifle, Desert Scope (a desert-eagle pistol with a barrel and a scope), Slug Lance, Whisper Needle, Saddle Glass, Coil Eye, Stitch Scope, Quarrel Glass and Needle Drum.
 
 Nobody starts with a power. Crates bring them down by parachute at random moments and places; everybody sees them on the radar, and whoever opens one first keeps what is inside.
 

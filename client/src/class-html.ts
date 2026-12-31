@@ -1,16 +1,19 @@
-import { CLASS_CALL, CLASS_NAME_LENGTH, FIT_SLOTS, MAX_CLASSES, PERK_GROUPS, WEAPONS, gunOf, gunsFor, packFit, partsFor, perkOf, type ClassSetup, type Fit, type FitSlot, type GunSlot, type Part, type WeaponDef } from "@winkit/shared";
+import { CLASS_CALL, CLASS_NAME_LENGTH, FIT_SLOTS, LETHALS, MAX_CLASSES, PERK_GROUPS, WEAPONS, gunOf, gunsFor, packFit, partsFor, perkOf, type ClassSetup, type Fit, type FitSlot, type GunSlot, type Part, type WeaponDef } from "@winkit/shared";
 import { activeClass, type ClassSet } from "./classes";
 import { changesBetween, statsOf, type Change } from "./gun-stats";
+import { CAMERA_ART } from "./streak-art";
 import { esc } from "./text";
 
 /** Where parts and their numbers come from. Tests bring their own. */
 export interface Workshop { parts: (weapon: number, slot: FitSlot) => readonly Part[]; gun: (weapon: number, fit: number) => WeaponDef }
 export const WORKSHOP: Workshop = { parts: partsFor, gun: gunOf };
-export type Page = GunSlot | "perks";
+export type Page = GunSlot | "lethal" | "perks";
+/** The pages that are about a gun. */
+export const isGunPage = (p: Page): p is GunSlot => p === "primary" || p === "secondary";
 /** What the screen shows: the set, the page of the class, the place on the gun, and pictures of the guns. */
 export interface ClassView { set: ClassSet; page: Page; slot: number; pictures: readonly string[]; sure: boolean; shop: Workshop }
 
-const SLOT_NAMES: Readonly<Record<FitSlot, string>> = { optic: "Optic", barrel: "Barrel", magazine: "Magazine", grip: "Grip" }, PAGES: Readonly<Record<Page, string>> = { primary: "Primary", secondary: "Secondary", perks: "Perks" };
+const SLOT_NAMES: Readonly<Record<FitSlot, string>> = { optic: "Optic", barrel: "Barrel", magazine: "Magazine", grip: "Grip" }, PAGES: Readonly<Record<Page, string>> = { primary: "Primary", secondary: "Secondary", lethal: "Lethal", perks: "Perks" };
 const gunName = (i: number): string => esc(WEAPONS[i]?.name ?? "?");
 export const RULES_TEXT = `Everyone still drops with a pistol. Once per match, after ${CLASS_CALL.after / 60} minutes or ${CLASS_CALL.kills} eliminations, you can call in the class chosen here. It falls in a crate that everybody sees and only you can open. In practice and warm-up you have it at once.`;
 /** Every button carries what it does in `data-do`, which is also how it gets the focus back after a redraw. */
@@ -47,6 +50,10 @@ export function perksHtml(v: ClassView): string {
   const { perks } = activeClass(v.set);
   return PERK_GROUPS.map((g, i) => `<div class="locker" role="group" aria-label="${g.name} perk"><h3>${g.name}<small>${esc(perkOf(perks, i)?.name ?? "None chosen")}</small></h3>${g.perks.map((p) => button(`perk:${i}:${p.id}`, `<b>${p.name}</b><small>${p.summary}</small>`, { on: perks[i] === p.id })).join("")}</div>`).join("");
 }
-export const bodyHtml = (v: ClassView): string => `${listHtml(v)}${pagesHtml(v)}<div class="page">${v.page === "perks" ? perksHtml(v) : gunHtml(v, v.page)}</div>`;
+export function lethalHtml(v: ClassView): string {
+  const { lethal } = activeClass(v.set);
+  return `<div class="guns lethals" role="group" aria-label="Lethal">${LETHALS.map((l, i) => button(`lethal:${i}`, `${i ? CAMERA_ART : ""}<b>${l.name}${l.count ? ` ×${l.count}` : ""}</b><small>${l.summary}</small>`, { on: i === lethal })).join("")}</div>`;
+}
+export const bodyHtml = (v: ClassView): string => `${listHtml(v)}${pagesHtml(v)}<div class="page">${isGunPage(v.page) ? gunHtml(v, v.page) : v.page === "lethal" ? lethalHtml(v) : perksHtml(v)}</div>`;
 /** One line for the button on the menu. */
 export const cardLine = (s: ClassSet): string => { const c = activeClass(s); return `<b>Classes</b><em>${esc(c.name)}</em><span>${gunName(c.primary.weapon)}, ${gunName(c.secondary.weapon)}. ${c.perks.map((_, i) => perkOf(c.perks, i)?.name).filter(Boolean).join(", ") || "No perks"}</span>`; };

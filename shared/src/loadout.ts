@@ -25,7 +25,7 @@ export const packPerks = (p: Perks): number => pack(p);
 export const unpackPerks = (n: number): Perks => [at(n, 0), at(n, 1), at(n, 2)];
 
 export interface ClassGun { weapon: number; fit: Fit }
-export interface ClassSetup { name: string; primary: ClassGun; secondary: ClassGun; perks: Perks }
+export interface ClassSetup { name: string; primary: ClassGun; secondary: ClassGun; /** Thrown with its own key, see LETHALS. 0 is none. */ lethal: number; perks: Perks }
 
 /** The numbers of a gun with its attachments on. Everything that asks what a gun in somebody's hands does goes through here. */
 export function gunOf(weapon: number, fit: number): WeaponDef {

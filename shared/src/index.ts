@@ -1,8 +1,11 @@
 export * from "./constants";
+export * from "./snipers";
 export * from "./math";
 export * from "./loadout";
 export * from "./perks";
 export * from "./classes";
+export * from "./lethals";
+export * from "./chat";
 export { TRAITS, benchParts, type Change, type FittedPart, type PartLook, type Trait } from "./attachments";
 export * from "./map/builder";
 export * from "./map/geometry";
@@ -38,3 +41,4 @@ export * from "./noise";
 export { landingSpot } from "./fall";
 export * from "./stunts";
 export * from "./crash";
+export * from "./smoke";

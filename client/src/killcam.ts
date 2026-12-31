@@ -2,26 +2,38 @@ import * as THREE from "three";
 import { REGION_NAMES, WEAPONS, WP, clamp, fatalShot, lerp, lerpAngle, type EntitySample, type KillClip, type Prop, type WorldPhysics } from "@winkit/shared";
 import type { AudioSystem } from "./audio";
 import { flashColor, flashSize, spitsFire } from "./gunfire";
-import { CLASSIC, FALLS, HITS, OPENS, RIDES, ease, fallShot, hitShot, openShot, rideShot, type Cut, type Line, type Ride, type Shot } from "./film";
+import { BorrowedEyes, STRIDE, boreMesh, type Hands } from "./eyes";
+import { BORE, BREECH, CLASSIC, CLEAR, FALLS, ease, fallShot, hitShot, leadTick, openShot, rideShot, type Cut, type Line, type Shot } from "./film";
 import { choose, inTheWay } from "./leaves";
 import { scanMaterial, scans } from "./render/gun";
+import { worldDart, worldStar } from "./render/trinkets";
 import { kitMaterial } from "./render/kit";
 import type { View } from "./render/view";
 import { worldArrow } from "./render/weapons";
 
-/** Metres of leaves over the four samples of a bullet's flight that make it not worth watching, and the seconds it then gets. */
-const THICKET = 5, RUSH = 0.6;
+/** The barrel the camera flies through, in metres: wide, so that its walls stay out of the lens. The bullet fills it and is its own size again outside. */
+const BORE_WIDE = 0.1, BORE_LONG = 1.6, FILLS = 5;
+/** Ticks before the shot at which the film at the end of a match begins. */
+const CLASSIC_LEAD = 90;
+/** What flies out of a weapon that has no bullets. */
+const THROWN: Readonly<Record<number, () => THREE.BufferGeometry>> = { [WP.stars]: worldStar, [WP.blowdart]: worldDart };
+
+/** From the angles in `film.ts` to the horizontal ones of the settings. */
+const WIDEN = 1.55;
 
 /** Rebuilds a recorded kill in the live scene from its event data. */
 export class KillCam {
   private t = 0; private clip: KillClip | null = null; private bullet: THREE.Object3D; private slug: THREE.Mesh; private arrow: THREE.Mesh | null = null; private axe: THREE.Mesh | null = null; private trail: THREE.Mesh; private fired = new Set<number>(); private struck = false; private done: () => void = () => {};
   private look = new THREE.Vector3(); private pos = new THREE.Vector3(); private line: Line = { o: new THREE.Vector3(), e: new THREE.Vector3(), dir: new THREE.Vector3(), side: new THREE.Vector3() }; private fov = 60; private cut: Cut = CLASSIC;
+  private eyes = new BorrowedEyes(); private bore = boreMesh(BORE_WIDE, BORE_LONG); private small = new Map<number, THREE.Mesh>();
+  /** The gun to draw in front of the camera while it looks through the killer's eyes. */
+  hands: Hands | null = null;
   caption = "";
   constructor(private view: View, public phys: WorldPhysics, private audio: AudioSystem) {
     const profile = [[0, 0.5], [0.12, 0.42], [0.3, 0.2], [0.36, 0], [0.36, -0.5], [0, -0.5]].map(([x, y]) => new THREE.Vector2(x! * 0.02, y! * 0.05));
-    this.bullet = new THREE.Group(); this.slug = new THREE.Mesh(new THREE.LatheGeometry(profile.map((p) => p).reverse(), 20).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0xb8783f, metalness: 0.9, roughness: 0.28, side: THREE.DoubleSide })); this.bullet.add(this.slug);
+    this.bullet = new THREE.Group(); this.slug = new THREE.Mesh(new THREE.LatheGeometry(profile.map((p) => p).reverse(), 20).rotateX(Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0xb8783f, metalness: 0.9, roughness: 0.28, side: THREE.DoubleSide })); this.bullet.add(this.slug);
     this.trail = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.002, 1, 10, 1, true).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.16, depthWrite: false }));
-    for (const m of [this.bullet, this.trail]) { m.visible = false; view.scene.add(m); }
+    for (const m of [this.bullet, this.trail, this.bore]) { m.visible = false; view.scene.add(m); }
   }
   get playing() { return this.clip !== null; }
   /** Whether a clip holds what a film needs: the shot, and both of them there at the end. */
@@ -30,22 +42,23 @@ export class KillCam {
   get seconds(): number { return this.t; }
   /** Plays a clip that `shows`. */
   play(clip: KillClip, done: () => void, cut: Cut = CLASSIC): void {
-    this.view.clearPeople(); this.clip = clip; this.t = 0; this.fired.clear(); this.struck = false; this.done = done; this.lastAct = -1;
-    const w = clip.weapon.id, q = this.view.quality.pbr; const shaft = w === WP.bow || w === WP.crossbow; if (shaft && !this.arrow) { this.arrow = new THREE.Mesh(worldArrow().rotateY(Math.PI).translate(0, 0, -0.6), kitMaterial(q)); this.bullet.add(this.arrow); } if (w === WP.tomahawk && !this.axe) { this.axe = new THREE.Mesh(scans.axe.geo.clone().translate(0, -0.12, 0).rotateY(Math.PI), scanMaterial(scans.axe.sheet, q, 1)); this.bullet.add(this.axe); }
-    this.slug.visible = !shaft && w !== WP.tomahawk; this.slug.scale.setScalar(clip.weapon.mega ? 3.4 : w === WP.minigun ? 0.6 : w === WP.shotgun || w === WP.double ? 0.5 : w === WP.launcher ? 4 : 1); if (this.arrow) this.arrow.visible = shaft; if (this.axe) this.axe.visible = w === WP.tomahawk;
+    this.view.clearPeople(); this.clip = clip; this.t = 0; this.bullet.scale.setScalar(1); this.fired.clear(); this.struck = false; this.done = done; this.lastAct = -1; this.eyes.reset(); this.hands = null;
+    const w = clip.weapon.id, q = this.view.quality.pbr; const shaft = w === WP.bow || w === WP.crossbow || w === WP.quarrel; if (shaft && !this.arrow) { this.arrow = new THREE.Mesh(worldArrow().rotateY(Math.PI).translate(0, 0, -0.6), kitMaterial(q)); this.bullet.add(this.arrow); } if (w === WP.tomahawk && !this.axe) { this.axe = new THREE.Mesh(scans.axe.geo.clone().translate(0, -0.12, 0).rotateY(Math.PI), scanMaterial(scans.axe.sheet, q, 1)); this.bullet.add(this.axe); }
+    const make = THROWN[w]; if (make && !this.small.has(w)) { const m = new THREE.Mesh(make().rotateY(Math.PI), kitMaterial(q)); this.small.set(w, m); this.bullet.add(m); } for (const [id, m] of this.small) m.visible = id === w;
+    this.slug.visible = !shaft && !make && w !== WP.tomahawk; this.slug.scale.setScalar(clip.weapon.mega ? 3.4 : w === WP.minigun ? 0.6 : w === WP.shotgun || w === WP.double ? 0.5 : w === WP.launcher ? 4 : 1); if (this.arrow) this.arrow.visible = shaft; if (this.axe) this.axe.visible = w === WP.tomahawk;
     const s = fatalShot(clip)!, o = new THREE.Vector3(...s.o), e = new THREE.Vector3(...s.e), dir = e.clone().sub(o).normalize();
     this.line = { o, e, dir, side: new THREE.Vector3(-dir.z, 0, dir.x).normalize() };
     this.cut = cut === CLASSIC ? cut : this.unblocked(clip, cut);
     this.caption = `${WEAPONS[w]?.name ?? ""} · ${clip.distance} m · ${REGION_NAMES[clip.region]}`;
     this.pos.copy(o); this.look.copy(e);
   }
-  stop() { if (!this.clip) return; this.clip = null; this.bullet.visible = this.trail.visible = false; this.view.clearPeople(); this.done(); }
+  stop() { if (!this.clip) return; this.clip = null; this.hands = null; this.bullet.visible = this.trail.visible = this.bore.visible = false; this.view.clearPeople(); this.done(); }
 
   private frame(tick: number, id: number): EntitySample | null {
     const c = this.clip!, f = clamp((tick - c.start) / c.step, 0, c.frames.length - 1), i = Math.floor(f), k = f - i;
     const a = c.frames[i]!.find((e) => e.id === id), b = c.frames[Math.min(i + 1, c.frames.length - 1)]!.find((e) => e.id === id);
     if (!a || !b) return b ?? a ?? null;
-    return { id, flags: a.flags, x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), z: lerp(a.z, b.z, k), yaw: lerpAngle(a.yaw, b.yaw, k), pitch: lerp(a.pitch, b.pitch, k), eye: lerp(a.eye, b.eye, k), size: lerp(a.size, b.size, k), weapon: a.weapon, fit: a.fit };
+    return { id, flags: a.flags, x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), z: lerp(a.z, b.z, k), yaw: lerpAngle(a.yaw, b.yaw, k), pitch: lerp(a.pitch, b.pitch, k), eye: lerp(a.eye, b.eye, k), head: lerpAngle(a.head ?? 0, b.head ?? 0, k), size: lerp(a.size, b.size, k), weapon: a.weapon, fit: a.fit };
   }
   /** Keeps a camera position on this side of any wall between it and its subject. */
   private clearView(from: THREE.Vector3, to: THREE.Vector3) {
@@ -54,14 +67,10 @@ export class KillCam {
     return h >= 0 ? to.copy(from).addScaledVector(v, Math.max(0.05, h - 0.2)) : to;
   }
 
-  /** The same film with other views where leaves would hide it. */
+  /** The same film with another view of the fall where leaves would hide it. */
   private unblocked(c: KillClip, cut: Cut): Cut {
-    const l = this.line, killer = this.frame(c.tick, c.killer)!, victim = this.frame(c.tick, c.victim)!, props = this.phys.map.props, sum = (at: (k: number) => Shot): number => [0.1, 0.35, 0.65, 0.95].reduce((n, k) => n + this.hidden(props, at(k)), 0);
-    const along = (v: Ride): number => sum((k) => rideShot(v, new THREE.Vector3().lerpVectors(l.o, l.e, 0.86 * k), l, k)), ride = choose(RIDES, cut.ride, along), [a, b, d, e] = cut.acts;
-    return {
-      open: choose(OPENS, cut.open, (v) => sum((k) => openShot(v, killer, k))), ride, hit: choose(HITS, cut.hit, (v) => sum((k) => hitShot(v, victim, l, k))), fall: choose(FALLS, cut.fall, (v) => sum((k) => fallShot(v, victim, l, k))),
-      acts: [a, along(ride) > THICKET ? Math.min(b, RUSH) : b, d, e],
-    };
+    const victim = this.frame(c.tick, c.victim)!, props = this.phys.map.props;
+    return { ...cut, fall: choose(FALLS, cut.fall, (v) => [0.1, 0.35, 0.65, 0.95].reduce((n, k) => n + this.hidden(props, fallShot(v, victim, this.line, k)), 0)) };
   }
   /** Leaves over the first metres a camera looks through. */
   private hidden(props: readonly Prop[], shot: Shot): number {
@@ -71,12 +80,12 @@ export class KillCam {
   update(dt: number): void {
     const c = this.clip; if (!c) return;
     this.t += dt;
-    const { act, k } = this.moment(), back = Math.min(90, c.tick - c.start);
-    // Clip time runs slowed up to the shot, nearly stops for the bullet, then lets the body fall.
-    const tick = act === 0 ? c.tick - back * (1 - Math.pow(k, 0.85)) : c.tick;
-    this.pose(c, tick, act, act === 0 ? dt * 0.6 : act === 3 ? dt * 0.75 : dt * 0.05);
+    const { act, k } = this.moment(), own = this.cut.open === "eyes", back = own ? c.tick - c.start : Math.min(CLASSIC_LEAD, c.tick - c.start);
+    // Clip time runs up to the shot, nearly stops for the bullet, then lets the body fall.
+    const tick = act > 0 ? c.tick : own ? leadTick(c, this.cut.acts[0], this.t) : c.tick - back * (1 - Math.pow(k, 0.85));
+    this.hands = null; this.pose(c, tick, act, act === 0 ? (own ? dt : dt * 0.6) : act === 3 ? dt * 0.75 : dt * 0.05);
     this.shoot(c, tick, act, back);
-    this.film(this.shot(c, tick, act, k), act, dt);
+    this.film(this.shot(c, tick, act, k, dt), act, dt);
     if (this.t >= this.cut.acts.reduce((a, b) => a + b, 0)) this.stop();
   }
   /** Which act it is, and how far through it from 0 to 1. */
@@ -89,36 +98,51 @@ export class KillCam {
   private pose(c: KillClip, tick: number, act: number, dt: number): void {
     for (const { id } of c.frames.at(-1)!) {
       const e = this.frame(tick, id); if (!e || (id === c.victim && this.struck)) continue;
-      const s = this.view.actor(id, e.weapon).soldier, inside = act === 2 ? this.cut.hit === "eyes" && id === c.victim : act === 1 && this.cut.ride === "pov" && id === c.killer;
+      const s = this.view.actor(id, e.weapon).soldier, inside = act === 2 ? this.cut.hit === "eyes" && id === c.victim : id === c.killer && (act === 0 ? this.cut.open === "eyes" : act === 1 && this.cut.ride === "pov");
       s.root.visible = !inside; s.update(e, dt, null, this.phys);
     }
   }
   /** Fires the killer's gun again. The pellets of one shell are one shot. */
   private shoot(c: KillClip, tick: number, act: number, back: number): void {
-    const killer = this.view.actors.get(c.killer)?.soldier, w = c.weapon.id;
+    const killer = this.view.actors.get(c.killer)?.soldier, own = act === 0 && this.cut.open === "eyes";
     for (const s of c.shots) {
       if (s.tick > tick + 0.01 || this.fired.has(s.tick) || (s.tick >= c.tick && act === 0)) continue;
       this.fired.add(s.tick); if (s.tick < c.tick - back || !killer) continue;
+      const e = own ? this.frame(s.tick, c.killer) : null, w = e?.weapon ?? c.weapon.id, fit = e?.fit ?? c.weapon.fit;
+      if (own) { this.view.vm.fire(); this.audio.ownShot(w, c.weapon.mega, fit); continue; }
       const m = killer.muzzle, d = new THREE.Vector3(...s.e).sub(m).normalize(); killer.fire();
-      if (spitsFire(w) && !WEAPONS[w]?.flight) this.view.effects.muzzle(m, d.x, d.y, d.z, false, flashSize(w, c.weapon.fit), flashColor(w)); this.audio.ownShot(w, c.weapon.mega, c.weapon.fit);
+      if (spitsFire(w) && !WEAPONS[w]?.flight) this.view.effects.muzzle(m, d.x, d.y, d.z, false, flashSize(w, fit), flashColor(w)); this.audio.ownShot(w, c.weapon.mega, fit);
     }
   }
   /** Moves the bullet and says where to film from. */
-  private shot(c: KillClip, tick: number, act: number, k: number): Shot {
+  private shot(c: KillClip, tick: number, act: number, k: number, dt: number): Shot {
     const l = this.line, victim = this.frame(c.tick, c.victim)!;
-    if (act === 0) return openShot(this.cut.open, this.frame(tick, c.killer)!, k);
+    this.bore.visible = false; if (act === 0) return this.lead(this.frame(tick, c.killer)!, this.frame(Math.max(c.start, tick - STRIDE), c.killer)!, k, dt);
+    if (act === 1 && this.cut.ride === "pov") return this.fly(k);
     if (act === 1) return rideShot(this.cut.ride, this.place(0.86 * (0.5 * k + 0.5 * ease(k))), l, k); // Slow out of the barrel, quick through the middle, slow again near the target
     const HIT = 0.72; if ((act === 3 || k >= HIT) && !this.struck) this.strike(victim);
     if (act === 3) { this.bullet.visible = this.trail.visible = false; return fallShot(this.cut.fall, victim, l, k); }
     this.place(lerp(0.86, 1, Math.min(1, k / HIT))); if (this.struck) this.bullet.visible = this.trail.visible = false;
-    const shot = hitShot(this.cut.hit, victim, l, k); if (!this.struck || this.cut.hit !== "eyes") return shot;
+    const shot = hitShot(this.cut.hit, this.bullet.position, victim, l, k); if (!this.struck || this.cut.hit !== "eyes") return shot;
     const drop = 1 - Math.exp(-(k - HIT) * this.cut.acts[2] * 7); shot.pos.y -= drop * 0.25; shot.look.y += drop * 7; return shot;
   }
+  /** The killer before the shot: through their eyes in the film of your own death, over their shoulder in the one for everybody. */
+  private lead(e: EntitySample, before: EntitySample, k: number, dt: number): Shot {
+    if (this.cut.open !== "eyes") return openShot(e, k);
+    this.hands = this.eyes.hands(e, before, dt); this.view.vm.gait = this.eyes.gait; const shot = this.eyes.view(e); return { ...shot, fov: shot.fov / WIDEN };
+  }
+  /** With the bullet: down the barrel, out of the muzzle and most of the way to the victim. */
+  private fly(k: number): Shot {
+    const l = this.line, far = Math.max(0.1, l.o.distanceTo(l.e)), clear = Math.min(CLEAR, far * 0.5), w = this.clip!.weapon.id, barrel = spitsFire(w) || w === WP.blowdart, inside = barrel && k < BORE;
+    const q = barrel ? (k - BORE) / (1 - BORE) : k, from = barrel ? clear / far : 0, p = this.place(inside ? lerp(-BREECH, clear, k / BORE) / far : lerp(from, 0.86, 0.5 * q + 0.5 * ease(q)));
+    this.bore.visible = inside; this.bullet.scale.setScalar(inside && spitsFire(w) && w !== WP.launcher ? lerp(FILLS, 1, ease((k / BORE - 0.75) * 4)) : 1); if (inside) { this.trail.visible = false; this.bore.position.copy(l.o); this.bore.lookAt(l.o.clone().sub(l.dir)); }
+    const shot = rideShot("pov", p, l, inside ? 0 : q, inside); return inside ? { ...shot, from: shot.pos } : shot;
+  }
   private film(shot: Shot, act: number, dt: number): void {
-    const cut = act !== this.lastAct, tight = act === 2 || (act === 1 && this.cut.ride !== "orbit"), s = cut || tight ? 1 : 1 - Math.exp(-14 * dt); this.lastAct = act;
-    this.pos.lerp(this.clearView(shot.from, shot.pos), s); this.look.lerp(shot.look, s); this.fov = cut ? shot.fov : lerp(this.fov, shot.fov, 1 - Math.exp(-8 * dt));
+    const cut = act !== this.lastAct, own = act === 0 && this.cut.open === "eyes", tight = own || act === 2 || (act === 1 && this.cut.ride !== "orbit"), s = cut || tight ? 1 : 1 - Math.exp(-14 * dt); this.lastAct = act;
+    this.pos.lerp(this.clearView(shot.from, shot.pos), s); this.look.lerp(shot.look, s); this.fov = cut || own ? shot.fov : lerp(this.fov, shot.fov, 1 - Math.exp(-8 * dt));
     const cam = this.view.camera; cam.position.copy(this.pos); cam.up.set(0, 1, 0); cam.lookAt(this.look);
-    this.view.setFov(this.fov * 1.55); this.audio.listener(cam.position, cam.rotation.y, 0);
+    this.view.setFov(this.fov * WIDEN); this.audio.listener(cam.position, cam.rotation.y, 0);
   }
   private lastAct = -1;
   /** Puts the bullet `f` of the way along its path. A blade in the hand has none. */

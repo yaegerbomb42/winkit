@@ -1,5 +1,6 @@
 import { WEAPONS, WP } from "./constants";
 import { CLASS_NAME_LENGTH, FIT_SLOTS, MAX_CLASSES, cleanFit, type ClassGun, type ClassSetup, type Fit } from "./loadout";
+import { LETHAL, cleanLethal } from "./lethals";
 import { isRude } from "./names";
 import { cleanPerks } from "./perks";
 
@@ -14,7 +15,7 @@ export const CLASS_CALL = { after: 120, kills: 2 } as const;
 export interface KitState { ready: number; sent: boolean; worn: boolean }
 
 /** What fits in a side pocket. Everything else is a primary. */
-const SIDEARMS: ReadonlySet<number> = new Set([WP.pistol, WP.revolver, WP.tomahawk, WP.knife]);
+const SIDEARMS: ReadonlySet<number> = new Set([WP.pistol, WP.revolver, WP.tomahawk, WP.knife, WP.stars, WP.smoker]);
 export type GunSlot = "primary" | "secondary";
 export const gunsFor = (slot: GunSlot): number[] => WEAPONS.flatMap((_, i) => (SIDEARMS.has(i) === (slot === "secondary") ? [i] : []));
 
@@ -33,13 +34,13 @@ function cleanGun(v: unknown, slot: GunSlot): ClassGun {
 }
 /** A class that can be played, whatever came in. Null when it was not even an object. */
 export function cleanClass(v: unknown): ClassSetup | null {
-  const c = bag(v); return c && { name: cleanClassName(c.name), primary: cleanGun(c.primary, "primary"), secondary: cleanGun(c.secondary, "secondary"), perks: cleanPerks(c.perks) };
+  const c = bag(v); return c && { name: cleanClassName(c.name), primary: cleanGun(c.primary, "primary"), secondary: cleanGun(c.secondary, "secondary"), lethal: cleanLethal(c.lethal), perks: cleanPerks(c.perks) };
 }
 export const cleanClasses = (v: unknown): ClassSetup[] => (Array.isArray(v) ? v.slice(0, MAX_CLASSES).flatMap((c) => cleanClass(c) ?? []) : []);
 
-const starter = (name: string, primary: number, secondary: number, perks: ClassSetup["perks"]): ClassSetup => ({ name, primary: { weapon: primary, fit: BARE }, secondary: { weapon: secondary, fit: BARE }, perks });
+const starter = (name: string, primary: number, secondary: number, perks: ClassSetup["perks"]): ClassSetup => ({ name, primary: { weapon: primary, fit: BARE }, secondary: { weapon: secondary, fit: BARE }, lethal: LETHAL.camera, perks });
 /** What everybody has before they change anything, and what bots choose from. */
 export const STARTING_CLASSES: readonly ClassSetup[] = [
   starter("Assault", WP.rifle, WP.pistol, [1, 1, 5]), starter("Rusher", WP.smg, WP.knife, [3, 3, 1]), starter("Marksman", WP.marksman, WP.revolver, [5, 2, 3]),
-  starter("Breacher", WP.shotgun, WP.pistol, [4, 4, 2]), starter("Overwatch", WP.sniper, WP.pistol, [2, 2, 4]),
+  starter("Breacher", WP.shotgun, WP.pistol, [4, 4, 2]), starter("Overwatch", WP.sniper, WP.pistol, [2, 2, 4]), starter("Ninja", WP.blowdart, WP.stars, [5, 3, 1]), starter("Fog", WP.shotgun, WP.smoker, [4, 1, 2]),
 ];

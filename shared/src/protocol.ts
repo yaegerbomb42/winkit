@@ -3,8 +3,10 @@ import type { BuildRules, PieceRow, Place, Refusal } from "./building";
 import type { MatchSettings } from "./constants";
 import type { KitState } from "./classes";
 import type { Crate } from "./crates";
+import type { ChatLine } from "./chat";
+import type { CameraRow, LethalAct } from "./lethals";
 import type { ClassSetup } from "./loadout";
-import type { KillClip } from "./killcam";
+import type { KillClip, PackedClip } from "./killcam";
 import type { Flight } from "./planes";
 import type { Flyer, Resting } from "./projectile";
 import type { Danger, RigRow, Shell, Wreck } from "./callins";
@@ -25,13 +27,13 @@ export interface JoinOptions { name?: string; private?: boolean; spectate?: bool
 
 /** Low-rate messages, server -> client. */
 export interface ServerMessages {
-  welcome: { id: number; tick: number; build: number; axes: Resting[]; /** Items that are taken right now. */ gone: number[]; zone: Zone | null; drops: Drop[]; parked: Parked[]; earned: number[]; crates: Crate[]; /** Fuel drums that are gone. */ burnt: number[]; /** The planes, while they are in the air. */ flight: Flight | null; /** What people have built, the rules of it, and when you have all your charges again. */ pieces: PieceRow[]; rules: BuildRules; full: number };
+  welcome: { id: number; chat: ChatLine[]; cams: CameraRow[]; smoke: SmokeRow[]; tick: number; build: number; axes: Resting[]; /** Items that are taken right now. */ gone: number[]; zone: Zone | null; drops: Drop[]; parked: Parked[]; earned: number[]; crates: Crate[]; /** Fuel drums that are gone. */ burnt: number[]; /** The planes, while they are in the air. */ flight: Flight | null; /** What people have built, the rules of it, and when you have all your charges again. */ pieces: PieceRow[]; rules: BuildRules; full: number };
   spawn: { x: number; y: number; z: number; yaw: number };
   hit: { region: number; damage: number; kill: boolean; victim: number };
   hurt: { from: number; x: number; z: number; damage: number; region: number };
   kill: { killer: number; victim: number; region: number; distance: number; weapon: number; /** Players still standing. */ left: number };
   /** How you died, to you alone and only while the others fight on. */
-  replay: KillClip;
+  replay: PackedClip;
   power: { id: number; power: number };
   fly: Flyer;
   /** A flight ended: in a wall, or in somebody. A tomahawk stays where it stuck. */
@@ -87,7 +89,19 @@ export interface ServerMessages {
   /** What the match brought you, as soon as your place is known. */
   progress: Progress;
   notice: { text: string };
+  chat: ChatLine;
+  /** To one player: what is in their third pocket, and how many. */
+  lethal: { kind: number; left: number };
+  /** A camera was thrown, or stuck to something. And one is gone; `boom` when it went off. */
+  cam: CameraRow;
+  camGone: { id: number; boom: boolean; x: number; y: number; z: number };
+  /** A cloud of smoke came up. */
+  smoke: SmokeRow;
+  /** To one player: poison is in them for this many seconds, 0 when it is over. */
+  poison: { seconds: number };
 }
+/** Smoke hanging somewhere, until the tick `until`. */
+export interface SmokeRow { id: number; x: number; y: number; z: number; radius: number; until: number }
 /** Client -> server besides the binary command stream. */
 export interface ClientMessages {
   hello: Record<string, never>;
@@ -100,16 +114,20 @@ export interface ClientMessages {
   class: ClassSetup;
   callClass: Record<string, never>;
   /** Practice rooms only: a weapon or reward by its number, health and powers, a crate from the sky, or somebody to shoot at. */
-  practice: { give: "weapon" | "streak" | "supplies" | "crate" | "target"; i: number; /** Attachments to go on the weapon. */ fit?: number };
+  practice: { give: "weapon" | "lethal" | "streak" | "supplies" | "crate" | "target"; i: number; /** Attachments to go on the weapon. */ fit?: number };
   /** Put this up here. The server finds the exact height and may refuse. */
   build: Place;
   voice: { on: boolean };
   /** Something else was put on: the server looks up what. */
   look: Record<string, never>;
   rtc: { to: number; data: unknown };
+  /** Something said to everybody in this match, at any time. */
+  chat: { text: string };
+  /** Throw a camera, look through the newest one, stop looking, or blow it up. */
+  lethal: { act: LethalAct };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 20;
+export const PROTOCOL_VERSION = 22;
 export interface Drop { id: number; weapon: number; /** What is still on it. */ fit: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 /** As long as the longest name on CrazyGames. */
 export const NAME_LENGTH = 20;

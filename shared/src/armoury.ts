@@ -70,4 +70,28 @@ export const LATER_WEAPONS: readonly WeaponDef[] = [
     hipSpreadFirst: 0.036, hipSpreadStep: 0, hipSpreadMax: 0.036, moveSpread: 0.024, airSpread: 0.045, adsSpread: 0, sway: 0.0015,
     speed: 0.94, spin: 0.28, flight: null, sound: 240, charges: true, breach: 3,
   },
+  {
+    id: "stars", name: "Ninja Stars", verb: "starred", summary: "Quick, silent, three to the body. They drop with distance.",
+    magazine: 8, interval: 0.28, reload: 1.1, reloadEmpty: 1.3, adsTime: 0.12, sprintOut: 0.03, zoom: 0.86,
+    range: 90, falloffStart: 88, falloffEnd: 90, falloffMin: 1, damage: { head: 62, chest: 36, stomach: 34, arms: 26, legs: 24 },
+    recoil: [[0.006, 0.003], [0.006, -0.003]], recoilHip: 1, recoilCrouch: 0.9, recoilRecover: 14,
+    hipSpreadFirst: 0.006, hipSpreadStep: 0.003, hipSpreadMax: 0.02, moveSpread: 0.003, airSpread: 0.008, adsSpread: 0.001, sway: 0.0012,
+    speed: 1.14, spin: 0, flight: { speed: 64, gravity: 11, radius: 0.1 }, sound: 10,
+  },
+  {
+    id: "smoker", name: "Smoke Machine", verb: "smoked out", summary: "Hold to pour out thick smoke nobody sees through. Hardly hurts.",
+    magazine: 10, interval: 0.24, reload: 2.4, reloadEmpty: 2.6, adsTime: 0.16, sprintOut: 0.08, zoom: 0.88,
+    range: 40, falloffStart: 38, falloffEnd: 40, falloffMin: 1, damage: { head: 6, chest: 5, stomach: 5, arms: 4, legs: 4 },
+    recoil: [[0.004, 0.001], [0.004, -0.001]], recoilHip: 1, recoilCrouch: 0.9, recoilRecover: 12,
+    hipSpreadFirst: 0.03, hipSpreadStep: 0.004, hipSpreadMax: 0.05, moveSpread: 0.004, airSpread: 0.01, adsSpread: 0.012, sway: 0.0014,
+    speed: 1.05, spin: 0, flight: { speed: 17, gravity: 8, radius: 0.12 }, sound: 28, smoke: { radius: 3.4, seconds: 9 },
+  },
+  {
+    id: "blowdart", name: "Blowgun", verb: "poisoned", summary: "Silent poison dart. One leaves them barely standing, two finish it.",
+    magazine: 5, interval: 0.95, reload: 1.9, reloadEmpty: 2.1, adsTime: 0.15, sprintOut: 0.08, zoom: 0.62,
+    range: 160, falloffStart: 158, falloffEnd: 160, falloffMin: 1, damage: { head: 52, chest: 26, stomach: 26, arms: 22, legs: 20 },
+    recoil: [[0.004, 0.001], [0.004, -0.001]], recoilHip: 1, recoilCrouch: 0.8, recoilRecover: 12,
+    hipSpreadFirst: 0.012, hipSpreadStep: 0, hipSpreadMax: 0.012, moveSpread: 0.006, airSpread: 0.02, adsSpread: 0, sway: 0.001,
+    speed: 1.08, spin: 0, flight: { speed: 88, gravity: 8, radius: 0.05 }, sound: 8, poison: { perSecond: 11, seconds: 5 },
+  },
 ];

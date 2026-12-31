@@ -37,7 +37,7 @@ const magazine: Load = (p, t, s, g, H) => {
   if (grab > 0) { p.hand.lerp(to.copy(COCK[s.weapon] ?? COCKED).sub(H.guard).add(aux.set(0, 0, p.rack * 0.03)), grab); p.hx *= 1 - grab; }
 };
 /** Nothing for the left hand to pull: a bolt worked with the right one, and motors. */
-const UNCOCKED: ReadonlySet<number> = new Set([WP.sniper, WP.minigun, WP.rail]);
+const UNCOCKED: ReadonlySet<number> = new Set([WP.sniper, WP.minigun, WP.rail, WP.skyglass, WP.sixfoot, WP.coil]);
 /** Where the handle is that is pulled on a gun that ran dry. */
 const COCKED = new THREE.Vector3(-0.035, 0.05, 0.0), COCK: Readonly<Record<number, THREE.Vector3>> = { [WP.pistol]: new THREE.Vector3(-0.022, 0.038, 0.04), [WP.burst]: new THREE.Vector3(-0.034, 0.075, -0.1), [WP.machine]: new THREE.Vector3(-0.016, 0.082, -0.1), [WP.carbine]: new THREE.Vector3(-0.02, 0.07, 0.07), [WP.smg]: new THREE.Vector3(-0.04, 0.05, -0.15) };
 /** Cover up, old box off, new box on, belt over the tray, cover down with the flat of the hand, handle. */
@@ -68,7 +68,7 @@ const crank: Load = (p, t, s, g, H) => {
 const STRING_AT = new THREE.Vector3(-0.03, 0.075, 0.0), GROOVE_AT = new THREE.Vector3(-0.03, 0.075, -0.24);
 /** One round after another: down to the belt, up to the gun, and home on the very tick it counts. */
 const rounds: Load = (p, t, s, g, H) => {
-  const lead = g.oneByOne!, each = (g.reloadEmpty - lead) / g.magazine, left = s.reload - lead / 2, ahead = left / each, q = left <= 0 ? 1 : ahead >= g.magazine - s.ammo ? 0 : 1 - (ahead - Math.floor(ahead)), gone = s.reloadDur - s.reload, on = ramp(gone, 0, lead * 0.45) * ramp(s.reload, lead * 0.3, lead * 0.55), gate = s.weapon === WP.lever, drum = s.weapon === WP.launcher;
+  const lead = g.oneByOne!, each = (g.reloadEmpty - lead) / g.magazine, left = s.reload - lead / 2, ahead = left / each, q = left <= 0 ? 1 : ahead >= g.magazine - s.ammo ? 0 : 1 - (ahead - Math.floor(ahead)), gone = s.reloadDur - s.reload, on = ramp(gone, 0, lead * 0.45) * ramp(s.reload, lead * 0.3, lead * 0.55), gate = s.weapon === WP.lever || s.weapon === WP.saddle, drum = s.weapon === WP.launcher;
   const push = 1 - ramp(q, 0, 0.2) + ramp(q, 0.62, 0.95), fetch = ramp(q, 0, 0.26) - ramp(q, 0.3, 0.62), hit = knock(q, 0.94, 22) * (left > 0 ? 1 : 0), last = ramp(s.reload, lead * 0.3, lead * 0.08) * 1;
   p.x = (gate ? -0.07 : -0.02) * on; p.y = ((gate ? 0.05 : 0.02) + hit * 0.006) * on; p.z = 0.03 * on; p.rx = (0.22 + hit * 0.02) * on; p.ry = (gate ? 0.42 : 0.16) * on; p.rz = (gate ? 0.54 : drum ? -0.34 : -0.62) * on;
   reach(p, H, gate ? GATE_AT : drum ? CHAMBER_AT : PORT_AT, on, fetch * -0.05, -0.2 * fetch, (1 - push) * (drum ? 0.05 : 0.045) + 0.05 * fetch); p.hx = 0.3 * on; p.hz = -0.35 * on; p.round = on > 0.8 && left > 0 && q > 0.28 && q < 0.96;
@@ -79,7 +79,7 @@ const PORT_AT = new THREE.Vector3(-0.012, -0.045, -0.04), GATE_AT = new THREE.Ve
 const cylinder: Load = (p, t, s, g, H) => { magazine(p, t, { ...s, ammo: 1 }, g, H); const up = ramp(t, 0.2, 0.3) - ramp(t, 0.36, 0.44); p.rx += up * 0.55; p.y += up * 0.03; p.rz += (ramp(t, 0.72, 0.78) - ramp(t, 0.8, 0.9)) * 0.3; p.mag = 0; };
 /** Over the shoulder, or to the belt. */
 const fetch: Load = (p, t) => { const tilt = ramp(t, 0, 0.12) - ramp(t, 0.84, 1); p.x = -0.02 * tilt; p.y = -0.1 * tilt; p.z = 0.035 * tilt; p.rx = -0.15 * tilt; p.ry = 0.1 * tilt; p.rz = -0.2 * tilt; };
-const LOADS: Readonly<Record<number, Load>> = { [WP.lmg]: belt, [WP.double]: open, [WP.crossbow]: crank, [WP.shotgun]: rounds, [WP.lever]: rounds, [WP.launcher]: rounds, [WP.revolver]: cylinder, [WP.bow]: fetch, [WP.tomahawk]: fetch, [WP.knife]: fetch };
+const LOADS: Readonly<Record<number, Load>> = { [WP.lmg]: belt, [WP.double]: open, [WP.crossbow]: crank, [WP.quarrel]: crank, [WP.shotgun]: rounds, [WP.slug]: rounds, [WP.lever]: rounds, [WP.saddle]: rounds, [WP.launcher]: rounds, [WP.revolver]: cylinder, [WP.bow]: fetch, [WP.tomahawk]: fetch, [WP.knife]: fetch, [WP.stars]: fetch, [WP.blowdart]: fetch };
 
 function clear(p: Pose): Pose { p.hand.set(0, 0, 0); p.x = p.y = p.z = p.rx = p.ry = p.rz = p.hx = p.hz = p.mag = p.rack = p.lid = p.breech = p.lever = 0; p.round = false; p.shells = 0; p.string = null; p.bolt = 0; return p; }
 /** Poses `p` for the moment of the reload that `s` is in. Nothing else about `p` survives. */
@@ -93,12 +93,12 @@ export const loadTime = (s: SimState): number => reloadTime(gunOf(s.weapon, s.fi
 /** Seconds of looking a weapon over: the left side, the right side, and back to the shoulder. */
 export const LOOK_OVER = 3.4;
 export function lookOver(p: Pose, t: number, weapon: number): void {
-  const on = ramp(t, 0, 0.45) - ramp(t, LOOK_OVER - 0.5, LOOK_OVER), over = ramp(t, 1.45, 2), float = Math.sin(t * 2.1) * 0.02, small = SIDEARM.has(weapon) || weapon === WP.knife || weapon === WP.tomahawk;
+  const on = ramp(t, 0, 0.45) - ramp(t, LOOK_OVER - 0.5, LOOK_OVER), over = ramp(t, 1.45, 2), float = Math.sin(t * 2.1) * 0.02, small = SIDEARM.has(weapon) || weapon === WP.knife || weapon === WP.tomahawk || weapon === WP.stars;
   p.x += on * (-0.06 + over * 0.03); p.y += on * (0.05 + float * 0.2); p.z += on * (small ? 0.06 : -0.02); p.rx += on * (0.16 + float - over * 0.05); p.ry += on * ((small ? -0.95 : -0.62) + over * (small ? 1.9 : 1.35)); p.rz += on * (0.42 - over * 1.0 + float);
-  if (weapon !== WP.bow && weapon !== WP.crossbow && weapon !== WP.double) p.rack = Math.max(p.rack, (ramp(t, 2.3, 2.45) - ramp(t, 2.55, 2.62)) * 0.8); if (weapon === WP.double) p.breech = Math.max(p.breech, (ramp(t, 2.1, 2.3) - ramp(t, 2.6, 2.75)) * 0.7); if (weapon === WP.lever) p.lever = Math.max(p.lever, ramp(t, 2.1, 2.3) - ramp(t, 2.5, 2.7)); if (weapon === WP.lmg) p.lid = Math.max(p.lid, (ramp(t, 2.1, 2.35) - ramp(t, 2.55, 2.7)) * 0.5);
+  if (weapon !== WP.bow && weapon !== WP.crossbow && weapon !== WP.quarrel && weapon !== WP.double) p.rack = Math.max(p.rack, (ramp(t, 2.3, 2.45) - ramp(t, 2.55, 2.62)) * 0.8); if (weapon === WP.double) p.breech = Math.max(p.breech, (ramp(t, 2.1, 2.3) - ramp(t, 2.6, 2.75)) * 0.7); if (weapon === WP.lever || weapon === WP.saddle) p.lever = Math.max(p.lever, ramp(t, 2.1, 2.3) - ramp(t, 2.5, 2.7)); if (weapon === WP.lmg) p.lid = Math.max(p.lid, (ramp(t, 2.1, 2.35) - ramp(t, 2.55, 2.7)) * 0.5);
 }
 /** Taking it up: `raise` runs from 0, out of sight, to 1, ready. The gun comes over from its side, and what can be worked is worked. */
 export function takingUp(p: Pose, raise: number, weapon: number): void {
   if (raise >= 1) return; const low = 1 - ramp(raise, 0, 1), work = ramp(raise, 0.42, 0.62) - ramp(raise, 0.7, 0.9);
-  p.rz += low * (weapon === WP.revolver ? 1.6 : 0.55); p.ry += low * 0.35; p.x += low * 0.05; p.rx += Math.sin(ramp(raise, 0.6, 1) * Math.PI) * 0.045; if (weapon === WP.lever) p.lever = work; else if (weapon !== WP.lmg) p.rack = Math.max(p.rack, work); if (weapon === WP.lmg) p.lid = work * 0.12; if (weapon === WP.double) p.breech = (1 - ramp(raise, 0.3, 0.85)) * 0.8;
+  p.rz += low * (weapon === WP.revolver || weapon === WP.desert ? 1.6 : 0.55); p.ry += low * 0.35; p.x += low * 0.05; p.rx += Math.sin(ramp(raise, 0.6, 1) * Math.PI) * 0.045; if (weapon === WP.lever || weapon === WP.saddle) p.lever = work; else if (weapon !== WP.lmg) p.rack = Math.max(p.rack, work); if (weapon === WP.lmg) p.lid = work * 0.12; if (weapon === WP.double) p.breech = (1 - ramp(raise, 0.3, 0.85)) * 0.8;
 }

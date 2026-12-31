@@ -18,6 +18,8 @@ const LOOK = 3, LOOK_FAR = 6;
 const TOUCHING = 4, NEAR = 40;
 /** How far an engine is heard; the browser plays it from the vehicle itself. */
 const ENGINE = 75;
+/** How far a sticky camera shows people. */
+const CAMERA_SEES = 90;
 /** Ticks for which the map marks somebody who fired or used a power, plus a little for the way there. */
 /** How long a shot or a power gives a place away. A muffled shot only long enough to draw where it came from. */
 export const MUFFLED_SHOWS = Math.round(0.3 * TICK_RATE), SHOT_SHOWS = Math.round(1.9 * TICK_RATE), POWER_SHOWS = Math.round(2.6 * TICK_RATE);
@@ -54,8 +56,10 @@ export class Sight {
   /** Whether `me` is told where `q` is. */
   knows(me: Player, q: Player, t: number): boolean {
     if (q.sim.mode === MODE.seat) return me.sim.mode === MODE.seat && sameCabin(me.sim, q.sim); if (q.sim.mode === MODE.dive) return true; // Behind the hull, unless both are; and then against the open sky
-    return me.sim.uavT > 0 || this.given(q, t) || (me.visible.get(q.id)?.until ?? -1) >= t || (q.sim.ride > 0 && away(me, q) < ENGINE);
+    return me.sim.uavT > 0 || this.watched(me, q) || this.given(q, t) || (me.visible.get(q.id)?.until ?? -1) >= t || (q.sim.ride > 0 && away(me, q) < ENGINE);
   }
+  /** Seen by the camera they are looking through. */
+  private watched(me: Player, q: Player): boolean { const c = me.watch, s = q.sim; return c !== null && Math.hypot(c.x - s.x, c.z - s.z) < CAMERA_SEES && (this.phys.clear(c.x, c.y, c.z, s.x, s.y + s.eye * s.size, s.z) || this.phys.clear(c.x, c.y, c.z, s.x, s.y + 0.3, s.z)); }
   /** The map marks these for everybody. */
   private given(q: Player, t: number): boolean { return q.loudUntil >= t; }
 

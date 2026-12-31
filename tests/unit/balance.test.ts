@@ -9,14 +9,16 @@ const toKill = (id: WeaponId, distance: number, region: number = REGION.chest) =
   const g = WEAPONS[WP[id]]!, hit = weaponDamage(WP[id], region, distance) * (g.pellets?.count ?? 1) + (g.blast?.damage ?? 0), shots = Math.ceil(HEALTH / hit);
   return distance > g.range ? Infinity : salvoTime(g, shots, distance > HIP) + (g.flight ? distance / g.flight.speed : 0);
 };
-const FOUND: WeaponId[] = ["rifle", "sniper", "bow", "tomahawk", "minigun", "shotgun", "smg", "marksman", "revolver", "launcher", "lmg", "burst", "double", "crossbow", "carbine", "lever", "machine", "rail"];
+const FOUND: WeaponId[] = ["rifle", "sniper", "bow", "tomahawk", "minigun", "shotgun", "smg", "marksman", "revolver", "launcher", "lmg", "burst", "double", "crossbow", "carbine", "lever", "machine", "rail", "stars", "skyglass", "sixfoot", "desert", "slug", "whisper", "saddle", "coil", "stitch", "quarrel", "needle"];
 
 describe("no weapon is best everywhere", () => {
   it("nothing that fires fast kills quicker than people can answer", () => {
     for (const id of ["rifle", "minigun", "pistol", "smg", "marksman", "revolver", "lmg", "carbine", "lever", "machine"] as const) for (const d of [3, 20, 60]) { expect(toKill(id, d), `${id} at ${d} m`).toBeGreaterThan(0.33); expect(toKill(id, d, REGION.head), `${id} to the head at ${d} m`).toBeGreaterThan(0.12); }
   });
   it("one bullet to the body kills from a sniper only, which pays with the slowest second shot", () => {
-    for (const g of WEAPONS) { const once = weaponDamage(WP[g.id], REGION.chest, 1) >= HEALTH; expect(once, g.id).toBe(g.id === "sniper"); if (!once && !g.pellets && !g.blast) expect(g.interval, g.id).toBeLessThan(WEAPONS[WP.sniper]!.interval / 2); if (!once) expect(g.interval, g.id).toBeLessThan(WEAPONS[WP.sniper]!.interval); }
+    const onceIds = new Set(["sniper", "skyglass", "sixfoot"]);
+    for (const g of WEAPONS) { const once = weaponDamage(WP[g.id], REGION.chest, 1) >= HEALTH; expect(once, g.id).toBe(onceIds.has(g.id)); if (!once && !g.pellets && !g.blast && !g.poison) expect(g.interval, g.id).toBeLessThan(WEAPONS[WP.sniper]!.interval / 2); if (!once) expect(g.interval, g.id).toBeLessThan(WEAPONS[WP.sniper]!.interval); }
+    expect(WEAPONS[WP.skyglass]!.zoom).toBeLessThan(WEAPONS[WP.sniper]!.zoom / 2); expect(WEAPONS[WP.sixfoot]!.interval).toBeGreaterThan(WEAPONS[WP.sniper]!.interval);
   });
   it("a shotgun ends it with one good hit across a room, and not across a street", () => { expect(toKill("shotgun", 5)).toBe(0); expect(toKill("shotgun", 14)).toBeGreaterThan(0.8); expect(toKill("shotgun", 24)).toBeGreaterThan(2); });
   it("a grenade has to touch somebody to kill, and flies slowly enough to dodge", () => { const g = WEAPONS[WP.launcher]!; expect(g.blast!.damage).toBeLessThan(HEALTH); expect(toKill("launcher", 30)).toBeGreaterThan(0.7); });
@@ -28,8 +30,11 @@ describe("no weapon is best everywhere", () => {
     const run = (d: number) => toKill("minigun", d) - WEAPONS[WP.minigun]!.spin; expect(run(8)).toBeLessThan(toKill("rifle", 8)); expect(toKill("minigun", 45)).toBeGreaterThan(toKill("rifle", 45) * 1.3);
   });
   it("everything found on the ground is within reach of the others at its own distance", () => {
-    const home: Record<string, number> = { rifle: 30, sniper: 90, bow: 30, tomahawk: 10, minigun: 8, shotgun: 5, smg: 10, marksman: 70, revolver: 20, launcher: 15, lmg: 40, burst: 35, double: 4, crossbow: 25, carbine: 20, lever: 30, machine: 6, rail: 90 };
-    for (const id of FOUND) expect(toKill(id, home[id]!, id === "crossbow" ? REGION.head : REGION.chest), id).toBeLessThan(0.9); // A crossbow has one bolt: it is for heads
+    const home: Record<string, number> = { rifle: 30, sniper: 90, bow: 30, tomahawk: 10, minigun: 8, shotgun: 5, smg: 10, marksman: 70, revolver: 20, launcher: 15, lmg: 40, burst: 35, double: 4, crossbow: 25, carbine: 20, lever: 30, machine: 6, rail: 90, stars: 8, skyglass: 120, sixfoot: 140, desert: 35, slug: 40, whisper: 55, saddle: 50, coil: 100, stitch: 45, quarrel: 25, needle: 28 };
+    for (const id of FOUND) expect(toKill(id, home[id]!, id === "crossbow" || id === "quarrel" ? REGION.head : REGION.chest), id).toBeLessThan(0.9); // A crossbow has one bolt: it is for heads
+  });
+  it("a poison dart is slow and quiet, and one of them alone never kills", () => {
+    const g = WEAPONS[WP.blowdart]!, whole = g.damage.chest + g.poison!.perSecond * g.poison!.seconds; expect(whole).toBeGreaterThan(HEALTH * 0.7); expect(whole).toBeLessThan(HEALTH); expect(g.sound).toBeLessThan(WEAPONS[WP.carbine]!.sound); expect(toKill("blowdart", 20)).toBeGreaterThan(toKill("rifle", 20) * 2);
   });
   it("each of the later weapons is the best of its kind at one thing and worse than its nearest neighbour at another", () => {
     const w = (id: WeaponId) => WEAPONS[WP[id]]!;

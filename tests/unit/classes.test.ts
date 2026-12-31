@@ -3,14 +3,14 @@ import { BTN, CLASS_CALL, CLASS_NAME_LENGTH, CRATE, MAX_CLASSES, NO_POWER, START
 import { duel, loadWorlds, setup } from "./harness";
 
 beforeAll(loadWorlds, 60000);
-const RUSHER: ClassSetup = { name: "Rusher", primary: { weapon: WP.smg, fit: [0, 0, 0, 0] }, secondary: { weapon: WP.revolver, fit: [0, 0, 0, 0] }, perks: [1, 2, 3] };
+const RUSHER: ClassSetup = { name: "Rusher", primary: { weapon: WP.smg, fit: [0, 0, 0, 0] }, secondary: { weapon: WP.revolver, fit: [0, 0, 0, 0] }, perks: [1, 2, 3], lethal: 1 };
 
 describe("what may be saved and sent", () => {
   it("keeps a good class as it is, and starts everybody off with good ones", () => { expect(cleanClass(RUSHER)).toEqual(RUSHER); expect(cleanClasses(STARTING_CLASSES)).toEqual(STARTING_CLASSES); expect(STARTING_CLASSES.length).toBeLessThan(MAX_CLASSES); });
   it.each([[null], [undefined], ["x"], [7], [[]]])("refuses what is no class at all: %j", (v) => { expect(cleanClass(v)).toBeNull(); });
   it("makes something playable out of nonsense", () => {
     const c = cleanClass({ name: 5, primary: { weapon: 999, fit: "x" }, secondary: { weapon: WP.sniper, fit: [1e9, -1, NaN, {}] }, perks: "all", health: 1e6 })!;
-    expect(c).toEqual({ name: "Class", primary: { weapon: WP.rifle, fit: [0, 0, 0, 0] }, secondary: { weapon: WP.pistol, fit: [0, 0, 0, 0] }, perks: [0, 0, 0] });
+    expect(c).toEqual({ name: "Class", primary: { weapon: WP.rifle, fit: [0, 0, 0, 0] }, secondary: { weapon: WP.pistol, fit: [0, 0, 0, 0] }, perks: [0, 0, 0], lethal: 1 });
   });
   it("cleans names the way it cleans those of players", () => { expect(cleanClassName("  <b>Run & gun</b>  ")).toBe("bRun  gunb"); expect(cleanClassName("x".repeat(50))).toHaveLength(CLASS_NAME_LENGTH); expect(cleanClassName("shit")).toBe("Class"); expect(cleanClassName("")).toBe("Class"); });
   it("keeps no more than ten", () => { expect(cleanClasses(Array(40).fill(RUSHER))).toHaveLength(MAX_CLASSES); expect(cleanClasses([null, RUSHER, 3])).toEqual([RUSHER]); expect(cleanClasses("x")).toEqual([]); });
