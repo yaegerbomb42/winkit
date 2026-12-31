@@ -1,3 +1,4 @@
+import { combatLandmarks } from "./combat-landmarks";
 import { dealt } from "./armament";
 import { mulberry } from "../math";
 import { FUEL } from "../scenery";
@@ -274,7 +275,7 @@ const SKY = 230, DEEP = CANYON.floor - 14;
 /** Pulls the halves apart, puts the canyon and its bridge between them, and closes the whole thing in. */
 function split(whole: GameMap): GameMap {
   const map = rift(whole, CANYON.half), c = new MapBuilder(map.name, map.id, map.bounds.x, map.bounds.z);
-  canyon(c, mulberry(911)); bridge(c); c.enclose(DEEP, SKY, DEEP); const all = joined(map, c.map); return { ...all, items: dealt(all.items) };
+  canyon(c, mulberry(911)); bridge(c); combatLandmarks(c); c.enclose(DEEP, SKY, DEEP); const all = joined(map, c.map); return { ...all, items: dealt(all.items) };
 }
 let built: GameMap | null = null;
 /** Built on first use: most pages and most matches never need it. */
