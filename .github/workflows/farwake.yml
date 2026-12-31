@@ -4,7 +4,10 @@ on:
   push:
     branches-ignore: [main]
     paths: ["games/farwake/**", ".github/workflows/farwake.yml", "deploy/**", "docker-compose.yml", "Dockerfile", "server/src/**"]
+  # With an address, such as https://winkit.live, only a visit there: does the button work, can one play both games
   workflow_dispatch:
+    inputs:
+      visit: { description: Address to visit, default: "" }
 permissions:
   contents: read
 concurrency:
@@ -15,6 +18,7 @@ defaults:
     working-directory: games/farwake
 jobs:
   check:
+    if: ${{ !inputs.visit }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +28,7 @@ jobs:
       - run: npm test
       - run: npm run build
   play:
+    if: ${{ !inputs.visit }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -42,6 +47,7 @@ jobs:
         with: { name: "shots-${{ matrix.scenario }}", path: games/farwake/output/shots, if-no-files-found: ignore, retention-days: 7 }
   # The whole release, put up by the real script the way the VPS runs it: behind somebody else's web server
   stack:
+    if: ${{ !inputs.visit }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults: { run: { working-directory: . } }
@@ -70,3 +76,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots-visit, path: games/farwake/output/shots, if-no-files-found: ignore, retention-days: 7 }
+  visit:
+    if: ${{ inputs.visit }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: games/farwake/package-lock.json }
+      - run: npm ci
+      - run: node tests/browser/visit.mjs "$AT"
+        env: { AT: "${{ inputs.visit }}", SHOTS: output/shots }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots-live, path: games/farwake/output/shots, if-no-files-found: ignore, retention-days: 7 }
