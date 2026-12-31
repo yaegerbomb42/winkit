@@ -300,6 +300,27 @@ const scenarios = {
     await c.page.waitForSelector(".quit", { timeout: 15000 }); await c.click(".quit"); await c.click(".joinb"); await c.page.fill(".code", "ZZZZZZ"); await c.page.press(".code", "Enter"); await until(async () => /No match/.test(await c.page.textContent(".error")), "wrong code message"); ok("a wrong code is explained"); clean(b); await close(a, b, c);
   },
 
+  async building(ok) {
+    const a = await player("Bob", { w: 1100, h: 700 }); await a.click(".practice"); const code = await until(() => a.g((g) => g.me && g.state?.code), "practice room"), m = matchOf(code), me = () => m.players.get(1); await a.enter(); await until(() => a.g((g) => g.alive && g.predict.active), "alive");
+    const pieces = () => m.building.rows(), key = (k) => a.page.keyboard.press(k), turn = async (yaw, pitch) => { await a.g((g, [y, p]) => { g.input.yaw = y; g.input.pitch = p; }, [yaw, pitch]); await sleep(120); };
+    // Somewhere with room to build: the first direction from here in which the page would let a wall stand
+    await key("q"); await until(() => a.g((g) => g.input.building && g.building.ghost), "a piece in hand"); let yaw = 0; for (; yaw < 6.2; yaw += Math.PI / 2) { await turn(yaw, 0); if (await a.g((g) => g.building.ghost?.why === null)) break; }
+    check(yaw < 6.2, "a place for a wall", await a.g((g) => g.building.ghost)); await a.shot("build-ghost");
+    const ammo = me().sim.ammo; await a.shoot(300); await until(() => pieces().length === 1, "one wall, however long the button is held"); await until(() => a.g((g) => g.phys.pieces === 1), "the wall on the page"); check(me().sim.ammo === ammo, "no shot was fired"); check(await a.g((g) => g.building.left(g.remote.serverTick(performance.now()))) === 11, "a charge is gone"); ok("building: a wall by key and click, and no shot");
+    await key("6"); await turn(yaw + Math.PI, 0); await a.shoot(); await sleep(300); await key("5"); await turn(yaw, 1.3); await a.shoot(); await sleep(400); await turn(yaw + 0.5, 0.1); await a.shot("build-pieces"); check(pieces().length >= 2, "more than one kind", pieces()); ok(`building: ${pieces().length} pieces of ${new Set(pieces().map((r) => r[1])).size} kinds`);
+    await key("q"); await turn(yaw, 0); const before = pieces().length; await a.g((g) => g.net.send("practice", { give: "weapon", i: 0 })); await sleep(600); await until(async () => { await a.shoot(120); return pieces().some((r) => r[6] > 0) || pieces().length < before; }, "the wall is cracked"); await sleep(150); await a.shot("build-cracked");
+    for (let k = 0; k < 8 && pieces().some((r) => r[1] === 0); k++) await a.shoot(900); await until(() => !pieces().some((r) => r[1] === 0), "the wall is down"); await until(async () => (await a.g((g) => g.phys.pieces)) === pieces().length, "gone on the page too"); await a.shot("build-gone"); ok("building: bullets crack it and bring it down");
+    const drawn = () => a.g((g) => ({ pieces: [...g.view.built.meshes.values()].reduce((n, x) => n + (x.visible ? x.count : 0), 0), ghosts: g.view.built.ghosts.filter((x) => x.visible).length }));
+    await key("q"); await key("1"); await turn(yaw, 0); await a.shoot(); // Whatever leaned on the first wall came down with it, so there may be nothing left
+    await until(async () => { const d = await drawn(); return d.pieces > 0 && d.ghosts === 1; }, "pieces and a ghost before leaving"); await a.g((g) => g.leave()); await sleep(300); const left = await drawn(); check(left.pieces === 0 && left.ghosts === 0, "nothing built is left behind the menu", left); ok("building: leaving takes it all off the screen");
+    check(!a.errors.length, "no errors", a.errors.join("; "));
+  },
+  async "building-touch"(ok) {
+    const a = await player("Tia", { w: 844, h: 390, touch: true }); await a.page.tap(".practice"); const code = await until(() => a.g((g) => g.me && g.state?.code), "practice room"), m = matchOf(code); await a.page.tap(".resume"); await until(() => a.g((g) => g.input.captured && g.alive && g.predict.active), "playing");
+    await a.shot("build-touch-off"); await a.page.tap(".build .tank"); await until(() => a.g((g) => g.input.building), "building"); await a.page.tap('.build [data-g="pick:5"]'); check(await a.g((g) => g.building.kind) === 5, "a ramp in hand"); await a.shot("build-touch");
+    for (let q = 0; q < 4 && !m.building.rows().length; q++) { await a.g((g, y) => { g.input.yaw = y; }, q * Math.PI / 2); await sleep(150); await a.page.tap('[data-b="1"]'); await sleep(400); } check(m.building.rows()[0]?.[1] === 5, "a ramp stands", m.building.rows()); await a.page.tap(".build .tank"); check(!(await a.g((g) => g.input.building)), "done"); ok("building: by touch");
+    check(!a.errors.length, "no errors", a.errors.join("; "));
+  },
   async terrain(ok) {
     const [a, b] = await Promise.all([player("Lee"), player("Max")]), { m } = await privateMatch(a, [b]); const id = await idOf(a), me = m.players.get(id); await a.enter(); await b.enter();
     m.players.get(await idOf(b)).sim.uavT = 120; // Told where everybody is, also without a clear view of the roof

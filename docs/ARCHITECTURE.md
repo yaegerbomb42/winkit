@@ -14,6 +14,10 @@
 
 **Pieces.** The map never changes, and all matches of a process share its collision. Each match works on a `fork()` of it, where `putPiece` and `removePiece` add solids that only this match has. They live in a grid of their own (`shared/src/pieces.ts`), because the engine would rebuild its search tree at every change. A hit says which piece it struck. Boxes are always asked in the order of their numbers, so a page that heard of them in another order still predicts the same.
 
+**Building.** `building.ts` says what a piece is made of, `structure.ts` how pieces hold on to each other, and `site.ts` where one ends up on the map; all are shared, so that the page can show a piece exactly where the server will put it. `server/src/game/building.ts` decides. A page asks with `build`; everybody hears `piece`, `crack` and `gone`, and only the builder hears `charges` and `refused`. Pieces hold on by shared edges, and what no longer has a way to the ground comes down in the same message. Charges are one number, the tick at which all of them are back. Bots do not know about pieces yet: they see and shoot them as walls but do not walk around them.
+
+**Building on the page.** `aim.ts` turns a look into the place that is meant, `build-mode.ts` judges it with the server's own `siteOf`, shows it as a ghost and asks for it, and `built.ts` keeps what the server says stands. A piece is solid only when the server says so. A charge counts as spent from the moment of asking. `render/built-view.ts` draws one instanced mesh for each kind and state of damage; damaged pieces have a core that cannot be seen through, because bullets do not pass either.
+
 **Rooms.** One process hosts many matches on one drift-corrected clock and shares one copy of the map. The room id is the invite code. A dropped player's seat is held for 20 seconds, and reloading the page takes it back.
 
 **Arrows and tomahawks.** The server flies them and tests a swept path against people and walls. The thrower's browser shows its own at once and the others from the message. A tomahawk that lands is an object in the world until its owner presses E beside it.

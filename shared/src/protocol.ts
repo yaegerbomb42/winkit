@@ -1,4 +1,5 @@
 import { isRude } from "./names";
+import type { BuildRules, PieceRow, Place, Refusal } from "./building";
 import type { MatchSettings } from "./constants";
 import type { Crate } from "./crates";
 import type { KillClip } from "./killcam";
@@ -21,7 +22,7 @@ export interface JoinOptions { name?: string; private?: boolean; spectate?: bool
 
 /** Low-rate messages, server -> client. */
 export interface ServerMessages {
-  welcome: { id: number; tick: number; build: number; axes: Resting[]; /** Items that are taken right now. */ gone: number[]; zone: Zone | null; drops: Drop[]; parked: Parked[]; earned: number[]; crates: Crate[]; /** Fuel drums that are gone. */ burnt: number[]; /** The planes, while they are in the air. */ flight: Flight | null };
+  welcome: { id: number; tick: number; build: number; axes: Resting[]; /** Items that are taken right now. */ gone: number[]; zone: Zone | null; drops: Drop[]; parked: Parked[]; earned: number[]; crates: Crate[]; /** Fuel drums that are gone. */ burnt: number[]; /** The planes, while they are in the air. */ flight: Flight | null; /** What people have built, the rules of it, and when you have all your charges again. */ pieces: PieceRow[]; rules: BuildRules; full: number };
   spawn: { x: number; y: number; z: number; yaw: number };
   hit: { region: number; damage: number; kill: boolean; victim: number };
   hurt: { from: number; x: number; z: number; damage: number; region: number };
@@ -60,6 +61,13 @@ export interface ServerMessages {
   /** Vehicles nobody drives that moved, and two vehicles running into each other at `hit` m/s. */
   roll: RollRow[];
   crash: { x: number; y: number; z: number; hit: number };
+  /** Somebody built something; it looks worse than before; and these are gone, all at once. */
+  piece: PieceRow;
+  crack: [id: number, crack: number];
+  gone: number[];
+  /** To the builder alone: the tick at which all charges are back, and why something was not built. */
+  charges: { full: number };
+  refused: { why: Refusal };
   /** Voice chat set-up between two browsers, passed on unread. */
   rtc: { from: number; data: unknown };
   end: { winner: number; reason: "time" | "last"; clip: KillClip | null; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
@@ -77,13 +85,15 @@ export interface ClientMessages {
   streak: Record<string, never>;
   /** Practice rooms only: a weapon or reward by its number, health and powers, a crate from the sky, or somebody to shoot at. */
   practice: { give: "weapon" | "streak" | "supplies" | "crate" | "target"; i: number };
+  /** Put this up here. The server finds the exact height and may refuse. */
+  build: Place;
   voice: { on: boolean };
   /** Something else was put on: the server looks up what. */
   look: Record<string, never>;
   rtc: { to: number; data: unknown };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 18;
+export const PROTOCOL_VERSION = 19;
 export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 /** As long as the longest name on CrazyGames. */
 export const NAME_LENGTH = 20;

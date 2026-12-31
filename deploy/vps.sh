@@ -8,6 +8,7 @@
 #           LOBBIES=2                     public matches at once, up to 50 people each
 #           PRIVATE_ROOMS=2               private and practice matches at once
 #           WORKERS=3                     game processes; one core each, by default all but one
+#           BUILD_CHARGES=12              how building plays, and four more: see docs/DEPLOY.md
 # It never edits the firewall and never stops anything it did not start.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -25,6 +26,7 @@ if [ -z "${WINKIT_HOST:-}" ]; then
   WINKIT_HOST="${IP//./-}.sslip.io"   # A public name that always resolves to that address.
 fi
 printf 'WINKIT_HOST=%s\nLOBBIES=%s\nPRIVATE_ROOMS=%s\nWORKERS=%s\nMETRICS=%s\nWINKIT_PORT=%s\nNTFY_URL=%s\n' "$WINKIT_HOST" "${LOBBIES:-2}" "${PRIVATE_ROOMS:-2}" "${WORKERS:-$((CORES > 1 ? CORES - 1 : 1))}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" "${NTFY_URL-https://ntfy.sh/winkit}" > .env
+env | grep "^BUILD_" >> .env || true # Settings of building that were given now or before
 
 OURS="$($DOCKER compose --profile tls ps -q caddy 2>/dev/null || true)"
 if [ -z "$OURS" ] && ss -ltnH '( sport = :80 or sport = :443 )' | grep -q .; then

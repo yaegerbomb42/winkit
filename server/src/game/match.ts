@@ -1,12 +1,13 @@
 import {
   ARMOR_MAX, CAUSE, DIVE, DT, FILM, FUEL, MODE, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, POWER, PW,
   REGION, REPLAY, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim,
-  createFlight, createStepOut, createZone, aloft, board, flightTime, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
+  createFlight, createStepOut, createZone, aloft, board, flightTime, defaultBuildRules, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName,
   stepPlayer, swapHands, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type EntitySample, type Flight, type Flyer, type KillClip, type MatchFacts, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
-  type StepOut, type Taker, type WorldPhysics, type Zone,
+  type BuildRules, type StepOut, type Taker, type WorldPhysics, type Zone,
 } from "@winkit/shared";
 import { awardsOf, emptyTally } from "./awards";
+import { Building } from "./building";
 import { Crates } from "./crates";
 import { Noises } from "./noises";
 import { Player } from "./player";
@@ -27,6 +28,8 @@ export interface MatchOptions {
   staff?: () => void;
   /** Whether a match opens with a jump from the planes. Without it everybody starts where they stand. */
   drop?: boolean;
+  /** How building works here. */
+  build?: BuildRules;
   /** Called once for every person whose match is decided, when their place is known. Not for bots, late arrivals or those who left before. */
   settled?: (id: number, facts: MatchFacts) => void;
 }
@@ -48,6 +51,8 @@ type Hits = Map<Player, { amount: number; region: number; distance: number }>;
 const THE_VOID = -32;
 /** A gun falls from knee height, at most this many metres. */
 const KNEE = 0.5, DEEP = 300;
+/** How far from the middle of a piece that broke something may have hung on to it, and how close to a surface it holds, in metres. */
+const LOOSE = 5, GRIP = 0.1;
 
 /**
  * One match, start to rematch. Pure simulation: it knows nothing about sockets or rooms, so tests
@@ -73,6 +78,8 @@ export class Match {
   readonly crates: Crates;
   /** Drums of fuel and the church bell. */
   readonly scenery = new Scenery(this);
+  /** What people have put up. */
+  readonly building: Building;
   /** What the weather is, and who won last time; 0 is nobody. */
   sky = 0; champion = 0;
   private nextDrop = 1;
@@ -95,7 +102,7 @@ export class Match {
   readonly phys: WorldPhysics;
 
   constructor(readonly opts: MatchOptions, world: WorldPhysics, readonly sink: MatchSink) {
-    this.phys = world.fork(); this.tickNo = opts.turn ?? 0; this.sight = new Sight(this.phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0); this.crates = new Crates(this, () => this.rnd());
+    this.phys = world.fork(); this.tickNo = opts.turn ?? 0; this.sight = new Sight(this.phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0); this.crates = new Crates(this, () => this.rnd()); this.building = new Building(this, opts.build ?? defaultBuildRules());
   }
 
   // ---- People
@@ -112,7 +119,7 @@ export class Match {
   leave(id: number) {
     const p = this.players.get(id);
     if (!p) return;
-    this.streaks.forget(p); this.players.delete(id);
+    this.streaks.forget(p); this.players.delete(id); this.building.disown(id);
     this.sight.forget(id); for (const q of this.players.values()) q.visible.delete(id);
     if (this.hostId === id) this.hostId = this.people[0]?.id ?? 0;
     if (this.champion === id) this.champion = 0;
@@ -165,7 +172,7 @@ export class Match {
 
   /** Puts the map back the way it was: items out, nothing in the air. */
   private reset() {
-    this.flyers = []; this.deaths = []; this.zone = this.flight = null; this.clearAxes(); this.clearDrops(); this.streaks.clear(); this.crates.clear(); this.scenery.clear(); this.phys.clearPieces();
+    this.flyers = []; this.deaths = []; this.zone = this.flight = null; this.clearAxes(); this.clearDrops(); this.streaks.clear(); this.crates.clear(); this.scenery.clear(); this.building.clear();
     this.taken.forEach((t, i) => { if (t) this.sink.send(null, "item", { i, on: true, by: 0 }); }); this.taken = [];
   }
   private clearAxes(owner = 0) {
@@ -243,7 +250,7 @@ export class Match {
     copySim(createSim(WP.pistol), p.sim); this.clearAxes(p.id);
     p.sim.holster = WP.knife; p.sim.holsterAmmo = WEAPONS[WP.knife]!.magazine; p.weapon = WP.pistol;
     p.sim.x = s.x; p.sim.y = s.y; p.sim.z = s.z; p.sim.yaw = s.yaw; p.sim.grounded = 1;
-    p.health = HEALTH; p.alive = true; p.legHits = 0; p.shield = 0;
+    p.health = HEALTH; p.alive = true; p.legHits = 0; p.shield = 0; p.builtFull = 0;
     p.spawnTick = this.tickNo; p.protectedUntil = this.tickNo + secs(SPAWN_PROTECTION);
     p.loudUntil = -1; Object.assign(p.gait, { x: s.x, z: s.z, walked: 0, grounded: true });
     p.queue.length = 0; p.clearUse(); p.clearHistory(); p.record(this.tickNo);
@@ -374,6 +381,7 @@ export class Match {
       if (q === from) { this.singe(q, amount * SELF_BLAST); if (!s.ride) { const l = Math.hypot(s.x - x, s.z - z) || 1; s.vx += (s.x - x) / l * BLAST_PUSH * k; s.vz += (s.z - z) / l * BLAST_PUSH * k; s.vy = Math.max(s.vy, 0) + BLAST_PUSH * k; s.grounded = 0; } continue; }
       hits.set(q, { amount: amount + (q === direct?.who ? weaponDamage(b.weapon, direct.region, 0) : 0), region: REGION.chest, distance: Math.hypot(s.x - o[0], s.y - o[1], s.z - o[2]) });
     }
+    this.building.blast(x, y, z, b.radius, b.damage); // Whoever was behind a wall when it went off was still behind it
     this.out.dy = 0; this.settle(from, hits, b.lag, b.weapon);
   }
   /** Damage you do to yourself never finishes you. */
@@ -391,7 +399,7 @@ export class Match {
   private hitscan(p: Player, range: number, seen: number, mega: boolean, hits: Hits | null = null) {
     let { ox, oy, oz, dx, dy, dz } = this.out, gone = 0; const t = this.tickNo;
     for (let leg = 0; ; leg++) {
-      const wall = this.phys.castShot(ox, oy, oz, dx, dy, dz, range - gone), max = wall ? wall.distance : range - gone;
+      const wall = this.phys.castShot(ox, oy, oz, dx, dy, dz, range - gone), piece = wall?.piece ?? 0, max = wall ? wall.distance : range - gone;
       const ev: ShotEvent = { id: p.id, chain: leg > 0, x: 0, y: 0, z: 0, nx: wall?.nx ?? 0, ny: wall?.ny ?? 0, nz: wall?.nz ?? 0, surface: wall?.material ?? SURFACE_NONE };
       const fat = mega ? POWER.megaRadius : 0, hit = this.firstBody(p, seen, ox, oy, oz, dx, dy, dz, max, fat), reach = hit ? hit.distance : max;
       const bark = this.streaks.shootDog(p, t - seen, ox, oy, oz, dx, dy, dz, reach, fat, weaponDamage(p.sim.weapon, REGION.chest, gone + reach) * (mega ? POWER.megaDamage : 1)), d = bark < 0 ? reach : bark;
@@ -404,7 +412,8 @@ export class Match {
         hits.set(hit.who, { amount: more + (was?.amount ?? 0), region: Math.min(hit.region, was?.region ?? hit.region), distance: gone + d }); return;
       }
       if (hit) { if (t >= hit.who.protectedUntil) this.damage(p, hit.who, hit.region, gone + d, t - seen, p.sim.weapon, mega); return; }
-      if (wall) this.scenery.struck(p, ev.x, ev.y, ev.z);
+      if (piece) this.building.hurt([[piece, weaponDamage(p.sim.weapon, REGION.chest, gone + d) * (mega ? POWER.megaDamage : 1)]]);
+      else if (wall) this.scenery.struck(p, ev.x, ev.y, ev.z);
       if (!wall || !mega || leg >= POWER.bounces) return;
       gone += d; const k = 2 * (dx * ev.nx + dy * ev.ny + dz * ev.nz); dx -= k * ev.nx; dy -= k * ev.ny; dz -= k * ev.nz; ox = ev.x + ev.nx * 0.02; oy = ev.y + ev.ny * 0.02; oz = ev.z + ev.nz * 0.02;
     }
@@ -438,9 +447,10 @@ export class Match {
         continue;
       }
       if (!flightAdvance(f, st)) { if (this.tickNo - f.from > secs(6)) this.flyers.splice(i, 1); continue; }
-      this.flyers.splice(i, 1); if (st.hit) this.scenery.struck(p, f.x, f.y, f.z);
+      this.flyers.splice(i, 1); if (st.hit && !st.piece) this.scenery.struck(p, f.x, f.y, f.z);
       this.sink.send(null, "land", { id: f.id, weapon: f.weapon, x: f.x, y: f.y, z: f.z, nx: st.nx, ny: st.ny, nz: st.nz, surface: st.hit ? st.material : SURFACE_NONE, rest: f.weapon === WP.tomahawk && st.hit ? this.stick(f, f.x, f.y, f.z, st.nx, st.ny, st.nz) : null });
       if (g.blast) { this.explode(f, f.x + st.nx * 0.1, f.y + st.ny * 0.1, f.z + st.nz * 0.1, null); if (this.over) return; }
+      else if (st.piece) this.building.hurt([[st.piece, weaponDamage(f.weapon, REGION.chest, Math.hypot(f.x - f.o[0], f.y - f.o[1], f.z - f.o[2])) * (f.mega ? POWER.megaDamage : 1)]]);
     }
     this.tryAxes();
   }
@@ -600,6 +610,16 @@ export class Match {
         this.drops.splice(i, 1); this.giveWeapon(p, d.weapon, d.ammo); this.sink.send(null, "take", { id: d.id, by: p.id }); break;
       }
     }
+  }
+  /** Pieces near these places are gone. What stuck in them is lost, guns on them fall, and vehicles roll or drop. */
+  loosened(places: readonly { x: number; y: number; z: number }[]): void {
+    const near = (q: { x: number; y: number; z: number }): boolean => places.some((p) => Math.hypot(p.x - q.x, p.z - q.z) < LOOSE && Math.abs(p.y - q.y) < LOOSE);
+    for (const a of this.axes.filter((q) => near(q) && !this.phys.castShot(q.x + q.nx * GRIP, q.y + q.ny * GRIP, q.z + q.nz * GRIP, -q.nx, -q.ny, -q.nz, 2 * GRIP))) { this.axes = this.axes.filter((q) => q !== a); this.sink.send(null, "axe", { id: a.id, by: 0 }); }
+    for (const d of this.drops.filter(near)) {
+      const down = this.phys.rayDistance(d.x, d.y + GRIP, d.z, 0, -1, 0, DEEP) - GRIP; if (down < GRIP) continue;
+      this.drops = this.drops.filter((q) => q !== d); this.sink.send(null, "take", { id: d.id, by: 0 }); this.leaveDrop(d.weapon, d.ammo, d.x, d.y - down, d.z, d.fallen);
+    }
+    this.streaks.traffic.wake(near);
   }
   private clearDrops() { for (const d of this.drops) this.sink.send(null, "take", { id: d.id, by: 0 }); this.drops = []; }
   /** Items missing right now, for someone who just arrived. */

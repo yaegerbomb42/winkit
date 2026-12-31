@@ -33,3 +33,13 @@ export function enters(s: Solid, x: number, y: number, z: number, dx: number, dy
   }
   out.t = from; out.axis = axis; out.sign = sign; return true;
 }
+
+/** The point of a solid nearest to a place. */
+export function nearestOn(s: Solid, x: number, y: number, z: number): { x: number; y: number; z: number } {
+  const m = s.m, px = x - s.x, py = y - s.y, pz = z - s.z, out = { x: s.x, y: s.y, z: s.z };
+  for (let i = 0; i < 3; i++) {
+    const r = i * 3, h = i === 0 ? s.hx : i === 1 ? s.hy : s.hz, d = Math.min(Math.max(m[r]! * px + m[r + 1]! * py + m[r + 2]! * pz, -h), h);
+    out.x += m[r]! * d; out.y += m[r + 1]! * d; out.z += m[r + 2]! * d;
+  }
+  return out;
+}

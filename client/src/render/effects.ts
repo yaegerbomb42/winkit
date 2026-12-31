@@ -60,6 +60,10 @@ export class Effects {
   }
   reset() { this.decalBorn.fill(-1e9); for (let i = 0; i < DECAL.max; i++) this.decals.setMatrixAt(i, this.m.makeScale(0, 0, 0)); this.decals.instanceMatrix.needsUpdate = true; this.live = 0; }
 
+  /** Holes in something that is no longer there go with it. */
+  unmark(on: (p: Vec3) => boolean): void {
+    for (let i = 0; i < DECAL.max; i++) { if (this.decalBorn[i]! < 0) continue; this.decals.getMatrixAt(i, this.m); if (!on(this.v.setFromMatrixPosition(this.m))) continue; this.decalBorn[i] = -1e9; this.decals.setMatrixAt(i, this.m.makeScale(0, 0, 0)); this.decals.instanceMatrix.needsUpdate = true; }
+  }
   private emit(p: Partial<Particle>) {
     if (this.live >= this.parts.length) { // Full: recycle the oldest
       const old = this.parts.shift()!; this.parts.push(old); this.live--;
