@@ -1,6 +1,6 @@
 # How Farwake is put together
 
-**Beside Winkit, not in it.** `games/farwake` is a package of its own with its own lock file. It is not a workspace of the root, so the root's install, tests and build do not know about it. The page is served under `/farwake/`, and its socket is `/farwake/ws` on its own process (port 2568). The only change outside this folder is one optional tab in the lobby, in builds made with `VITE_FARWAKE=1`, and one CI workflow.
+**Beside Winkit, not in it.** `games/farwake` is a package of its own with its own lock file. It is not a workspace of the root, so the root's install, tests and build do not know about it. The page is served under `/farwake/`, and its socket is `/farwake/ws` on its own process (port 2568). Outside this folder there is one small button in the menu, in builds made with `VITE_FARWAKE=1`; `server/src/neighbour.ts`, which hands `/farwake/` to this server when `FARWAKE_URL` is set; and its container in `docker-compose.yml` and `deploy/vps.sh`. How it goes live is in the root's `docs/DEPLOY.md`.
 
 | Folder | What it holds | May use |
 |---|---|---|

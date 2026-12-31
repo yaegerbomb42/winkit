@@ -5,6 +5,7 @@ import { connect, type Socket } from "node:net";
 import express from "express";
 import { MAX_PLAYERS, type ServerStatus } from "@winkit/shared";
 import { logFault } from "./faults";
+import { neighbourFiles, neighbourSockets, type Neighbour } from "./neighbour";
 import { reports } from "./reports";
 import { profiles } from "./season/routes";
 import { shop } from "./shop/routes";
@@ -19,6 +20,8 @@ import { sendStatus, serveStatic, type Metrics, type WorkerInfo } from "./app";
  */
 export interface FrontOptions {
   port: number; host?: string; workers: number; /** Public matches allowed at once, and private or practice ones. */ lobbies: number; privateRooms: number; staticDir?: string; metrics?: boolean; ntfyUrl?: string | null; /** Where season progress is kept. Workers write to the same place. */ dataDir?: string | null; shop?: ShopSettings | null;
+  /** Where the other game is, if there is one. */
+  neighbour?: Neighbour | null;
   /** What to start for each worker. */
   entry: string; execArgv?: string[];
 }
@@ -78,6 +81,7 @@ export async function startFront(o: FrontOptions): Promise<Front> {
   });
   app.get("/status", async (_q, r) => { const all = await survey(); sendStatus(r, { players: all.reduce((n, x) => n + x.info.players, 0), matches: all.flatMap((x) => x.info.matches) } satisfies ServerStatus); });
   if (o.metrics) app.get("/metrics", async (_q, r) => { r.json(together((await Promise.all(up().map((w) => ask<Metrics>(w, "/metrics")))).filter((m) => m !== null))); });
+  if (o.neighbour) neighbourFiles(app, o.neighbour);
   app.use((q, r, next) => {
     const m = MATCHMAKE.exec(q.path); if (!m) { next(); return; }
     if (q.method !== "POST") { const w = up()[0]; if (w) void pass(q, r, w, null); else busy(r); return; }
@@ -91,7 +95,9 @@ export async function startFront(o: FrontOptions): Promise<Front> {
 
   await Promise.all(Array.from({ length: o.workers }, (_, i) => start(i)));
   const http = await new Promise<HttpServer>((done, failed) => { const s = app.listen(o.port, o.host ?? "0.0.0.0", () => done(s)); s.once("error", failed); });
+  const far = o.neighbour ? neighbourSockets(o.neighbour) : null;
   http.on("upgrade", (q: IncomingMessage, socket: Socket, head: Buffer) => {
+    if (far?.(q, socket, head)) return;
     const id = (q.url ?? "").split("/")[1], w = up().find((x) => x.id === id);
     if (w) bridge(q, socket, head, w.port); else socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
   });

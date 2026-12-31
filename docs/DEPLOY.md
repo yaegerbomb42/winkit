@@ -26,6 +26,16 @@ The site updates itself on every push, the server does not. After a change to th
 
 To use your own name: `WINKIT_HOST=play.example.com ./deploy/vps.sh`.
 
+### Farwake, the second game
+
+The same `./deploy/vps.sh` also starts Farwake at `/farwake/` and puts a small Play Farwake button in the menu. It needs no new port, name, certificate or change to your web server: the game server hands everything under `/farwake/` to a second container.
+
+- **It can't take Battle Royale down.** It has its own container with at most 0.8 of a core, 640 MB and 24 players, and comes last when the machine is busy. If it does not build, start or answer, its page says it is resting and nothing else changes.
+- **Its world** is in the Docker volume `winkit_farwake`. A copy: `docker compose --profile farwake exec farwake node --no-warnings -e "new (require('node:sqlite').DatabaseSync)('/data/alder.sqlite').exec(\"VACUUM INTO '/data/copy.sqlite'\")"`, then `docker compose --profile farwake cp farwake:/data/copy.sqlite .`
+- **Take it away, button included:** `FARWAKE=0 ./deploy/vps.sh`. The world is kept. `FARWAKE=1 ./deploy/vps.sh` brings it back. The choice is remembered.
+- **Stop it at once, without a release:** `docker compose --profile farwake stop farwake`
+- **Go back to the release before:** `git checkout <commit> && ./deploy/vps.sh`, and `git checkout main` when it is mended. The address `/release` names the commit that is running.
+
 ## 2. GitHub Pages
 
 In the repository: Settings, Pages, Source: **GitHub Actions**. Then connect it to the address the script printed:
@@ -65,6 +75,9 @@ WINKIT_HOST=play.example.com docker compose --profile tls up -d --build   # with
 | `SHOP_CONTACT` | server | none | Email or web address shown to buyers. Needed for real money |
 | `SHOP_PAGES` | server | `https://winkit.live`; `https://WINKIT_HOST` in Docker | Addresses of the pages that may sell, separated by commas. Stripe sends buyers back there |
 | `SHOP_COUNTRIES_OFF` | server | `BE,NL` | Countries crates are not sold to, as two-letter codes; `none` for no country |
+| `FARWAKE` | script, client build | 1 | The second game and its button; `0` for none |
+| `FARWAKE_URL` | server | none; set by the script | Where `/farwake/` is handed to |
+| `FARWAKE_CPUS`, `FARWAKE_PLAYERS` | compose | 0.8, 24 | The most Farwake may use, and take in |
 | `WINKIT_HOST` | compose, script | from your IP | Public name for the certificate |
 | `WINKIT_PORT` | compose, script | 2567 | Local port of the container |
 | `VITE_SERVER_URL` | client build | same origin | Where the match server is |
@@ -103,6 +116,7 @@ For real money use the live key and the signing secret of a live endpoint, and s
 ```sh
 docker compose --profile tls ps
 docker compose logs -f winkit
+docker compose --profile farwake logs -f farwake
 docker compose logs winkit | grep -E "\[(error|bug report|browser error)\]"   # what went wrong
 curl https://<host>/health
 curl https://<host>/status          # players online, and people and bots in each public match

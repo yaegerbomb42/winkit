@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { extname, join, normalize, resolve } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import { PROTOCOL, TICK, WS_PATH } from "../../shared/src/protocol.ts";
@@ -14,6 +15,7 @@ const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".j
 export async function serve(o: ServeOptions) {
   const store = new Store(o.data), region = new Region(store, { ...(o.most ? { most: o.most } : {}), ...(o.quiet !== undefined ? { quiet: o.quiet } : {}) }), say = (s: string): void => { if (o.log) console.log(`${new Date().toISOString()} ${s}`); }; let closing = false;
   const http = createServer((q, r) => answer(q, r)), wss = new WebSocketServer({ noServer: true, maxPayload: 8192, perMessageDeflate: false });
+  const zipped = new Map<string, Buffer>();
   function answer(q: IncomingMessage, r: ServerResponse): void {
     const url = new URL(q.url ?? "/", "http://x"), json = (code: number, body: unknown): void => { r.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" }); r.end(JSON.stringify(body)); };
     if (url.pathname === "/farwake/health") { json(closing ? 503 : 200, { ok: !closing, protocol: PROTOCOL, boot: region.boot }); return; }
@@ -22,7 +24,9 @@ export async function serve(o: ServeOptions) {
     if (!o.site || (q.method !== "GET" && q.method !== "HEAD")) { json(404, { error: "Not found" }); return; }
     // Development and one-container play only; in production a web server or the Winkit server hands out the files
     let path = decodeURIComponent(url.pathname); if (path === "/farwake") { r.writeHead(301, { Location: "/farwake/" }); r.end(); return; } if (path.endsWith("/")) path += "index.html"; const root = resolve(o.site), file = join(root, normalize(path)); if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) { json(404, { error: "Not found" }); return; }
-    r.writeHead(200, { "Content-Type": TYPES[extname(file)] ?? "application/octet-stream", "Content-Length": statSync(file).size, "Cache-Control": /[\\/]assets[\\/]/.test(file) ? "public, max-age=31536000, immutable" : "no-cache" }); if (q.method === "HEAD") r.end(); else createReadStream(file).pipe(r);
+    const st = statSync(file), tag = `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`, zip = /\.(js|css|html|json|svg)$/.test(file) && /\bgzip\b/.test(String(q.headers["accept-encoding"] ?? "")); if (q.headers["if-none-match"] === tag) { r.writeHead(304, { ETag: tag, "Cache-Control": "no-cache" }); r.end(); return; }
+    if (zip) { let b = zipped.get(tag + file); if (!b) zipped.set(tag + file, (b = gzipSync(readFileSync(file), { level: 9 }))); r.writeHead(200, { "Content-Type": TYPES[extname(file)] ?? "application/octet-stream", "Content-Length": b.length, "Content-Encoding": "gzip", Vary: "Accept-Encoding", ETag: tag, "Cache-Control": /[\\/]assets[\\/]/.test(file) ? "public, max-age=31536000, immutable" : "no-cache" }); r.end(q.method === "HEAD" ? undefined : b); return; }
+    r.writeHead(200, { ETag: tag, "Content-Type": TYPES[extname(file)] ?? "application/octet-stream", "Content-Length": st.size, "Cache-Control": /[\\/]assets[\\/]/.test(file) ? "public, max-age=31536000, immutable" : "no-cache" }); if (q.method === "HEAD") r.end(); else createReadStream(file).pipe(r);
   }
   http.on("upgrade", (q, socket, head) => {
     const path = (q.url ?? "").split("?")[0], from = q.headers.origin; if (path !== WS_PATH || closing) { socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"); return; }

@@ -8,7 +8,9 @@ COPY client/package.json client/
 RUN npm ci
 COPY . .
 ARG WINKIT_RELEASE
-RUN VITE_WINKIT_RELEASE="$WINKIT_RELEASE" npm run build
+# 1 puts the small Play Farwake button in the menu
+ARG VITE_FARWAKE
+RUN VITE_WINKIT_RELEASE="$WINKIT_RELEASE" VITE_FARWAKE="$VITE_FARWAKE" npm run build
 
 FROM node:22-slim
 WORKDIR /app

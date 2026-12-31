@@ -34,7 +34,7 @@ const MOST_ROWS = 14, END_ROWS = 7;
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** The way into the other game, a page of its own under /farwake/. Only in builds that carry it. */
-const FARWAKE = import.meta.env.VITE_FARWAKE === "1" ? `<nav class="modes" aria-label="Games"><a class="on" aria-current="page">Battle Royale</a><a href="${import.meta.env.BASE_URL}farwake/">Farwake</a></nav>` : "";
+const FARWAKE = import.meta.env.VITE_FARWAKE === "1" ? `<a class="farwake" href="${import.meta.env.BASE_URL}farwake/">Play Farwake</a>` : "";
 export class UI {
   private buildBar!: BuildBar; private map!: Minimap; private hits = new Map<number, { e: HTMLElement; sum: number; t: number }>(); private talkers = "";
   private screens = $("#screens"); private hudEl = $("#hud"); private game!: Game; private h: Record<string, HTMLElement> = {}; private cache = new Map<HTMLElement, string>(); private marks = new Map<number, HTMLElement>(); private pilotHud!: PilotHud; private hurtT = 0; private lobbyOpen = false; private endTitle = ""; private film: HTMLElement | null = null; private refresh: (() => void) | null = null;

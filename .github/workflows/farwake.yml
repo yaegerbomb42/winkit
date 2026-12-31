@@ -3,7 +3,7 @@ name: farwake
 on:
   push:
     branches-ignore: [main]
-    paths: ["games/farwake/**", ".github/workflows/farwake.yml"]
+    paths: ["games/farwake/**", ".github/workflows/farwake.yml", "deploy/**", "docker-compose.yml", "Dockerfile", "server/src/**"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,3 +40,33 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "shots-${{ matrix.scenario }}", path: games/farwake/output/shots, if-no-files-found: ignore, retention-days: 7 }
+  # The whole release, put up by the real script the way the VPS runs it: behind somebody else's web server
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults: { run: { working-directory: . } }
+    env: { WINKIT_HOST: 127.0.0.1, NTFY_URL: "", WORKERS: 2 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: games/farwake/package-lock.json }
+      - run: sudo python3 -m http.server 80 >/dev/null 2>&1 &
+      - run: npm ci
+        working-directory: games/farwake
+      - name: First release, without Farwake, as the VPS is today
+        run: FARWAKE=0 ./deploy/vps.sh && curl -fsS localhost:2567/health && test "$(curl -s -o /dev/null -w '%{http_code}' localhost:2567/farwake/)" = 404
+      - name: The update that brings it
+        run: FARWAKE=1 ./deploy/vps.sh && docker compose --profile farwake ps && curl -fsS localhost:2567/farwake/health
+      - name: A visit in a real browser
+        run: node tests/browser/visit.mjs http://127.0.0.1:2567
+        working-directory: games/farwake
+        env: { SHOTS: output/shots }
+      - name: Battle Royale while Farwake is full, dead and back
+        run: node games/farwake/tests/stack.mjs
+      - name: The way back
+        run: FARWAKE=0 ./deploy/vps.sh && curl -fsS localhost:2567/health && test "$(curl -s -o /dev/null -w '%{http_code}' localhost:2567/farwake/)" = 404 && docker volume ls | grep farwake
+      - if: always()
+        run: docker compose --profile farwake logs --tail 40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots-visit, path: games/farwake/output/shots, if-no-files-found: ignore, retention-days: 7 }
