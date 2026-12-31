@@ -10,10 +10,10 @@ export function callLine(k: KitState, tick: number): CallLine {
 }
 /** The line and the button for calling a class in. `said` is told once when it may be called. */
 export class ClassCall {
-  private kit = NONE; private seen = ""; private was = false; private readonly line = document.createElement("div"); private readonly touch: HTMLElement | null;
-  constructor(home: HTMLElement, private readonly said: () => void) {
-    this.line.className = "clscall"; this.line.setAttribute("role", "status"); this.line.hidden = true; home.append(this.line); this.touch = document.querySelector<HTMLElement>("#touch [data-k]");
-  }
+  private kit = NONE; private seen = ""; private was = false; private readonly line = document.createElement("div"); private touch: HTMLElement | null = null;
+  constructor(private readonly said: () => void) { this.line.className = "clscall"; this.line.setAttribute("role", "status"); this.line.hidden = true; }
+  /** Into the page, once the rest of what is on screen during a match has been built. */
+  mount(hud: HTMLElement): void { hud.append(this.line); this.touch = document.querySelector<HTMLElement>("#touch [data-k]"); }
   tell(k: KitState): void { this.kit = k; }
   reset(): void { this.kit = NONE; this.was = false; this.draw(0, false, false); }
   /** Every frame; touches the page only when the text changes. */
