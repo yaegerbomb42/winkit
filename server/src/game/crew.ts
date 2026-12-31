@@ -13,7 +13,7 @@ const NAMES = [
   "Umber", "Vetch", "Willow", "Yarrow", "Aspen", "Bramble", "Cobalt", "Dapple", "Finch", "Grouse", "Heron", "Ivy", "Jackdaw", "Larch", "Magpie", "Oriole", "Plover", "Rowan", "Slate", "Teal",
 ];
 /** From somebody's first match to a good player. Nobody is perfect. */
-/** Rays spent each tick on finding ways, for this match and any other that shares them. */
+/** Rays spent each tick on finding ways for this match. */
 const WAY_RAYS = 150;
 const EASIEST = 0.05, HARDEST = 0.7;
 

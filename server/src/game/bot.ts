@@ -2,6 +2,7 @@ import {
   BTN, HEALTH, ST, aloft, crossesGap, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE,
   type Command, type Drop, type ItemKind, type Vec3,
 } from "@winkit/shared";
+import { Breach, inTheWay, type Answer, type Obstacle } from "./breach";
 import type { Match } from "./match";
 import type { Nav, Plan, Spot } from "./nav";
 import type { Player } from "./player";
@@ -16,8 +17,8 @@ import { ClimbOut, Jump, detour, edgeAhead, onLand, stepsOff } from "./ways";
 const THINK_EVERY = 8;
 const SIGHT = 95, NOTICE = 14, FIELD_OF_VIEW = 1.25, LOOKS = 4;
 const ITEM_RANGE = 45, GOAL_REACHED = 4, FALLOUT_MARGIN = 32;
-/** Close enough to pick something up, and to turn toward the next corner. */
-const AT_ITEM = 0.9, AT_CORNER = 0.4;
+/** Close enough to pick something up, to shoot down what is in the way, and to turn toward the next corner. */
+const AT_ITEM = 0.9, AT_WALL = 1.3, AT_CORNER = 0.4;
 /** Everyone looks for a weapon first: nobody starts a fight this early, though they answer one. */
 const OPENING = 9 * TICK_RATE;
 /** A goal nobody reaches is dropped after this many ticks. */
@@ -71,6 +72,8 @@ export class Bot {
   private loot = 0; private left = new Set<number>();
   private fleeing = false; private planned = 0; private huntUntil = 0; private slide = 0;
   private readonly jumper: Jump; private readonly climber = new ClimbOut(); private climbing = false;
+  /** Something people built that is in the way, and what to do about it. */
+  private met: Obstacle | null = null; private answer: Answer = "walk"; private readonly breach = new Breach();
   private spawned = -1; private health = HEALTH;
 
   /** `skill` runs from 0 (slow and wild) to 1 (quick and steady). */
@@ -86,13 +89,13 @@ export class Bot {
     if (aloft(p.sim)) return this.fall(m, p);
     if (m.phase === "live") this.liveSince = Math.min(this.liveSince, m.tickNo); else this.liveSince = Infinity;
     this.seq = Math.max(this.seq, p.lastSeq); this.jump = this.leap = false;
-    if (m.phase !== "countdown" && (m.tickNo + this.id) % STUCK_EVERY === 0) this.checkStuck(p); // Nobody can move before the start
+    if (m.phase !== "countdown" && (m.tickNo + this.id) % STUCK_EVERY === 0) this.checkStuck(m, p); // Nobody can move before the start
     if (this.plan?.way) { this.path = this.plan.way; this.plan = null; }
-    if ((m.tickNo + this.id) % THINK_EVERY === 0) { this.look(m, p); this.choose(m, p); this.heading = this.route(m, p); this.reward(m, p); }
+    if ((m.tickNo + this.id) % THINK_EVERY === 0) { this.look(m, p); this.choose(m, p); this.heading = this.route(m, p); this.minds(m, p); this.reward(m, p); }
     else if (this.path.length) this.heading = this.route(m, p); // Corners need a steady hand
     const enemy = this.enemy(m);
     if (this.fleeing && (this.item < 0 || p.health > HURT * 1.5)) this.fleeing = false;
-    return enemy && !this.fleeing ? this.fight(m, p, enemy) : this.travel(m, p);
+    return enemy && !this.fleeing ? this.fight(m, p, enemy) : this.met && this.answer !== "walk" ? this.force(m, p, this.met) : this.travel(m, p);
   }
 
   /** In the plane, and on the way down. The quiet opening begins on the ground. */
@@ -102,7 +105,7 @@ export class Bot {
   }
 
   private reborn(p: Player) {
-    this.spawned = p.spawnTick; this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.crate = this.skipped = 0; this.loot = 0; this.stay(); this.given.clear(); this.left.clear(); this.stuck = 0; this.health = p.health;
+    this.spawned = p.spawnTick; this.met = null; this.answer = "walk"; this.breach.reset(); this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.crate = this.skipped = 0; this.loot = 0; this.stay(); this.given.clear(); this.left.clear(); this.stuck = 0; this.health = p.health;
     this.yaw = this.heading = p.sim.yaw; this.pitch = 0; this.markX = p.sim.x; this.markZ = p.sim.z; this.lastSeen = -999;
   }
   private enemy(m: Match): Player | null { const q = this.target ? m.players.get(this.target) : undefined; return q?.alive ? q : null; }
@@ -218,9 +221,15 @@ export class Bot {
     }
     return best;
   }
-  private checkStuck(p: Player) {
+  /** Looks for pieces on the way to the next corner. A way that is known already leads around them, or through where that is shorter. */
+  private minds(m: Match, p: Player) {
+    const s = p.sim, to = this.path[0] ?? (this.goal && detour(m.phys.map, s, this.goal)); this.met = to && !this.climbing ? inTheWay(m.phys, s, to, this.stuck > 0) : null;
+    this.answer = this.breach.decide(this.met, m.tickNo, { ask: this.goal !== null && Math.abs(s.y) < 0.6, waiting: this.plan !== null });
+    if (this.answer === "ask") { this.ask(s, detour(m.phys.map, s, this.goal!)); this.answer = "walk"; }
+  }
+  private checkStuck(m: Match, p: Player) {
     const s = p.sim, moved = Math.hypot(s.x - this.markX, s.z - this.markZ); this.markX = s.x; this.markZ = s.z;
-    if (moved > STUCK_DISTANCE || !this.goal) { this.stuck = 0; return; }
+    if (moved > STUCK_DISTANCE || !this.goal || (this.answer !== "walk" && this.breach.busy(m.tickNo))) { this.stuck = 0; return; }
     this.stuck++; this.jump = true;
     if (this.stuck % 3 === 2) this.side = -this.side;
     if (this.stuck === 3) this.leap = true; // Pounce clears most things
@@ -241,6 +250,17 @@ export class Bot {
     if (b & BTN.sprint && !brink && !this.path.length && s.grounded && this.rnd() < 0.002) this.jump = true;
     if (m.tickNo > this.glanceUntil) { this.glanceUntil = m.tickNo + between(this.rnd(), GLANCE_MIN, GLANCE_MAX); this.glance = this.rnd() < 0.55 ? 0 : (this.rnd() * 2 - 1) * GLANCE; }
     this.turn(this.heading + (this.fleeing || away < GOAL_REACHED || this.stuck ? 0 : this.glance), 0, 0.11); return this.command(m, b, 0, away < AT_ITEM && !this.climbing ? 0.3 : 1, this.heading);
+  }
+
+  /** Opens the door in the way, climbs over what is low, and shoots down the rest. */
+  private force(m: Match, p: Player, at: Obstacle): Command {
+    const s = p.sim, eye = eyePosition(s), yaw = Math.atan2(-(at.x - s.x), -(at.z - s.z)), g = WEAPONS[s.weapon]!;
+    if (this.answer === "knock") { this.turn(yaw, 0, 0.14); return this.command(m, BTN.sprint | this.pulse(m, BTN.use), 0, 1, yaw); }
+    if (this.answer === "climb") { this.jump = (m.tickNo + this.id) % 40 < 30; this.turn(yaw, 0, 0.14); return this.command(m, 0, 0, 1, yaw); }
+    this.turn(yaw, Math.atan2(at.y - eye.y, Math.max(0.3, at.far)), 0.12); const other = s.holster >= 0 && s.holster !== s.weapon;
+    if (other && (g.blast || (s.weapon === WP.knife && s.holsterAmmo > 0 && !WEAPONS[s.holster]!.blast))) return this.command(m, this.pulse(m, BTN.swap), 0, 0, yaw); // Nothing that goes off in one's own face
+    const b = s.ammo <= 0 ? this.pulse(m, BTN.reload) : Math.abs(wrapAngle(yaw - this.yaw)) < 0.15 ? this.trigger(m, s.weapon, at.far) : 0;
+    return this.command(m, b, 0, at.far > AT_WALL ? 0.5 : 0, yaw);
   }
 
   /** Runs most of the time, walks and listens for the rest. */

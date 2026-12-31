@@ -17,6 +17,8 @@ export interface MapBox {
   move: boolean; shot: boolean; vis: boolean;
   /** Part of the furniture: only drawn close by, and never seen from below. */
   fine: boolean;
+  /** A door that is shut: it stops everything, but whoever wants through can open it. */
+  shut?: boolean;
 }
 export interface MapCylinder {
   x: number; y: number; z: number; r: number; h: number; axis: "x" | "y" | "z"; mat: Material; tint: number;

@@ -6,7 +6,9 @@ export const KIND = { wall: 0, half: 1, doorway: 2, window: 3, floor: 4, ramp: 5
 export const KINDS = Object.keys(KIND).length;
 /** One cell: metres along each side, centimetres from one level to the next. Whoever jumps off a floor and pulls themselves up reaches 3.33 m. */
 export const CELL_SIDE = 3, LEVEL = 340;
-const THICK = 0.2, SLAB = 0.15, HALF = 1.2, OPENING = 1.4, DOOR_TOP = 2.2, SILL = 1.1, WINDOW_TOP = 2;
+/** The hole in a doorway, in metres. */
+export const OPENING = 1.4, DOOR_TOP = 2.2;
+const THICK = 0.2, SLAB = 0.15, HALF = 1.2, SILL = 1.1, WINDOW_TOP = 2;
 /** Cells and centimetres beyond any map. */
 const FAR_CELL = 1000, FAR_HEIGHT = 30_000;
 
@@ -15,8 +17,8 @@ const FAR_CELL = 1000, FAR_HEIGHT = 30_000;
  * `turn` counts quarter turns from north (-Z) by way of west: the edge a wall stands on, or the way a ramp climbs.
  */
 export interface Place { kind: number; i: number; j: number; turn: number; h: number }
-/** Number, kind, i, j, turn, h, and how broken it looks: 0 whole, 1 cracked, 2 nearly gone. */
-export type PieceRow = [id: number, kind: number, i: number, j: number, turn: number, h: number, crack: number];
+/** Number, kind, i, j, turn, h, how broken it looks: 0 whole, 1 cracked, 2 nearly gone; and for a doorway how its door stands, see DOOR. */
+export type PieceRow = [id: number, kind: number, i: number, j: number, turn: number, h: number, crack: number, door?: number];
 /** Why something was not built. `now`: not alive, on foot and free to move. */
 export type Refusal = "now" | "reach" | "map" | "taken" | "support" | "person" | "item" | "charges" | "full";
 
@@ -59,7 +61,7 @@ function slope(p: Place, turn: number, run: number, rise: number, back: number):
 const HIGH = LEVEL / 100, GAP = (CELL_SIDE - OPENING) / 2;
 const sides = (p: Place, y0: number, y1: number): MapBox[] => [panel(p, 0, GAP, y0, y1), panel(p, CELL_SIDE - GAP, CELL_SIDE, y0, y1)];
 
-/** What a piece is made of, for walking, shooting and drawing alike. */
+/** What a piece is made of, for walking, shooting and drawing alike. A doorway comes without its door, see `solidsOf`. */
 export function boxesOf(p: Place): MapBox[] {
   const { x, z } = middleOf(p), half = CELL_SIDE / 2;
   switch (p.kind) {

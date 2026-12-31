@@ -65,6 +65,8 @@ export interface ServerMessages {
   piece: PieceRow;
   crack: [id: number, crack: number];
   gone: number[];
+  /** A door stands differently now, see DOOR; `kicked` tells how. */
+  door: { id: number; door: number; kicked: boolean };
   /** To the builder alone: the tick at which all charges are back, and why something was not built. */
   charges: { full: number };
   refused: { why: Refusal };

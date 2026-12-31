@@ -51,6 +51,8 @@ type Hits = Map<Player, { amount: number; region: number; distance: number }>;
 const THE_VOID = -32;
 /** A gun falls from knee height, at most this many metres. */
 const KNEE = 0.5, DEEP = 300;
+/** A blade reaches no further than this, in metres, and opens doors instead of chipping at them. */
+const BLADE = 3;
 /** How far from the middle of a piece that broke something may have hung on to it, and how close to a surface it holds, in metres. */
 const LOOSE = 5, GRIP = 0.1;
 
@@ -319,7 +321,7 @@ export class Match {
     while (p.queue.length && p.budget >= 1 && p.alive) {
       const c = p.queue.shift()!;
       p.budget--; p.lastSeq = c.seq;
-      this.advance(p, c); p.trackUse();
+      this.advance(p, c); p.trackUse(); this.building.charge(p);
       const ev = this.out.ev;
       if (ev & EV.pounce) this.power(p, PW.pounce); if (ev & EV.flash) this.power(p, PW.flash); if (ev & EV.mega) this.power(p, PW.mega);
       if (ev & EV.shield) { p.raiseShield(POWER.shieldHealth); this.power(p, PW.shield); }
@@ -399,7 +401,7 @@ export class Match {
   private hitscan(p: Player, range: number, seen: number, mega: boolean, hits: Hits | null = null) {
     let { ox, oy, oz, dx, dy, dz } = this.out, gone = 0; const t = this.tickNo;
     for (let leg = 0; ; leg++) {
-      const wall = this.phys.castShot(ox, oy, oz, dx, dy, dz, range - gone), piece = wall?.piece ?? 0, max = wall ? wall.distance : range - gone;
+      const wall = this.phys.castShot(ox, oy, oz, dx, dy, dz, range - gone), piece = wall?.piece ?? 0, door = wall?.door ?? false, max = wall ? wall.distance : range - gone;
       const ev: ShotEvent = { id: p.id, chain: leg > 0, x: 0, y: 0, z: 0, nx: wall?.nx ?? 0, ny: wall?.ny ?? 0, nz: wall?.nz ?? 0, surface: wall?.material ?? SURFACE_NONE };
       const fat = mega ? POWER.megaRadius : 0, hit = this.firstBody(p, seen, ox, oy, oz, dx, dy, dz, max, fat), reach = hit ? hit.distance : max;
       const bark = this.streaks.shootDog(p, t - seen, ox, oy, oz, dx, dy, dz, reach, fat, weaponDamage(p.sim.weapon, REGION.chest, gone + reach) * (mega ? POWER.megaDamage : 1)), d = bark < 0 ? reach : bark;
@@ -412,6 +414,7 @@ export class Match {
         hits.set(hit.who, { amount: more + (was?.amount ?? 0), region: Math.min(hit.region, was?.region ?? hit.region), distance: gone + d }); return;
       }
       if (hit) { if (t >= hit.who.protectedUntil) this.damage(p, hit.who, hit.region, gone + d, t - seen, p.sim.weapon, mega); return; }
+      if (door && range < BLADE && this.building.kick(p, piece)) return;
       if (piece) this.building.hurt([[piece, weaponDamage(p.sim.weapon, REGION.chest, gone + d) * (mega ? POWER.megaDamage : 1)]]);
       else if (wall) this.scenery.struck(p, ev.x, ev.y, ev.z);
       if (!wall || !mega || leg >= POWER.bounces) return;
@@ -555,7 +558,7 @@ export class Match {
   /** Pressing E near something takes it, if it would do any good. One press takes at most one weapon. */
   private tryPickups() {
     this.users.length = 0; for (const p of this.players.values()) if (p.alive && p.using) this.users.push(p);
-    if (this.users.length) { this.stepPickups(); this.stepDrops(); }
+    if (this.users.length) { this.stepPickups(); this.stepDrops(); for (const p of this.users) if (p.canTake && this.building.use(p)) p.canTake = false; }
     for (const p of this.players.values()) p.endUse();
   }
   private stepPickups() {

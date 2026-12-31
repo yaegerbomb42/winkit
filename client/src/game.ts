@@ -1,8 +1,8 @@
 import { flung } from "./render/fling";
 import * as THREE from "three";
 import {
-  BELL, BTN, CAUSE, VEHICLES, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, boxesOf, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, spring, viewDir, zoneMargin,
-  type Crate, type EntitySample, type KillClip, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
+  BELL, BTN, CAUSE, VEHICLES, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, strideLength, shownName, spring, viewDir, zoneMargin,
+  type Solid, type Crate, type EntitySample, type KillClip, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { whyNot } from "./build-bar";
 import { BuildMode } from "./build-mode";
@@ -143,6 +143,7 @@ export class Game {
       progress: (m) => { for (const name of this.season.got(m)) this.ui.notice(`Unlocked: ${name}`); this.ui.progress(); },
       piece: (m) => { this.built.put(m); this.building.arrived(m); const p = this.built.at(m[0]); if (p) this.audio.at("hit_wood", { ...middleOf(p), y: p.h / 100 + 1 }, 0.9, 38, 0.72 + Math.random() * 0.1); },
       gone: (m) => this.torn(m),
+      door: (m) => this.swung(m.id, m.door, m.kicked),
       crack: (m) => { this.built.crack(m); const p = this.built.at(m[0]); if (p) this.audio.at("hit_wood", { ...middleOf(p), y: p.h / 100 + 1 }, 0.9, 38, 0.6); },
       charges: (m) => this.building.charges(m.full),
       refused: (m) => this.building.refused(m.why),
@@ -247,11 +248,19 @@ export class Game {
   }
   /** Pictures without a builder: films, planes, the lobby and the menus. Nothing is in hand there, and what stands is what stands now. */
   private handsFree(): void { this.input.building = false; this.building.stop(); this.view.built.show(null); this.showBuilt(); }
-  private showBuilt(): void { if (this.view.built.sync(this.built.version, () => this.built.rows())) this.view.renderer.shadowMap.needsUpdate = true; }
+  private showBuilt(): void { if (this.view.built.sync(this.built.version, () => this.built.rows(), performance.now())) this.view.renderer.shadowMap.needsUpdate = true; }
+  /** A door opens, shuts or flies open. */
+  private swung(id: number, door: number, kicked: boolean): void {
+    const old = this.built.solids(id).slice(-1).map(solidOf), p = this.built.door(id, door); if (!p) return; this.unmark(old); if (kicked) this.view.built.doors.fling(id);
+    const { x, z } = middleOf(p), at = { x, y: p.h / 100 + 1.1, z }; this.audio.at(kicked ? "doorKick" : door === DOOR.shut ? "doorShut" : "doorOpen", at, kicked ? 1.2 : 0.8, kicked ? 55 : 28, 0.95 + Math.random() * 0.1);
+    if (kicked) this.view.effects.dust(x, at.y, z, 5, 0.4);
+  }
+  /** No bullet holes left in the air where something was. */
+  private unmark(solids: readonly Solid[]): void { this.view.effects.unmark((p) => solids.some((s) => { const q = nearestOn(s, p.x, p.y, p.z); return Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z) < HOLE_DEPTH; })); }
   /** Pieces came down: dust, a crash, and no bullet holes left in the air. */
   private torn(ids: readonly number[]): void {
-    const places = ids.flatMap((id) => this.built.at(id) ?? []), solids = places.flatMap((p) => boxesOf(p).map(solidOf)); this.built.gone(ids);
-    this.view.effects.unmark((p) => solids.some((s) => { const q = nearestOn(s, p.x, p.y, p.z); return Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z) < HOLE_DEPTH; }));
+    const places = ids.flatMap((id) => this.built.at(id) ?? []), solids = ids.flatMap((id) => this.built.solids(id).map(solidOf)); this.built.gone(ids);
+    this.unmark(solids);
     for (const p of places.slice(0, MOST_DUST)) { const { x, z } = middleOf(p); for (const y of [0.4, 1.6]) this.view.effects.dust(x, p.h / 100 + y, z, 5, 0.5); }
     const first = places[0]; if (first) this.audio.at("crash", { ...middleOf(first), y: first.h / 100 + 1 }, places.length > 1 ? 0.8 : 0.5, 60, 1.3);
   }
@@ -555,7 +564,7 @@ export class Game {
       return `[${key}] Pick up ${ITEMS[it.kind].name}`;
     }
     for (const d of this.view.loose.drops()) if (canTakeDrop(me, d)) return `[${key}] Pick up ${WEAPONS[d.weapon]?.name ?? "weapon"}`;
-    return "";
+    const door = this.canBuild ? doorFor(this.phys, this.predict.cur, this.built.doors()) : null; return door ? `[${key}] ${door.door === DOOR.shut ? "Open" : "Close"} door` : "";
   }
   private heightAbove(p: Vec3): number { const d = this.phys.rayDistance(p.x, p.y, p.z, 0, -1, 0, 260); return d < 0 ? p.y : d; }
   radiusOf(i: number) { return this.zone ? blastRadius(this.zone, this.zone.blasts[i]!, this.zoneTime) : 0; }

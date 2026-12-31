@@ -11,6 +11,7 @@ export * from "./solid";
 export * from "./building";
 export * from "./structure";
 export * from "./site";
+export * from "./doors";
 export * from "./physics";
 export * from "./streaks";
 export * from "./sim";

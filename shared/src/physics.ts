@@ -7,7 +7,7 @@ import { enters, solidOf, type Entry, type Solid } from "./solid";
 let ready: Promise<void> | null = null;
 export const initPhysics = () => (ready ??= RAPIER.init() as Promise<void>);
 
-export interface RayHit { distance: number; nx: number; ny: number; nz: number; material: number; /** What stood there and can be broken, by the number it was put with; 0 is the map. */ piece: number }
+export interface RayHit { distance: number; nx: number; ny: number; nz: number; material: number; /** What stood there and can be broken, by the number it was put with; 0 is the map. */ piece: number; /** It is a door of such a piece, and shut. */ door: boolean }
 
 const SHOT = 0xffff0001, MOVEABLE = 0xffff0002; // (membership << 16) | filter
 const CELL = 4;
@@ -36,7 +36,7 @@ export class WorldPhysics {
   private materials = new Map<number, number>();
   private walls = new Map<number, Solid>();
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
-  private hit: RayHit = { distance: 0, nx: 0, ny: 0, nz: 0, material: 0, piece: 0 };
+  private hit: RayHit = { distance: 0, nx: 0, ny: 0, nz: 0, material: 0, piece: 0, door: false };
   private entry: Entry = { t: 0, axis: 0, sign: 0 };
   private grid: Solid[][] = [];
   private gw: number; private gh: number; private ox: number; private oz: number;
@@ -45,9 +45,11 @@ export class WorldPhysics {
   /** What stands in this match only; the shared map has none. */
   private own: Pieces | null = null;
   private near: Solid[] = [];
+  /** The map as all matches share it, without anything that was put up. */
+  readonly shared: WorldPhysics;
 
   constructor(readonly map: GameMap, base?: WorldPhysics) {
-    this.ladders = map.ladders;
+    this.shared = base?.shared ?? this; this.ladders = map.ladders;
     this.rapier = base?.rapier ?? new RAPIER.World({ x: 0, y: 0, z: 0 });
     this.ox = -map.bounds.x - 8; this.oz = -map.bounds.z - 8;
     this.gw = Math.ceil((-this.ox * 2) / CELL); this.gh = Math.ceil((-this.oz * 2) / CELL);
@@ -69,6 +71,11 @@ export class WorldPhysics {
   clearPieces(): void { this.own?.clear(); }
   /** How many stand in this match. */
   get pieces(): number { return this.own?.size ?? 0; }
+
+  /** The first piece that stops people on a line; the map does not count. Far cheaper than a ray through everything. */
+  pieceAhead(x: number, y: number, z: number, dx: number, dy: number, dz: number, max: number): PieceHit | null { return this.pieceOn(x, y, z, dx, dy, dz, max, true); }
+  /** Differs after every change to the pieces near a place; 0 where none stands. */
+  builtAt(x: number, z: number): number { return this.own?.stampAt(x, z) ?? 0; }
 
   private add(b: MapBox) {
     const q = turnOf(b);
@@ -98,10 +105,10 @@ export class WorldPhysics {
     const r = this.ray; r.origin.x = x; r.origin.y = y; r.origin.z = z; r.dir.x = dx; r.dir.y = dy; r.dir.z = dz;
     const h = this.rapier.castRayAndGetNormal(r, max, true, undefined, SHOT);
     const o = this.hit, p = this.pieceOn(x, y, z, dx, dy, dz, h ? h.timeOfImpact : max);
-    if (p) { o.distance = p.distance; o.nx = p.nx; o.ny = p.ny; o.nz = p.nz; o.material = p.material; o.piece = p.piece; return o; }
+    if (p) { o.distance = p.distance; o.nx = p.nx; o.ny = p.ny; o.nz = p.nz; o.material = p.material; o.piece = p.piece; o.door = p.door; return o; }
     if (!h) return null;
     o.distance = h.timeOfImpact; o.nx = h.normal.x; o.ny = h.normal.y; o.nz = h.normal.z;
-    o.material = this.materials.get(h.collider.handle) ?? 0; o.piece = 0;
+    o.material = this.materials.get(h.collider.handle) ?? 0; o.piece = 0; o.door = false;
     return o;
   }
   /** Distance to the nearest bullet-blocking surface, or -1. */
