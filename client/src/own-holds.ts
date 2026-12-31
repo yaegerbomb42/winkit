@@ -25,7 +25,7 @@ export class OwnHolds {
     const l = climbing ? this.ladder : null, e = over ? this.edge : null, firm = e ? grasp(e, at.x, at.z) : 0;
     if (l) { this.onLadder(this.left, l, at.y, -1, s.vy); this.onLadder(this.right, l, at.y, 1, s.vy); }
     if (e) for (const [h, side] of [[this.left, -1], [this.right, 1]] as const) { h.at.x = e.x + e.ax * PALM - e.az * side * APART; h.at.y = e.y + PALM; h.at.z = e.z + e.az * PALM + e.ax * side * APART; }
-    this.left.k += ((l ? 1 : firm) - this.left.k) * ease(16); this.right.k += ((l ? 1 : e && this.single ? 0 : firm) - this.right.k) * ease(16);
+    const left = l ? 1 : firm, right = this.single && e ? 0 : left; this.left.k += (left - this.left.k) * ease(16); this.right.k += (right - this.right.k) * ease(16);
     // The body swings to the hand that holds, and tips over as it goes over
     const pace = clamp(s.vy / MOVE.climb, -1, 1), lean = l ? Math.sin((at.y / 0.8) * Math.PI * 2) * 0.011 * Math.abs(pace) * (1 - slidingDown(s.vy)) : 0, half = over ? Math.sin(clamp(s.modeT / Math.max(s.mdur, 0.01), 0, 1) * Math.PI) : 0;
     this.roll += (lean + half * (this.single ? 0.045 : 0.02) - this.roll) * ease(14);

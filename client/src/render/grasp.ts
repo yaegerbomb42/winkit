@@ -19,7 +19,7 @@ function buildFist(side: 1 | -1): THREE.BufferGeometry {
 
 /** My two hands while they hold on to a ladder or an edge. Drawn with the gun, so they never sink into the wall. */
 export class Grasp {
-  readonly root = new THREE.Group(); private hands: readonly [THREE.Mesh, THREE.Mesh]; private to = new THREE.Vector3(); private back = new THREE.Quaternion();
+  readonly root = new THREE.Group(); private readonly hands: readonly [THREE.Mesh, THREE.Mesh]; private readonly to = new THREE.Vector3(); private readonly back = new THREE.Quaternion();
   constructor(sleeves: THREE.Material) {
     this.hands = [new THREE.Mesh(buildFist(-1), sleeves), new THREE.Mesh(buildFist(1), sleeves)];
     for (const h of this.hands) { h.visible = false; h.frustumCulled = false; this.root.add(h); }
