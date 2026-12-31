@@ -26,6 +26,7 @@ export * from "./zone";
 export * from "./planes";
 export * from "./cabin";
 export * from "./protocol";
+export * from "./skins";
 export * from "./season";
 export * from "./pickups";
 export * from "./crates";

@@ -26,7 +26,8 @@ if [ -z "${WINKIT_HOST:-}" ]; then
   WINKIT_HOST="${IP//./-}.sslip.io"   # A public name that always resolves to that address.
 fi
 printf 'WINKIT_HOST=%s\nLOBBIES=%s\nPRIVATE_ROOMS=%s\nWORKERS=%s\nMETRICS=%s\nWINKIT_PORT=%s\nNTFY_URL=%s\n' "$WINKIT_HOST" "${LOBBIES:-2}" "${PRIVATE_ROOMS:-2}" "${WORKERS:-$((CORES > 1 ? CORES - 1 : 1))}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" "${NTFY_URL-https://ntfy.sh/winkit}" > .env
-env | grep "^BUILD_" >> .env || true # Settings of building that were given now or before
+env | grep -E "^(BUILD|SHOP|STRIPE)_" >> .env || true # Settings of building and the shop that were given now or before
+chmod 600 .env # It may hold keys
 
 OURS="$($DOCKER compose --profile tls ps -q caddy 2>/dev/null || true)"
 if [ -z "$OURS" ] && ss -ltnH '( sport = :80 or sport = :443 )' | grep -q .; then

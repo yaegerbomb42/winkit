@@ -14,6 +14,8 @@ export function myPass(): string {
   try { (keeper ?? localStorage).setItem(KEY, kept); } catch { /* As above */ }
   return kept;
 }
+/** Goes on with what belongs to another secret, written down somewhere else. */
+export function usePass(p: string): void { if (!isPass(p)) return; kept = p; try { (keeper ?? localStorage).setItem(KEY, p); } catch { /* Lasts for this visit */ } }
 export function dropPass(): void { kept = ""; try { (keeper ?? localStorage).removeItem(KEY); } catch { /* Nothing was stored */ } }
 export const lookOf = (row: { look?: number } | null | undefined): Look => (row?.look ? unpackLook(row.look) : PLAIN);
 

@@ -114,6 +114,7 @@ export class UI {
     form.onsubmit = (e) => { e.preventDefault(); join(false); }; $(".watch", n).onclick = () => join(true); $(".set", n).onclick = () => this.settings(() => this.showMenu()); $(".bug", n).onclick = () => this.report(() => this.showMenu());
     if (invite) { code.value = invite; openJoin(); err.textContent = error || "You have been invited. Join when you are ready."; }
     this.screens.replaceChildren(n); showLobbies($(".live", n), SERVER_URL); this.seasonCard($(".season", n));
+    if (import.meta.env.VITE_PORTAL !== "crazygames") void import("./shop/menu").then((m) => m.offerSkins(n, this.game, (s) => this.show(s), () => this.showMenu())).catch(() => {}); // The menu works without it
   }
   /** Stays away until the server has answered, so nobody sees an empty season. */
   private seasonCard(b: HTMLElement): void {

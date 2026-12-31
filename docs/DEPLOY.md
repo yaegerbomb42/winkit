@@ -57,11 +57,44 @@ WINKIT_HOST=play.example.com docker compose --profile tls up -d --build   # with
 | `BUILD_PER_PLAYER`, `BUILD_PER_MATCH` | server | 120, 1500 | Pieces standing at once. Past the first, somebody's oldest piece goes. Values out of bounds are ignored |
 | `METRICS` | server | 0 | `1` enables `/metrics`. Caddy never exposes it publicly |
 | `NTFY_URL` | server | `https://ntfy.sh/winkit` in Docker, else empty | Where bug reports are sent as phone notifications. Anyone who knows a topic's name can read it and write to it, so a name that is hard to guess is safer. Empty: reports only go to the log |
+| `DATA_DIR` | server | none; `/app/data` in Docker | Folder for season progress, play counts and bought skins. Without it nothing is sold |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | server | none | Open the shop for skin crates. Both are needed. See [Selling skin crates](#selling-skin-crates) |
+| `SHOP_LIVE` | server | none | `1` allows a live key, so real money. Without it a live key keeps the shop closed |
+| `SHOP_CONTACT` | server | none | Email or web address shown to buyers. Needed for real money |
+| `SHOP_PAGES` | server | `https://winkit.live`; `https://WINKIT_HOST` in Docker | Addresses of the pages that may sell, separated by commas. Stripe sends buyers back there |
+| `SHOP_COUNTRIES_OFF` | server | `BE,NL` | Countries crates are not sold to, as two-letter codes; `none` for no country |
 | `WINKIT_HOST` | compose, script | from your IP | Public name for the certificate |
 | `WINKIT_PORT` | compose, script | 2567 | Local port of the container |
 | `VITE_SERVER_URL` | client build | same origin | Where the match server is |
 | `BASE_PATH` | client build | `/` | Path the site is served under |
 | `WINKIT_SERVER` | Pages workflow | none | Becomes `VITE_SERVER_URL` |
+
+## Selling skin crates
+
+A crate costs $1.00 and holds 3 random skins. The shop is closed until both secrets are set: no address sells, and the page shows no shop. Builds for games portals never contain it.
+
+**Before real money**
+
+1. **Ask Stripe in writing whether this account may sell random skin crates, and wait for a yes.** Their [list of restricted businesses](https://stripe.com/legal/restricted-businesses) forbids games of chance and restricts in-game items; it does not name loot crates. Without their agreement they can close the account and keep money back.
+2. Have somebody who knows the law look at it. Rules for random paid items, for sales to minors, for tax on digital goods and for what a seller must say about themselves differ by country. `client/public/terms.html` and `privacy.html` are a start and not legal advice. They do not name the seller, which many countries require: add it.
+3. Mind the fees: Stripe usually takes a fixed part of each payment, which is much of a dollar, and a lost dispute costs far more than a crate.
+4. Back up the `progress` volume. It is the only record of who owns what.
+
+**Test mode, which comes first**
+
+1. In Stripe's test mode or a sandbox, take the secret key (`sk_test_…`). A restricted key works too; it needs to write Checkout Sessions and Refunds.
+2. Add a webhook endpoint at `https://YOUR_HOST/shop/webhook` with **snapshot** events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed`. Take its signing secret (`whsec_…`). On your own computer, `stripe listen --forward-to localhost:2567/shop/webhook` prints one.
+3. Put both in the server's environment (`.env` next to `docker-compose.yml`, readable only by you, never in git) and start it again. The log says whether the shop is open, in which mode, or why not.
+4. Buy a crate with one of [Stripe's test cards](https://docs.stripe.com/testing). Try a refund in the dashboard: the skins go away.
+
+For real money use the live key and the signing secret of a live endpoint, and set `SHOP_LIVE=1` and `SHOP_CONTACT`.
+
+**How it behaves**
+
+- Crates are handed out only after a signed message from Stripe, once for each payment. Stripe repeats messages for up to three days if the server is down. After a longer break, resend them from the dashboard; unpaid orders are kept for 35 days.
+- A full refund takes the crate or its skins back; a partial one does not. A dispute puts them aside until it is decided. Refunds are given in Stripe's dashboard, by the payment. A lost dispute or full refund is final here.
+- **Limits of `SHOP_COUNTRIES_OFF`:** the page names the countries and the buyer confirms not living there. The billing country is only known once they have paid, so such a payment is taken, no crate is given and the money goes back by itself; Stripe usually keeps its fee. A wrong billing address gets past it. That the buyer is an adult is only what they tick.
+- To stop selling, remove the two secrets. Crates and skins stay usable. Refunds and disputes are then no longer noticed here, so rather leave the secrets in place until old payments can no longer be disputed.
 
 ## Checking on it
 

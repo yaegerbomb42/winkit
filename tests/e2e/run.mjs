@@ -5,8 +5,13 @@
  *   SHOTS=dir npm run test:e2e  also save screenshots
  */
 import { A, ASIDE_TOO, B, FAR, FIELD, HIDDEN, NORTH, SANDBAGS, START, WALL } from "./spots.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { shopSettings } from "../../server/src/shop/settings.ts";
+import { FAKE, FakeStripe } from "../fake-stripe.ts";
 import { FL, NET, PUBLIC_SIZE, RIDE, ST, WEAPONS, WP, meridian, zoneMargin, STREAKS } from "@winkit/shared";
-import { arm, arrived, bystander, check, goLive, idOf, inTurn, matchOf, open, place, player, privateMatch, revive, server, sleep, tidily, until } from "./lib.mjs";
+import { PORT, arm, arrived, bystander, check, goLive, idOf, inTurn, matchOf, open, place, player, privateMatch, revive, server, sleep, tidily, until } from "./lib.mjs";
 
 const MAP = meridian();
 const done = [], pass = (s, t) => { done.push(t); console.log(`  ok  [${s}] ${t}`); };
@@ -24,6 +29,11 @@ const VIEW = process.env.SHOTS ? { w: 1280, h: 720 } : {};
 const ticks = async (m, n, each) => { const end = m.tickNo + n; while (m.tickNo < end) { each?.(); await sleep(15); } each?.(); };
 /** Counts the times the server had to go on without a browser's commands: each is a correction nobody can avoid. */
 const gaps = (m, id) => { const p = m.players.get(id), was = m.runCommands.bind(m), c = { n: 0 }; m.runCommands = (q) => { const before = q.dropped, starved = q.starved; was(q); if (q === p && (q.dropped > before || (q.starved > starved && q.starved > NET.starveTicks))) c.n++; }; return c; };
+/** The server with a shop whose Stripe runs in this process. What is bought goes to a folder that is thrown away. */
+const openShop = async () => {
+  await bank.start(); bank.hook = `http://127.0.0.1:${PORT}/shop/webhook`; const dataDir = mkdtempSync(join(tmpdir(), "winkit-e2e-")); process.on("exit", () => rmSync(dataDir, { recursive: true, force: true }));
+  const { settings } = shopSettings({ STRIPE_SECRET_KEY: FAKE.secretKey, STRIPE_WEBHOOK_SECRET: FAKE.webhookSecret, SHOP_PAGES: `http://127.0.0.1:${PORT}/?debug` }); return server({ dataDir, shop: { ...settings, api: bank.url } });
+};
 const clean = (...ps) => { for (const p of ps) check(!p.errors.length, `${p.name} has browser errors`, p.errors.slice(0, 3)); };
 
 const scenarios = {
@@ -184,6 +194,21 @@ const scenarios = {
     await a.click(".quit"); await a.click(".btn.season"); await a.click('[data-slot="crater"][data-i="1"]'); await until(() => a.g((g) => g.season.profile.look.crater === 1), "worn"); check(await a.page.locator('[data-slot="skin"][data-i="2"]').isDisabled(), "gold stays locked"); ok("a reward can be put on, a locked one cannot");
     await a.boot(""); await a.page.waitForSelector(".btn.season:not([hidden])"); check(await a.g((g) => g.season.profile.look.crater === 1 && g.season.profile.wins === 1), "kept after a reload"); check(!a.errors.length, "no errors", a.errors); ok("progress is still there after a reload");
     await close(a);
+  },
+
+  /** Buys with a stand-in for Stripe on this computer: no real key, no real money. */
+  async shop(ok) {
+    const a = await player("Uma", VIEW), text = (q) => a.page.textContent(q), owned = () => a.page.$$eval(".shelf .skin", (l) => l.length), pay = async (country) => { await a.page.check(".agree input"); await a.click(".pay"); await a.page.waitForSelector("h1:has-text('Fake payment page')"); await a.page.fill("[name=country]", country); await a.page.click("button"); await a.page.waitForSelector(".shop", { timeout: 90000 }); };
+    await a.click(".btn.skins"); await a.page.waitForSelector(".odds"); await a.page.waitForSelector(".none"); check(await a.page.isDisabled(".pay"), "nothing to buy without the tick"); const deal = await text(".buy"); check(["$1.00", "60%", "25%", "10%", "4%", "1%", "Belgium", "Test mode"].every((t) => deal.includes(t)), "price, odds and countries shown", deal); await a.shot("shop"); ok("price, odds, countries and terms are shown before the button works");
+    await a.page.selectOption(".filters .mine", ""); await a.page.fill(".find", "tiger neon"); await until(async () => /Neon .* Tiger/.test(await text(".shelf .skin b")), "found by name"); await until(() => a.page.$$eval(".shelf canvas", (l) => l.every((c) => c.dataset.done)), "pictures painted", 60000); await a.page.locator(".filter-box").scrollIntoViewIfNeeded(); await a.page.locator(".filter-box").evaluate((e) => e.scrollIntoView()); await a.shot("shop-all"); check(await a.page.$$eval(".shelf .wear", (l) => l.length) === 0, "nothing to wear yet"); await a.click(".next"); await until(async () => (await text(".pager")).includes("Page 2"), "next page"); ok("all skins can be searched and paged");
+    await a.page.check(".agree input"); await a.click(".pay"); await a.page.waitForSelector("h1:has-text('Fake payment page')"); await a.page.click("a"); await a.page.waitForSelector(".shop", { timeout: 90000 }); check((await text(".said")).includes("not charged"), "says nothing was charged"); ok("going back from the payment page charges nothing");
+    await pay("US"); await a.page.waitForSelector(".unpack"); check(!/shop=/.test(a.page.url()), "address cleaned", a.page.url()); await a.shot("shop-paid"); await a.click(".unpack"); await a.page.waitForSelector(".got .skin"); check(await a.page.$$eval(".got .skin", (l) => l.length) === 3, "three skins"); await until(() => a.page.$$eval(".got canvas", (l) => l.every((c) => c.dataset.done)), "pictures painted", 60000); await a.shot("shop-open"); ok("a paid crate opens into three skins");
+    await a.click(".got .wear"); await until(() => a.g((g) => g.season.profile.look.skin >= 256), "worn"); const skin = await a.g((g) => g.season.profile.look.skin); await until(async () => await owned() === 3, "in the collection");
+    await a.click(".reveal"); const code = await text(".keep .code"); check(/^([0-9A-F]{4}-){7}[0-9A-F]{4}$/.test(code), "recovery code"); ok("a skin can be put on, and there is a recovery code");
+    const b = await player("Vic"); await b.click(".btn.skins"); await b.page.waitForSelector(".none"); await b.click(".enter"); await b.page.fill(".other input", code.toLowerCase()); await b.click(".other button"); await until(async () => (await b.page.textContent(".said")).includes("write that down"), "asked first"); await b.click(".other button"); await until(() => b.page.$$eval(".shelf .skin", (l) => l.length === 3), "skins are there"); ok("another browser gets them back with the code");
+    await a.click(".shop .back"); await a.click(".create"); const room = await until(() => a.g((g) => g.me && g.state?.code), "match"), id = await idOf(a); check(matchOf(room).players.get(id) && await until(() => a.g((g, id) => g.state.players.get(String(id))?.look, id), "look sent") >= 256 && await a.g((g, id) => g.state.players.get(String(id)).look & 255, id) === skin % 256, "worn in the match"); await a.enter(); await a.shot("shop-worn"); ok("it is worn in a match");
+    await a.g((g) => { g.input.unlock(); }); await a.click(".quit"); await a.click(".btn.skins"); await a.page.waitForSelector(".agree"); await pay("BE"); await a.page.waitForSelector(".shop .sent-back"); await until(() => bank.calls.some((c) => c.path === "/v1/refunds"), "refund asked for"); check(await a.page.locator(".unpack").count() === 0, "no crate"); await a.shot("shop-refused"); ok("a payment from Belgium goes back and gives no crate");
+    for (const [w, h] of [[375, 667], [667, 375]]) { await a.page.setViewportSize({ width: w, height: h }); await sleep(200); check(await a.page.evaluate(() => { const p = document.querySelector(".shop"); return p.scrollWidth <= p.clientWidth && document.querySelector(".screen").scrollWidth <= innerWidth; }), `fits ${w}x${h}`); await a.shot(`shop-${w}x${h}`); } ok("fits phones"); clean(a, b); await close(a, b);
   },
 
   async standings(ok) {
@@ -397,7 +422,7 @@ const scenarios = {
 
 /** Scenarios that press Play and so share the public matches. */
 const PUBLIC = new Set(["matchmaking", "bots", "plane", "drive", "pileup", "season", "standings"]);
-const pick = process.argv.slice(2), names = pick.length ? pick : Object.keys(scenarios), srv = await server(), t0 = Date.now(), failed = [];
+const pick = process.argv.slice(2), names = pick.length ? pick : Object.keys(scenarios), bank = new FakeStripe(), srv = await openShop(), t0 = Date.now(), failed = [];
 const queue = [...names];
 await Promise.all(Array.from({ length: Math.min(Number(process.env.E2E_PARALLEL) || 2, names.length) }, async () => { for (let n; (n = queue.shift()); ) try { const go = () => tidily(() => scenarios[n]((t) => pass(n, t))); await (PUBLIC.has(n) ? inTurn(go) : go()); } catch (e) { failed.push(n); console.log(`FAIL  [${n}] ${e.stack.split("\n").slice(0, 4).join("\n")}`); } }));
 console.log(`${done.length} checks passed, ${failed.length} scenarios failed${failed.length ? `: ${failed}` : ""} in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
