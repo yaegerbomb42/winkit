@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { canBoard, BTN, CAUSE, DOG, FL, HEALTH, MOVE, POWER, RIDE, ST, STREAK, STREAKS, VEHICLES, WEAPONS, WP, simDiffers, createSim, readSnapshot, streakAt } from "@winkit/shared";
+import { canBoard, BTN, CAUSE, DOG, FL, HEALTH, LADDER, MOVE, POWER, RIDE, ST, STREAK, STREAKS, VEHICLES, WEAPONS, WP, simDiffers, createSim, readSnapshot, streakAt } from "@winkit/shared";
 import type { Player } from "../../server/src/game/player";
 import { duel, loadWorlds, setup } from "./harness";
 
@@ -12,7 +12,7 @@ const open = (g: Duel) => { g.place(g.a, 0, 0); g.place(g.b, 0, -20, Math.PI); g
 
 describe("earning streaks", () => {
   it("each threshold is reached once, in rising order", () => {
-    const at = STREAKS.map((s) => s.kills); expect([...at].sort((a, b) => a - b)).toEqual(at); expect(new Set(at).size).toBe(at.length); expect(streakAt(9)).toBe(-1);
+    const at = LADDER.map((s) => s.kills); expect(at).toEqual(at.map((_, i) => i + 1)); expect(LADDER).toHaveLength(STREAKS.length); for (const s of STREAKS) expect(streakAt(s.kills)).toBe(ST[s.id]); expect(streakAt(at.length + 1)).toBe(-1);
   });
   it("a kill earns the reward, and dying loses what is left", () => {
     const g = duel(); g.b.health = 1; g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1);

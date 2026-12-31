@@ -6,20 +6,26 @@ import type { SimState } from "./sim";
  * What a run of kills without dying earns. Rewards wait until they are called in, oldest first.
  * The server decides everything here; clocks that matter to a body live in its simulation state.
  */
-export type StreakId = "uav" | "double" | "atv" | "dog" | "lightning" | "car" | "juggernaut" | "pack" | "storm";
+export type StreakId = "uav" | "double" | "atv" | "dog" | "lightning" | "car" | "juggernaut" | "pack" | "storm" | "sentry" | "drone" | "emp" | "gunship";
 export interface StreakDef { id: StreakId; name: string; kills: number; summary: string }
 export const STREAKS: readonly StreakDef[] = [
-  { id: "uav", name: "UAV", kills: 1, summary: "Everyone shows on your map for 30 seconds." },
+  { id: "uav", name: "UAV", kills: 1, summary: "Everyone shows on your map for 30 seconds, until somebody shoots it down." },
   { id: "double", name: "Double Punch", kills: 2, summary: "Shoot twice as fast for 25 seconds." },
   { id: "atv", name: "ATV", kills: 3, summary: "A quad bike, delivered under you. Anyone can take it once you get off." },
   { id: "dog", name: "Attack Dog", kills: 4, summary: "Hunts the nearest enemy for 45 seconds." },
-  { id: "lightning", name: "Lightning Strike", kills: 5, summary: "A real bolt, where you are looking. A roof stops it." },
+  { id: "lightning", name: "Lightning Strike", kills: 7, summary: "A real bolt, where you are looking. A roof stops it." },
   { id: "car", name: "Car", kills: 6, summary: "Fast, armoured, and hard on anyone in front of it." },
-  { id: "juggernaut", name: "Juggernaut", kills: 7, summary: "200% health for 3 minutes." },
-  { id: "pack", name: "Dog Pack", kills: 8, summary: "Three attack dogs at once." },
-  { id: "storm", name: "Thunderstorm", kills: 10, summary: "Six bolts look for people out in the open." },
+  { id: "juggernaut", name: "Juggernaut", kills: 10, summary: "200% health for 3 minutes." },
+  { id: "pack", name: "Dog Pack", kills: 11, summary: "Three attack dogs at once." },
+  { id: "storm", name: "Thunderstorm", kills: 13, summary: "Six bolts look for people out in the open." },
+  { id: "sentry", name: "Sentry Gun", kills: 5, summary: "Stands where you put it for a minute and fires at anyone it sees. It turns slowly and can be destroyed." },
+  { id: "drone", name: "Strike Drone", kills: 8, summary: "You fly it, and fire sets it off. Your body stays behind, so find cover first." },
+  { id: "emp", name: "EMP", kills: 9, summary: "Everybody else's machines go dead, and none of their rewards come for 15 seconds." },
+  { id: "gunship", name: "Gunship", kills: 12, summary: "One pass over the spot you look at, firing at whoever is out in the open. A roof helps, and it can be shot down." },
 ];
-export const ST = { uav: 0, double: 1, atv: 2, dog: 3, lightning: 4, car: 5, juggernaut: 6, pack: 7, storm: 8 } as const satisfies Record<StreakId, number>;
+/** The same in the order they are earned. The list above only ever grows at its end: its order is what goes over the wire. */
+export const LADDER: readonly StreakDef[] = [...STREAKS].sort((a, b) => a.kills - b.kills);
+export const ST = { uav: 0, double: 1, atv: 2, dog: 3, lightning: 4, car: 5, juggernaut: 6, pack: 7, storm: 8, sentry: 9, drone: 10, emp: 11, gunship: 12 } as const satisfies Record<StreakId, number>;
 /** The reward for reaching exactly this many kills, or -1. */
 export const streakAt = (kills: number): number => STREAKS.findIndex((s) => s.kills === kills);
 

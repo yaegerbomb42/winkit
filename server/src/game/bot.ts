@@ -1,5 +1,5 @@
 import {
-  BTN, HEALTH, ST, aloft, crossesGap, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE,
+  BTN, HEALTH, RIG, RIG_BODY, ST, aloft, crossesGap, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE,
   type Command, type Drop, type ItemKind, type Vec3,
 } from "@winkit/shared";
 import type { Match } from "./match";
@@ -48,7 +48,11 @@ const GLANCE_MIN = 25, GLANCE_MAX = 95, GLANCE = 0.75;
 /** Better first. */
 const RANK = [6, 4, 4, 2, 5, 0, 1, 5, 5, 6, 3, 3];
 /** Rewards that ask for no driving. */
-const ON_FOOT = new Set<number>([ST.uav, ST.double, ST.dog, ST.lightning, ST.juggernaut, ST.pack, ST.storm]);
+const ON_FOOT = new Set<number>([ST.uav, ST.double, ST.dog, ST.lightning, ST.juggernaut, ST.pack, ST.storm, ST.sentry, ST.drone, ST.emp, ST.gunship]);
+/** Those that need somebody in view, and the one that is only safe with nobody there. */
+const AIMED = new Set<number>([ST.lightning, ST.sentry, ST.gunship]);
+/** How near a hostile machine must be for one to shoot at it. */
+const NUISANCE = 38;
 
 const between = (r: number, lo: number, hi: number) => lo + (hi - lo) * r;
 const flat = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -92,7 +96,7 @@ export class Bot {
     else if (this.path.length) this.heading = this.route(m, p); // Corners need a steady hand
     const enemy = this.enemy(m);
     if (this.fleeing && (this.item < 0 || p.health > HURT * 1.5)) this.fleeing = false;
-    return enemy && !this.fleeing ? this.fight(m, p, enemy) : this.travel(m, p);
+    if (enemy && !this.fleeing) return this.fight(m, p, enemy); const machine = this.fleeing ? null : this.nuisance(m, p); return machine ? this.shootDown(m, p, machine) : this.travel(m, p);
   }
 
   /** In the plane, and on the way down. The quiet opening begins on the ground. */
@@ -229,7 +233,7 @@ export class Bot {
 
   // ---- What to press
 
-  private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && this.rnd() < 0.03) m.streaks.callIn(p.id); }
+  private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && (!AIMED.has(next) || this.target) && (next !== ST.drone || !this.target) && this.rnd() < 0.03) m.streaks.callIn(p.id); }
 
   private travel(m: Match, p: Player): Command {
     const s = p.sim, g = WEAPONS[s.weapon]!; const fetching = (this.item >= 0 || this.crate > 0 || this.loot > 0) && this.goal !== null, away = fetching ? flat(this.goal!, s) : Infinity; let b: number = away > 3 && !this.climbing && (fetching || m.tickNo < this.huntUntil || this.pace(m)) ? BTN.sprint : 0;
@@ -266,6 +270,15 @@ export class Bot {
     if (this.slide > m.tickNo && this.strafe) b |= BTN.crouch; // Ducks out of the line of fire
     const [mx, my, along] = this.footwork(m, s.weapon, d), exposed = d < LIKES[s.weapon]! * 2 && (s.ammo <= 0 || s.reload > 0.4 || p.health < HURT * 0.8);
     return this.command(m, b, exposed && !mx ? this.side : mx, exposed ? -1 : my, along); // Gives ground while unable to fight back
+  }
+  /** A sentry or a drone of somebody else, near and in plain view. */
+  private nuisance(m: Match, p: Player): Vec3 | null {
+    const s = p.sim, all = m.streaks.rigs.list; if (!all.length || s.ammo <= 0 || REACH[s.weapon]! < NUISANCE / 2) return null; const y = s.y + s.eye;
+    const r = all.find((q) => q.owner !== p.id && (q.kind === RIG.sentry || q.kind === RIG.drone) && flat(q, s) < Math.min(NUISANCE, REACH[s.weapon]!) && m.phys.clear(s.x, y, s.z, q.x, q.y + RIG_BODY[q.kind]!.mid, q.z)); return r ? { x: r.x, y: r.y + RIG_BODY[r.kind]!.mid, z: r.z } : null;
+  }
+  private shootDown(m: Match, p: Player, at: Vec3): Command {
+    const s = p.sim, e = eyePosition(s), d = Math.max(1, flat(at, s)), yaw = Math.atan2(-(at.x - e.x), -(at.z - e.z)) + this.missYaw; this.turn(yaw, Math.atan2(at.y - e.y, d), lerp(0.05, 0.12, this.skill));
+    const [mx, my, along] = this.footwork(m, s.weapon, d); return this.command(m, Math.abs(wrapAngle(yaw - this.yaw)) < 0.05 + 0.3 / d ? this.trigger(m, s.weapon, d) : 0, mx, my, along);
   }
   /** Lost sight of them: keeps the gun on the place they went, and reloads if it can be spared. */
   private watch(m: Match, p: Player): Command {
