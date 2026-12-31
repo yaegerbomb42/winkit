@@ -12,6 +12,8 @@
 
 **Collision.** Rapier handles bullets, line of sight and thrown devices. Players move with a small purpose-built solver in `physics.ts`: Rapier's character controller took about 340 µs per step here and this takes about 3, which is what lets one core run hundreds of players. Players do not collide with each other. A body pressed into a floor always comes up, never out of its side, and anyone who still ends up below the map dies.
 
+**Pieces.** The map never changes, and all matches of a process share its collision. Each match works on a `fork()` of it, where `putPiece` and `removePiece` add solids that only this match has. They live in a grid of their own (`shared/src/pieces.ts`), because the engine would rebuild its search tree at every change. A hit says which piece it struck. Boxes are always asked in the order of their numbers, so a page that heard of them in another order still predicts the same.
+
 **Rooms.** One process hosts many matches on one drift-corrected clock and shares one copy of the map. The room id is the invite code. A dropped player's seat is held for 20 seconds, and reloading the page takes it back.
 
 **Arrows and tomahawks.** The server flies them and tests a swept path against people and walls. The thrower's browser shows its own at once and the others from the message. A tomahawk that lands is an object in the world until its owner presses E beside it.

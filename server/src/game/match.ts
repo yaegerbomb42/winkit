@@ -91,8 +91,11 @@ export class Match {
   private sight: Sight; private noises = new Noises(); private told = new Set<number>();
   private writer = new Writer();
 
-  constructor(readonly opts: MatchOptions, readonly phys: WorldPhysics, readonly sink: MatchSink) {
-    this.tickNo = opts.turn ?? 0; this.sight = new Sight(phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0); this.crates = new Crates(this, () => this.rnd());
+  /** The map as it is in this match, with what was put up here. */
+  readonly phys: WorldPhysics;
+
+  constructor(readonly opts: MatchOptions, world: WorldPhysics, readonly sink: MatchSink) {
+    this.phys = world.fork(); this.tickNo = opts.turn ?? 0; this.sight = new Sight(this.phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0); this.crates = new Crates(this, () => this.rnd());
   }
 
   // ---- People
@@ -162,7 +165,7 @@ export class Match {
 
   /** Puts the map back the way it was: items out, nothing in the air. */
   private reset() {
-    this.flyers = []; this.deaths = []; this.zone = this.flight = null; this.clearAxes(); this.clearDrops(); this.streaks.clear(); this.crates.clear(); this.scenery.clear();
+    this.flyers = []; this.deaths = []; this.zone = this.flight = null; this.clearAxes(); this.clearDrops(); this.streaks.clear(); this.crates.clear(); this.scenery.clear(); this.phys.clearPieces();
     this.taken.forEach((t, i) => { if (t) this.sink.send(null, "item", { i, on: true, by: 0 }); }); this.taken = [];
   }
   private clearAxes(owner = 0) {

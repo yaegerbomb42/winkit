@@ -6,6 +6,7 @@ export * from "./map/props";
 export * from "./map/canyon";
 export { cableAt, cableLine } from "./map/bridge";
 export * from "./map/meridian";
+export * from "./solid";
 export * from "./physics";
 export * from "./streaks";
 export * from "./sim";
