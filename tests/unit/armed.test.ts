@@ -35,7 +35,7 @@ describe("attachments on the server", () => {
   });
 });
 describe("the later weapons on the server", () => {
-  it.each(["lmg", "burst", "double", "crossbow", "carbine", "lever", "machine", "rail"] as const)("the %s hurts whoever it is pointed at", (id) => { const g = shot(WP[id]); expect(g.b.health).toBeLessThan(HEALTH); });
+  it.each(["lmg", "burst", "double", "crossbow", "carbine", "lever", "machine", "rail", "skyglass", "sixfoot", "desert", "slug", "whisper", "saddle", "coil", "stitch", "quarrel", "needle"] as const)("the %s hurts whoever it is pointed at", (id) => { const g = shot(WP[id]); expect(g.b.health).toBeLessThan(HEALTH); });
   it("a bolt to the head counts as one", () => { const g = duel(WP.crossbow); g.a.sim.ads = 1; g.ticks(20, () => g.input(g.a, { buttons: BTN.ads | BTN.fire, ...g.aim(g.a, g.b, 1.02) })); expect(g.of("kill")[0]).toMatchObject({ weapon: WP.crossbow, region: REGION.head }); });
   it("computer opponents know how to fire every weapon", () => {
     for (const w of WEAPONS) { if (w.id === "knife" || w.id === "tomahawk") continue;

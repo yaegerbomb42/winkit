@@ -1,6 +1,6 @@
 # Winkit
 
-A multiplayer first-person shooter that runs in the browser. Twelve weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
+A multiplayer first-person shooter that runs in the browser. Thirty weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
 
 - Battle Royale, up to 50 players, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
 - Every match opens on an island: fifty people board five planes, ten in each, which cross the map on random courses. You walk about inside in first person and leave by the ramp whenever you like, or slide out at the edge. A ring on the ground shows where you will land. There are no parachutes: you hit the ground, unhurt, and leave a crater
@@ -73,7 +73,7 @@ Phones and tablets get on-screen controls.
 
 ## Weapons and powers
 
-Everyone starts with a pistol and a knife. The rest lies on the ground and inside buildings: Assault Rifle, Submachine Gun, Pump Shotgun, Marksman Rifle, Bolt-Action Sniper (its scope glints at whoever it points at), Hand Cannon, Grenade Launcher, Hunting Bow, Tomahawks and Pocket Minigun.
+Everyone starts with a pistol and a knife. The rest lies on the ground and inside buildings: Assault Rifle, Submachine Gun, Pump Shotgun, Marksman Rifle, Bolt-Action Sniper (its scope glints at whoever it points at), Hand Cannon, Grenade Launcher, Hunting Bow, Tomahawks, Pocket Minigun, Light Machine Gun, Burst Rifle, Double Barrel, Crossbow, Silenced Carbine, Lever-Action, Machine Pistol, Charge Rifle, and ten one-off snipers built from other guns: Observatory Glass (absurd zoom), Six-Foot Rifle, Desert Scope (a desert-eagle pistol with a barrel and a scope), Slug Lance, Whisper Needle, Saddle Glass, Coil Eye, Stitch Scope, Quarrel Glass and Needle Drum.
 
 Nobody starts with a power. Crates bring them down by parachute at random moments and places; everybody sees them on the radar, and whoever opens one first keeps what is inside.
 

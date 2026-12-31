@@ -31,7 +31,7 @@ export class KillCam {
   /** Plays a clip that `shows`. */
   play(clip: KillClip, done: () => void, cut: Cut = CLASSIC): void {
     this.view.clearPeople(); this.clip = clip; this.t = 0; this.fired.clear(); this.struck = false; this.done = done; this.lastAct = -1;
-    const w = clip.weapon.id, q = this.view.quality.pbr; const shaft = w === WP.bow || w === WP.crossbow; if (shaft && !this.arrow) { this.arrow = new THREE.Mesh(worldArrow().rotateY(Math.PI).translate(0, 0, -0.6), kitMaterial(q)); this.bullet.add(this.arrow); } if (w === WP.tomahawk && !this.axe) { this.axe = new THREE.Mesh(scans.axe.geo.clone().translate(0, -0.12, 0).rotateY(Math.PI), scanMaterial(scans.axe.sheet, q, 1)); this.bullet.add(this.axe); }
+    const w = clip.weapon.id, q = this.view.quality.pbr; const shaft = w === WP.bow || w === WP.crossbow || w === WP.quarrel; if (shaft && !this.arrow) { this.arrow = new THREE.Mesh(worldArrow().rotateY(Math.PI).translate(0, 0, -0.6), kitMaterial(q)); this.bullet.add(this.arrow); } if (w === WP.tomahawk && !this.axe) { this.axe = new THREE.Mesh(scans.axe.geo.clone().translate(0, -0.12, 0).rotateY(Math.PI), scanMaterial(scans.axe.sheet, q, 1)); this.bullet.add(this.axe); }
     this.slug.visible = !shaft && w !== WP.tomahawk; this.slug.scale.setScalar(clip.weapon.mega ? 3.4 : w === WP.minigun ? 0.6 : w === WP.shotgun || w === WP.double ? 0.5 : w === WP.launcher ? 4 : 1); if (this.arrow) this.arrow.visible = shaft; if (this.axe) this.axe.visible = w === WP.tomahawk;
     const s = fatalShot(clip)!, o = new THREE.Vector3(...s.o), e = new THREE.Vector3(...s.e), dir = e.clone().sub(o).normalize();
     this.line = { o, e, dir, side: new THREE.Vector3(-dir.z, 0, dir.x).normalize() };

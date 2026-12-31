@@ -150,7 +150,7 @@ export class ViewModel {
     if (it.shells) { it.shells.rotation.x = -rel.breech * 0.62; it.shells.visible = rel.shells !== null; const z = rel.shells ?? 0; it.shells.position.set(0, 0.008 + z * 0.55, -0.13 + z); }
     if (it.lever) { const down = Math.max(u(0.1, 0.24) - u(0.28, 0.44), rel.lever); it.lever.rotation.x = down * 0.95; c.right.y -= down * 0.045; c.right.z -= down * 0.05; }
     if (it.glow) { it.glow(Math.max(s.spin, 1 - f * 3)); if (s.spin > 0.05) { const shake = 0.0011 * s.spin; this.gun.position.x += (Math.random() - 0.5) * shake; this.gun.position.y += (Math.random() - 0.5) * shake; } }
-    if (s.weapon === WP.crossbow) { const at = rel.string ?? (s.ammo > 0 ? NUT : SLACK + Math.sin(f * 170) * 0.014 * Math.exp(-f * 26)); it.string!(at); it.arrow!.visible = s.reload > 0 ? rel.bolt !== null : s.ammo > 0; it.arrow!.position.z = NUT + (rel.bolt ?? 0) - 0.004; }
+    if (s.weapon === WP.crossbow || s.weapon === WP.quarrel) { const at = rel.string ?? (s.ammo > 0 ? NUT : SLACK + Math.sin(f * 170) * 0.014 * Math.exp(-f * 26)); it.string!(at); it.arrow!.visible = s.reload > 0 ? rel.bolt !== null : s.ammo > 0; it.arrow!.position.z = NUT + (rel.bolt ?? 0) - 0.004; }
     if (!it.drum) return;
     const step = s.weapon === WP.launcher ? (Math.PI * 2) / 6 : Math.PI / 3, goal = (w.magazine - s.ammo) * step; this.drum += (goal - this.drum) * Math.min(1, s.reload > 0 ? 0.2 : u(0.05, 0.16)); it.drum.rotation.z = this.drum;
     if (s.weapon === WP.revolver) { const t = s.reload > 0 ? 1 - s.reload / s.reloadDur : 0, out = ramp(t, 0.12, 0.2) - ramp(t, 0.78, 0.86); it.drum.position.set(DRUM[0] - out * 0.036, DRUM[1] - out * 0.016, DRUM[2]); }

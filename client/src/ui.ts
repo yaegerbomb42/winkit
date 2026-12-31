@@ -36,7 +36,7 @@ const POWER_LIST = `<div class="plist">${POWERS.map((p, i) => `<p>${icon(i)}<spa
 const STREAK_LIST = `<div class="slist"><h3>Kill streaks</h3><p>Kills in one life earn these. Press <kbd>B</kbd> to call one in.</p>${LADDER.map((s) => `<p><b>${s.kills}</b><span><strong>${s.name}</strong> ${s.summary}</span></p>`).join("")}</div>`;
 /** Lines in a player list, so 50 fit on a screen; fewer after a match, above the buttons. */
 const MOST_ROWS = 14, END_ROWS = 7;
-const ARSENAL = ["Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen", "Twenty"][WEAPONS.length - 12] ?? String(WEAPONS.length);
+const ARSENAL = ["Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen", "Twenty", "Twenty-one", "Twenty-two", "Twenty-three", "Twenty-four", "Twenty-five", "Twenty-six", "Twenty-seven", "Twenty-eight", "Twenty-nine", "Thirty"][WEAPONS.length - 12] ?? String(WEAPONS.length);
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export class UI {

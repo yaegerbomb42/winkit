@@ -1,6 +1,6 @@
 import { soar, type Fling } from "./fling";
 import * as THREE from "three";
-import { FL, WP, clamp, gunOf, lerp, type EntitySample, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
+import { FL, SCOPED, clamp, gunOf, lerp, type EntitySample, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
 import type { Light } from "../lens";
 import { QUALITY, pickPreset, settings, type Quality } from "../settings";
 import { AdaptiveScale } from "./adaptive";
@@ -142,7 +142,7 @@ export class View {
     r.info.reset(); r.clear(); r.toneMappingExposure = skyLook(this.sky).exposure * this.gain;
     if (this.quality.playerShadows && this.frameNo++ % 3 === 0) r.shadowMap.needsUpdate = true;
     r.render(this.scene, cam);
-    if (!sim || (sim.weapon === WP.sniper && ads > 0.86)) return; // Behind the scope there is only the scope
+    if (!sim || (SCOPED.has(sim.weapon) && ads > 0.86)) return; // Behind the scope there is only the scope
     if (now > this.light.next) {
       this.light.next = now + 90; const p = cam.position;
       this.light.sun = phys.rayDistance(p.x, p.y, p.z, SUN.x, SUN.y, SUN.z, 60) < 0 ? 1 : 0; this.light.sky = phys.rayDistance(p.x, p.y, p.z, 0, 1, 0, 9) < 0 ? 1 : 0.35;

@@ -102,5 +102,5 @@ export class Loose {
 /** What another player would carry, centred so it turns on the spot, and small things a little larger so they can be found. */
 function lying(i: number): THREE.BufferGeometry { const k = new Kit(); addWorldWeapon(k, i); const g = k.build(), s = i === WP.pistol || i === WP.knife ? 1.5 : 1; g.center(); return g.rotateX(i === WP.bow || i === WP.tomahawk ? 0 : 0.12).scale(s, s, s); }
 /** Flies like an arrow and is drawn as one. */
-const isShaft = (weapon: number): boolean => weapon === WP.bow || weapon === WP.crossbow;
+const isShaft = (weapon: number): boolean => weapon === WP.bow || weapon === WP.crossbow || weapon === WP.quarrel;
 const RIGHT = new THREE.Vector3(1, 0, 0);

@@ -28,7 +28,7 @@ describe.each(GUNS)("attachments of the %s", (_, w) => {
   it("no mix of parts makes a gun nobody can answer", () => {
     for (const fit of allFits(w)) {
       const g = gunOf(w, fit), once = g.damage.chest + (g.blast?.damage ?? 0) >= HEALTH;
-      if (w !== WP.launcher) expect(once, JSON.stringify(unpackFit(fit))).toBe(w === WP.sniper); // A grenade that touches somebody has always ended it
+      if (w !== WP.launcher) expect(once, JSON.stringify(unpackFit(fit))).toBe(w === WP.sniper || w === WP.skyglass || w === WP.sixfoot); // A grenade that touches somebody has always ended it
       expect(Number.isInteger(g.magazine) && g.magazine >= 1).toBe(true); expect(g.falloffEnd).toBeGreaterThan(g.falloffStart); expect(g.falloffEnd).toBeLessThanOrEqual(g.range + 1e-9); expect(g.falloffMin).toBeLessThanOrEqual(1); expect(g.zoom).toBeLessThanOrEqual(1); expect(g.reloadEmpty).toBeGreaterThanOrEqual(g.reload);
     }
   });

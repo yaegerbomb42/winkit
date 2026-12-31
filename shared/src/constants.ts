@@ -1,4 +1,5 @@
 import { LATER_WEAPONS } from "./armoury";
+import { SNIPER_WEAPONS } from "./snipers";
 
 /** Every number that defines how Winkit plays. Client and server import the same values. */
 
@@ -77,7 +78,8 @@ export const MOVE = {
 
 export type WeaponId = "rifle" | "sniper" | "bow" | "tomahawk" | "minigun" | "knife" | "pistol"
   | "shotgun" | "smg" | "marksman" | "revolver" | "launcher"
-  | "lmg" | "burst" | "double" | "crossbow" | "carbine" | "lever" | "machine" | "rail";
+  | "lmg" | "burst" | "double" | "crossbow" | "carbine" | "lever" | "machine" | "rail"
+  | "skyglass" | "sixfoot" | "desert" | "slug" | "whisper" | "saddle" | "coil" | "stitch" | "quarrel" | "needle";
 export interface WeaponDef {
   id: WeaponId; name: string; summary: string;
   /** What finished someone, for the kill feed. */
@@ -223,9 +225,15 @@ export const WEAPONS: readonly WeaponDef[] = [
     speed: 0.95, spin: 0, flight: { speed: 40, gravity: 14, radius: 0.12 }, sound: 90, blast: { radius: 5.5, damage: 78 }, oneByOne: 0.75,
   },
   ...LATER_WEAPONS,
+  ...SNIPER_WEAPONS,
 ];
 export const WP = { rifle: 0, sniper: 1, bow: 2, tomahawk: 3, minigun: 4, knife: 5, pistol: 6, shotgun: 7, smg: 8, marksman: 9, revolver: 10, launcher: 11,
-  lmg: 12, burst: 13, double: 14, crossbow: 15, carbine: 16, lever: 17, machine: 18, rail: 19 } as const satisfies Record<WeaponId, number>;
+  lmg: 12, burst: 13, double: 14, crossbow: 15, carbine: 16, lever: 17, machine: 18, rail: 19,
+  skyglass: 20, sixfoot: 21, desert: 22, slug: 23, whisper: 24, saddle: 25, coil: 26, stitch: 27, quarrel: 28, needle: 29 } as const satisfies Record<WeaponId, number>;
+/** Scoped snipers hide the gun behind the glass and throw a glint when they aim. */
+export const SCOPED: ReadonlySet<number> = new Set([WP.sniper, WP.skyglass, WP.sixfoot, WP.desert, WP.slug, WP.whisper, WP.saddle, WP.coil, WP.stitch, WP.quarrel, WP.needle]);
+/** One round to the chest is enough. */
+export const ONE_SHOT: ReadonlySet<number> = new Set([WP.sniper, WP.skyglass, WP.sixfoot]);
 /** Kills that no weapon made. Sent where a weapon index would be. */
 export const CAUSE = { blast: 101, bolt: 102, dog: 103, roadkill: 104, fuel: 105, sentry: 106, drone: 107, gunship: 108 } as const;
 /** Metres. A gun heard less far than this does not mark whoever fires it on anybody's map. */
@@ -265,6 +273,9 @@ export const ITEMS: Record<ItemKind, { name: string; respawn: number }> = {
   shotgun: { name: "Pump Shotgun", respawn: 180 }, smg: { name: "Submachine Gun", respawn: 180 }, marksman: { name: "Marksman Rifle", respawn: 180 }, revolver: { name: "Hand Cannon", respawn: 180 }, launcher: { name: "Grenade Launcher", respawn: 180 },
   lmg: { name: "Light Machine Gun", respawn: 180 }, burst: { name: "Burst Rifle", respawn: 180 }, double: { name: "Double Barrel", respawn: 180 }, crossbow: { name: "Crossbow", respawn: 180 },
   carbine: { name: "Silenced Carbine", respawn: 180 }, lever: { name: "Lever-Action", respawn: 180 }, machine: { name: "Machine Pistol", respawn: 180 }, rail: { name: "Charge Rifle", respawn: 180 },
+  skyglass: { name: "Observatory Glass", respawn: 180 }, sixfoot: { name: "Six-Foot Rifle", respawn: 180 }, desert: { name: "Desert Scope", respawn: 180 }, slug: { name: "Slug Lance", respawn: 180 },
+  whisper: { name: "Whisper Needle", respawn: 180 }, saddle: { name: "Saddle Glass", respawn: 180 }, coil: { name: "Coil Eye", respawn: 180 }, stitch: { name: "Stitch Scope", respawn: 180 },
+  quarrel: { name: "Quarrel Glass", respawn: 180 }, needle: { name: "Needle Drum", respawn: 180 },
 };
 export const ITEM_REACH = 1.7, ARMOR_MAX = 175;
 export const isWeaponItem = (k: ItemKind): k is WeaponId => k in WP;
