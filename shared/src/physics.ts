@@ -15,6 +15,8 @@ const CELL = 4;
 const EDGE = 0.002;
 /** Metres that something new under somebody's feet may lift them. */
 const LIFT = 1;
+/** Metres of a ledge's very rim that do not hold somebody who comes down on it: they slide off instead. */
+const RIM = 0.04;
 
 /** Yaw, then pitch, as a quaternion. */
 const turnOf = ({ yaw, pitch }: MapBox): RAPIER.Rotation => {
@@ -185,8 +187,8 @@ export class WorldPhysics {
     const d2 = ex * ex + ez * ez;
     if (d2 >= r * r) return false;
     c.nx = c.nz = 0;
-    // Landing needs a little more than the very rim; walking up a step does not.
-    const rim = step > 0.2 ? r : r - 0.04;
+    // Landing needs a little more than the very rim, unless there is no room to slide off; walking up a step does not.
+    const rim = step > 0.2 || this.rimHolds ? r : r - RIM;
     if (up <= step && d2 < rim * rim) { c.ny = 1; c.depth = up; return true; }
     if (down <= 0.2 && down < up) { c.ny = -1; c.depth = down; return true; }
     c.ny = 0;
@@ -237,6 +239,8 @@ export class WorldPhysics {
   grounded = false; ceiling = false;
   wallX = 0; wallZ = 0;
   private p = { x: 0, y: 0, z: 0 };
+  /** Set while a fall is tried again because sliding off a rim ended inside something. */
+  private rimHolds = false;
   /** Pushes `this.p` out of everything. Walkable contacts push straight up, so slopes never cost speed. */
   private resolve(h: number, r: number, step: number) {
     const p = this.p, c = this.c;
@@ -254,6 +258,17 @@ export class WorldPhysics {
       if (!any) return;
     }
   }
+  /** Takes `this.p` from a start along a delta in `n` parts, pushed out of everything after each. */
+  private advance(sx: number, sy: number, sz: number, dx: number, dy: number, dz: number, n: number, h: number, r: number, step: number) {
+    const p = this.p; p.x = sx; p.y = sy; p.z = sz;
+    this.grounded = this.ceiling = false; this.wallX = this.wallZ = 0;
+    for (let i = 0; i < n; i++) { p.x += dx / n; p.y += dy / n; p.z += dz / n; this.resolve(h, r, step); }
+  }
+  /** Whether `this.p` ended inside something, coming from a start that was not. */
+  private wedged(sx: number, sy: number, sz: number, h: number, r: number): boolean {
+    const p = this.p;
+    return (p.x !== sx || p.z !== sz || p.y > sy) && !this.free(p.x, p.y, p.z, h, r) && this.free(sx, sy, sz, h, r);
+  }
   /**
    * Moves a body (feet at `pos`) by a delta, sliding along walls. While `stick` is set it also steps
    * over kerbs and hugs the ground downhill. Writes the new position into `pos`.
@@ -262,10 +277,10 @@ export class WorldPhysics {
     const p = this.p, sx = pos.x, sy = pos.y, sz = pos.z;
     const len = Math.max(Math.hypot(dx, dz), Math.abs(dy)), n = Math.max(1, Math.ceil(len / 0.16));
     this.gather(sx + dx / 2, sz + dz / 2, Math.min(sy, sy + dy) - 0.5, Math.max(sy, sy + dy) + h + 0.5, r + len / 2 + 0.05);
-    this.grounded = this.ceiling = false; this.wallX = this.wallZ = 0;
-    p.x = sx; p.y = sy; p.z = sz;
     const step = stick ? MOVE.stepHeight : dy <= 0 ? 0.17 : 0.04;
-    for (let i = 0; i < n; i++) { p.x += dx / n; p.y += dy / n; p.z += dz / n; this.resolve(h, r, step); }
+    this.advance(sx, sy, sz, dx, dy, dz, n, h, r, step);
+    // Between a low ledge and a wall there may be no room to slide off the rim: then the rim holds, or they would hang in the air for good.
+    if (!stick && dy <= 0 && this.wedged(sx, sy, sz, h, r)) { this.rimHolds = true; this.advance(sx, sy, sz, dx, dy, dz, n, h, r, step); this.rimHolds = false; }
     if (stick && !this.ceiling) {
       const bx = p.x, by = p.y, bz = p.z, g = this.grounded, wx = this.wallX, wz = this.wallZ;
       this.grounded = false;
@@ -274,7 +289,7 @@ export class WorldPhysics {
       this.ceiling = false; this.wallX = wx; this.wallZ = wz;
     }
     // Wedged (for example a step under a low beam): stay put rather than end up inside something.
-    if ((p.x !== sx || p.z !== sz || p.y > sy) && !this.free(p.x, p.y, p.z, h, r) && this.free(sx, sy, sz, h, r)) {
+    if (this.wedged(sx, sy, sz, h, r)) {
       p.x = sx; p.y = sy; p.z = sz; this.grounded = stick; const l = Math.hypot(dx, dz) || 1; this.wallX = -dx / l; this.wallZ = -dz / l;
     }
     pos.x = p.x; pos.y = p.y; pos.z = p.z;
