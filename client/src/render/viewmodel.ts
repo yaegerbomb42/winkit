@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { MODE, MOVE, WEAPONS, WP, clamp, horizSpeed, lerp, spring, type SimState } from "@winkit/shared";
 import { Kit, WEBBING, kitMaterial, setSkin } from "./kit";
+import { OwnHolds } from "../own-holds";
+import { Grasp } from "./grasp";
 import { DRUM, PUMP_TRAVEL } from "./arsenal";
 import { SLIDE_TRAVEL } from "./sidearms";
 import { BOW, HOLDS, held, type Held, type Hold } from "./weapons";
@@ -24,11 +26,13 @@ export class ViewModel {
   gait = 0; private fallLag = 0;
   private t = 0; private swayX = 0; private swayY = 0; private kick = 0; private kickR = 0; private kickV = 0; private flashT = 0; private dip = 0; private dipV = 0; private raise = 1; private sprint = 0; private slide = 0; private mantle = 0; private away = 0; private lit = 1; private amb = 1; private speed = 0; private rand = 0;
 
+  /** What my hands hold on to instead of the gun. */
+  readonly holds = new OwnHolds(); private grasp: Grasp;
   private sleeves: THREE.Material; private skin = 0;
   /** Your own arms wear what you wear. */
   setSkin(i: number): void { if (i !== this.skin) { this.skin = i; setSkin(this.sleeves, i); } }
   constructor(private pbr: boolean, atlas: THREE.Texture) {
-    const mat = kitMaterial(pbr, 0.8); this.sleeves = mat;
+    const mat = kitMaterial(pbr, 0.8); this.sleeves = mat; this.grasp = new Grasp(mat); this.scene.add(this.grasp.root);
     const r = new THREE.Mesh(this.buildArm(CLOTH, true), mat), l = new THREE.Mesh(this.buildArm(CLOTH, false), mat);
     this.right.add(r); this.left.add(l); this.gun.add(this.right, this.left);
 
@@ -92,7 +96,7 @@ export class ViewModel {
     this.speed = to(this.speed, sp, 10); this.fallLag = to(this.fallLag, s.grounded ? 0 : clamp(s.vy / 9, -1, 1), 9);
     this.sprint = to(this.sprint, s.sprint ? (s.sprint === 2 ? 1.25 : 1) : 0, 13); this.slide = to(this.slide, s.mode === MODE.slide ? 1 : 0, 11);
     this.mantle = to(this.mantle, s.mode === MODE.mantle ? 1 : 0, 16);
-    this.away = to(this.away, s.mode === MODE.climb ? 1 : 0, 9);
+    this.away = to(this.away, Math.max(s.mode === MODE.climb ? 1 : 0, this.holds.right.k), 12);
     this.raise = Math.min(1, this.raise + dt / 0.35);
     this.swayX *= Math.exp(-11 * dt); this.swayY *= Math.exp(-11 * dt);
     this.kickV *= Math.exp(-24 * dt); this.kick = to(this.kick, this.kickV, 40); this.bolt *= Math.exp(-26 * dt);
@@ -127,6 +131,8 @@ export class ViewModel {
     this.lit = to(this.lit, sunlit, 9); this.amb = to(this.amb, ambient, 5);
     this.sun.position.copy(sunDir); this.sun.intensity = 3.2 * this.lit; this.hemi.intensity = 0.6 + 1.3 * this.amb;
   }
+  /** After `update`: puts the hands where they hold on. */
+  reach(cam: THREE.PerspectiveCamera): void { this.grasp.update(this.holds, cam, this.camera); if (this.holds.left.k > 0.25) this.left.visible = false; }
   /** Pump and cylinder: worked back and home after a shot, or turned to the next round, and swung out to load. */
   private action(s: SimState): void {
     const it = this.item, f = this.sinceFire, u = (a: number, b: number) => { const k = clamp((f - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };

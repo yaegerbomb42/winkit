@@ -151,7 +151,7 @@ export class Soldier {
 
     const hb = this.bones[B.hips]!; hb.position.copy(hip); hb.rotation.set(lean * 0.4, this.legYaw, Math.sin(w) * 0.03 * m);
     // Chest sits between hip and neck; the head and chest match the hitbox joints.
-    const cb = this.bones[B.chest]!; cb.position.set(0, lerp(J.neck - 0.2, hy + 0.36, down01) + bob * 0.6 + this.sink * 0.8, J.hipZ * 0.35 + lean * 0.12 - this.run * 0.05);
+    const cb = this.bones[B.chest]!; cb.position.set(0, lerp(J.neck - 0.2, hy + 0.36, down01) + bob * 0.6 + this.sink * 0.15, J.hipZ * 0.35 + lean * 0.12 - this.run * 0.05);
     cb.rotation.set(lean + pitch * 0.32 + this.flinch * 0.16 - Math.atan2(J.hipZ, 0.6) * 0.8, this.legYaw * 0.25 - 0.12 + Math.sin(w) * (0.05 * m + 0.13 * this.run), -Math.atan2(cb.position.x - hip.x, 0.34)); // Bent at the waist, spine still attached
     if (grip > 0) { // Turned to the ladder and leaning in, the hips swaying over the foot that holds
       const sway = Math.sin((e.y / 0.8) * Math.PI * 2) * 0.035 * grip, s = Math.sin(this.legYaw), c = Math.cos(this.legYaw); cb.rotation.set(lerp(cb.rotation.x, -0.14, grip), lerp(cb.rotation.y, this.legYaw, grip), lerp(cb.rotation.z, sway * 2, grip), "YXZ");
@@ -205,7 +205,7 @@ export class Soldier {
       const fb = this.bones[L ? B.footL : B.footR]!; fb.position.copy(F);
       fb.rotation.set(-Math.max(0, -Math.sin(a)) * 0.7 * m * (1 - this.slide) - this.air * 0.5 + this.slide * 0.9 + (L ? 0 : -crouch * 0.6), yaw - side * 0.12, 0);
     }
-    this.sink = toward(this.sink, Math.max(-0.16, lowest * 0.75), 16);
+    this.sink = toward(this.sink, Math.max(-0.12, lowest * 0.75), 16);
 
     if (this.dive > 0.01) this.soar(e, J, this.dive);
     // ---- Death: topple along the shot, no input can bring it back
