@@ -8,8 +8,8 @@ float wkH( vec3 p ) { p = fract( p * .3183099 + .1 ); p *= 17.; return fract( p.
 float wkN( vec3 x ) { vec3 i = floor( x ), f = fract( x ); f = f * f * ( 3. - 2. * f ); return mix( mix( mix( wkH( i ), wkH( i + vec3( 1, 0, 0 ) ), f.x ), mix( wkH( i + vec3( 0, 1, 0 ) ), wkH( i + vec3( 1, 1, 0 ) ), f.x ), f.y ), mix( mix( wkH( i + vec3( 0, 0, 1 ) ), wkH( i + vec3( 1, 0, 1 ) ), f.x ), mix( wkH( i + vec3( 0, 1, 1 ) ), wkH( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z ); }
 float wkGrain, wkWorn, wkKind;`;
 const C = /* glsl */ `{ vec3 p = vWp * wkSize; wkKind = floor( vWm.x * 8. + .5 ); float far = clamp( length( vViewPosition ) * 1.4 / wkSize * 90. - .4, 0., 1. ), a = wkN( p * 38. ), b = wkN( p * 160. ), c = wkN( p * vec3( 900., 60., 900. ) ); wkGrain = mix( b, .5, far );
-	float worn = smoothstep( .30, .95, vWk.x * ( .55 + .75 * a ) + ( a - .5 ) * .35 ); wkWorn = wkKind < .5 ? worn : worn * .25; vec3 k = vCol.rgb;
-	if ( wkKind < .5 ) { float scr = smoothstep( .80, .97, wkN( p * vec3( 60., 420., 12. ) + a * 3. ) ) * smoothstep( .45, .8, a ) * ( 1. - far ); wkWorn = max( wkWorn, scr * .55 ); k *= .86 + .28 * vWm.y; vec3 bare = vWk.w > .5 ? vec3( .42, .41, .39 ) : vec3( .30, .285, .26 ); k = mix( k, bare, wkWorn * .8 ); }
+	float worn = smoothstep( .42, 1.05, vWk.x * ( .5 + .8 * a ) + ( b - .5 ) * .3 ); wkWorn = wkKind < .5 ? worn : worn * .25; vec3 k = vCol.rgb;
+	if ( wkKind < .5 ) { float scr = smoothstep( .80, .97, wkN( p * vec3( 60., 420., 12. ) + a * 3. ) ) * smoothstep( .45, .8, a ) * ( 1. - far ); wkWorn = max( wkWorn, scr * .55 ); k *= .86 + .28 * vWm.y; vec3 bare = vWk.w > .5 ? vec3( .42, .41, .39 ) : vec3( .30, .285, .26 ); k = mix( k, bare, wkWorn * ( vWk.w > .5 ? .5 : .75 ) ); }
 	else if ( wkKind < 2.5 ) { k *= .85 + .3 * wkGrain; k += vec3( .035, .033, .03 ) * smoothstep( .5, .9, a ) * vWk.y * .5; k = mix( k, k * 2.1 + .01, wkWorn ); }
 	else if ( wkKind < 3.5 ) { float ring = sin( ( vWp.y * wkSize * 210. + wkN( p * vec3( 26., 26., 4. ) ) * 9. ) ) * .5 + .5; k *= mix( .62, 1.18, ring * .55 + c * .45 ); k = mix( k, k * 1.35, wkWorn ); }
 	else if ( wkKind < 4.5 ) { k *= .7 + .6 * wkN( p * 420. ); k *= .9 + .25 * a; }

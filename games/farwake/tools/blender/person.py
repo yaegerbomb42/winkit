@@ -23,18 +23,26 @@ for f in bm.faces:
     for l in f.loops: u = l[L].uv; l[L].uv = (ox + min(max(u.x, .001), .999) * s, oy + min(max(u.y, .001), .999) * s)
     f.material_index = 0; f.smooth = True
 bm.to_mesh(me); bm.free(); me.materials.clear(); m = bpy.data.materials.new("person"); me.materials.append(m)
-S = 1024; col = np.zeros((S * 2, S * 2, 4), np.float32); nor = np.zeros((S * 2, S * 2, 3), np.float32); at = {"body": (0, 0), "head": (S, 0), "helmet": (0, S), "equipment": (S, S)}
-def sheet(kind, what):
-    f = [x for x in glob.glob(f"{av}/Textures/*_{kind}_{what}*.tga")]; return np.asarray(Image.open(f[0]).convert("RGB").resize((S, S), Image.LANCZOS), np.float32) / 255 if f else None
 from PIL import ImageFilter
-for k, (x, y) in at.items():
-    c, n, sp = sheet(k, "color"), sheet(k, "normal"), sheet(k, "specular"); l = (c * (.3, .59, .11)).sum(2); mask = np.zeros_like(l); sat = c.max(2) - c.min(2)
+blur = lambda x, r: np.asarray(Image.fromarray((np.clip(x, 0, 1) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(r)), np.float32) / 255
+def sheet(kind, what, S):
+    f = glob.glob(f"{av}/Textures/*_{kind}_{what}*.tga"); return np.asarray(Image.open(f[0]).convert("RGB").resize((S, S), Image.LANCZOS), np.float32) / 255 if f else None
+def dyeable(k, S):
+    c, n, sp = sheet(k, "color", S), sheet(k, "normal", S), sheet(k, "specular", S); l = (c * (.3, .59, .11)).sum(2); mask = np.zeros_like(l); z = S / 1024
     if k != "head":
-        im = Image.fromarray((l * 255).astype(np.uint8)); soft = np.asarray(im.filter(ImageFilter.GaussianBlur(14)), np.float32) / 255; fine = l - np.asarray(im.filter(ImageFilter.GaussianBlur(3)), np.float32) / 255
         # Folds and dirt are broad, the camouflage is not: keep the first, drop the second, put a little weave back
-        cloth = np.clip((l - .16) / .12, 0, 1); shade = np.clip(soft / .48, .25, 1.35) * .5; new_ = np.stack([shade] * 3, 2) * (1 + fine[..., None] * .9); boot = np.clip((c[..., 0] - c[..., 2] - .1) / .08, 0, 1) * cloth if k == "body" else np.zeros_like(l); mask = cloth * (1 - boot); c = c * (1 - cloth[..., None]) * .8 + new_ * cloth[..., None]; c = c * (1 - boot[..., None]) + (np.array([.21, .165, .125]) * (l[..., None] / .62)) * boot[..., None]
-    col[y:y + S, x:x + S, :3] = np.clip(c, 0, 1); col[y:y + S, x:x + S, 3] = mask; g = sp.mean(2) if sp is not None else l * 0 + .2; nor[y:y + S, x:x + S, :2] = n[..., :2]; nor[y:y + S, x:x + S, 2] = np.clip(.93 - g * (.75 if k == "head" else .7), .2, 1)
-Image.fromarray((col[..., :3] * 255).astype(np.uint8)).save(f"{pic}_color.webp", quality=86); Image.fromarray((col[..., 3] * 255).astype(np.uint8)).resize((512, 512)).save(f"{pic}_dye.webp", quality=80); Image.fromarray((nor * 255).astype(np.uint8)).save(f"{pic}_nr.webp", quality=88)
+        soft = blur(l, 14 * z); fine = l - blur(l, 3 * z); cloth = np.clip((l - .1) / .1, 0, 1); shade = np.clip(soft / .48, .25, 1.35) * .5; new_ = np.stack([shade] * 3, 2) * (1 + fine[..., None] * .9); boot = np.clip((c[..., 0] - c[..., 2] - .1) / .08, 0, 1) * cloth if k == "body" else np.zeros_like(l); mask = cloth * (1 - boot); c = c * (1 - cloth[..., None]) * .8 + new_ * cloth[..., None]; c = c * (1 - boot[..., None]) + (np.array([.21, .165, .125]) * (l[..., None] / .62)) * boot[..., None]
+    if k == "body": # The badges on the sleeves
+        fl = np.zeros_like(l)
+        for bx, by in ((.137, .553), (.843, .555)): r = int(.045 * S); cx, cy = int(bx * S), int(by * S); fl[cy - r:cy + r, cx - r:cx + r] = 1
+        fl = blur(fl, 6 * z)[..., None]; c = c * (1 - fl) + blur(c, 26 * z) * fl; mask = mask * (1 - fl[..., 0]) + fl[..., 0]
+    if k == "helmet": c = c * .8 + .2 * c.mean((0, 1))
+    g = sp.mean(2) if sp is not None else l * 0 + .2; return np.clip(c, 0, 1), mask, np.dstack([n[..., 0], n[..., 1], np.clip(.93 - g * (.75 if k == "head" else .7), .2, 1)])
+def write(x, f, q): Image.fromarray((np.clip(x, 0, 1) * 255).astype(np.uint8)).save(f, quality=q)
+S = 1024; col = np.zeros((S * 2, S * 2, 3), np.float32); dye = np.zeros((S * 2, S * 2), np.float32); nor = np.zeros((S * 2, S * 2, 3), np.float32)
+for k, (x, y) in {"body": (0, 0), "head": (S, 0), "helmet": (0, S), "equipment": (S, S)}.items(): col[y:y + S, x:x + S], dye[y:y + S, x:x + S], nor[y:y + S, x:x + S] = dyeable(k, S)
+write(col, f"{pic}_color.webp", 86); write(dye[::4, ::4], f"{pic}_dye.webp", 80); write(nor, f"{pic}_nr.webp", 88)
+if sex == "m": c, d, n = dyeable("body", 2048); write(c, f"{pic}_arms_color.webp", 84); write(d[::4, ::4], f"{pic}_arms_dye.webp", 80); write(n, f"{pic}_arms_nr.webp", 86)
 # Metres, standing on the ground, facing +y
 bpy.ops.object.select_all(action="DESELECT")
 for o in (mesh, arm): o.select_set(True)
