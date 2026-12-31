@@ -52,6 +52,15 @@ What the code looked like on 30 December 2026 (`0a038709`), what that means for 
 - The page shows a piece at once as a ghost and it becomes solid when the server says so, so nobody ever stands on something that was refused.
 - Shots are judged against the pieces standing now, not those of 250 ms ago. A wall that is up protects.
 
+## Doors, as built
+
+- A doorway goes up with its door shut. The use button (E, the touch button, down on the controller's cross) opens it away from you or shuts it. Sprinting into it or a blade kicks it open.
+- An open door lies beside the opening, which is then free in its whole width. It still stops people and bullets where it stands.
+- A door never moves into anybody. It opens to the other side when that is free, and otherwise stays and says why.
+- A sprinter kicks it 1.5 m ahead, so that the page hears of it before it would have stopped its runner. In the test up to 67 ms away each way that needs no correction; further away it may.
+- It has no health of its own: damage goes to the doorway, and the door goes with it.
+- Bots go around, open doors, climb half walls, and shoot down what is left. After 15 s at one thing they go somewhere else.
+
 ## Open questions
 
 - How people sign in: email link, passkey, or Google and Discord. It decides what personal data is kept, which is none today.
@@ -86,3 +95,14 @@ Same machine, while other programs kept it busy, on Meridian. 12,000 requests to
 | Building, `--build` | 60.0 | 0.7 to 1.4 ms | 3.2 to 6.8 ms | 12.1 ms | 0 | 1.0 to 1.9 MB/s |
 
 With `--build` 782 pieces went up in the 60 s measured and 8,686 requests were refused. That is below the limit of 1,500 pieces in a match, and it was not measured on the server winkit.live runs on.
+
+## Measured for PR 4
+
+Same machine, 30 December 2026, far busier than before: load averages of 60 to 90 on 14 cores. The longest ticks below therefore say little, and nothing was run on `main` next to it. Same command as for PR 3.
+
+| | Ticks/s | Tick p50 | Tick p99 | Longest tick | Late ticks | Out |
+|---|---:|---:|---:|---:|---:|---:|
+| Nobody builds | 58.7 to 60.0 | 1.0 to 1.9 ms | 3.8 to 32.2 ms | 197.3 ms | 67 | 0.9 to 2.0 MB/s |
+| `--build` | 56.3 to 60.1 | 0.9 to 3.0 ms | 4.2 to 80.4 ms | 203.9 ms | 157 | 1.0 to 2.2 MB/s |
+
+That test has no bots, since 50 people send them all away. Two matches of 49 bots each in one process, processor time for both together per tick of 16.7 ms, two runs: 0.41 to 0.54 ms without pieces, 0.84 to 1.03 ms with 1,100 pieces in each that were put up in front of the bots. More of them were alive at the end with pieces (55 against 22), which is part of the difference.
