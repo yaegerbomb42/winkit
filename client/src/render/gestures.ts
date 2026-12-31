@@ -70,7 +70,7 @@ const STRING_AT = new THREE.Vector3(-0.03, 0.075, 0.0), GROOVE_AT = new THREE.Ve
 const rounds: Load = (p, t, s, g, H) => {
   const lead = g.oneByOne!, each = (g.reloadEmpty - lead) / g.magazine, left = s.reload - lead / 2, ahead = left / each, q = left <= 0 ? 1 : ahead >= g.magazine - s.ammo ? 0 : 1 - (ahead - Math.floor(ahead)), gone = s.reloadDur - s.reload, on = ramp(gone, 0, lead * 0.45) * ramp(s.reload, lead * 0.3, lead * 0.55), gate = s.weapon === WP.lever, drum = s.weapon === WP.launcher;
   const push = 1 - ramp(q, 0, 0.2) + ramp(q, 0.62, 0.95), fetch = ramp(q, 0, 0.26) - ramp(q, 0.3, 0.62), hit = knock(q, 0.94, 22) * (left > 0 ? 1 : 0), last = ramp(s.reload, lead * 0.3, lead * 0.08) * 1;
-  p.x = (gate ? -0.07 : -0.02) * on; p.y = (0.02 + hit * 0.006) * on; p.z = 0.03 * on; p.rx = (0.22 + hit * 0.02) * on; p.ry = (gate ? 0.42 : 0.16) * on; p.rz = (gate ? 0.38 : drum ? -0.34 : -0.62) * on;
+  p.x = (gate ? -0.07 : -0.02) * on; p.y = ((gate ? 0.05 : 0.02) + hit * 0.006) * on; p.z = 0.03 * on; p.rx = (0.22 + hit * 0.02) * on; p.ry = (gate ? 0.42 : 0.16) * on; p.rz = (gate ? 0.54 : drum ? -0.34 : -0.62) * on;
   reach(p, H, gate ? GATE_AT : drum ? CHAMBER_AT : PORT_AT, on, fetch * -0.05, -0.2 * fetch, (1 - push) * (drum ? 0.05 : 0.045) + 0.05 * fetch); p.hx = 0.3 * on; p.hz = -0.35 * on; p.round = on > 0.8 && left > 0 && q > 0.28 && q < 0.96;
   if (last > 0 && s.reload > 0 && !drum) { const w = clamp(1 - s.reload / (lead * 0.3), 0, 1), work = Math.sin(w * Math.PI); if (gate) p.lever = work; else p.rack = work; }
 };

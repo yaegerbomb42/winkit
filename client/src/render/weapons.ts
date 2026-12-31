@@ -27,7 +27,7 @@ const farOf = (p: Piece): Far | null => (p.scan === "rifle" ? gun.far : p.name =
 /** The copy other players carry, added to a soldier's body so it costs no extra draw call. */
 export function addWorldWeapon(k: Kit, i: number, fit = 0): void {
   const m = modelOf(i), l = dressed(i, fit), was = k.plain; k.plain = true; if (i === WP.bow || i === WP.crossbow) addString(k, i, l);
-  for (const p of m.pieces) { const from = k.count, far = farOf(p); if (far) addFar(k, far, i === WP.tomahawk ? 0.5 : undefined); if (p.name === "arrow") { const was = k.base.clone(); k.base.makeTranslation(0, 0, i === WP.bow ? -0.14 : NOCKED); build(k, m, p, l, false); k.base.copy(was); } else build(k, m, p, l, false, from); }
+  const first = k.count; for (const p of m.pieces) { const from = p.scan === "magazine" ? first : k.count, far = farOf(p); if (far) addFar(k, far, i === WP.tomahawk ? 0.5 : undefined); if (p.name === "arrow") { const was = k.base.clone(); k.base.makeTranslation(0, 0, i === WP.bow ? -0.14 : NOCKED); build(k, m, p, l, false); k.base.copy(was); } else build(k, m, p, l, false, from); }
   k.plain = was;
 }
 const NOCKED = -0.12;
@@ -61,9 +61,13 @@ export function held(i: number, pbr: boolean, fit = 0): Held {
   return h;
 }
 const scanOf = (p: Piece): { geo: THREE.BufferGeometry; sheet: Sheet; metal: number } | null => (!p.scan ? null : p.scan === "rifle" ? { geo: gun.body, sheet: gun.sheet, metal: 0.8 } : p.scan === "magazine" ? { geo: gun.magazine, sheet: gun.sheet, metal: 0.8 } : { geo: p.name === "bolt" ? scans[p.scan].bolt! : scans[p.scan].geo, sheet: scans[p.scan].sheet, metal: 1 });
+/** How far below the gun the left hand sits on a grip that stands out from it. */
+const LOWER: Readonly<Partial<Record<string, number>>> = { vertical: 0.04, angled: 0.016 };
+/** The left hand goes to a grip under the gun, where there is one. */
+const reached = (h: Hold, m: Model, l: Looks): Hold => { const low = l.grip ? LOWER[l.grip] : undefined; return low && m.mount.under ? { ...h, guard: v(h.guard.x, h.guard.y - low, m.mount.under[1] + 0.012) } : h; };
 const sheets = new Map<Sheet, THREE.Material>();
 function assemble(i: number, pbr: boolean, fit: number): Held {
-  const m = modelOf(i), l = dressed(i, fit), hold = HOLDS[i]!, root = new THREE.Group(), mat = kitMaterial(pbr, 0.8), aim = aimOf(i, l), h: Held = { root, aim, hold, muzzle: hold.muzzle.clone() }; h.muzzle.z -= muzzleShift(m.mount, l.barrel);
+  const m = modelOf(i), l = dressed(i, fit), hold = reached(HOLDS[i]!, m, l), root = new THREE.Group(), mat = kitMaterial(pbr, 0.8), aim = aimOf(i, l), h: Held = { root, aim, hold, muzzle: hold.muzzle.clone() }; h.muzzle.z -= muzzleShift(m.mount, l.barrel);
   for (const p of m.pieces) {
     const k = new MakeKit(), scan = scanOf(p), g = new THREE.Group(), geo = scan && (fit ? scan.geo.clone() : scan.geo); if (geo && fit) k.beside.push(geo);
     build(k, m, p, l, true); if (scan && geo) { let sm = sheets.get(scan.sheet); if (!sm) sheets.set(scan.sheet, (sm = scanMaterial(scan.sheet, pbr, scan.metal))); const mesh = new THREE.Mesh(geo, sm); mesh.userData.own = fit > 0; g.add(mesh); }
@@ -71,7 +75,7 @@ function assemble(i: number, pbr: boolean, fit: number): Held {
     if (p.pivot) { for (const c of g.children) (c as THREE.Mesh).geometry.translate(-p.pivot[0], -p.pivot[1], -p.pivot[2]); g.position.set(...p.pivot); }
     if (p.carries?.includes("optic") || (!p.name && !m.pieces.some((q) => q.carries?.includes("optic")))) lens(g, m, l, p, i); root.add(g); if (p.name) h[p.name] = g;
   }
-  if (h.arrow) string(h, i, l); if (i === WP.rail) h.glow = glow(root); if (m.mark) (i === WP.pistol ? h.slide! : root).add(engraving(m.mark, pbr)); return h;
+  if (h.arrow) string(h, i, l); if (i === WP.rail) h.glow = glow(root, muzzleShift(m.mount, l.barrel)); if (m.mark) (i === WP.pistol ? h.slide! : root).add(engraving(m.mark, pbr)); return h;
 }
 const GLASS_TINT = new THREE.MeshBasicMaterial({ color: 0x7f9fb8, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide });
 /** The pane in a sight. */
@@ -85,7 +89,7 @@ function string(h: Held, i: number, l: Looks): void {
   h.string = (z) => { p.set(0, y, z); for (const { tie, mesh } of sides) { mesh.position.lerpVectors(tie, p, 0.5); mesh.scale.y = tie.distanceTo(p); mesh.quaternion.setFromUnitVectors(UP, d.subVectors(tie, p).normalize()); } h.arrow!.position.set(0, 0, z); }; h.string(i === WP.bow ? -0.34 : NOCKED);
 }
 /** The light between the rails brightens as it charges. */
-function glow(root: THREE.Group): (much: number) => void {
-  const mat = new THREE.MeshBasicMaterial({ color: 0x3fa8ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }), core = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.44, 12), mat), halo = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.44, 14), mat);
-  for (const m of [core, halo]) { m.rotation.x = Math.PI / 2; m.position.set(0, RAIL_Y, -0.485); root.add(m); } return (much) => { mat.opacity = 0.16 + much * 0.84; halo.scale.set(0.6 + much * 0.7, 1, 0.6 + much * 0.7); };
+function glow(root: THREE.Group, longer: number): (much: number) => void {
+  const long = 0.44 + Math.min(0, longer), mat = new THREE.MeshBasicMaterial({ color: 0x3fa8ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }), core = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, long, 12), mat), halo = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, long, 14), mat);
+  for (const m of [core, halo]) { m.rotation.x = Math.PI / 2; m.position.set(0, RAIL_Y, -0.265 - long / 2); root.add(m); } return (much) => { mat.opacity = 0.16 + much * 0.84; halo.scale.set(0.6 + much * 0.7, 1, 0.6 + much * 0.7); };
 }

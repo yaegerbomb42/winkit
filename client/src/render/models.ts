@@ -36,7 +36,7 @@ function axeExtras(k: Kit, detail: boolean, l: Looks): void {
 export const MODELS: Readonly<Record<number, Model>> = {
   [WP.rifle]: { mount: { rail: [0.0725, OPTIC_Z], irons: [-0.13, 0.03], muzzle: [0.045, -0.585, 0.0115], from: -0.4, under: [0.008, -0.3], side: [0.034, 0.036, -0.3], mag: box(-0.03, -0.105, 0.024, 0.066, -0.156, -0.125) }, mark: { y: 0.03, z: -0.1, half: 0.021, long: 0.075 },
     pieces: [{ scan: "rifle", add: (k, d, l) => { if (!l.optic) addOptic(k, d); } }, { name: "mag", scan: "magazine", carries: ["magazine"] }] },
-  [WP.sniper]: { mount: { rail: [0.06, -0.06], muzzle: [0.034, -0.94, 0.0125], from: -0.52, under: [0.0, -0.44], side: [0.03, 0.02, -0.4], mag: box(-0.03, -0.12, 0.024, 0.07, -0.075), stock: 0.1, butt: [-0.02, 0.27] }, mark: { y: 0.03, z: -0.2, half: 0.024, long: 0.1 },
+  [WP.sniper]: { mount: { muzzle: [0.055, -0.94, 0.0095], from: -0.52, under: [0.03, -0.5], side: [0.026, 0.05, -0.5], mag: box(0.012, -0.143, 0.022, 0.082, -0.037), stock: 0.1, butt: [-0.045, 0.285] }, mark: { y: 0.03, z: -0.2, half: 0.024, long: 0.1 },
     pieces: [{ scan: "sniper", add: sniperExtras }, { name: "bolt", scan: "sniper" }] },
   [WP.bow]: { mount: {}, pieces: [{ add: addBow }, { name: "arrow", add: (k, d, l) => addArrow(k, d, l.magazine === "tip") }] },
   [WP.tomahawk]: { mount: {}, pieces: [{ name: "axe", scan: "axe", add: axeExtras }] },
@@ -72,8 +72,10 @@ export const MODELS: Readonly<Record<number, Model>> = {
   [WP.rail]: { own: "scope2", mount: { rail: [0.096, -0.07], muzzle: [RAIL_Y, -0.73, 0.031], from: -0.26, under: [-0.024, -0.34], side: [0.034, 0.0, -0.34], mag: box(-0.02, -0.12, 0.036, 0.066, -0.086) }, mark: { y: 0.034, z: -0.12, half: 0.0268, long: 0.085 },
     pieces: [{ add: addRail }, { name: "mag", add: addCell, carries: ["magazine"] }] },
 };
+/** Middle of the scope that belongs to the scan. */
+const SCOPE_Y = 0.0885;
 /** Bigger or smaller glass in front of the sniper's own scope. */
 function sniperExtras(k: Kit, detail: boolean, l: Looks): void {
-  if (!l.optic) return; const seg = detail ? 32 : 9, long = l.optic === "scope4"; k.paint(0x1d1f21, 0.5, 0.45); k.cyl(0.029, 0.026, long ? 0.09 : 0.02, [0, 0.0735, long ? -0.265 : -0.23], [H, 0, 0], seg, true); if (detail) k.paint(0x08090a, 0.9).cyl(0.0245, 0.0245, 0.002, [0, 0.0735, -0.225], [H, 0, 0], seg);
-  if (!long) k.paint(0xd98a2a, 0.12, 0.2).cyl(0.0262, 0.0262, 0.002, [0, 0.0735, -0.2385], [H, 0, 0], seg);
+  if (!l.optic) return; const seg = detail ? 32 : 9, long = l.optic === "scope4"; k.paint(0x1d1f21, 0.5, 0.45); k.cyl(long ? 0.0135 : 0.0165, long ? 0.0195 : 0.0165, long ? 0.1 : 0.022, [0, SCOPE_Y, long ? -0.238 : -0.2], [H, 0, 0], seg, true); if (detail) k.paint(0x08090a, 0.9).cyl(0.0125, 0.0125, 0.002, [0, SCOPE_Y, -0.192], [H, 0, 0], seg);
+  if (long) k.paint(0x1d1f21, 0.5, 0.45).cyl(0.0155, 0.0125, 0.045, [0, SCOPE_Y, -0.068], [H, 0, 0], seg, true); else k.paint(0xd98a2a, 0.12, 0.2).cyl(0.0152, 0.0152, 0.002, [0, SCOPE_Y, -0.2095], [H, 0, 0], seg);
 }
