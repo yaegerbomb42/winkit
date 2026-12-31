@@ -64,7 +64,7 @@ void over(inout Lay a, Lay b, float w) { float k = clamp((w * 2. - 1.) + (b.h - 
     color: /* glsl */ `
 { vec3 P = fwWorld(); for (int i = 0; i < HOLES; i++) if (all(greaterThan(P, holeLo[i])) && all(lessThan(P, holeHi[i]))) discard;
   vec3 N = normalize(vObjN); float dist = distance(cameraPosition, vFwPos), near = 1. - smoothstep(30., 220., dist); float big = fwFbm(P.xz * .013), mid = fwFbm(P.xz * .11 + 7.), sm = fwNoise(P.xz * .7), slow = smoothstep(.35, .65, fwNoise(P.xz * .19)); float dry = vKind.z, steep = 1. - N.y;
-  vec2 u = P.xz; Lay a = lay(u / 2.5, 6., slow); a.c = mix(a.c * vec3(.74, .7, .56), a.c * vec3(1.02, .84, .56), smoothstep(.4, .7, mid)); // Needles and moss under the trees
+  vec2 u = P.xz; Lay a = lay(u / 2.5, 6., slow); a.c = mix(a.c * vec3(.56, .55, .43), a.c * vec3(.84, .68, .46), smoothstep(.35, .7, mid)); // Needles and moss under the trees
   Lay d = lay(u / 2., 5., slow); d.c *= mix(vec3(.62, .56, .5), vec3(.8, .76, .7), mid); over(a, d, smoothstep(.5, .74, mid * .62 + big * .3 + steep * .75 + dry * .4)); a.c = mix(a.c, a.c * vec3(1.18, 1., .74), dry);
   float worn = max(vKind.x, 0.); vec2 wu = (P.xz - wearAt) / 256.; if (all(greaterThan(wu, vec2(0.))) && all(lessThan(wu, vec2(1.)))) worn = max(worn, texture(wear, wu).r * .95); worn *= .82 + .36 * sm;
   Lay tr = lay(u / 1.6 + .3, 5., slow); tr.c *= vec3(.62, .57, .52) * (.85 + .3 * mid); over(a, tr, clamp(worn, 0., 1.)); if (vKind.w > .5) { Lay as_ = lay(u / 3., 7., slow); as_.c *= .95; over(a, as_, clamp(worn * smoothstep(.36, .6, mid + .1), 0., 1.) * .8); }
@@ -76,7 +76,9 @@ void over(inout Lay a, Lay b, float w) { float k = clamp((w * 2. - 1.) + (b.h - 
     if (aw.z > .03) { vec3 q = fwNrm2(P.xy * sc, 4., slow); rc += fwAlb2(P.xy * sc, 4., slow) * aw.z; rn += vec3(q.x * 2. - 1., q.y * 2. - 1., 0.) * aw.z; rr += q.z * aw.z; }
     if (aw.y > .03) { vec3 q = fwNrm2(P.xz * sc, 4., slow); rc += fwAlb2(P.xz * sc, 4., slow) * aw.y; rn += vec3(q.x * 2. - 1., 0., q.y * 2. - 1.) * aw.y; rr += q.z * aw.y; }
     float band = fwFbm(vec2(P.y * .45 + mid * 3., big * 9.)); rc = mix(vec3(dot(rc, vec3(.33))), rc, .55) * mix(vec3(.62, .64, .68), vec3(1.02, .98, .92), band); rc *= mix(1., .72, smoothstep(.45, .8, fwNoise(vec2(dot(P.xz, vec2(.7)) * .9, P.y * .06))));
-    vec3 wide = fwAlb(P.xz * .012 + P.y * .009, 4.); rc = mix(rc, rc * (.55 + wide * 2.1), 1. - near * .6); float moss = smoothstep(.5, .75, mid * .7 + N.y * .5 - dry * .6 - smoothstep(240., 300., P.y)); rc = mix(rc, fwAlb(P.xz / 1.3, 6.) * vec3(.6, .66, .4), moss * .7);
+    vec3 fq = P / 1.15; vec3 fc = fwAlb(aw.x > aw.z ? fq.zy : fq.xy, 4.); rc *= mix(1., .45 + 2.4 * dot(fc, vec3(.33)), near * .75); float along = dot(P.xz, vec2(.62, .78)), lie = fwFbm(vec2(along * .12, P.y * .34 + along * .05)), split = fwFbm(vec2(along * .42 + 5., P.y * .13)); // Beds that dip a little, and the splits across them
+    float dark = max(1. - smoothstep(.0, .028, abs(lie - .5)), (1. - smoothstep(.0, .02, abs(split - .52))) * .8); rc *= 1. - .62 * dark * near; rn += vec3(0., (lie - .5) * 3.2, 0.) * near; rc *= vec3(.7, .7, .69);
+    vec3 wide = fwAlb(P.xz * .012 + P.y * .009, 4.); rc = mix(rc, rc * (.55 + wide * 2.1), 1. - near * .6); float moss = smoothstep(.5, .75, mid * .7 + N.y * .5 - dry * .6 - smoothstep(240., 300., P.y)); rc = mix(rc, fwAlb(P.xz / 1.3, 6.) * vec3(.42, .44, .29), moss * .7);
     c = mix(c, rc, rk); n = normalize(mix(n, normalize(N + rn * 1.35), rk)); r = mix(r, rr, rk); }
   c = mix(c, vec3(.8, .84, .9) * (.9 + .1 * sm), snow); r = mix(r, .55, snow); n = normalize(mix(n, N, snow * .8));
   float far = smoothstep(120., 900., dist) * (1. - snow) * (1. - rk); c = mix(c, mix(vec3(.028, .038, .026), vec3(.075, .07, .045), dry) * (.75 + .7 * mid), far * .75); // Woods, seen from far away
