@@ -25,7 +25,7 @@ export const LATER_WEAPONS: readonly WeaponDef[] = [
   {
     id: "double", name: "Double Barrel", verb: "gave both barrels to", summary: "Two shells, as fast as you can pull twice. Then you had better be out of sight.",
     magazine: 2, interval: 0.22, reload: 1.7, reloadEmpty: 2, adsTime: 0.13, sprintOut: 0.06, zoom: 0.9,
-    range: 40, falloffStart: 4, falloffEnd: 15, falloffMin: 0.15, damage: { head: 12, chest: 9, stomach: 9, arms: 7, legs: 7 },
+    range: 40, falloffStart: 5.5, falloffEnd: 15, falloffMin: 0.15, damage: { head: 12, chest: 9, stomach: 9, arms: 7, legs: 7 },
     recoil: [[0.042, 0.008], [0.046, -0.009]], recoilHip: 1.1, recoilCrouch: 0.85, recoilRecover: 7,
     hipSpreadFirst: 0.006, hipSpreadStep: 0, hipSpreadMax: 0.006, moveSpread: 0.006, airSpread: 0.016, adsSpread: 0, sway: 0.0012,
     speed: 1.08, spin: 0, flight: null, sound: 190, pellets: { count: 12, cone: 0.075 },
@@ -56,8 +56,8 @@ export const LATER_WEAPONS: readonly WeaponDef[] = [
   },
   {
     id: "machine", name: "Machine Pistol", verb: "hosed down", summary: "From the hip it empties itself in a second. Aimed, it holds back to three at a time. Nothing leaves the holster faster.",
-    magazine: 20, interval: 0.053, reload: 1.25, reloadEmpty: 1.55, adsTime: 0.11, sprintOut: 0.03, zoom: 0.84,
-    range: 80, falloffStart: 10, falloffEnd: 28, falloffMin: 0.42, damage: { head: 28, chest: 14, stomach: 14, arms: 11, legs: 10 },
+    magazine: 20, interval: 0.056, reload: 1.25, reloadEmpty: 1.55, adsTime: 0.11, sprintOut: 0.03, zoom: 0.84,
+    range: 80, falloffStart: 10, falloffEnd: 28, falloffMin: 0.42, damage: { head: 28, chest: 15, stomach: 14, arms: 11, legs: 10 },
     recoil: [[0.008, 0.002], [0.009, -0.003], [0.0095, 0.004], [0.009, 0.0036], [0.008, -0.005], [0.0075, 0.0052], [0.007, -0.0055]], recoilHip: 1, recoilCrouch: 0.85, recoilRecover: 13,
     hipSpreadFirst: 0.01, hipSpreadStep: 0.0022, hipSpreadMax: 0.036, moveSpread: 0.004, airSpread: 0.018, adsSpread: 0.003, sway: 0.0012,
     speed: 1.12, spin: 0, flight: null, sound: 100, salvo: { count: 3, wait: 0.14, aimed: true },
@@ -68,6 +68,6 @@ export const LATER_WEAPONS: readonly WeaponDef[] = [
     range: 600, falloffStart: 400, falloffEnd: 600, falloffMin: 0.9, damage: { head: 170, chest: 88, stomach: 80, arms: 60, legs: 52 },
     recoil: [[0.026, 0.004], [0.026, -0.004]], recoilHip: 1.3, recoilCrouch: 0.8, recoilRecover: 7,
     hipSpreadFirst: 0.036, hipSpreadStep: 0, hipSpreadMax: 0.036, moveSpread: 0.024, airSpread: 0.045, adsSpread: 0, sway: 0.0015,
-    speed: 0.94, spin: 0.3, flight: null, sound: 240, charges: true, breach: 3,
+    speed: 0.94, spin: 0.28, flight: null, sound: 240, charges: true, breach: 3,
   },
 ];

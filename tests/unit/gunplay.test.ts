@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BTN, DT, EV, WEAPONS, WP, gunOf, packFit, reloadTime, swapHands, type SimState, type WorldPhysics } from "@winkit/shared";
+import { BTN, DT, EV, WEAPONS, WP, gunOf, isWeaponItem, meridian, packFit, reloadTime, swapHands, type SimState, type WorldPhysics } from "@winkit/shared";
 import { at, flatWorld, run } from "./helpers";
 
 let flat: WorldPhysics; beforeAll(async () => { flat = await flatWorld(); });
@@ -42,5 +42,12 @@ describe("attachments in the hand", () => {
   it("change how a gun behaves, and stay on it in the holster", () => {
     const s = at(0, 0, 0, WP.rifle), drum = packFit([0, 0, 3, 0]), g = gunOf(WP.rifle, drum); s.fit = drum; run(s, flat, 1, { buttons: BTN.fire }); run(s, flat, 1, { buttons: BTN.reload }); run(s, flat, seconds(g.reload) + 2, {}); expect(s.ammo).toBe(g.magazine); expect(g.magazine).toBeGreaterThan(WEAPONS[WP.rifle]!.magazine);
     s.holster = WP.pistol; s.holsterAmmo = 5; swapHands(s); expect([s.fit, s.holsterFit]).toEqual([0, drum]); swapHands(s); expect(s.fit).toBe(drum);
+  });
+});
+describe("guns on the map", () => {
+  it("every weapon but the knife lies about in several places, and always the same ones", () => {
+    const kinds = meridian().items.map((i) => i.kind), count = (k: string): number => kinds.filter((q) => q === k).length;
+    for (const g of WEAPONS) if (isWeaponItem(g.id as never) && g.id !== "knife") expect(count(g.id), g.id).toBeGreaterThanOrEqual(4);
+    expect(meridian().items.map((i) => i.kind)).toEqual(kinds);
   });
 });
