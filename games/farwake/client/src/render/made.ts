@@ -2,8 +2,8 @@ import * as THREE from "three";
 import { dress } from "./shade.ts";
 
 /** One material for every made thing: guns, tools, machines, doors. What each face is made of travels with its points. */
-const VP = /* glsl */ `attribute vec2 uv1, uv2; attribute vec3 color; varying vec3 vCol; varying vec4 vWk; varying vec2 vWm; varying vec3 vWp, vWn;`, V = /* glsl */ `vWk = vec4( uv, uv1 ); vWm = uv2; vWp = position; vWn = normal; vCol = color;`;
-const P = /* glsl */ `varying vec4 vWk; varying vec2 vWm; varying vec3 vWp, vWn, vCol; uniform float wkSize;
+const VP = /* glsl */ `attribute vec2 uv1, uv2; attribute vec3 color; varying vec3 vCol; centroid varying vec4 vWk; centroid varying vec2 vWm; centroid varying vec3 vWp, vWn;`, V = /* glsl */ `vWk = vec4( uv, uv1 ); vWm = uv2; vWp = position; vWn = normal; vCol = color;`;
+const P = /* glsl */ `centroid varying vec4 vWk; centroid varying vec2 vWm; centroid varying vec3 vWp, vWn, vCol; uniform float wkSize;
 float wkH( vec3 p ) { p = fract( p * .3183099 + .1 ); p *= 17.; return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) ); }
 float wkN( vec3 x ) { vec3 i = floor( x ), f = fract( x ); f = f * f * ( 3. - 2. * f ); return mix( mix( mix( wkH( i ), wkH( i + vec3( 1, 0, 0 ) ), f.x ), mix( wkH( i + vec3( 0, 1, 0 ) ), wkH( i + vec3( 1, 1, 0 ) ), f.x ), f.y ), mix( mix( wkH( i + vec3( 0, 0, 1 ) ), wkH( i + vec3( 1, 0, 1 ) ), f.x ), mix( wkH( i + vec3( 0, 1, 1 ) ), wkH( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z ); }
 float wkGrain, wkWorn, wkKind;`;
