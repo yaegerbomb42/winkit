@@ -38,6 +38,6 @@ export const MODES: readonly { mode: Mode; name: string; about: string }[] = [{ 
 /** What the team's money can do right now, in a few words. `names` are those who are out, `me` whether I am one of them. */
 export function purseLine(p: Purse, names: readonly string[], me: boolean, tick: number): { text: string; ready: boolean } {
   const who = names.length > 1 ? `${names.length} teammates` : names[0] ?? "", s = buyState(p, names.length + (me ? 1 : 0), tick), plain = (text: string) => ({ text, ready: false });
-  if (s === "none") return plain(p.cash ? `Team money $${p.cash}` : ""); if (s === "sent") return plain("Respawn kit on its way"); if (s === "shut") return plain("No more respawn kits");
+  if (s === "none") return plain(p.cash ? `Team money $${p.cash}` : ""); if (s === "sent") return plain("Respawn kit: run to the green light"); if (s === "shut") return plain("No more respawn kits");
   if (s === "short") return plain(`$${p.cash} of $${p.price} for a respawn kit`); return me ? plain("Your team can bring you back") : { text: `Bring ${who} back, $${p.price}`, ready: true };
 }

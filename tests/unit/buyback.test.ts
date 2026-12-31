@@ -81,7 +81,7 @@ describe("what a page says about it", () => {
   const p: Purse = { ...EMPTY_PURSE, cash: 600, until: 1000 };
   it("names who comes back and what it costs, only when it can be done", () => {
     expect(purseLine(p, ["Ben"], false, 5)).toEqual({ text: "Bring Ben back, $600", ready: true }); expect(purseLine(p, ["Ben", "Cy"], false, 5).text).toBe("Bring 2 teammates back, $600"); expect(purseLine({ ...p, cash: 300 }, ["Ben"], false, 5)).toEqual({ text: "$300 of $600 for a respawn kit", ready: false });
-    expect(purseLine(p, [], true, 5)).toEqual({ text: "Your team can bring you back", ready: false }); expect(purseLine({ ...p, sent: true }, ["Ben"], false, 5).text).toMatch(/on its way/); expect(purseLine(p, ["Ben"], false, 1000).text).toMatch(/No more/); expect(purseLine(EMPTY_PURSE, [], false, 0).text).toBe("");
+    expect(purseLine(p, [], true, 5)).toEqual({ text: "Your team can bring you back", ready: false }); expect(purseLine({ ...p, sent: true }, ["Ben"], false, 5).text).toMatch(/green light/); expect(purseLine(p, ["Ben"], false, 1000).text).toMatch(/No more/); expect(purseLine(EMPTY_PURSE, [], false, 0).text).toBe("");
     expect(buyState(p, 0, 5)).toBe("none");
   });
 });
