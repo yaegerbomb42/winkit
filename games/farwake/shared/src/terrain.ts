@@ -1,7 +1,7 @@
-import { clamp, fbm, hash2, lerp, noise2, ridged, smooth } from "./rng.ts";
+import { clamp, fbm, hash2, lerp, noise2, rand2, ridged, smooth } from "./rng.ts";
 
 /** Raise this whenever untouched ground would come out differently. Saved regions remember the version they were made with. */
-export const GEN_VERSION = 1;
+export const GEN_VERSION = 2;
 export const RIVER_GAP = 2400;
 
 export type Biome = 0 | 1 | 2; // wet cedar valley, exposed alpine ridge, dry quarry country
@@ -23,6 +23,13 @@ export const TRAILS: readonly Trail[] = [
 ];
 
 const near = (x: number, z: number): number => { const r = Math.sqrt(x * x * 0.8 + z * z * 0.55); return 1 - smooth(190, 420, r); };
+
+export type FindKind = "hamlet" | "mill" | "quarry" | "relay" | "yard" | "camp";
+/** Somewhere people once lived or worked. `r` is how much ground was levelled for it. */
+export interface Find { i: number; j: number; kind: FindKind; name: string; x: number; y: number; z: number; yaw: number; r: number; seed: number }
+/** One place at most to a square of this many metres. */
+export const FIND = 384;
+const ROOM: Record<FindKind, number> = { hamlet: 25, mill: 27, quarry: 23, relay: 13, yard: 22, camp: 14 }, CALLED: Record<FindKind, string[]> = { hamlet: ["Row", "End", "Cross", "Houses"], mill: ["Mill", "Sawmill"], quarry: ["Quarry", "Pit", "Crusher"], relay: ["Relay", "Mast"], yard: ["Substation", "Switchyard"], camp: ["Camp", "Landing"] }, FORE = ["Larch", "Heron", "Slate", "Tarn", "Fern", "Quill", "Raven", "Ember", "Cold", "Upper", "Lower", "Long", "Marten", "Birch", "Holloway", "Kettle", "Vesper", "Orrin", "Brackett", "Dunmore"];
 
 export class Terrain {
   readonly carves: Carve[] = [];
@@ -73,7 +80,23 @@ export class Terrain {
     h += (fbm(x / 118, z / 118, s + 41, 4) * lerp(3.2, 30, smooth(0, 0.35, t)) + fbm(x / 17, z / 17, s + 45, 3) * lerp(0.35, 1.7, smooth(0, 0.3, t))) * wild * smooth(hw, hw + bank + 22, d);
     return h;
   }
+  private finds = new Map<number, Find | null>(); private lastKey = NaN; private lastFind: Find | null = null;
+  /** The place in square i, j of the world, if there is one. It is put on the gentlest of a few spots. */
+  find(i: number, j: number): Find | null {
+    const k = (i + 65536) * 131072 + j + 65536, had = this.finds.get(k); if (had !== undefined) return had; let best: Find | null = null, least = 1e9; const s = this.seed, q = (n: number): number => rand2(i, j, s + 700 + n);
+    if (q(0) < 0.82) for (let n = 0; n < 9; n++) {
+      const x = (i + 0.17 + q(n * 2 + 1) * 0.66) * FIND, z = (j + 0.17 + q(n * 2 + 2) * 0.66) * FIND; if (Math.sqrt(x * x * 0.8 + z * z * 0.55) < 440) continue; const y = this.wild(x, z), wl = this.water(x, z); if (y < wl + 2.4 || y > 420) continue; const high = y > 235, dry = this.dry(x, z) > 0.5, p = q(40);
+      const kind: FindKind = high ? (p < 0.7 ? "relay" : "camp") : dry ? (p < 0.55 ? "quarry" : p < 0.75 ? "yard" : p < 0.9 ? "hamlet" : "camp") : p < 0.36 ? "hamlet" : p < 0.62 ? "mill" : p < 0.8 ? "yard" : p < 0.92 ? "camp" : "relay", r = ROOM[kind]; let lo = y, hi = y, wet = false;
+      for (let a = 0; a < 8; a++) { const u = x + Math.cos(a * 0.785) * r, v = z + Math.sin(a * 0.785) * r, h = this.wild(u, v); lo = Math.min(lo, h); hi = Math.max(hi, h); if (h < this.water(u, v) + 1.2) wet = true; } const rough = (hi - lo) / r; if (wet || rough > 0.52 || rough >= least) continue; least = rough;
+      const names = CALLED[kind]; best = { i, j, kind, x, y: lo + (hi - lo) * 0.45, z, yaw: q(41) * 6.283, r, seed: hash2(i, j, s + 790), name: `${FORE[Math.floor(q(42) * FORE.length)]!} ${names[Math.floor(q(43) * names.length)]!}` };
+    }
+    this.finds.set(k, best); return best;
+  }
   height(x: number, z: number): number {
+    const h = this.wild(x, z), i = Math.floor(x / FIND), j = Math.floor(z / FIND), k = i * 131072 + j; if (k !== this.lastKey) { this.lastFind = this.find(i, j); this.lastKey = k; } const f = this.lastFind; if (!f) return h; const d = Math.sqrt((x - f.x) * (x - f.x) + (z - f.z) * (z - f.z)); return d > f.r + 24 ? h : lerp(f.y, h, smooth(f.r, f.r + 24, d));
+  }
+  /** Ground nobody has levelled. */
+  private wild(x: number, z: number): number {
     const k0 = Math.round(x / RIVER_GAP), a = near(x, z); let h = Infinity;
     if (Math.abs(x) < 900) { h = this.valley(0, x, z, a); if (Math.abs(x) > 500) h = Math.min(h, this.valley(x > 0 ? 1 : -1, x, z, 0)); }
     else for (let i = k0 - 1; i <= k0 + 1; i++) h = Math.min(h, this.valley(i, x, z, i === 0 ? a : 0));

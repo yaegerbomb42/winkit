@@ -10,7 +10,7 @@ import { clamp, hash2 } from "../../shared/src/rng.ts";
 import { BODY_KEYS, BTN, eyePoint, heightOf, newBody, newOut, RADIUS, step, type Body, type StepOut } from "../../shared/src/sim.ts";
 import { Grove } from "../../shared/src/flora.ts";
 import { Build, CELL_LIMIT, OWNER_LIMIT, plan, SPEC, solidsOf, type Anchor, type Part, SHAPES } from "../../shared/src/stitch.ts";
-import { GEN_VERSION } from "../../shared/src/terrain.ts";
+import { FIND, GEN_VERSION } from "../../shared/src/terrain.ts";
 import { makeWorld, WORLD_SEED, type World } from "../../shared/src/world.ts";
 import { newDoc, Person, type Doc, type Past } from "./person.ts";
 import type { DropRow, Place, Store } from "./store.ts";
@@ -33,7 +33,7 @@ export class Region {
   constructor(readonly store: Store, o: RegionOptions = {}) {
     this.now = o.now ?? Date.now; this.most = o.most ?? 32; this.quiet = o.quiet ?? QUIET; const seed = Number(store.meta("seed") ?? o.seed ?? WORLD_SEED); store.setMeta("seed", String(seed)); store.setMeta("gen", store.meta("gen") ?? String(GEN_VERSION));
     this.world = makeWorld(seed); this.build = new Build(this.world.space); this.grove = new Grove(this.world.space, this.world.terrain); this.nextThing = Number(store.meta("next") ?? 1);
-    for (const p of store.parts()) { this.build.add(p); this.index(p); } for (const [id, p] of store.boxes()) this.boxes.set(id, p); for (const d of store.drops()) this.drops.set(d.id, d); for (const [id, back] of store.spent()) this.spent.set(id, back); for (const p of store.places()) this.places.set(p.id, p); for (const [i, j, n] of store.wear()) this.wear.set(`${i},${j}`, { i, j, n });
+    { const old = store.parts(); for (const p of old) this.world.finds.wake(p.x, p.z, 40); for (const p of old) { this.build.add(p); this.index(p); } } for (const [id, p] of store.boxes()) this.boxes.set(id, p); for (const d of store.drops()) this.drops.set(d.id, d); for (const [id, back] of store.spent()) this.spent.set(id, back); for (const p of store.places()) this.places.set(p.id, p); for (const [i, j, n] of store.wear()) this.wear.set(`${i},${j}`, { i, j, n });
     this.gate = this.world.space.add(box(GATE.x, GATE.y, GATE.z, GATE.w, GATE.h, 0.16, MAT.steel)); this.event.until = this.now() + this.quiet * 1000 * 0.25; this.weather();
   }
   private index(p: Part, on = true): void { const k = cellOf(p.x, p.z), s = this.partsIn.get(k) ?? new Set<number>(); if (on) { s.add(p.id); this.partsIn.set(k, s); } else { s.delete(p.id); if (!s.size) this.partsIn.delete(k); } }
@@ -176,7 +176,7 @@ export class Region {
   private by(p: Person, x: number, y: number, z: number, r = REACH): boolean { return Math.hypot(p.body.x - x, p.body.z - z) < r && Math.abs(p.body.y + 0.8 - y) < 2.4; }
   private use(p: Person, kind: Extract<ToServer, { t: "use" }>["kind"], id: number): void {
     const t = this.now(), e = this.event, tell = (text: string, k: "note" | "warn" = "warn"): void => this.send(p, { t: "say", kind: k, text });
-    if (kind === "cache") { const c = this.world.site.caches.find((q) => q.id === id); if (!c || !this.by(p, c.x, c.y, c.z) || this.spent.has(id)) return; const from = newPack({ metal: 0, timber: 0, aggregate: 0, fittings: 0, rounds: 0, dressings: 0, ...CACHE_GOODS[c.kind] }); if (!p.withPack(() => move(from, p.pack))) { tell("You can't carry more"); return; } this.spent.set(id, t + CACHE_BACK * 1000); this.dirtySpent.add(id); this.near(c.x, c.z, { t: "cache", id, full: false }); this.sendMe(p); return; }
+    if (kind === "cache") { const c = this.cacheOf(id); if (!c || !this.by(p, c.x, c.y, c.z) || this.spent.has(id)) return; const from = newPack({ metal: 0, timber: 0, aggregate: 0, fittings: 0, rounds: 0, dressings: 0, ...CACHE_GOODS[c.kind] }); if (!p.withPack(() => move(from, p.pack))) { tell("You can't carry more"); return; } this.spent.set(id, t + CACHE_BACK * 1000); this.dirtySpent.add(id); this.near(c.x, c.z, { t: "cache", id, full: false }); this.sendMe(p); return; }
     if (kind === "drop") { const d = this.drops.get(id); if (!d || !this.by(p, d.x, d.y, d.z)) return; if (d.what === "pattern") { if (weightOf(p.pack) + 0.4 > CARRY) { tell("You can't carry more"); return; } p.pack.patterns.push(...d.pack.patterns); d.pack.patterns = []; } else if (!p.withPack(() => move(d.pack, p.pack))) { tell("You can't carry more"); return; }
       // Taken by one person, once: the drop is changed here and now, and the next hand finds what is left
       if (emptyPack(d.pack)) { this.drops.delete(id); this.goneDrops.add(id); this.dirtyDrops.delete(id); this.near(d.x, d.z, { t: "ungone", id }); } else { this.dirtyDrops.add(id); tell("You left what you couldn't carry", "note"); } p.dirty = true; this.sendMe(p); return; }
@@ -191,7 +191,8 @@ export class Region {
     const q = this.build.parts.get(id), b = this.boxes.get(id); if (!q || !b || !this.by(p, q.x, q.y, q.z)) return; if (!this.mayTouch(p, q)) { this.send(p, { t: "say", kind: "warn", text: `Locked by ${q.name}` }); return; }
     if (good !== undefined) { const only = GOODS.includes(good as Good) ? (good as Good) : undefined; if (only || good === "all") p.withPack(() => (put ? move(p.pack, b, BOX_HOLDS, only) : move(b, p.pack, CARRY, only))); this.dirtyBoxes.add(id); this.sendMe(p); } this.send(p, { t: "box", id, pack: b });
   }
-  private atBench(p: Person, operating = false): boolean { if (BENCHES.some((b, i) => (i === 0 || this.event.power || !operating) && (i === 0 || !this.gateShut) && this.by(p, b.x, b.y, b.z))) return true; return [...this.build.joined([...this.build.parts.values()].filter((q) => q.kind === "bench" && this.by(p, q.x, q.y, q.z)).map((q) => q.id), 1).values()].length > 0; }
+  private cacheOf(id: number) { return id < 1000 ? this.world.site.caches.find((q) => q.id === id) : this.world.finds.cache(id); }
+  private atBench(p: Person, operating = false): boolean { for (const { f, site } of this.world.finds.live.values()) if (Math.hypot(f.x - p.body.x, f.z - p.body.z) < f.r + 6 && site.props.some((q) => q.model === "workbench" && this.by(p, q.x, q.y, q.z))) return true; if (BENCHES.some((b, i) => (i === 0 || this.event.power || !operating) && (i === 0 || !this.gateShut) && this.by(p, b.x, b.y, b.z))) return true; return [...this.build.joined([...this.build.parts.values()].filter((q) => q.kind === "bench" && this.by(p, q.x, q.y, q.z)).map((q) => q.id), 1).values()].length > 0; }
   private refit(p: Person, f: Fit): void {
     if (!this.atBench(p)) { this.send(p, { t: "say", kind: "warn", text: "Parts are changed at a workbench" }); this.sendMe(p); return; }
     for (const s of SLOTS) { const want = f[s], has = p.fit[s]; if (want === has) continue; const loose = p.pack.pieces.findIndex((q) => q.p === want); if (want !== STARTER_FIT[s] && loose < 0) continue; const now: Fit = { ...p.fit, [s]: want }; if (!validFit(now) && !validFit({ ...f })) continue;
@@ -226,7 +227,7 @@ export class Region {
     const t0 = performance.now(); this.tick++;
     for (const p of [...this.people.values()]) {
       p.talk = Math.min(50, p.talk + 22 / TICK); if (p.left > 0 && (p.left -= 1 / TICK) <= 0) { this.remove(p); continue; }
-      if (!p.alive) continue; this.grove.wake(p.body.x, p.body.z); if (p.combat > 0) p.combat -= 1 / TICK; this.move(p); if (!p.alive) continue;
+      if (!p.alive) continue; this.grove.wake(p.body.x, p.body.z); if ((this.tick + p.id) % TICK === 0) this.world.finds.wake(p.body.x, p.body.z); if (p.combat > 0) p.combat -= 1 / TICK; this.move(p); if (!p.alive) continue;
       p.past.push({ tick: this.tick, x: p.body.x, y: p.body.y, z: p.body.z, crouch: p.body.crouch, lean: p.body.lean, yaw: p.body.yaw }); if (p.past.length > 16) p.past.shift(); this.condition(p); if ((this.tick + p.id) % 10 === 0) this.moved(p);
     }
     this.fly(); this.runEvent(); if (this.tick % 90 === 0) this.tidy(); if (this.tick % 15 === 0) for (const p of this.people.values()) if (p.squad) this.squadTell(p);
@@ -272,7 +273,7 @@ export class Region {
   }
   private sendCell(p: Person, k: string): void {
     const [i, j] = k.split(",").map(Number) as [number, number], parts = [...(this.partsIn.get(k) ?? [])].map((id) => this.build.parts.get(id)!), inside2 = (x: number, z: number): boolean => cellOf(x, z) === k; const wear: [number, number][] = [], per = CELL / WEAR; for (let b = 0; b < per; b++) for (let a = 0; a < per; a++) { const w = this.wear.get(`${i * per + a},${j * per + b}`); if (w && w.n >= 3) wear.push([b * per + a, Math.round(w.n)]); }
-    const drops = [...this.drops.values()].filter((d) => inside2(d.x, d.z)).map(({ pack: _p, ...d }) => d), spent = this.world.site.caches.filter((c) => inside2(c.x, c.z) && this.spent.has(c.id)).map((c) => c.id); if (parts.length || drops.length || spent.length || wear.length) this.send(p, { t: "cell", i, j, parts: parts.map((q) => ({ ...q, owner: q.owner === p.key ? "me" : "" })), drops, spent, wear });
+    const drops = [...this.drops.values()].filter((d) => inside2(d.x, d.z)).map(({ pack: _p, ...d }) => d), spent = [...this.world.site.caches, ...(this.world.finds.raise(Math.floor((i * CELL) / FIND), Math.floor((j * CELL) / FIND))?.site.caches ?? [])].filter((c) => inside2(c.x, c.z) && this.spent.has(c.id)).map((c) => c.id); if (parts.length || drops.length || spent.length || wear.length) this.send(p, { t: "cell", i, j, parts: parts.map((q) => ({ ...q, owner: q.owner === p.key ? "me" : "" })), drops, spent, wear });
   }
 
   // ---- Shots
@@ -303,7 +304,7 @@ export class Region {
     p.note(`Fell to ${by ? by.name : how}`); this.send(p, { t: "dead", by: by?.name ?? "", how, d: by ? Math.round(Math.hypot(p.hurtFrom.x - b.x, p.hurtFrom.z - b.z)) : 0, kept, lost, x: b.x, y: b.y, z: b.z, lived: Math.round((this.now() - p.since) / 1000), built: p.built, last: p.last }); this.around3(p, { t: "down", id: p.id, on: true, ...(by ? { by: by.name } : {}) });
     p.pack = newPack(); p.pieces = {}; p.fit = { ...STARTER_FIT }; p.body.reserve = 0; p.body.ammo = 0; p.doc.life = null; p.dirty = true; if (!p.ws) p.left = 0.01;
   }
-  private tidy(): void { const t = this.now(); for (const [id, back] of this.spent) if (back < t) { this.spent.delete(id); this.dirtySpent.add(id); const c = this.world.site.caches.find((q) => q.id === id); if (c) this.near(c.x, c.z, { t: "cache", id, full: true }); } for (const [id, d] of this.drops) if (d.until < t) { this.drops.delete(id); this.dirtyDrops.delete(id); this.goneDrops.add(id); this.near(d.x, d.z, { t: "ungone", id }); } if (this.records.length > 400) this.flush(); }
+  private tidy(): void { const t = this.now(); for (const [id, back] of this.spent) if (back < t) { this.spent.delete(id); this.dirtySpent.add(id); const c = this.cacheOf(id); if (c) this.near(c.x, c.z, { t: "cache", id, full: true }); } for (const [id, d] of this.drops) if (d.until < t) { this.drops.delete(id); this.dirtyDrops.delete(id); this.goneDrops.add(id); this.near(d.x, d.z, { t: "ungone", id }); } if (this.records.length > 400) this.flush(); }
 
   // ---- What each page is shown
   private show(p: Person): void {

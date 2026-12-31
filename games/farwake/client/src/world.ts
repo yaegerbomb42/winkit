@@ -1,4 +1,5 @@
-import { BENCHES, BREAKER, GATE, HOIST, WORKSHOP, type Cache0 } from "../../shared/src/alder.ts";
+import { FIND, type Find } from "../../shared/src/terrain.ts";
+import { BENCHES, BREAKER, GATE, HOIST, WORKSHOP, type Cache0, type Site } from "../../shared/src/alder.ts";
 import { box, MAT, newHit, type Solid } from "../../shared/src/collide.ts";
 import type { Drop, EventState, ToPage } from "../../shared/src/protocol.ts";
 import { Build, type Part } from "../../shared/src/stitch.ts";
@@ -25,10 +26,12 @@ export class Copy {
   }
   /** What the hand would reach for. Looks at what is close and in front. */
   private hit = newHit();
+  /** The place that these feet stand in, away from Alder Reach. */
+  around(x: number, z: number, more = 8): { f: Find; site: Site } | null { const e = this.world.finds.live.get(`${Math.floor(x / FIND)},${Math.floor(z / FIND)}`); return e && Math.hypot(e.f.x - x, e.f.z - z) < e.f.r + more ? e : null; }
   reach(x: number, y: number, z: number, dx: number, dy: number, dz: number, down: { id: number; name: string; x: number; y: number; z: number }[]): Near | null {
     let best: Near | null = null, score = 0.55; const eye = y + 1.5, see = (px: number, py: number, pz: number, r: number, n: Near): void => { const ex = px - x, ey = py - eye, ez = pz - z, d = Math.sqrt(ex * ex + ey * ey + ez * ez); if (d > r + 0.4 || Math.abs(py - y - 0.8) > 2.3) return; const s = (ex * dx + ey * dy + ez * dz) / d + (1 - d / r) * 0.35; if (s > score) { score = s; best = n; } };
     for (const q of down) see(q.x, q.y + 0.3, q.z, 2.2, { kind: "help", id: q.id, text: `Help ${q.name} up` });
-    for (const c of this.world.site.caches) if (!this.spent.has(c.id) && Math.abs(c.x - x) < 4 && Math.abs(c.z - z) < 4) see(c.x, c.y + 0.3, c.z, 2.9, { kind: "cache", id: c.id, text: CACHE_NAMES[c.kind] }); for (const d of this.drops.values()) if (Math.abs(d.x - x) < 4) see(d.x, d.y + 0.2, d.z, 2.9, { kind: "drop", id: d.id, text: d.what === "pattern" ? "Take the pattern" : `Take what ${d.from} dropped` });
+    const here = this.around(x, z); if (here) for (const q of here.site.props) if (q.model === "workbench") see(q.x, q.y + 0.6, q.z, 2.8, { kind: "bench", id: 0, text: "Work on the gun" }); for (const c of here ? here.site.caches : this.world.site.caches) if (!this.spent.has(c.id) && Math.abs(c.x - x) < 4 && Math.abs(c.z - z) < 4) see(c.x, c.y + 0.3, c.z, 2.9, { kind: "cache", id: c.id, text: CACHE_NAMES[c.kind] }); for (const d of this.drops.values()) if (Math.abs(d.x - x) < 4) see(d.x, d.y + 0.2, d.z, 2.9, { kind: "drop", id: d.id, text: d.what === "pattern" ? "Take the pattern" : `Take what ${d.from} dropped` });
     see(HOIST.x, HOIST.y + 1, HOIST.z, 2.8, { kind: "hoist", id: 0, text: this.event.hoist ? "Sluice is open" : "Open the sluice" }); see(BREAKER.x, BREAKER.y + 1.2, BREAKER.z, 2.8, { kind: "breaker", id: 0, text: this.event.breaker ? "Breaker is closed" : "Close the breaker" }); if (this.event.pattern && !this.gateIn) see(WORKSHOP.x + 2, WORKSHOP.y + 1, WORKSHOP.z - 1.5, 4.5, { kind: "pattern", id: 0, text: "Take the pattern" }); BENCHES.forEach((b, i) => { if (i === 0 || !this.gateIn) see(b.x, b.y + 0.9, b.z, 2.9, { kind: "bench", id: i, text: "Work on the gun" }); });
     if (this.world.space.ray(x, eye, z, dx, dy, dz, 3.4, this.hit) && this.hit.solid?.part) { const p = this.build.parts.get(this.hit.solid.part); if (p) { const n: Near = { kind: p.kind === "door" ? "door" : p.kind === "bench" ? "bench" : p.kind === "box" ? "box" : p.kind === "cot" ? "cot" : "part", id: p.id, part: p, text: p.kind === "door" ? (p.open ? "Shut the door" : "Open the door") : p.kind === "bench" ? "Work on the gun" : p.kind === "box" ? "Open the store" : p.kind === "cot" ? "Rest here" : "" }; if (n.kind !== "part" || !best) best = n; } }
     return best;

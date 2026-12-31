@@ -29,7 +29,7 @@ function rockMaterial(s: Surfaces): THREE.MeshStandardMaterial {
 const KINDS = 6, VIEWS = 8, IW = 160, IH = 256;
 interface Species { near: THREE.InstancedMesh; mid: THREE.InstancedMesh; wide: number; tall: number }
 interface Lot { data: Float32Array; far: THREE.Mesh | null; used: number }
-export interface Growers { plants: (i: number, j: number) => Promise<Float32Array> | Float32Array; under: (i: number, j: number) => Promise<Float32Array[]> | Float32Array[] }
+export interface Growers { light?: (i: number, j: number) => Promise<Uint8Array>; plants: (i: number, j: number) => Promise<Float32Array> | Float32Array; under: (i: number, j: number) => Promise<Float32Array[]> | Float32Array[] }
 /** Everything that grows, near and far: whole plants close by, plainer ones further off, and pictures of them out to the ridges. */
 export class Plants {
   readonly group = new THREE.Group(); private kinds: Species[] = []; private lots = new Map<string, Lot | null>(); private lows = new Map<string, { meshes: THREE.InstancedMesh[]; used: number; bi: number; bj: number } | null>(); private lowGeo: THREE.BufferGeometry[] = []; private lowMat!: THREE.MeshStandardMaterial; private rocks!: THREE.InstancedMesh[]; private farMat!: THREE.MeshStandardMaterial; private farGeo!: THREE.BufferGeometry; private at = { x: 1e9, z: 1e9 }; private stale = true; private frame = 0; amount = 1; near = 34; mid = 132; far = 900; busy = 0; private asking = 0;

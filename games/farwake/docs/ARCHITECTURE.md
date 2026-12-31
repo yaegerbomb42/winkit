@@ -15,6 +15,8 @@
 
 **The world is numbers.** Ground, rivers, trees and boulders come from a seed and integer hashes, so nothing but changes is stored. The ground everybody stands on is heights once a metre, and it is drawn from the same numbers. Raise `GEN_VERSION` when any of it changes.
 
+**Places.** `Terrain.find(i, j)` puts at most one place in each 384 m square and levels the ground for it. `finds.ts` builds it from the same kit as the station when somebody comes near. A new kind is one function there, one entry in `ROOM` and `CALLED`, and a line in `FIND_TEXT`.
+
 **The stitch.** Two points become a plan of prefabricated parts. Each part hangs from what it touches; load runs to the ground like current through resistors, and what is past its limit cannot be built. When a part goes, whatever no longer reaches the ground falls.
 
 **Saving.** SQLite with numbered migrations. Changes are written together every few seconds and at shutdown, in one transaction. A pack taken by two people at once goes to one of them.

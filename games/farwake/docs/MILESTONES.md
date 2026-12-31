@@ -14,12 +14,13 @@ Evidence is a test, a run of the `farwake` workflow or a picture drawn by the re
 
 ## 3. Visual standard: under way
 - Station, gorge, river, forest, rifle in 33 parts, hands, people with recorded steps, machines.
-- Prototype quality: near spruce sprays read as flat shapes, bracken, the trail's edges, the snow, dead bodies, no rain or falling leaves, no glass in the hall, no first-person healing.
-- Next: a home picture for slow connections, rain, better needles, then the art review against photographs.
+- Prototype quality: near spruce sprays read as flat shapes, bracken, the trail's edges, the snow, dead bodies, no falling leaves, little glass in the hall, no first-person healing.
+- Next: better needles close up, then the art review against photographs.
 
 ## 4. Expand: started
-- Endless valleys, biomes, streaming and the atlas work. Only Alder Reach has anything built in it.
-- Next: settlements and points of interest, more to survive, voice.
+- Endless valleys, three kinds of country, streaming and the atlas work.
+- Villages, sawmills, quarries, substations, relays and camps stand in most 384 m squares, on levelled ground, with stores, cover and some workbenches. `tests/finds.test.ts`.
+- Next: more to survive, salvage events away from the station, voice.
 
 ## 5. Harden: not started
 - Frame times on the M4 Max, 16 and 32 people, loss and delay, backups restored, save versions.

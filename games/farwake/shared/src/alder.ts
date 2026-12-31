@@ -1,6 +1,7 @@
-import { box, MAT, type Mat, type Solid, type Space } from "./collide.ts";
+import { MAT, type Solid, type Space } from "./collide.ts";
 import type { Terrain } from "./terrain.ts";
 import { Rng } from "./rng.ts";
+import { kit } from "./kit.ts";
 
 /*
  * Alder Reach: a small hydro station at the end of a glacial valley. Everything that is solid here is listed once,
@@ -26,28 +27,9 @@ export const HOIST = { x: 11.6, y: 127, z: -46.9 }, BREAKER = { x: 25, y: 124.5,
 export const BENCHES = [{ x: -97.6, y: 151, z: 31.2, yaw: 0 }, { x: 19.2, y: 120, z: -12.6, yaw: Math.PI / 2 }] as const;
 export const HALL = { x0: 17, x1: 41, z0: -16, z1: 28, floor: 120, roof: 132 };
 
-const LOOKMAT: Record<Look, Mat> = { concrete: MAT.concrete, concreteWet: MAT.concrete, plaster: MAT.concrete, brick: MAT.concrete, steel: MAT.steel, steelGreen: MAT.steel, rust: MAT.steel, corrugated: MAT.steel, grating: MAT.steel, wood: MAT.wood, glass: MAT.glass, asphalt: MAT.asphalt, none: MAT.steel };
 
 export function alderReach(terrain: Terrain): Site {
-  const items: Item[] = [], props: Prop[] = [], caches: Cache0[] = [], lights: Site["lights"] = [];
-  const b = (look: Look, x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw = 0, pitch = 0, roll = 0, mat = LOOKMAT[look]): Item => { const it = { s: box(x, y, z, sx, sy, sz, mat, yaw, pitch, roll), look }; items.push(it); return it; };
-  /** From corner to corner. */
-  const c = (look: Look, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, mat?: Mat): Item => b(look, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, x1 - x0, y1 - y0, z1 - z0, 0, 0, 0, mat ?? LOOKMAT[look]);
-  const prop = (model: string, x: number, y: number, z: number, yaw = 0, s?: number): void => { props.push({ model, x, y, z, yaw, ...(s ? { s } : {}) }); };
-  /** An invisible solid that belongs to a prop. */
-  const hull = (mat: Mat, x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw = 0): Item => b("none", x, y, z, sx, sy, sz, yaw, 0, 0, mat);
-  type Hole = [u0: number, u1: number, y0: number, y1: number];
-  /** A wall along x or z with rectangular openings. */
-  const wall = (look: Look, along: "x" | "z", at: number, a: number, z: number, y0: number, y1: number, th: number, holes: Hole[] = []): void => {
-    const cut = [...new Set([a, z, ...holes.flatMap((h) => [h[0], h[1]])])].filter((u) => u >= a && u <= z).sort((p, q) => p - q);
-    for (let i = 1; i < cut.length; i++) {
-      const u0 = cut[i - 1]!, u1 = cut[i]!; let y = y0; const mid = (u0 + u1) / 2, over = holes.filter((h) => h[0] < mid && h[1] > mid).sort((p, q) => p[2] - q[2]);
-      for (const h of [...over, [0, 0, y1, y1] as Hole]) { if (h[2] - y > 0.02) { if (along === "x") c(look, u0, y, at - th / 2, u1, h[2], at + th / 2); else c(look, at - th / 2, y, u0, at + th / 2, h[2], u1); } y = Math.max(y, h[3]); }
-    }
-  };
-  const slope = (look: Look, x: number, z0: number, y0: number, z1: number, y1: number, w: number, th: number, steps?: number): Item => {
-    const run = z1 - z0, len = Math.hypot(run, y1 - y0), p = -Math.atan2(y1 - y0, run) , it = b(look, x, (y0 + y1) / 2 - th / 2 / Math.cos(p), (z0 + z1) / 2, w, th, len, 0, p); if (steps) it.steps = steps; return it;
-  };
+  const site: Site = { items: [], props: [], caches: [], lights: [] }, { items, props, caches, lights } = site, { b, c, prop, hull, wall, slope } = kit(site);
 
   // ---- Dam
   c("concreteWet", -27, 98, -48, 31, 125.2, -43.6); c("concrete", -27, 125.2, -48, -7, 127, -43.6); c("concrete", 7, 125.2, -48, 31, 127, -43.6);
