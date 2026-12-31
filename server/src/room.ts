@@ -80,7 +80,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.match = new Match({ isPrivate, turn, drop: !practising, build: RULES_OF_BUILDING, ...(isPrivate ? {} : { staff: () => this.staff(), settled: (id, facts) => this.settled(id, facts) }) }, world(), {
       send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
     });
-    if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav()); lobbies.add(this); } else sideRooms.add(this);
+    if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav().forMatch(this.match.phys)); lobbies.add(this); } else sideRooms.add(this);
     const s = new RoomState();
     s.code = this.roomId; s.isPrivate = isPrivate; s.practice = practising; s.timeLimit = this.match.settings.timeLimit; s.sky = s.champion = 0; s.players = new MapSchema<PlayerInfo>();
     this.state = s;
