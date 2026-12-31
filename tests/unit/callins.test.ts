@@ -47,6 +47,9 @@ describe("sentry gun", () => {
     g.m.harm(g.c, g.a, CAUSE.bolt, 500); expect(rig(g, RIG.sentry)).toBeUndefined();
   });
   it("one each: a second takes the place of the first", () => { const g = field(); g.place(g.b, 40, 40); give(g, g.a, ST.sentry); g.place(g.a, 10, 0); give(g, g.a, ST.sentry); expect(g.m.streaks.rigs.list).toHaveLength(1); });
+  it("a car of somebody else flattens it", () => {
+    const g = field(); g.place(g.b, 40, 40); give(g, g.a, ST.sentry); const r = rig(g, RIG.sentry)!; Object.assign(g.b.sim, { x: r.x + 1, y: 0, z: r.z, vx: -10, ride: 2 }); g.b.protectedUntil = Infinity; g.ticks(2); expect(rig(g, RIG.sentry)).toBeUndefined(); expect(g.of("wreck")[0]).toMatchObject({ by: 2 });
+  });
   it("packs up after its time", () => { const g = field(); g.place(g.b, 40, 40); give(g, g.a, ST.sentry); rig(g, RIG.sentry)!.until = g.m.tickNo + 5; g.ticks(10); expect(rig(g, RIG.sentry)).toBeUndefined(); expect(g.of("rigs").at(-1)).toEqual([]); });
 });
 

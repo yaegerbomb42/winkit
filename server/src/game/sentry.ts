@@ -1,11 +1,13 @@
-import { BODY, CAUSE, MOVE, DT, RIG, SENTRY, ST, TICK_RATE, aloft, clamp, lerp, wrapAngle } from "@winkit/shared";
+import { BODY, CAUSE, MOVE, DT, RIG, SENTRY, ST, TICK_RATE, VEHICLES, aloft, clamp, lerp, wrapAngle } from "@winkit/shared";
 import type { Player } from "./player";
-import type { Plan, Rigs } from "./rigs";
+import type { Plan, Rig, Rigs } from "./rigs";
 import type { StreakHost } from "./streaks";
 
 const secs = (s: number): number => Math.round(s * TICK_RATE), LOOK_EVERY = 6;
 /** How nearly it must point at somebody, and how much a quick step makes it miss, by metre a second. */
 const TRUE = 0.06, WIDE = 0.4, DODGE = 0.055, WORST = 0.35;
+/** A vehicle faster than this, in metres a second, flattens it. */
+const CRUSH = 5;
 /** The way down on which it finds its feet, and the share of its height that must be free ahead. */
 const DOWN = 1.2, SWEEP = 0.9;
 
@@ -44,8 +46,10 @@ export function sentry(m: StreakHost, rigs: Rigs, owner: Player, at: { x: number
   return {
     kind: RIG.sentry, owner: owner.id, ...at, yaw: home, pitch: 0, until: m.tickNo + secs(SENTRY.life),
     step() {
-      const r = this as Plan & { shot: number };
+      const r = this as Rig;
       fall = Math.max(-MOVE.maxFall, fall - MOVE.gravity * DT); const was = r.y; m.phys.move(r, 0, fall * DT, 0, SENTRY.height * SWEEP, BODY.radius, false); if (m.phys.grounded || r.y >= was) fall = 0; // What it stood on may be gone
+      const crusher = [...m.players.values()].find((q) => q !== owner && q.alive && VEHICLES[q.sim.ride] && Math.hypot(q.sim.vx, q.sim.vz) > CRUSH && Math.abs(q.sim.y - r.y) < SENTRY.height && Math.hypot(q.sim.x - r.x, q.sim.z - r.z) < VEHICLES[q.sim.ride]!.radius + SENTRY.radius);
+      if (crusher) { rigs.hurt(r, crusher, r.health); return false; }
       if (owner.sim.jamT > 0) { r.shot = -1; target = 0; r.pitch += (-0.5 - r.pitch) * 0.1; return true; }
       if (r.shot < 0) r.shot = 0;
       if ((m.tickNo + owner.id) % LOOK_EVERY === 0) look(r);
