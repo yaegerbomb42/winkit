@@ -79,7 +79,7 @@ const PORT_AT = new THREE.Vector3(-0.012, -0.045, -0.04), GATE_AT = new THREE.Ve
 const cylinder: Load = (p, t, s, g, H) => { magazine(p, t, { ...s, ammo: 1 }, g, H); const up = ramp(t, 0.2, 0.3) - ramp(t, 0.36, 0.44); p.rx += up * 0.55; p.y += up * 0.03; p.rz += (ramp(t, 0.72, 0.78) - ramp(t, 0.8, 0.9)) * 0.3; p.mag = 0; };
 /** Over the shoulder, or to the belt. */
 const fetch: Load = (p, t) => { const tilt = ramp(t, 0, 0.12) - ramp(t, 0.84, 1); p.x = -0.02 * tilt; p.y = -0.1 * tilt; p.z = 0.035 * tilt; p.rx = -0.15 * tilt; p.ry = 0.1 * tilt; p.rz = -0.2 * tilt; };
-const LOADS: Readonly<Record<number, Load>> = { [WP.lmg]: belt, [WP.double]: open, [WP.crossbow]: crank, [WP.shotgun]: rounds, [WP.lever]: rounds, [WP.launcher]: rounds, [WP.revolver]: cylinder, [WP.bow]: fetch, [WP.tomahawk]: fetch, [WP.knife]: fetch };
+const LOADS: Readonly<Record<number, Load>> = { [WP.lmg]: belt, [WP.double]: open, [WP.crossbow]: crank, [WP.shotgun]: rounds, [WP.lever]: rounds, [WP.launcher]: rounds, [WP.revolver]: cylinder, [WP.bow]: fetch, [WP.tomahawk]: fetch, [WP.knife]: fetch, [WP.stars]: fetch, [WP.blowdart]: fetch };
 
 function clear(p: Pose): Pose { p.hand.set(0, 0, 0); p.x = p.y = p.z = p.rx = p.ry = p.rz = p.hx = p.hz = p.mag = p.rack = p.lid = p.breech = p.lever = 0; p.round = false; p.shells = 0; p.string = null; p.bolt = 0; return p; }
 /** Poses `p` for the moment of the reload that `s` is in. Nothing else about `p` survives. */
@@ -93,7 +93,7 @@ export const loadTime = (s: SimState): number => reloadTime(gunOf(s.weapon, s.fi
 /** Seconds of looking a weapon over: the left side, the right side, and back to the shoulder. */
 export const LOOK_OVER = 3.4;
 export function lookOver(p: Pose, t: number, weapon: number): void {
-  const on = ramp(t, 0, 0.45) - ramp(t, LOOK_OVER - 0.5, LOOK_OVER), over = ramp(t, 1.45, 2), float = Math.sin(t * 2.1) * 0.02, small = SIDEARM.has(weapon) || weapon === WP.knife || weapon === WP.tomahawk;
+  const on = ramp(t, 0, 0.45) - ramp(t, LOOK_OVER - 0.5, LOOK_OVER), over = ramp(t, 1.45, 2), float = Math.sin(t * 2.1) * 0.02, small = SIDEARM.has(weapon) || weapon === WP.knife || weapon === WP.tomahawk || weapon === WP.stars;
   p.x += on * (-0.06 + over * 0.03); p.y += on * (0.05 + float * 0.2); p.z += on * (small ? 0.06 : -0.02); p.rx += on * (0.16 + float - over * 0.05); p.ry += on * ((small ? -0.95 : -0.62) + over * (small ? 1.9 : 1.35)); p.rz += on * (0.42 - over * 1.0 + float);
   if (weapon !== WP.bow && weapon !== WP.crossbow && weapon !== WP.double) p.rack = Math.max(p.rack, (ramp(t, 2.3, 2.45) - ramp(t, 2.55, 2.62)) * 0.8); if (weapon === WP.double) p.breech = Math.max(p.breech, (ramp(t, 2.1, 2.3) - ramp(t, 2.6, 2.75)) * 0.7); if (weapon === WP.lever) p.lever = Math.max(p.lever, ramp(t, 2.1, 2.3) - ramp(t, 2.5, 2.7)); if (weapon === WP.lmg) p.lid = Math.max(p.lid, (ramp(t, 2.1, 2.35) - ramp(t, 2.55, 2.7)) * 0.5);
 }

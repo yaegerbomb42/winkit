@@ -27,7 +27,7 @@ export class Input {
   locked = false; scoreboard = false; /** Full map, held open or toggled. */ map = false; /** Push to talk is down. */ talk = false; touching = false;
   usingPad = false;
   onMenu: (act: "up" | "down" | "left" | "right" | "ok" | "back") => void = () => {};
-  /** Call in the next streak reward. */ onStreak: () => void = () => {}; /** Call in the class. */ onClass: () => void = () => {}; /** Wants to look the weapon over. */ onInspect: () => void = () => {};
+  /** Call in the next streak reward. */ onStreak: () => void = () => {}; /** Call in the class. */ onClass: () => void = () => {}; /** Wants to look the weapon over. */ onInspect: () => void = () => {}; /** Wants to write to the others. */ onChat: () => void = () => {}; /** Throw a camera, or look through one. */ onLethal: (act: "throw" | "look") => void = () => {};
   /** Previous or next player, asked for while watching. */ onWatch: (dir: -1 | 1) => void = () => {};
   onBuild: (act: BuildAct, i?: number) => void = () => {};
   /** In build mode: the trigger is down as of the last tick, or went down and up again since somebody asked. */ private placing = false; private placed = false;
@@ -87,11 +87,14 @@ export class Input {
   private tap(b: number, at: number) { this.tapped |= b; if (!this.urgent) this.urgent = at; }
   private pressAds() { if (settings.toggleAds) this.adsOn = !this.adsOn; else this.press(BTN.ads); }
   private release() { this.held = this.tapped = this.urgent = 0; this.keys.clear(); this.tac = false; this.scoreboard = this.talk = false; this.adsOn = false; }
+  /** Nothing is held any more, as when the keys go to a text box. */
+  letGo(): void { this.release(); }
   /** Drops toggles, e.g. on respawn. */
   reset() { this.adsOn = this.crouchOn = false; this.tapped = 0; this.map = this.building = false; }
   private key(e: KeyboardEvent, down: boolean) {
     if (!this.active || e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
     if (e.code === "Tab") { e.preventDefault(); this.scoreboard = down; return; }
+    if (e.code === "Enter" && down && !e.repeat && (this.captured || document.activeElement === document.body)) { e.preventDefault(); this.onChat(); return; }
     if (e.code === "KeyV") { this.talk = down; return; }
     if (e.code === "KeyM") { if (down && !e.repeat) this.map = !this.map; return; }
     if (e.code === "Escape" && down && !this.locked) { this.onEscape(); return; }
@@ -106,6 +109,7 @@ export class Input {
       return;
     }
     if (e.code === "KeyB") { if (down) this.onStreak(); return; } if (e.code === "KeyH") { if (down) this.onClass(); return; }
+    if (e.code === "KeyN" || e.code === "KeyK") { if (down) this.onLethal(e.code === "KeyN" ? "throw" : "look"); return; }
     if (e.code === "KeyI") { if (down) this.onInspect(); return; }
     if (down && this.buildKey(e.code)) return;
     const b = KEYS[e.code]; if (!b) return;
@@ -177,7 +181,7 @@ export class Input {
       this.onGesture(); if (!this.captured) return; knob = root.querySelector<HTMLElement>(".knob")!;
       const w = (e.target as HTMLElement).closest<HTMLElement>("[data-w]"); if (w) { if (this.watching) this.onWatch(w.dataset.w === "1" ? 1 : -1); return; }
       const g = (e.target as HTMLElement).closest<HTMLElement>("[data-g]"); if (g) { const [act, i] = g.dataset.g!.split(":"); this.onBuild(act as BuildAct, i === undefined ? undefined : Number(i)); return; }
-      if ((e.target as HTMLElement).closest("[data-s]")) { this.onStreak(); return; } if ((e.target as HTMLElement).closest("[data-k]")) { this.onClass(); return; }
+      if ((e.target as HTMLElement).closest("[data-s]")) { this.onStreak(); return; } if ((e.target as HTMLElement).closest("[data-k]")) { this.onClass(); return; } const l = (e.target as HTMLElement).closest<HTMLElement>("[data-l]"); if (l) { this.onLethal(l.dataset.l === "throw" ? "throw" : "look"); return; }
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-b]");
       if (b && this.building && Number(b.dataset.b) === BTN.ads) { this.onBuild("turn"); return; }
       if (b) { this.touchBtn |= Number(b.dataset.b); this.tapped |= Number(b.dataset.b); this.urgent ||= performance.now(); b.classList.add("on"); if (Number(b.dataset.b) === BTN.fire && look < 0) { look = e.pointerId; px = e.clientX; py = e.clientY; } b.setPointerCapture(e.pointerId); return; }

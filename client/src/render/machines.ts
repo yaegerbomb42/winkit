@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { RIDE, lerpAngle, type DogRow, type Parked, type RollRow, type Vec3 } from "@winkit/shared";
 import { Kit, kitMaterial } from "./kit";
+import { chassisOf, hotrodBody, monsterBody, type Chassis } from "./motors";
 
 const H = Math.PI / 2;
 /** A vehicle: one body, and wheels that turn. */
@@ -114,20 +115,22 @@ function boltShape(): THREE.BufferGeometry {
 
 /** Vehicles, dogs and lightning. What stands or flies by itself is in rigs.ts. */
 export class Machines {
-  private mat: THREE.Material; private geo: { atv: THREE.BufferGeometry; bars: THREE.BufferGeometry; car: THREE.BufferGeometry; atvWheel: THREE.BufferGeometry; carWheel: THREE.BufferGeometry }; private dog = dogParts(); private legs = [this.dog.leg(true), this.dog.leg(false)];
+  private mat: THREE.Material; private bodies: Readonly<Record<number, THREE.BufferGeometry>>; private tyres: Readonly<Record<Chassis["wheels"][number]["shape"], THREE.BufferGeometry>>; private bars = atvBars(); private dog = dogParts(); private legs = [this.dog.leg(true), this.dog.leg(false)];
   private parked = new Map<number, Still>(); private ridden = new Map<number, Ridden>(); private dogs = new Map<number, DogView>(); private flashes: Flash[] = [];
   private t = 0; private glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 6, 9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
   private fire = new THREE.ConeGeometry(0.13, 0.9, 10, 1, true).rotateX(H).translate(0, 0, 0.45); private burn = Machines.flameOf(1.5, 0.32, 0.03, 0.75); private hot = Machines.flameOf(1.6, 1.1, 0.35, 0.8);
   constructor(private scene: THREE.Scene, pbr: boolean, private shadows: boolean) {
-    this.mat = kitMaterial(pbr, 0.6); this.geo = { atv: atvBody(), bars: atvBars(), car: carBody(), atvWheel: wheel(0.3, 0.24, 18), carWheel: wheel(0.4, 0.26, 22) };
+    this.mat = kitMaterial(pbr, 0.6); this.bodies = { [RIDE.atv]: atvBody(), [RIDE.car]: carBody(), [RIDE.hotrod]: hotrodBody(), [RIDE.monster]: monsterBody() };
+    this.tyres = { atv: wheel(0.3, 0.24, 18), car: wheel(0.4, 0.26, 22), slick: wheel(0.48, 0.42, 0), giant: wheel(0.74, 0.56, 26) };
   }
   private static flameOf(r: number, g: number, b: number, opacity: number): THREE.MeshBasicMaterial { return new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }); }
   private mesh(g: THREE.BufferGeometry): THREE.Mesh { const m = new THREE.Mesh(g, this.mat); m.castShadow = this.shadows; m.receiveShadow = true; return m; }
   private build(kind: number): Rig {
-    const root = new THREE.Group(), atv = kind === RIDE.atv, r = atv ? 0.3 : 0.4, wheels: Rig["wheels"] = []; root.rotation.order = "YXZ"; root.add(this.mesh(atv ? this.geo.atv : this.geo.car));
-    for (const [z, front] of [[atv ? -0.56 : -1.1, true], [atv ? 0.55 : 1.08, false]] as const) for (const x of atv ? [-0.42, 0.42] : [-0.72, 0.72]) { const steer = new THREE.Group(), spin = this.mesh(atv ? this.geo.atvWheel : this.geo.carWheel); steer.position.set(x, r, z); steer.add(spin); root.add(steer); wheels.push({ spin, steer: front ? steer : null, radius: r }); }
-    let bars: THREE.Object3D | null = null; if (atv) { bars = this.mesh(this.geo.bars); bars.position.set(0, 1.02, -0.3); root.add(bars); }
-    const flame = new THREE.Group(); flame.position.set(0, atv ? 0.5 : 0.45, atv ? 0.85 : 1.6); for (const x of atv ? [0] : [-0.45, 0.45]) { const out = new THREE.Mesh(this.fire, this.burn), core = new THREE.Mesh(this.fire, this.hot); out.position.x = core.position.x = x; core.scale.set(0.5, 0.5, 0.6); flame.add(out, core); } flame.visible = false; root.add(flame); this.scene.add(root); return { root, wheels, bars, flame };
+    const root = new THREE.Group(), c = chassisOf(kind), wheels: Rig["wheels"] = []; root.rotation.order = "YXZ"; root.add(this.mesh(this.bodies[kind] ?? this.bodies[RIDE.car]!));
+    for (const w of c.wheels) { const steer = new THREE.Group(), spin = this.mesh(this.tyres[w.shape]); steer.position.set(w.x, w.radius, w.z); steer.add(spin); root.add(steer); wheels.push({ spin, steer: w.steers ? steer : null, radius: w.radius }); }
+    let bars: THREE.Object3D | null = null; if (kind === RIDE.atv) { bars = this.mesh(this.bars); bars.position.set(0, 1.02, -0.3); root.add(bars); }
+    const flame = new THREE.Group(); flame.position.set(0, c.flame.y, c.flame.z); for (const x of c.flame.x) { const out = new THREE.Mesh(this.fire, this.burn), core = new THREE.Mesh(this.fire, this.hot); out.position.x = core.position.x = x; core.scale.set(0.5, 0.5, 0.6); flame.add(out, core); }
+    flame.visible = false; root.add(flame); this.scene.add(root); return { root, wheels, bars, flame };
   }
 
   // ---- What the server says
@@ -166,7 +169,7 @@ export class Machines {
     const slope = moved > 0.005 ? Math.max(-0.45, Math.min(0.45, Math.atan2(climb, along))) : 0;
     const nose = how.grounded ? jerk * BODY.lift * 0.4 + (how.turbo ? BODY.wheelie : 0) + slope : Math.max(-BODY.dip, Math.min(BODY.dip, vy * 0.06));
     root.rotation.set(root.rotation.x + (nose - root.rotation.x) * soft, r.yaw, root.rotation.z + (-turn * Math.max(-0.5 / BODY.roll / Math.max(1, Math.abs(turn)), Math.min(speed, 24)) * BODY.roll - root.rotation.z) * soft, "YXZ");
-    if (how.grounded) root.position.y += Math.sin(Math.min(1, Math.abs(root.rotation.x - slope))) * (kind === RIDE.atv ? 0.55 : 1.08); // Up on one pair of wheels, not through the road
+    if (how.grounded) root.position.y += Math.sin(Math.min(1, Math.abs(root.rotation.x - slope))) * chassisOf(kind).rise; // Up on one pair of wheels, not through the road
     for (const w of r.rig.wheels) { w.spin.rotation.x -= along / w.radius; if (w.steer) w.steer.rotation.y += (steer - w.steer.rotation.y) * (1 - Math.exp(-14 * dt)); } if (r.rig.bars) r.rig.bars.rotation.y = r.rig.wheels[0]!.steer!.rotation.y;
     return speed;
   }
@@ -174,7 +177,7 @@ export class Machines {
   /** Tilts whoever drives along with the vehicle. Call it once both are placed. */
   carry(id: number, driver: THREE.Object3D): void {
     const r = this.ridden.get(id); if (!r) return; const { root } = r.rig; this.level.setFromAxisAngle(UP, r.yaw).invert(); this.lean.copy(root.quaternion).multiply(this.level);
-    driver.quaternion.premultiply(this.lean); driver.position.copy(root.position);
+    driver.quaternion.premultiply(this.lean); driver.position.copy(root.position).add(this.off.set(0, chassisOf(r.kind).lift, 0).applyQuaternion(this.lean));
   }
   update(dt: number, eye: Vec3): void {
     for (const p of this.parked.values()) if (p.moving) this.glide(p, dt);

@@ -19,12 +19,12 @@ export function turbo(s: SimState, btn: number, my: number, was: number): boolea
 /** The vehicle as it is with the turbo lit. */
 export const tuned = (v: VehicleDef, on: boolean): VehicleDef => on ? { ...v, top: v.top * STUNT.turboTop, accel: v.accel * STUNT.turboPull } : v;
 /** Off the ground on purpose. */
-export function hop(s: SimState, pressed: number): boolean { if (!s.grounded || !(pressed & BTN.jump)) return false; s.vy = STUNT.hop; s.grounded = 0; return true; }
+export function hop(s: SimState, pressed: number, up: number = STUNT.hop): boolean { if (!s.grounded || !(pressed & BTN.jump)) return false; s.vy = up; s.grounded = 0; return true; }
 /** The wheel turns the vehicle in the air, whichever way it flies. */
-export function twirl(s: SimState): void { const a = s.rideYaw - s.wheel * STUNT.spin * DT; s.rideYaw = Math.atan2(Math.sin(a), Math.cos(a)); }
+export function twirl(s: SimState, spin: number = STUNT.spin): void { const a = s.rideYaw - s.wheel * spin * DT; s.rideYaw = Math.atan2(Math.sin(a), Math.cos(a)); }
 /** After moving: springs that give back a hard landing, and a wall met at (vx, vz) that gives back a crash. True for a crash. */
-export function boing(s: SimState, landed: number, vx: number, vz: number, wallX: number, wallZ: number): boolean {
-  if (landed > STUNT.springs) { s.vy = landed * STUNT.bounce; s.grounded = 0; }
+export function boing(s: SimState, landed: number, vx: number, vz: number, wallX: number, wallZ: number, springs: number = STUNT.bounce): boolean {
+  if (landed > STUNT.springs) { s.vy = landed * springs; s.grounded = 0; }
   const into = -(vx * wallX + vz * wallZ); if (into < STUNT.thud) return false;
   s.vx += wallX * into * STUNT.rebound; s.vz += wallZ * into * STUNT.rebound; s.vy = Math.max(s.vy, Math.min(STUNT.most, into * STUNT.kickUp)); s.grounded = 0; return true;
 }

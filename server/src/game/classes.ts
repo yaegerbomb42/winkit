@@ -1,10 +1,11 @@
 import { CLASS_CALL, NO_POWER, TICK_RATE, aloft, cleanClass, gunOf, packFit, packPerks, type ClassSetup, type KitState, type Phase, type ServerMessages, type SimState } from "@winkit/shared";
 import type { Crates } from "./crates";
+import type { Gadgets } from "./gadgets";
 import type { Player } from "./player";
 
 /** What this needs from the match it belongs to. */
 export interface ClassHost {
-  readonly tickNo: number; readonly phase: Phase; readonly players: ReadonlyMap<number, Player>; readonly crates: Crates;
+  readonly tickNo: number; readonly phase: Phase; readonly players: ReadonlyMap<number, Player>; readonly crates: Crates; readonly gadgets: Gadgets;
   readonly sink: { send<K extends keyof ServerMessages>(to: number | null, type: K, msg: ServerMessages[K]): void };
   /** Leaves a gun worth having on the ground below them. */
   leaveGun(p: Player): void;
@@ -55,7 +56,7 @@ export class Classes {
 
   /** One swallowed by the fallout does not count: they may call again. */
   private falling(p: Player): boolean { return p.kit.crate > 0 && this.m.crates.list.some((c) => c.id === p.kit.crate); }
-  private wear(p: Player, setup: ClassSetup): void { equip(p.sim, setup); p.weapon = p.sim.weapon; p.kit = { crate: 0, setup: null, worn: true }; this.tell(p); }
+  private wear(p: Player, setup: ClassSetup): void { equip(p.sim, setup); this.m.gadgets.give(p, setup.lethal); p.weapon = p.sim.weapon; p.kit = { crate: 0, setup: null, worn: true }; this.tell(p); }
 }
 
 /** Both guns, loaded, with their attachments on, and the perks. */

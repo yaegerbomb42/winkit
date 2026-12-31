@@ -42,6 +42,6 @@ it("sends whoever survives the bumper flying, and lets the driver honk", () => {
 
 it("a big match opens with vehicles standing in the open, well apart, for anybody", () => {
   const map = meridian(), world = new WorldPhysics(map), sent: string[] = [], m = new Match({ isPrivate: true, seed: 7, drop: true }, world, { send: (_t, type) => { sent.push(type); } }); m.join(1, "Ada"); m.join(2, "Bo"); m.requestStart(1); while (m.phase !== "live") m.tick();
-  const list = m.streaks.parked; expect(list.length).toBeGreaterThanOrEqual(10); expect(new Set(list.map((v) => v.kind)).size).toBe(2); expect(sent.filter((t) => t === "park")).toHaveLength(list.length);
+  const list = m.streaks.parked; expect(list.length).toBeGreaterThanOrEqual(10); expect(new Set(list.map((v) => v.kind)).size).toBe(4); expect(sent.filter((t) => t === "park")).toHaveLength(list.length);
   for (const v of list) { const d = VEHICLES[v.kind]!; expect(world.fits(v.x, v.y + 0.05, v.z, d.height, d.radius)).toBe(true); for (const o of list) if (o !== v) expect(Math.hypot(o.x - v.x, o.z - v.z)).toBeGreaterThan(20); }
 });

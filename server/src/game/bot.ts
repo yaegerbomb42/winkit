@@ -31,7 +31,7 @@ const RUN_OUT = 18;
 const STUCK_EVERY = 40, STUCK_DISTANCE = 1.1;
 const FEELER = 5, TURNS = [0, 0.45, -0.45, 0.95, -0.95, 1.5, -1.5, 2.2, -2.2, Math.PI];
 /** The distance each weapon likes to fight at, and the furthest it bothers to shoot. By weapon index. */
-const LIKES = [22, 60, 28, 12, 12, 1.2, 14, 6, 11, 45, 20, 24, 32, 28, 4, 26, 16, 20, 7, 55], REACH = [80, 95, 65, 24, 38, 2.4, 40, 16, 40, 95, 55, 45, 85, 80, 9, 60, 45, 65, 26, 95];
+const LIKES = [22, 60, 28, 12, 12, 1.2, 14, 6, 11, 45, 20, 24, 32, 28, 4, 26, 16, 20, 7, 55, 12, 6, 24], REACH = [80, 95, 65, 24, 38, 2.4, 40, 16, 40, 95, 55, 45, 85, 80, 9, 60, 45, 65, 26, 95, 30, 9, 50];
 /** The first shots at somebody go wide and close in, so a fight announces itself before it hurts. */
 const WARNING = 5, SETTLE = 1.1 * TICK_RATE;
 /** Never more than this many after the same person, unless that person is on top of them. */
@@ -51,7 +51,7 @@ const CALLS = 0.005;
 /** Guns with less than this between shots are worth holding the trigger for, in seconds. */
 const HELD = 0.12;
 /** Better first. */
-const RANK = [6, 4, 4, 2, 5, 0, 1, 5, 5, 6, 3, 3, 5, 5, 4, 4, 5, 5, 4, 6];
+const RANK = [6, 4, 4, 2, 5, 0, 1, 5, 5, 6, 3, 3, 5, 5, 4, 4, 5, 5, 4, 6, 3, 0, 3];
 /** Rewards that ask for no driving. */
 const ON_FOOT = new Set<number>([ST.uav, ST.double, ST.dog, ST.lightning, ST.juggernaut, ST.pack, ST.storm, ST.sentry, ST.drone, ST.emp, ST.gunship]);
 /** Those that need somebody in view, and the one that is only safe with nobody there. */
@@ -153,7 +153,7 @@ export class Bot {
     const i = this.nearestItem(m, p, (k) => k === "med", MED_RANGE); if (i < 0) return;
     const it = m.phys.map.items[i]!; this.goTo(m, it.x, it.z); this.ask(p.sim, it); this.item = i; this.fleeing = true;
   }
-  private visible(m: Match, eye: Vec3, q: Player) { const s = q.sim; return m.phys.clear(eye.x, eye.y, eye.z, s.x, s.y + s.eye * 0.8 * s.size, s.z); }
+  private visible(m: Match, eye: Vec3, q: Player) { const s = q.sim, y = s.y + s.eye * 0.8 * s.size; return !m.gadgets.hides(eye.x, eye.y, eye.z, s.x, y, s.z) && m.phys.clear(eye.x, eye.y, eye.z, s.x, y, s.z); }
 
   // ---- Where to go
 

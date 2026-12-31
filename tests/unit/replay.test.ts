@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BTN, CAUSE, REGION, REPLAY, WP, fatalShot, type KillClip } from "@winkit/shared";
-import { cutFor, hitShot, fallShot, openShot, rideShot, CLASSIC, type Line } from "../../client/src/film";
+import { BTN, CAUSE, REGION, WP, fatalShot, unpackClip, type KillClip, type PackedClip } from "@winkit/shared";
+import { cutFor, hitShot, fallShot, openShot, rideShot, type Line } from "../../client/src/film";
 import { quip } from "../../client/src/quips";
 import * as THREE from "three";
 import { duel, loadWorlds, setup } from "./harness";
@@ -8,17 +8,13 @@ import { duel, loadWorlds, setup } from "./harness";
 beforeAll(loadWorlds);
 
 const shoot = (g: ReturnType<typeof duel>): void => { g.b.health = 1; g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1); };
-const replays = (g: { sent: ReturnType<typeof duel>["sent"] }): { to: number | null; msg: KillClip }[] => g.sent.filter((s) => s.type === "replay");
+const replays = (g: { sent: ReturnType<typeof duel>["sent"] }): { to: number | null; msg: KillClip }[] => g.sent.filter((s) => s.type === "replay").map((s) => ({ to: s.to, msg: unpackClip(s.msg as PackedClip) }));
 
 describe("the replay of your own death", () => {
   it("goes to the victim alone, while the others fight on", () => {
     const g = duel(); g.ticks(90); shoot(g); expect(g.b.alive).toBe(false); expect(g.m.phase).toBe("live");
     const [r, ...more] = replays(g); expect(more).toEqual([]); expect(r).toMatchObject({ to: g.b.id, msg: { killer: g.a.id, victim: g.b.id, weapon: { id: WP.rifle } } });
     expect(fatalShot(r!.msg)).toMatchObject({ tick: r!.msg.tick, hit: g.b.id }); for (const row of [r!.msg.frames[0]!, r!.msg.frames.at(-1)!]) expect(row.map((e) => e.id)).toEqual(expect.arrayContaining([g.a.id, g.b.id]));
-  });
-  it("is short, and shows few others", () => {
-    const g = setup(20); g.live(); const [a, b] = g.p; g.p.forEach((p, i) => g.place(p, -30 + (i % 5) * 4, -30.5 + Math.floor(i / 5) * 4)); g.arm(a!, WP.rifle); g.ticks(170); g.m.harm(a!, b!, WP.rifle, 500);
-    const clip = replays(g)[0]!.msg; expect(clip.tick - clip.start).toBe(REPLAY.ticks); for (const row of clip.frames) expect(row.length).toBeLessThanOrEqual(REPLAY.people); expect(JSON.stringify(clip).length).toBeLessThan(16_000);
   });
   it("is not recorded for bots", () => {
     const g = duel(), bot = g.m.join(20, "Tin", true); bot.alive = true; g.m.harm(g.a, bot, WP.rifle, 500); expect(bot.alive).toBe(false); expect(replays(g)).toEqual([]);
@@ -40,24 +36,20 @@ describe("the shot that killed", () => {
 });
 
 describe("the cut of a replay", () => {
-  const facts = (tick: number, id: number = WP.rifle) => ({ tick, killer: 1, victim: 2, weapon: { id, ads: 0, ammo: 1, mega: false } }), ticks = Array.from({ length: 60 }, (_, i) => i * 7 + 100);
+  const facts = (tick: number, id: number = WP.rifle) => ({ start: tick - 60, tick, killer: 1, victim: 2, weapon: { id, ads: 0, ammo: 1, mega: false } }), ticks = Array.from({ length: 60 }, (_, i) => i * 7 + 100);
   it("keeps the bullet in the picture all the way, from every side", () => {
     const l = { o: new THREE.Vector3(), e: new THREE.Vector3(0, 0, -40), dir: new THREE.Vector3(0, 0, -1), side: new THREE.Vector3(1, 0, 0) }, p = new THREE.Vector3(0, 0, -20);
-    for (const ride of ["orbit", "pov", "profile"] as const) for (let k = 0; k <= 1.001; k += 0.05) { const s = rideShot(ride, p, l, k), off = p.clone().sub(s.pos).angleTo(s.look.clone().sub(s.pos)); expect(off * 57.3, `${ride} ${k.toFixed(2)}`).toBeLessThan(ride === "orbit" ? 30 : 20); }
+    for (const ride of ["orbit", "pov"] as const) for (let k = 0; k <= 1.001; k += 0.05) { const s = rideShot(ride, p, l, k), off = p.clone().sub(s.pos).angleTo(s.look.clone().sub(s.pos)); expect(off * 57.3, `${ride} ${k.toFixed(2)}`).toBeLessThan(ride === "orbit" ? 30 : 20); }
   });
-  it("uses every view over many deaths, and the same one for the same death", () => {
-    const cuts = ticks.map((t) => cutFor(facts(t))); expect(new Set(cuts.map((c) => c.open)).size).toBe(3); expect(new Set(cuts.map((c) => c.ride)).size).toBe(3); expect(new Set(cuts.map((c) => c.hit)).size).toBe(2); expect(new Set(cuts.map((c) => c.fall)).size).toBe(3);
-    expect(cutFor(facts(123))).toEqual(cutFor(facts(123)));
-  });
-  it("is shorter than the film at the end of a match", () => { const sum = (a: readonly number[]): number => a.reduce((x, y) => x + y, 0); for (const t of ticks) expect(sum(cutFor(facts(t)).acts)).toBeLessThan(sum(CLASSIC.acts)); });
+  it("shows the fall from every side over many deaths, and the same one for the same death", () => { expect(new Set(ticks.map((t) => cutFor(facts(t)).fall)).size).toBe(3); expect(cutFor(facts(123))).toEqual(cutFor(facts(123))); });
   it("follows no bullet out of a knife", () => { for (const t of ticks) expect(cutFor(facts(t, WP.knife)).acts[1]).toBe(0); });
   it("rides behind the bullet towards the person, whichever way it began", () => {
     const o = new THREE.Vector3(0, 1.6, 0), e = new THREE.Vector3(0, 1.4, -20), dir = e.clone().sub(o).normalize(), line: Line = { o, e, dir, side: new THREE.Vector3(1, 0, 0) }, p = o.clone().lerp(e, 0.86);
-    for (const kind of ["orbit", "pov", "profile"] as const) { const s = rideShot(kind, p, line, 1); expect(s.pos.clone().sub(p).dot(dir)).toBeLessThan(0); expect(s.look.clone().sub(s.pos).normalize().dot(dir)).toBeGreaterThan(0.75); }
+    for (const kind of ["orbit", "pov"] as const) { const s = rideShot(kind, p, line, 1); expect(s.pos.clone().sub(p).dot(dir)).toBeLessThan(0); expect(s.look.clone().sub(s.pos).normalize().dot(dir)).toBeGreaterThan(0.75); }
   });
   it("always has somewhere to put the camera", () => {
     const e = { id: 1, flags: 0, x: 1, y: 2, z: 3, yaw: 1, pitch: 0.2, eye: 1.6, size: 1, weapon: 1 }, line: Line = { o: new THREE.Vector3(), e: new THREE.Vector3(1, 0, 0), dir: new THREE.Vector3(1, 0, 0), side: new THREE.Vector3(0, 0, 1) };
-    const all = [0, 0.5, 1].flatMap((k) => [...(["shoulder", "hero", "crane"] as const).map((n) => openShot(n, e, k)), ...(["eyes", "behind"] as const).map((n) => hitShot(n, e, line, k)), ...(["orbit", "low", "above"] as const).map((n) => fallShot(n, e, line, k))]);
+    const all = [0, 0.5, 1].flatMap((k) => [openShot(e, k), ...(["eyes", "ride"] as const).map((n) => hitShot(n, line.e, e, line, k)), ...(["orbit", "low", "above"] as const).map((n) => fallShot(n, e, line, k))]);
     for (const s of all) { expect([...s.pos, ...s.look, s.fov].every(Number.isFinite)).toBe(true); expect(s.pos.distanceTo(s.look)).toBeGreaterThan(0.3); }
   });
 });

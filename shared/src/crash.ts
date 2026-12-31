@@ -7,13 +7,13 @@ import type { SimState } from "./sim";
 /** Half the length between the round ends, the radius of those ends, and the mass (an ATV is 1). */
 export interface HullDef { mass: number; half: number; radius: number }
 export const CRASH = {
-  hull: [null, { mass: 1, half: 0.5, radius: 0.55 }, { mass: 3, half: 1.05, radius: 0.9 }] as readonly (HullDef | null)[],
+  hull: [null, { mass: 1, half: 0.5, radius: 0.55 }, { mass: 3, half: 1.05, radius: 0.9 }, { mass: 2.6, half: 1.15, radius: 0.85 }, { mass: 6, half: 1.2, radius: 1.15 }] as readonly (HullDef | null)[],
   /** Share of the closing speed that comes back: more than steel gives, less than rubber. */ bounce: 0.45,
   /** How much more easily they spin than they should. */ loose: 1.5,
   /** Meeting slower than this is a nudge: no noise, no harm. */ nudge: 4,
   /** Upward speed for each m/s a vehicle's own speed was changed by, and the most of it. */ hop: 0.32, high: 9,
   /** A change of speed beyond this hurts the driver: how much for each m/s more, before the bodywork takes its share. */ hurts: 7, harm: 3.2,
-  /** A change of speed that throws the driver out, by kind; how much of the old speed they keep, and how high they go. */ eject: [0, 11, 17] as readonly number[], keep: 0.85, fling: 8,
+  /** A change of speed that throws the driver out, by kind; how much of the old speed they keep, and how high they go. */ eject: [0, 11, 17, 15, 24] as readonly number[], keep: 0.85, fling: 8,
   /** Vehicles nobody drives: loss of speed on the ground (m/s²), of spin (1/s), bounce off walls and ground, and the speed they stop at. */ drag: 6.5, calm: 1.6, wall: 0.5, ground: 0.4, rest: 0.4,
   /** An explosion: speed it gives at its middle, and upwards. */ blast: 13, lift: 9,
   /** Faster than this nobody gets in. */ board: 3,

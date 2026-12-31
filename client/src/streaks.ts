@@ -1,4 +1,5 @@
-import { CAUSE, DOG, RIDE, ST, STREAK, STREAKS, VEHICLES, canBoard, type Bolt, type DogRow, type Parked, type RollRow, type ServerMessages, type SimState, type Vec3 } from "@winkit/shared";
+import { chassisOf } from "./render/motors";
+import { CAUSE, DOG, ST, STREAK, STREAKS, VEHICLES, canBoard, type Bolt, type DogRow, type Parked, type RollRow, type ServerMessages, type SimState, type Vec3 } from "@winkit/shared";
 import type { AudioSystem } from "./audio";
 import type { View } from "./render/view";
 import type { UI } from "./ui";
@@ -66,9 +67,9 @@ export class StreakBoard {
   }
   /** Short overlapping grains whose pitch follows the speed. */
   engine(id: number, kind: number, at: Vec3, speed: number, own: boolean, now: number): void {
-    if (now < (this.engines.get(id) ?? 0)) return; this.engines.set(id, now + ENGINE_EVERY); const top = VEHICLES[kind]?.top ?? 15, rate = (kind === RIDE.atv ? 1.15 : 0.8) * (0.62 + (Math.min(1, speed / top) % 0.34) * 1.1 + Math.min(1, speed / top) * 0.5);
+    if (now < (this.engines.get(id) ?? 0)) return; this.engines.set(id, now + ENGINE_EVERY); const top = VEHICLES[kind]?.top ?? 15, rate = chassisOf(kind).pitch * (0.62 + (Math.min(1, speed / top) % 0.34) * 1.1 + Math.min(1, speed / top) * 0.5);
     if (own) this.audio.play("engine", 0.3, rate); else this.audio.at("engine", at, 0.8, 75, rate);
   }
   /** How a death by one of these reads, or null when it was something else. */
-  static verb(cause: number): string | null { return cause === CAUSE.bolt ? "struck down" : cause === CAUSE.dog ? "set a dog on" : cause === CAUSE.roadkill ? "ran over" : cause === CAUSE.fuel ? "blew up a drum by" : cause === CAUSE.sentry ? "left a sentry gun for" : cause === CAUSE.drone ? "flew a drone into" : cause === CAUSE.gunship ? "sent a gunship after" : null; }
+  static verb(cause: number): string | null { return cause === CAUSE.bolt ? "struck down" : cause === CAUSE.dog ? "set a dog on" : cause === CAUSE.roadkill ? "ran over" : cause === CAUSE.fuel ? "blew up a drum by" : cause === CAUSE.sentry ? "left a sentry gun for" : cause === CAUSE.drone ? "flew a drone into" : cause === CAUSE.gunship ? "sent a gunship after" : cause === CAUSE.camera ? "blew up a camera next to" : null; }
 }

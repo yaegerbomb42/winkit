@@ -287,6 +287,7 @@ export class AudioSystem {
     const v = 0.97 + Math.random() * 0.06, low = mega ? 0.7 : 1;
     if (weapon === WP.bow) this.play("bowShot", 0.9, v * low); else if (weapon === WP.tomahawk) this.play("axeThrow", 0.9, v * low); else if (weapon === WP.knife) this.play("knife", 0.85, v);
     else if (weapon === WP.launcher) this.play("thunk", 0.7, v * low); else if (weapon === WP.crossbow) { this.play("bowShot", 0.8, v * low * 0.78); this.play("thunk", 0.3, 1.5); }
+    else if (weapon === WP.stars) this.play("axeThrow", 0.7, v * low * 1.5); else if (weapon === WP.blowdart) this.play("jump", 0.9, v * low * 1.9); else if (weapon === WP.smoker) this.play("slide", 0.6, v * low * 1.6);
     else if (isMuffled(weapon, fit)) this.play("muffled", 0.75, v * low * voiceOf(weapon).rate); else if (weapon === WP.rail) { this.play("arc", 0.8, v * low); this.play("boom", 0.3, 1.4); }
     else { const g = voiceOf(weapon); this.play(this.bufs.has(g.id) ? g.id : "shot", g.own, v * low * g.rate); if (g.thump) this.play("boom", g.thump, 1.5); }
     if (mega) this.play("boom", weapon === WP.minigun ? 0.12 : 0.4, 1.3);

@@ -16,6 +16,9 @@ const BY_WEAPON: Readonly<Record<number, readonly string[]>> = {
   [WP.crossbow]: ["You had half a second to notice", "Stuck to the plan. And to you"],
   [WP.carbine]: ["You never heard a thing", "Shh"],
   [WP.lever]: ["This town was not big enough", "Yee, and also, haw"],
+  [WP.stars]: ["You never saw a ninja. That was the point", "Four points, all of them made"],
+  [WP.smoker]: ["Lost to a stage effect", "Mostly smoke, somehow no mirrors"],
+  [WP.blowdart]: ["It was only a little dart", "You felt fine, until you did not"],
   [WP.rail]: ["That bright light was not the exit", "Fully charged. You, less so"],
 };
 const HEAD = ["Right in the thinking part", "Lost your head for a second", "Hats would not have helped"], LONG = ["That came from another postcode", "You will hear the shot tomorrow"], NEAR = ["Close enough to shake hands", "They could smell your lunch"], LEGS = ["Kneecapped. Literally", "Leg day was cancelled"], HEAVY = ["That was a bit much", "Overkill, by the book"];

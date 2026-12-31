@@ -9,6 +9,7 @@ import { BRASS, BRIGHT, H, OLIVE, RED, at } from "./gunparts";
 import { addArrow, addBarrels, addBow, addMinigun } from "./handmade";
 import { BREAK, LEVER, RAIL_Y, STRING_Y, addBarrelPair, addCell, addCrossbow, addDouble, addLever, addLoop, addQuarrel, addRail, addShells, addSpares } from "./oddities";
 import { OPTIC_Z, addOptic } from "./rifle";
+import { addBlowgun, addSmoker, addStar } from "./trinkets";
 import { addKnife, addPistolFrame, addPistolMagazine, addPistolSlide } from "./sidearms";
 
 /* What every weapon is made of: a body, the parts that move, and where attachments go. Everything is given where it sits on the gun. */
@@ -71,6 +72,9 @@ export const MODELS: Readonly<Record<number, Model>> = {
     pieces: [{ add: (k, d, l) => { addMachine(k, d, bare(l)); if (l.grip === "stock") k.paint(0x33383b, 0.42, 0.75).rod([-0.016, 0.044, 0.058], [-0.016, 0.034, 0.23], 0.004, 0.004, 8).rod([0.016, 0.044, 0.058], [0.016, 0.034, 0.23], 0.004, 0.004, 8).round(0.042, 0.096, 0.012, 0.005, [0, -0.008, 0.234]); } }, { name: "slide", add: addMachineBolt }, { name: "mag", add: addMachineMagazine, carries: ["magazine"] }] },
   [WP.rail]: { own: "scope2", mount: { rail: [0.096, -0.07], muzzle: [RAIL_Y, -0.73, 0.031], from: -0.26, under: [-0.024, -0.34], side: [0.034, 0.0, -0.34], mag: box(-0.02, -0.12, 0.036, 0.066, -0.086) }, mark: { y: 0.034, z: -0.12, half: 0.0268, long: 0.085 },
     pieces: [{ add: addRail }, { name: "mag", add: addCell, carries: ["magazine"] }] },
+  [WP.stars]: { mount: {}, pieces: [{ name: "axe", add: addStar }] },
+  [WP.smoker]: { mount: { rail: [0.092, -0.07] }, pieces: [{ add: addSmoker }] },
+  [WP.blowdart]: { mount: {}, pieces: [{ add: addBlowgun }] },
 };
 /** Middle of the scope that belongs to the scan. */
 const SCOPE_Y = 0.0885;

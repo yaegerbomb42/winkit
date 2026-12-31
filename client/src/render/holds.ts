@@ -35,4 +35,8 @@ export const HOLDS: readonly Hold[] = [
   { muzzle: v(0, 0.048, -0.76), eject: v(0.02, 0.06, -0.09), grip: GRIP_POS, guard: v(0, 0.01, -0.3), mag: v(0.02, 0.0, -0.085), hip: [0.112, -0.138, -0.33], sight: 0.0815, adsZ: -0.17, left: [0, 0, 0], shift: [0, 0, 0], kick: 2.3, climb: 2.5 },
   { muzzle: v(0, 0.036, -0.23), eject: v(0.024, 0.04, -0.045), grip: v(0, -0.045, 0.022), guard: v(-0.004, -0.006, -0.128), mag: v(0, -0.1, 0.03), hip: [0.102, -0.125, -0.36], sight: 0.084, adsZ: -0.27, left: [0, 0, 0], shift: [0.03, 0, -0.1], kick: 0.8, climb: 1.1 },
   { muzzle: v(0, 0.042, -0.735), eject: v(0, 0, 0), grip: GRIP_POS, guard: v(0, -0.004, -0.34), mag: v(0, -0.05, -0.12), hip: [0.118, -0.155, -0.34], sight: 0.119, adsZ: -0.1, left: [0, 0, 0], shift: [0, 0, 0], kick: 2.5, climb: 2 },
+  // Ninja stars, smoke machine, blowgun
+  { muzzle: v(0, 0.08, -0.12), eject: v(0, 0, 0), grip: v(0, 0, 0.02), guard: v(-0.28, -0.2, -0.02), mag: v(-0.1, -0.1, 0), hip: [0.17, -0.13, -0.42], sight: 0.13, sightX: -0.13, adsZ: -0.42, left: [0, 0, 0], shift: [0.12, 0.05, -0.04], kick: 0, climb: 0 },
+  { muzzle: v(0, 0.036, -0.34), eject: v(0, 0, 0), grip: GRIP_POS, guard: v(0, -0.045, -0.17), mag: v(-0.05, 0.05, -0.08), hip: [0.125, -0.15, -0.36], sight: 0.115, adsZ: -0.24, left: [0, 0, 0], shift: [0.02, -0.03, 0], kick: 0.4, climb: 0.3 },
+  { muzzle: v(0, 0.03, -0.99), eject: v(0, 0, 0), grip: v(0, -0.02, 0.02), guard: v(0, -0.004, -0.3), mag: v(0.02, 0, -0.2), hip: [0.09, -0.115, -0.34], sight: 0.072, adsZ: -0.2, left: [0, 0, 0], shift: [-0.05, 0.08, 0.02], kick: 0.5, climb: 0.3 },
 ];

@@ -1,4 +1,4 @@
-import { BTN, FL, HEALTH, MODE, NET, RIDE, WP, createSim, tuningOf, wrapAngle, type ClassSetup, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
+import { BTN, FL, HEALTH, MODE, NET, WP, createSim, rideFlags, tuningOf, wrapAngle, type ClassSetup, type ClipShot, type Command, type EntitySample, type SimState, type CameraRow } from "@winkit/shared";
 import { emptyTally, type Tally } from "./awards";
 import type { Sighting } from "./sight";
 
@@ -28,6 +28,10 @@ export class Player {
   late = false;
   /** What they wear and how often they have won, for others to see. */
   look = 0; wins = 0;
+  /** What is in their third pocket, and the tick from which they can throw again. */
+  lethal = { kind: 0, left: 0, ready: 0 };
+  /** The camera they are looking through. */
+  watch: CameraRow | null = null;
   /** Has voice chat switched on. */
   voice = false;
   /** What is known of the lines to each of the others. People only; `Sight` keeps it. */
@@ -81,7 +85,7 @@ export class Player {
       | (s.mode === MODE.climb ? FL.climb : 0) | (s.ads > 0.5 ? FL.ads : 0) | (s.reload > 0 ? FL.reload : 0) | (s.sprint ? FL.sprint : 0)
       | (s.leg > 0.2 ? FL.limp : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0)
       | (s.shieldT > 0 ? FL.shield : 0) | (s.crouched ? FL.crouch : 0) | (tick < this.protectedUntil ? FL.protected : 0)
-      | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0) | (s.ride && s.prev & BTN.crouch ? FL.horn : 0) | (tuningOf(s.perks).steps < 1 ? FL.quiet : 0);
+      | rideFlags(s.ride) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0) | (s.ride && s.prev & BTN.crouch ? FL.horn : 0) | (tuningOf(s.perks).steps < 1 ? FL.quiet : 0);
   }
   record(tick: number) {
     const s = this.sim, e = this.ring[tick % NET.historyTicks]!;

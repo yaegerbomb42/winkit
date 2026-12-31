@@ -127,7 +127,7 @@ export class ViewModel {
     );
     const it = this.item; if (it.mag) { it.mag.position.set(0, rel.mag, rel.mag * -0.25); it.mag.rotation.x = rel.mag * -1.4; it.mag.visible = rel.mag > -0.42; if (s.weapon === WP.lmg && this.sinceFire < 0.1) it.mag.position.y += Math.sin(this.sinceFire * 70) * 0.0022; }
     if (it.barrels) { this.turn += dt * s.spin * 46; it.barrels.rotation.z = this.turn; if (s.spin > 0.05) { g.position.x += (Math.random() - 0.5) * 0.0016 * s.spin; g.position.y += (Math.random() - 0.5) * 0.0016 * s.spin; } }
-    this.left.position.copy(H.guard).add(rel.hand); this.left.rotation.set(H.left[0] + rel.hx, H.left[1], H.left[2] + rel.hz); this.left.visible = s.weapon !== WP.knife && (s.weapon !== WP.tomahawk || s.reload > 0);
+    this.left.position.copy(H.guard).add(rel.hand); this.left.rotation.set(H.left[0] + rel.hx, H.left[1], H.left[2] + rel.hz); this.left.visible = s.weapon !== WP.knife && ((s.weapon !== WP.tomahawk && s.weapon !== WP.stars) || s.reload > 0);
     this.action(s, rel, c);
     this.right.position.copy(c.right); this.right.rotation.set(0, 0, 0); this.right.rotation.z = c.wrist;
 

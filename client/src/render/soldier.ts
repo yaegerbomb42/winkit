@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { FL, POWER_HEX, WP, WEAPONS, bodyJoints, clamp, lerp, wrapAngle, type EntitySample, type Joints, type Ladder, type WorldPhysics } from "@winkit/shared";
+import { FL, POWER_HEX, WP, WEAPONS, bodyJoints, clamp, lerp, rideOf, wrapAngle, type EntitySample, type Joints, type Ladder, type WorldPhysics } from "@winkit/shared";
 import { ANKLE, B, BONES, FORE, HIP, REST, SHIN, SHOULDER, THIGH, UPPER, VARIANTS, WRIST, buildBody, buildPlates, variantOf } from "./body";
 import { FALL_TIME, fallAt, fallen } from "./fall";
 import { weld } from "./flesh";
@@ -24,7 +24,8 @@ function outfit(weapon: number, heavy: boolean, plain: boolean, variant: number,
 /** Every point is drawn where it is on a standing body, so each bone first takes its own joint to the middle. */
 const FROM_REST = REST.map(([x, y, z]) => new THREE.Matrix4().makeTranslation(-x, -y, -z));
 /** Weapons whose second hand holds something upright, or nothing. Every other one lies in it along the barrel. */
-const UPRIGHT: ReadonlySet<number> = new Set([WP.bow, WP.pistol, WP.revolver, WP.knife, WP.tomahawk]);
+const THROWN: ReadonlySet<number> = new Set([WP.tomahawk, WP.stars]);
+const UPRIGHT: ReadonlySet<number> = new Set([WP.bow, WP.pistol, WP.revolver, WP.knife, WP.tomahawk, WP.stars, WP.smoker]);
 /** Metres at which the plain body takes over, and at which the detailed one comes back: apart, so that nobody flickers between them. */
 const PLAIN_AT = 34, SHARP_AT = 28;
 /** Middle and reach of a body, standing. Only for sorting; without it three.js walks through every point of the body on the very frame somebody appears. */
@@ -151,7 +152,7 @@ export class Soldier {
   /** `carried` is the speed of the floor they stand on, which their legs have no part in. `ground` is what they can hold on to and step on. */
   update(e: EntitySample, dt: number, carried: { x: number; z: number } | null = null, ground: WorldPhysics | null = null) {
     if (this.variant !== variantOf(e.id)) { this.variant = variantOf(e.id); this.dress(); } this.setWeapon(e.weapon, (e.flags & FL.juggernaut) !== 0, e.fit ?? 0); const H = HOLDS[e.weapon] ?? HOLDS[0]!, big = e.size, f = e.flags, sinY = Math.sin(e.yaw), cosY = Math.cos(e.yaw);
-    const seat = f & FL.car ? 2 : f & FL.atv ? 1 : 0, glow = f & FL.shield ? POWER_HEX[3]! : f & FL.mega ? POWER_HEX[2]! : f & FL.flash ? POWER_HEX[1]! : 0;
+    const seat = rideOf(f), glow = f & FL.shield ? POWER_HEX[3]! : f & FL.mega ? POWER_HEX[2]! : f & FL.flash ? POWER_HEX[1]! : 0;
     const gm = this.glow.material as THREE.MeshBasicMaterial; gm.color.setHex(glow || 0xffffff); gm.opacity = glow ? 0.28 : 0; this.glow.scale.setScalar(e.size); this.glow.position.y = 0.95 * e.size;
     if (Number.isNaN(this.lx)) { this.lx = e.x; this.lz = e.z; this.speed = 0; }
     const inv = 1 / (Math.max(dt, 1e-3) * big);
@@ -207,7 +208,7 @@ export class Soldier {
     const gb = this.bones[B.gun]!, sh = J.neck - 0.1 + bob * 0.6 + this.dip * 0.45 + breath * 0.003, k = this.kick * 0.035;
     const aimed = 1 - this.run * (1 - this.aim);
     const gx = lerp(0.02, 0.085, 1 - this.aim * 0.55) + H.shift[0], gy = H.shift[1] + sh + lerp(-0.13, -0.005, this.aim) - (1 - aimed) * 0.14 - this.reload * 0.05, gz = H.shift[2] - 0.25 + k + (1 - aimed) * 0.04;
-    ge.set(pitch * aimed + (1 - aimed) * -0.35 + this.reload * 0.28 + this.kick * (e.weapon === WP.tomahawk ? -1.7 : 0.03), (1 - aimed) * (0.95 + Math.sin(w) * 0.16) + this.reload * 0.2, this.reload * -0.35 + (1 - aimed) * Math.sin(w) * 0.1, "YXZ");
+    ge.set(pitch * aimed + (1 - aimed) * -0.35 + this.reload * 0.28 + this.kick * (THROWN.has(e.weapon) ? -1.7 : 0.03), (1 - aimed) * (0.95 + Math.sin(w) * 0.16) + this.reload * 0.2, this.reload * -0.35 + (1 - aimed) * Math.sin(w) * 0.1, "YXZ");
     // Swing the weapon about the shoulder as the view pitches.
     gb.position.set(gx, gy + Math.sin(pitch) * 0.26 * aimed, gz * lerp(1, Math.cos(pitch), aimed)); gb.quaternion.setFromEuler(ge);
     if (grip > 0.02) { gb.position.lerp(h2.set(0.05, sh - 0.12, 0.24).applyAxisAngle(Y, this.legYaw), grip); gb.quaternion.slerp(qb.setFromEuler(ge.set(0.4, 0.3, 1.2, "XYZ")).premultiply(qa.setFromAxisAngle(Y, this.legYaw)), grip); } // Slung across the back
@@ -221,9 +222,9 @@ export class Soldier {
     if (this.reload > 0.02) { // Hand travels magazine well <-> pouch
       const c = Math.sin(this.t * 3.85) * 0.5 + 0.5; h2.copy(H.mag).applyQuaternion(gb.quaternion).add(gb.position).lerp(h3.set(-0.1, J.chest - 0.1, -0.2), c); handL.lerp(h2, this.reload); axisL.lerp(h2.set(0, 0.95, -0.3).applyQuaternion(gb.quaternion), this.reload);
     }
-    if (e.weapon === WP.tomahawk) { handL.set(-0.25, J.hip + 0.1 + bob + Math.abs(lead) * 0.05 * m, -0.24 + lead * (0.16 + this.run * 0.12)); axisL.set(0.25, 0.45, -1); } // The free arm swings against the leg
+    if (THROWN.has(e.weapon)) { handL.set(-0.25, J.hip + 0.1 + bob + Math.abs(lead) * 0.05 * m, -0.24 + lead * (0.16 + this.run * 0.12)); axisL.set(0.25, 0.45, -1); } // The free arm swings against the leg
     if (ladder) handL.lerp(this.onLadder(e, ladder, false, -1, h2), grip); if (edge) handL.lerp(this.onEdge(e, edge, -1, h2), hang);
-    const elbowL = (e.weapon === WP.tomahawk ? pv.set(-0.2, -0.5, 1) : pv.set(-0.5, -1, 0.15)).normalize(); if (ladder || edge) { elbowL.applyAxisAngle(Y, this.legYaw); axisL.lerp(h2.set(1, 0, 0).applyAxisAngle(Y, this.legYaw), Math.max(grip, hang)); }
+    const elbowL = (THROWN.has(e.weapon) ? pv.set(-0.2, -0.5, 1) : pv.set(-0.5, -1, 0.15)).normalize(); if (ladder || edge) { elbowL.applyAxisAngle(Y, this.legYaw); axisL.lerp(h2.set(1, 0, 0).applyAxisAngle(Y, this.legYaw), Math.max(grip, hang)); }
     this.reach(-1, sL, handL, axisL, elbowL);
 
     // ---- Legs

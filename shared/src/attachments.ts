@@ -130,6 +130,18 @@ const BENCHES: Readonly<Record<WeaponDef["id"], Bench>> = {
     barrel: [part(1, "Overwound Coils", "coil", { damage: 1.08, spin: 1.35 }), part(2, "Light Coils", "short", { spin: 0.72, damage: 0.88 }), part(3, "Dampers", "suppressor", { sound: 0.45, recoil: 1.15, aimTime: 1.06 })],
     magazine: [part(1, "Twin Cells", "extended", { magazine: 1.6, reload: 1.25, speed: 0.97 }), part(2, "Hot-Swap Cell", "quick", { reload: 0.62, magazine: 0.6 })], grip: [VERTICAL, ANGLED, BIPOD],
   } },
+  stars: { names: { optic: "Aiming Mark", barrel: "Points", magazine: "Pouch", grip: "Edge" }, parts: {
+    optic: [part(1, "Notched Point", "pins", { zoom: 0.84, aimTime: 1.35 }), part(2, "Painted Edge", "lens", { aimTime: 0.75, sway: 1.35 })], barrel: [part(1, "Heavy Steel", "heavy", { damage: 1.1, flightSpeed: 0.84, interval: 1.12 }), part(2, "Thin Steel", "short", { flightSpeed: 1.2, damage: 0.86 })],
+    magazine: [part(1, "Deep Pouch", "extended", { magazine: 1.5, reload: 1.3, speed: 0.97 }), part(2, "Wrist Band", "quick", { reload: 0.55, magazine: 0.5 })], grip: [part(1, "Cord Wrap", "wrap", { spread: 0.7, interval: 1.1 }), part(2, "Finger Rings", "weight", { interval: 0.88, spread: 1.4 })],
+  } },
+  smoker: { names: { optic: "Sight", barrel: "Nozzle", magazine: "Tank", grip: "Handle" }, parts: {
+    optic: [part(1, "Ring Sight", "reflex", { aimedSpread: 0.7, aimTime: 1.2 }), part(2, "Window Sight", "holo", { aimTime: 0.8, sway: 1.35 })], barrel: [part(1, "Long Nozzle", "long", { flightSpeed: 1.35, aimTime: 1.2 }), part(2, "Wide Nozzle", "short", { interval: 0.82, spread: 1.5 })],
+    magazine: [part(1, "Big Tank", "extended", { magazine: 1.6, speed: 0.94 }), part(2, "Small Tank", "quick", { reload: 0.6, magazine: 0.7 })], grip: [part(1, "Rubber Grip", "wrap", { sprintOut: 0.6, sway: 1.4 }), part(2, "Steady Handle", "weight", { sway: 0.6, sprintOut: 1.3 })],
+  } },
+  blowdart: { names: { optic: "Sight", barrel: "Pipe", magazine: "Darts", grip: "Grip" }, parts: {
+    optic: [part(1, "Bead", "pins", { aimTime: 0.8, sway: 1.35 }), part(2, "Lens Sight", "lens", { zoom: 0.7, aimTime: 1.3 })], barrel: [part(1, "Long Pipe", "long", { flightSpeed: 1.25, aimTime: 1.2 }), part(2, "Short Pipe", "short", { interval: 0.84, flightSpeed: 0.8 })],
+    magazine: [part(1, "Dart Case", "extended", { magazine: 1.6, reload: 1.25 }), part(2, "Loose Darts", "quick", { reload: 0.6, magazine: 0.6 })], grip: [part(1, "Cord Wrap", "wrap", { sway: 0.6, sprintOut: 1.3 }), part(2, "Bare Bamboo", "weight", { sprintOut: 0.65, sway: 1.4 })],
+  } },
 };
 
 export const benchParts = (weapon: number, slot: FitSlot): readonly FittedPart[] => BENCHES[WEAPONS[weapon]?.id ?? "rifle"].parts[slot];

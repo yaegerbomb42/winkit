@@ -3,7 +3,7 @@ import { QUIET, WP, gunOf, type SimState } from "@winkit/shared";
 /* What a shot and a reload look and sound like, by weapon. Nothing here changes what they do. */
 
 /** Weapons that spit no fire: blades, strings and arms. */
-const COLD: ReadonlySet<number> = new Set([WP.knife, WP.bow, WP.tomahawk, WP.crossbow]);
+const COLD: ReadonlySet<number> = new Set([WP.knife, WP.bow, WP.tomahawk, WP.crossbow, WP.stars, WP.smoker, WP.blowdart]);
 export const spitsFire = (weapon: number): boolean => !COLD.has(weapon);
 /** Size of the flash at the muzzle, next to the rifle's. */
 const FLASH: Readonly<Record<number, number>> = {
@@ -38,7 +38,7 @@ export function reloadCues(s: Pick<SimState, "weapon" | "fit" | "ammo" | "reload
     const each = (g.reloadEmpty - g.oneByOne) / g.magazine, rounds = Math.max(1, Math.round((d - g.oneByOne) / each)), loads = Array.from({ length: rounds }, (_, i) => cue(d - g.oneByOne! / 2 - (rounds - 1 - i) * each - 0.055, "magIn", 0.7, 1.15 + (i % 2) * 0.05));
     return s.weapon === WP.launcher ? loads : [...loads, cue(d - g.oneByOne * 0.3, "pump", 0.6, s.weapon === WP.lever ? 1.25 : 1)];
   }
-  if (s.weapon === WP.bow || s.weapon === WP.tomahawk) return [cue(d * 0.3, "pickup"), cue(d * 0.8, "pickup")];
+  if (s.weapon === WP.bow || s.weapon === WP.tomahawk || s.weapon === WP.stars || s.weapon === WP.blowdart) return [cue(d * 0.3, "pickup"), cue(d * 0.8, "pickup")];
   if (s.weapon === WP.crossbow) return [cue(d * 0.12, "bolt", 0.7, 0.7), cue(d * 0.3, "pump", 0.4, 0.8), cue(d * 0.48, "bolt", 0.8, 0.9), cue(d * 0.74, "arrowHit", 0.35, 1.3)];
   if (s.weapon === WP.double) return [cue(d * 0.1, "bolt", 0.8, 0.75), cue(d * 0.24, "casing", 0.3, 0.7), cue(d * 0.5, "magIn", 0.7, 1.2), cue(d * 0.62, "magIn", 0.7, 1.25), cue(d * 0.86, "bolt", 0.9, 0.7)];
   const empty = d > g.reload + 0.01;
