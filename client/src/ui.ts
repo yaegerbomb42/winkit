@@ -121,6 +121,8 @@ export class UI {
   }
   /** Stays away until the server has answered, so nobody sees an empty season. */
   private seasonCard(b: HTMLElement): void {
+    if (import.meta.env.VITE_PORTAL !== "crazygames" && SERVER_URL === location.origin)
+      void import("./account").then(m => { if (b.isConnected) m.accountButton(b, this.game.rewards, n => this.show(n), () => this.showMenu()); }).catch(() => {});
     const s = this.game.season, draw = (): void => { if (s.profile) { b.innerHTML = cardHtml(s.profile, Date.now()); b.hidden = false; } };
     b.onclick = () => this.season(() => this.showMenu()); draw(); void s.load().then(draw);
   }
