@@ -33,6 +33,9 @@ export class Predictor {
     return this.writer.bytes();
   }
 
+  /** The command of the latest tick, as the server will read it. */
+  get last(): Command | undefined { return this.pending.at(-1)?.cmd; }
+
   /** A landing is felt exactly once, also when the server had to correct the fall around it. */
   private landOnce(): void {
     const o = this.out; if (this.owed) { o.ev |= EV.land | EV.crash; o.landSpeed = this.owed; this.owed = 0; return; }

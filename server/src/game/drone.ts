@@ -40,7 +40,7 @@ export class Drones {
     if (p.bot) this.autopilot(p, rig, c);
     if ((this.m.tickNo + p.id) % LOOK_EVERY === 0) this.look(p, rig);
     if (!c.end && this.m.tickNo + 1 < rig.until) return true;
-    this.over(p); if (c.end) { this.m.scenery.shaken(p.id, rig.x, rig.y, rig.z, DRONE.blast * SPARK); this.m.wave(p.id, rig.x, rig.y + DRONE.height / 2, rig.z, { radius: DRONE.blast, damage: DRONE.damage, cause: CAUSE.drone }); }
+    this.over(p); if (c.end) { this.m.sink.send(null, "shell", { id: 0, x: rig.x, y: rig.y, z: rig.z, wait: 0 }); this.m.scenery.shaken(p.id, rig.x, rig.y, rig.z, DRONE.blast * SPARK); this.m.wave(p.id, rig.x, rig.y + DRONE.height / 2, rig.z, { radius: DRONE.blast, damage: DRONE.damage, cause: CAUSE.drone }); }
     return false;
   }
   /** Whoever the drone has a clear line to, its pilot may be told about. And whoever it is close to hears of it. */

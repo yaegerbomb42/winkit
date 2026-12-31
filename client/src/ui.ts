@@ -1,6 +1,6 @@
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css";
-import { BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
+import { BTN, CAUSE, HEALTH, LADDER, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
 import { BuildBar } from "./build-bar";
 import type { Game } from "./game";
 import { leaderboard } from "./leaderboard";
@@ -16,6 +16,7 @@ import { standings } from "./standings";
 import { cardHtml, starsHtml } from "./season-html";
 import { openSeason } from "./season-screen";
 import { myPass } from "./season";
+import { PilotHud } from "./pilot-hud";
 import { StreakBoard } from "./streaks";
 import { esc, ordinal } from "./text";
 
@@ -29,7 +30,7 @@ const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = docum
 const time = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fire"], ["Right mouse", "aim down sights"], ["Shift", "sprint"], ["Shift twice", "tactical sprint"], ["C", "crouch. While sprinting: slide, and again to get up at once"], ["Space", "jump, vault, climb"], ["E", "pick up, open, get in"], ["Left / right click, or → / ←", "next / previous player while watching"], ["R", "reload"], ["T or mouse wheel", "swap knife and gun"], ...POWERS.map((p, i): [string, string] => [`${p.key} or ${i + 1}`, p.name]), ["Q", "build. Then 1 to 7 or the wheel choose, click places, R turns"], ["B", "call in a kill streak reward"], ["V", "talk, when set to push to talk"], ["M", "full map"], ["Tab", "scoreboard"], ["Esc", "menu"], ["Controller", "sticks move and look, RT fire, LT aim, A jump, B crouch, X reload, D-pad down pick up, D-pad up swap, D-pad left build (RB / LB choose, X turn, RT place), Start kill streak reward, Back scoreboard, RB / LB next / previous player while watching"]];
 const POWER_LIST = `<div class="plist">${POWERS.map((p, i) => `<p>${icon(i)}<span><b>${p.name}</b> <kbd>${p.key}</kbd><br>${p.summary}</span></p>`).join("")}</div>`;
-const STREAK_LIST = `<div class="slist"><h3>Kill streaks</h3><p>Kills in one life earn these. Press <kbd>B</kbd> to call one in.</p>${STREAKS.map((s) => `<p><b>${s.kills}</b><span><strong>${s.name}</strong> ${s.summary}</span></p>`).join("")}</div>`;
+const STREAK_LIST = `<div class="slist"><h3>Kill streaks</h3><p>Kills in one life earn these. Press <kbd>B</kbd> to call one in.</p>${LADDER.map((s) => `<p><b>${s.kills}</b><span><strong>${s.name}</strong> ${s.summary}</span></p>`).join("")}</div>`;
 /** Lines in a player list, so 50 fit on a screen; fewer after a match, above the buttons. */
 const MOST_ROWS = 14, END_ROWS = 7;
 const ARSENAL = ["Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"][WEAPONS.length - 10] ?? String(WEAPONS.length);
@@ -37,7 +38,7 @@ const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export class UI {
   private buildBar!: BuildBar; private map!: Minimap; private hits = new Map<number, { e: HTMLElement; sum: number; t: number }>(); private talkers = "";
-  private screens = $("#screens"); private hudEl = $("#hud"); private game!: Game; private h: Record<string, HTMLElement> = {}; private cache = new Map<HTMLElement, string>(); private marks = new Map<number, HTMLElement>(); private hurtT = 0; private lobbyOpen = false; private endTitle = ""; private film: HTMLElement | null = null; private refresh: (() => void) | null = null;
+  private screens = $("#screens"); private hudEl = $("#hud"); private game!: Game; private h: Record<string, HTMLElement> = {}; private cache = new Map<HTMLElement, string>(); private marks = new Map<number, HTMLElement>(); private pilotHud!: PilotHud; private hurtT = 0; private lobbyOpen = false; private endTitle = ""; private film: HTMLElement | null = null; private refresh: (() => void) | null = null;
 
   bind(game: Game) {
     this.game = game;
@@ -54,7 +55,7 @@ export class UI {
       const t = $("#touch"), b = (bit: number, label: string, css: string) => `<div data-b="${bit}" style="${css}">${label}</div>`;
       t.innerHTML = `<div class="knob"></div>${b(BTN.fire, "FIRE", "right:26px;bottom:78px;width:84px;height:84px")}${b(BTN.ads, "AIM", "right:122px;bottom:120px")}${b(BTN.jump, "JUMP", "right:26px;bottom:176px")}${b(BTN.crouch, "DUCK", "right:122px;bottom:40px")}${b(BTN.reload, "LOAD", "right:200px;bottom:78px;width:52px;height:52px")}${b(BTN.use, "USE", "right:200px;bottom:140px;width:52px;height:52px")}${b(BTN.swap, "SWAP", "right:262px;bottom:78px;width:52px;height:52px")}${POWERS.map((_, i) => b([BTN.pounce, BTN.flash, BTN.mega, BTN.shield][i]!, icon(i), `right:${26 + i * 60}px;bottom:252px;width:52px;height:52px`)).join("")}<div data-s="1" role="button" style="right:26px;bottom:312px;width:112px;height:44px;border-radius:22px" hidden>STREAK</div><div data-w="-1" role="button" aria-label="Previous player">‹ PREVIOUS</div><div data-w="1" role="button" aria-label="Next player">NEXT ›</div>`;
     }
-    game.energy.mount(h); this.buildBar = new BuildBar(isTouch ? $("#touch") : h, isTouch);
+    game.energy.mount(h); this.pilotHud = new PilotHud(h); this.buildBar = new BuildBar(isTouch ? $("#touch") : h, isTouch);
     this.game.input.onLock = (on) => { if (!on) game.skipReplay(); if (on) this.close(); else if (game.net.connected && !this.endTitle && !this.film && !game.killcam.playing && game.phase !== "ended") this.lobby(); $("#touch").hidden = !on || !isTouch; };
     this.game.input.onEscape = () => { if (game.killcam.playing) game.killcam.stop(); };
     addEventListener("keydown", (e) => { if (game.killcam.playing && !game.replaying && (e.code === "Space" || e.code === "Escape")) game.killcam.stop(); });
@@ -263,7 +264,7 @@ export class UI {
   }
   damageFrom(world: number, dmg: number, yaw: () => number) { this.hurtT = Math.min(1, this.hurtT + dmg / 45); const d = el(`<div class="dmg"></div>`); this.hudEl.append(d); const t0 = performance.now(), run = () => { const k = (performance.now() - t0) / 1100; if (k >= 1) { d.remove(); return; } d.style.transform = `rotate(${yaw() - world}rad)`; d.style.opacity = String(1 - k * k); requestAnimationFrame(run); }; run(); }
   killfeed(a: PlayerRow | undefined, b: PlayerRow | undefined, k: ServerMessages["kill"], mine: boolean) { const f = this.h.feed!, n = (p?: PlayerRow) => `<b>${esc(p ? shownName(p) : "?")}</b>`; const d = el(k.weapon === CAUSE.blast ? `<div class="${mine ? "mine" : ""}">${n(b)}<span>was lost to the fallout</span></div>` : `<div class="${mine ? "mine" : ""}">${n(a)}<span>${StreakBoard.verb(k.weapon) ?? `${WEAPONS[k.weapon]?.verb ?? "shot"}`}</span>${n(b)}${k.region === 0 && k.weapon < 100 ? "<span>headshot</span>" : ""}</div>`); f.append(d); while (f.childElementCount > 5) f.firstElementChild!.remove(); setTimeout(() => d.remove(), 5500); }
-  died(name: string, k: ServerMessages["kill"], out: boolean) { this.h.dead!.innerHTML = `${k.weapon === CAUSE.blast ? "The fallout got you" : k.weapon === CAUSE.bolt ? `Struck by ${esc(name)}'s lightning` : k.weapon === CAUSE.dog ? `${esc(name)}'s dog got you` : k.weapon === CAUSE.roadkill ? `Run over by ${esc(name)}` : k.weapon === CAUSE.fuel ? `${esc(name)} set off the fuel drum next to you` : `${esc(name)}, ${WEAPONS[k.weapon]?.name ?? ""}, ${k.distance} m, ${REGION_NAMES[k.region]}`}<b></b>`; this.diedAt = performance.now(); this.out = out ? k.left + 1 : 0; }
+  died(name: string, k: ServerMessages["kill"], out: boolean) { this.h.dead!.innerHTML = `${k.weapon === CAUSE.blast ? "The fallout got you" : k.weapon === CAUSE.bolt ? `Struck by ${esc(name)}'s lightning` : k.weapon === CAUSE.dog ? `${esc(name)}'s dog got you` : k.weapon === CAUSE.roadkill ? `Run over by ${esc(name)}` : k.weapon === CAUSE.sentry ? `${esc(name)}'s sentry gun got you` : k.weapon === CAUSE.drone ? `${esc(name)} flew a drone into you` : k.weapon === CAUSE.gunship ? `${esc(name)}'s gunship got you` : k.weapon === CAUSE.fuel ? `${esc(name)} set off the fuel drum next to you` : `${esc(name)}, ${WEAPONS[k.weapon]?.name ?? ""}, ${k.distance} m, ${REGION_NAMES[k.region]}`}<b></b>`; this.diedAt = performance.now(); this.out = out ? k.left + 1 : 0; }
   private out = 0;
   private diedAt = 0;
   connection(t: string) { $(".net")?.remove(); if (t) { const n = el(`<div class="net" role="status"></div>`); n.textContent = t; document.body.append(n); } }
@@ -272,17 +273,17 @@ export class UI {
 
   /** The next reward in line, how far off the following one is, and clocks for whatever is running. */
   private drawStreaks(g: Game, sim: SimState): void {
-    const b = g.streaks, next = STREAKS.find((s) => s.kills > b.streak), ready = STREAKS[b.list[0] ?? -1], timers: [string, number][] = [["UAV", sim.uavT], ["Double Punch", sim.doubleT], ["Juggernaut", sim.juggT]];
+    const b = g.streaks, next = LADDER.find((s) => s.kills > b.streak), ready = STREAKS[b.list[0] ?? -1], timers: [string, number][] = [["UAV", sim.uavT], ["Double Punch", sim.doubleT], ["Juggernaut", sim.juggT], ["Silenced by EMP", sim.jamT]];
     const run = timers.filter(([, t]) => t > 0).map(([n, t]) => `<em>${n} ${time(Math.ceil(t))}</em>`).join(""), more = b.list.length > 1 ? `<small>+${b.list.length - 1} more</small>` : "";
     this.set(this.h.streaks!, `${run}${ready ? `<div class="ready"><kbd>${isTouch ? "!" : "B"}</kbd><b>${ready.name}</b>${more}</div>` : ""}${next ? `<span>${next.name} in ${next.kills - b.streak} ${next.kills - b.streak === 1 ? "kill" : "kills"}</span>` : ""}`, true);
     if (isTouch) $("#touch [data-s]").hidden = !ready;
   }
   /** Called every frame; touches the DOM only where a value changed. */
   hud(g: Game, ads: number) {
-    const h = this.h, s = g.state, sim = g.predict.cur, on = g.alive && g.predict.active && !g.drop.onIsland; if (!s) return; const film = !!this.film;
+    const h = this.h, s = g.state, sim = g.predict.cur, on = g.alive && g.predict.active && !g.drop.onIsland; if (!s) return; const film = !!this.film, flying = on && g.calls.flying(sim);
     if (this.lobbyOpen && s.phaseEnd) this.refresh?.();
-    for (const k of ["vital", "cross", "gun", "powers", "streaks"] as const) h[k]!.hidden = !on || film || (k !== "vital" && aloft(sim)); h.mini!.hidden = film || s.phase === "ended" || g.drop.onIsland; h.top!.hidden = film || s.phase === "ended"; h.feed!.hidden = film;
-    const building = on && g.input.building, afoot = on && !film && !aloft(sim) && !sim.ride && (s.phase === "live" || s.phase === "waiting"); if (building) h.powers!.hidden = true; if (isTouch) $("#touch").classList.toggle("building", building);
+    for (const k of ["vital", "cross", "gun", "powers", "streaks"] as const) h[k]!.hidden = !on || film || (k !== "vital" && aloft(sim)) || (k !== "vital" && k !== "streaks" && flying); this.pilotHud.draw(flying && !film ? g.calls.gauges(sim) : null, g.input.usingPad); h.mini!.hidden = film || s.phase === "ended" || g.drop.onIsland; h.top!.hidden = film || s.phase === "ended"; h.feed!.hidden = film;
+    const building = on && g.input.building, afoot = on && !film && !aloft(sim) && !sim.ride && !flying && (s.phase === "live" || s.phase === "waiting"); if (building) h.powers!.hidden = true; if (isTouch) $("#touch").classList.toggle("building", building);
     if (afoot) this.buildBar.draw(g.building, g.remote.serverTick(performance.now()), building, g.input.usingPad); else this.buildBar.hide();
     if (on) { const W = WEAPONS[sim.weapon]!; this.drawStreaks(g, sim);
       this.set(h.hp!, String(Math.ceil(g.health))); h.bar!.style.width = `${Math.min(100, g.health)}%`; h.over!.style.width = `${Math.min(100, Math.max(0, ((g.health - HEALTH) / 200) * 100))}%`; h.vital!.classList.toggle("low", g.health <= 35); this.set(h.limp!, sim.leg > 0.2 ? (sim.legFloor > 0 ? "Leg badly hurt" : "Limping") : "");

@@ -37,7 +37,7 @@ export type RigRow = [kind: number, id: number, owner: number, x: number, y: num
 export interface Wreck { kind: number; id: number; owner: number; by: number; x: number; y: number; z: number }
 /** You are what a reward of somebody else is after: which one, and where it is. */
 export interface Danger { streak: number; x: number; z: number }
-/** A gunship's shell: where it lands and in how many seconds. */
+/** A gunship's shell: where it lands and in how many seconds. Without a wait it is a drone going off there now. */
 export interface Shell { id: number; x: number; y: number; z: number; wait: number }
 
 export interface Craft { x: number; y: number; z: number; vx: number; vy: number; vz: number }
