@@ -37,11 +37,11 @@ def spruce(b, col, L=.92, thin=1.0):
                 tt = .25 + .65 * k / max(1, int(l / .085)); s2 = 1 if k % 2 else -1; a2 = a * s + s2 * math.radians(42); twig(b, q + v * tt, Vector((math.cos(a2), math.sin(a2), 0)) * l * .32 * (1 - tt * .5), .0024, 260 * thin, col, bark, nl=.04)
 def bough(b, col):
     """A whole old branch, four metres of it, made of thirty sprays."""
-    one = [Bag() for _ in range(3)]; [spruce(o, col, thin=.55) for o in one]; bark = (.075, .052, .036); base = Vector((-.48, 0, 0)); b.rod(base, base + Vector((.9, 0, 0)), .008, .002, bark); n = 21
+    one = [Bag() for _ in range(3)]; [spruce(o, col, thin=.36) for o in one]; bark = (.075, .052, .036); base = Vector((-.48, 0, 0)); b.rod(base, base + Vector((.9, 0, 0)), .008, .002, bark); n = 21
     for i in range(n):
         t = i / (n - 1)
         for s in ((-1, 1) if i < n - 1 else (0,)):
-            a = math.radians(R.uniform(34, 58)) * s; k = (.17 + .19 * (1 - t) ** .7) * R.uniform(.8, 1.15); o = R.choice(one); m = Matrix.Translation(base + Vector((.06 + .74 * t, 0, R.uniform(-.02, .02)))) @ Matrix.Rotation(a, 4, "Z") @ Matrix.Rotation(R.uniform(-.5, .5), 4, "X") @ Matrix.Scale(k, 4) @ Matrix.Translation((.47, 0, 0)); j = len(b.v); b.v += [m @ v for v in o.v]; b.c += [tuple(x * R.uniform(.8, 1.2) for x in c) for c in o.c]; b.t += o.t; b.f += [tuple(q + j for q in f) for f in o.f]
+            a = math.radians(R.uniform(34, 58)) * s; k = (.12 + .17 * (1 - t) ** .7) * R.uniform(.75, 1.15); o = R.choice(one); m = Matrix.Translation(base + Vector((.06 + .74 * t, 0, R.uniform(-.02, .02)))) @ Matrix.Rotation(a, 4, "Z") @ Matrix.Rotation(R.uniform(-.5, .5), 4, "X") @ Matrix.Scale(k, 4) @ Matrix.Translation((.47, 0, 0)); j = len(b.v); b.v += [m @ v for v in o.v]; b.c += [tuple(x * R.uniform(.8, 1.2) for x in c) for c in o.c]; b.t += o.t; b.f += [tuple(q + j for q in f) for f in o.f]
 def leafy(b, col, n=46, lw=.075, L=.9):
     bark = (.09, .07, .055); base = Vector((-.47, 0, 0)); d = Vector((L, 0, 0)); prev = base
     for i in range(1, 9): q = base + d * (i / 8) + Vector((0, math.sin(i * 1.1) * .012, 0)); b.rod(prev, q, .008 * (1 - i / 10), .008 * (1 - (i + 1) / 10), bark); prev = q

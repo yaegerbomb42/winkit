@@ -6,6 +6,7 @@ import { GroundView, makeTile, type TileData } from "./ground.ts";
 import { Plants, type Growers } from "./plants.ts";
 import { plantChunk } from "./plantdata.ts";
 import { underIn } from "../../../shared/src/flora.ts";
+import { Props } from "./props.ts";
 import { Water } from "./water.ts";
 import { Post } from "./post.ts";
 import { installShade, shared } from "./shade.ts";
@@ -20,7 +21,7 @@ export const PRESETS: Record<"low" | "medium" | "high" | "ultra", Quality> = {
 };
 /** Renders the world. Knows nothing of rules, sockets or menus. */
 export class View {
-  readonly scene = new THREE.Scene(); readonly camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.08, 9000); readonly sun = new SunLight(0xffffff, 1); readonly post: Post; ground!: GroundView; grid!: SkyGrid; surfaces!: Surfaces; built!: THREE.Group; plants!: Plants; water!: Water; readonly origin = shared.fwOrigin.value; weather: Weather = WEATHERS.overcast!;
+  readonly scene = new THREE.Scene(); readonly camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.08, 9000); readonly sun = new SunLight(0xffffff, 1); readonly post: Post; ground!: GroundView; grid!: SkyGrid; surfaces!: Surfaces; built!: THREE.Group; plants!: Plants; water!: Water; props!: Props; readonly origin = shared.fwOrigin.value; weather: Weather = WEATHERS.overcast!;
   private env: THREE.WebGLRenderTarget | null = null; private pmrem: THREE.PMREMGenerator; private skyScene = new THREE.Scene(); private cube: THREE.CubeCamera; private cubeT: THREE.WebGLCubeRenderTarget; private envWeather: Weather | null = null; eye = 1; private w = 4; private h = 4; private want = 1;
   constructor(readonly renderer: THREE.WebGLRenderer, readonly world: World, public quality: Quality) {
     installShade(); renderer.toneMapping = THREE.NoToneMapping; renderer.outputColorSpace = THREE.LinearSRGBColorSpace; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.info.autoReset = false; this.post = new Post(renderer, this.camera, quality.samples); this.post.aoOn = quality.ao;
@@ -28,7 +29,7 @@ export class View {
     this.pmrem = new THREE.PMREMGenerator(renderer); this.cubeT = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }); this.cube = new THREE.CubeCamera(0.1, 10, this.cubeT); this.skyScene.add(skyMesh());
   }
   async load(tile?: (tx: number, tz: number, size: number) => TileData | Promise<TileData>, onStep: (f: number) => void = () => {}, grow?: Growers): Promise<void> {
-    let n = 0; this.surfaces = await loadSurfaces(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()), this.quality.tex, () => onStep(++n / 24)); this.grid = new SkyGrid(ALDER_GRID, this.world.space); this.grid.use(); this.ground = new GroundView(this.world, this.surfaces, tile ?? ((a, b, c) => makeTile(this.world, a, b, c))); this.ground.detail = this.quality.ground; this.ground.far = this.quality.far; this.scene.add(this.ground.group); this.built = drawItems(this.world.site.items, this.surfaces); this.scene.add(this.built); const w = this.world; this.plants = new Plants(this.surfaces, grow ?? { plants: (i, j) => plantChunk(w.terrain, i, j), under: (i, j) => underIn(w.terrain, (x, z) => w.ground.at(x, z), i, j) }, this.quality.samples > 0); this.plants.amount = this.quality.plants; await this.plants.load(this.renderer); this.scene.add(this.plants.group); this.water = new Water(w.terrain); this.scene.add(this.water.group); this.water.spill();
+    let n = 0; this.surfaces = await loadSurfaces(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()), this.quality.tex, () => onStep(++n / 24)); this.grid = new SkyGrid(ALDER_GRID, this.world.space); this.grid.use(); this.ground = new GroundView(this.world, this.surfaces, tile ?? ((a, b, c) => makeTile(this.world, a, b, c))); this.ground.detail = this.quality.ground; this.ground.far = this.quality.far; this.scene.add(this.ground.group); this.built = drawItems(this.world.site.items, this.surfaces); this.scene.add(this.built); const w = this.world; this.plants = new Plants(this.surfaces, grow ?? { plants: (i, j) => plantChunk(w.terrain, i, j), under: (i, j) => underIn(w.terrain, (x, z) => w.ground.at(x, z), i, j) }, this.quality.samples > 0); this.plants.amount = this.quality.plants; await this.plants.load(this.renderer); this.scene.add(this.plants.group); this.water = new Water(w.terrain); this.scene.add(this.water.group); this.water.spill(); this.props = new Props(this.world.site); await this.props.load(); this.scene.add(this.props.group);
   }
   size(w: number, h: number, scale = this.quality.scale): void { this.w = w; this.h = h; this.renderer.setSize(w, h, false); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.post.size(Math.max(2, Math.round(w * scale)), Math.max(2, Math.round(h * scale))); }
   setWeather(w: Weather, to?: Weather, t = 0): void { this.weather = to ? mixWeather(w, to, t) : w; applyWeather(this.weather, this.sun); }
