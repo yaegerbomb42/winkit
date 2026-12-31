@@ -14,7 +14,7 @@ Evidence is a test, a run of the `farwake` workflow or a picture drawn by the re
 
 ## 3. Visual standard: under way
 - Station, gorge, river, forest, rifle in 33 parts, hands, people with recorded steps, machines.
-- Prototype quality: near spruce sprays read as flat shapes, bracken, the trail's edges, the snow, dead bodies, no falling leaves, little glass in the hall, no first-person healing.
+- Prototype quality: near spruce sprays read as flat shapes, the trail edges, the snow, no falling leaves, little glass in the hall, no first-person healing.
 - Next: better needles close up, then the art review against photographs.
 
 ## 4. Expand: started
