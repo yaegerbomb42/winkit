@@ -67,7 +67,7 @@ export const MOVE = {
   /** Metres to one side by which a window beside the line of approach still counts. */
   mantleAside: 0.6,
   /** On a ladder: how fast the climb picks up, sliding down it with crouch, and how far below its top one starts to climb over the edge. */
-  climbAccel: 32, ladderSlide: 8, ladderOver: 1.05,
+  climbAccel: 32, ladderSlide: 8, ladderSlideAccel: 70, ladderOver: 1.05,
   jumpBuffer: 0.12, coyote: 0.09,
 } as const;
 

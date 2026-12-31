@@ -49,19 +49,23 @@ function intoWall(s: SimState, w: WorldPhysics, dx: number, dz: number): { x: nu
   }
   return { x: dx, z: dz };
 }
+/** In a jump the feet may be this far above a sill and somebody still ducks through the window. */
+const ABOVE_SILL = 0.25;
 interface Ledge { x: number; y: number; z: number; rise: number; /** Carries over to the far side instead of standing on it. */ over: boolean }
 /** A ledge straight ahead of a place beside somebody, that they fit onto or over. */
 function ledgeAt(s: SimState, w: WorldPhysics, ax: number, az: number, aside: number): Ledge | null {
   const x = s.x - az * aside, z = s.z + ax * aside; let wall = -1, open = -1;
-  for (let h = MOVE.mantleMin - 0.05; h <= MOVE.mantleMax + 0.15; h += 0.2) {
+  for (let h = s.grounded ? MOVE.mantleMin - 0.05 : -ABOVE_SILL + 0.05; h <= MOVE.mantleMax + 0.15; h += 0.2) {
     const d = w.rayDistance(x, s.y + h, z, ax, 0, az, REACH + 0.3, true);
-    if (d >= 0 && d <= REACH) wall = d; else if (wall >= 0) { open = h; break; }
+    if (d > 0 && d <= REACH) wall = d; else if (wall >= 0) { open = h; break; }
   }
   if (open < 0) return null;
   const below = w.rayDistance(x + ax * (wall + 0.06), s.y + open, z + az * (wall + 0.06), 0, -1, 0, 0.45, true); if (below < 0) return null;
-  const top = s.y + open - below, rise = top - s.y; if (rise < MOVE.mantleMin || rise > MOVE.mantleMax) return null;
+  const top = s.y + open - below, rise = top - s.y; if (rise > MOVE.mantleMax || rise < (s.grounded ? MOVE.mantleMin : -ABOVE_SILL)) return null;
   const on = wall + BODY.radius + 0.04, over = w.rayDistance(x + ax * on, top + 0.1, z + az * on, 0, -1, 0, 0.2, true) < 0, far = over ? on + 0.32 : on;
   const to = { x: x + ax * far, y: top + 0.01, z: z + az * far, rise, over };
+  // Low ones are jumped over, unless something above is in the way of somebody upright
+  if (rise < MOVE.mantleMin && !(over && !w.fits(x + ax * (wall + 0.06), Math.max(s.y, to.y), z + az * (wall + 0.06), BODY.standHeight, BODY.radius))) return null;
   // Room at the far end, and in the opening itself, however thick the wall
   return w.fits(to.x, to.y, to.z, BODY.crouchHeight, BODY.radius) && w.fits(x + ax * (wall + 0.06), to.y, z + az * (wall + 0.06), BODY.crouchHeight, BODY.radius) ? to : null;
 }
@@ -97,11 +101,13 @@ export function climbLadder(s: SimState, l: Ladder, btn: number, pressed: number
   s.mode = MODE.climb; s.crouched = 0; s.air = 0;
   if (my === 0) s.mout = -Math.sin(s.yaw) * l.nx - Math.cos(s.yaw) * l.nz > 0.3 ? -1 : 1; // Whoever stops and looks away from it goes down next
   const way = s.mout < 0 || s.pitch < DOWNWARD ? -my : my, slides = (btn & BTN.crouch) !== 0;
-  s.vy = approach(Math.max(s.vy, -MOVE.ladderSlide), slides ? -MOVE.ladderSlide : way * MOVE.climb * (1 - s.leg * 0.4), MOVE.climbAccel * DT);
+  // Letting go of the rungs ends the climb at once
+  s.vy = slides ? approach(clamp(s.vy, -MOVE.ladderSlide, 0), -MOVE.ladderSlide, MOVE.ladderSlideAccel * DT)
+    : approach(Math.max(s.vy, -MOVE.ladderSlide), way * MOVE.climb * (1 - s.leg * 0.4), MOVE.climbAccel * DT);
   // Held on the middle of the ladder, clear of the platform above
   s.vx = clamp(((l.x0 + l.x1) / 2 - s.x) * 10, -2, 2); s.vz = clamp(((l.z0 + l.z1) / 2 - s.z) * 10, -2, 2);
   if (pressed & BTN.jump) { s.mode = MODE.walk; s.vx = l.nx * 3.2; s.vz = l.nz * 3.2; s.vy = 2; s.jumpBuf = 0; }
-  else if (s.vy > 0 && overTop(s, l, w)) { out.ev |= EV.mantle; return; }
+  else if (s.vy > 0 && overTop(s, l, w)) { out.ev |= EV.mantle; pullOver(s); return; }
   else if (s.vy > 0 && s.y + s.vy * DT >= l.y1 - 0.02) { s.mode = MODE.walk; s.vx = -l.nx * 3; s.vz = -l.nz * 3; s.vy = 1.6; }
   w.move(s, s.vx * DT, s.vy * DT, s.vz * DT, BODY.standHeight, BODY.radius, false); s.grounded = w.grounded ? 1 : 0;
   if (s.grounded && s.vy < 0 && s.y < l.y1 - FROM_TOP) s.mode = MODE.walk;

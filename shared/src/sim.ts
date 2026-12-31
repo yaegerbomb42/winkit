@@ -1,5 +1,5 @@
 import { BODY, BTN, DT, LEG, MOVE, POWER, POWERS, PW, RECOIL_DELAY, WEAPONS } from "./constants";
-import { approach, clamp, hash01, v3, viewDir, type Vec3 } from "./math";
+import { approach, hash01, v3, viewDir, type Vec3 } from "./math";
 import { slipping, swing } from "./crash";
 import { stepFall } from "./fall";
 import type { WorldPhysics } from "./physics";
@@ -239,7 +239,7 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
 
   // ---- Jump, vault, mantle
   const canClimb = my > 0 && (s.jumpBuf > 0 || (!s.grounded && (btn & BTN.jump) !== 0 && s.vy < 3.5));
-  if (canClimb && tryMantle(s, w)) { s.jumpBuf = 0; s.slideCd = Math.max(s.slideCd, 0.2); out.ev |= EV.mantle; return; }
+  if (canClimb && tryMantle(s, w)) { s.jumpBuf = 0; s.slideCd = Math.max(s.slideCd, 0.2); out.ev |= EV.mantle; pullOver(s); return; } // Moving already on this tick, so that nobody stops for one
   if (s.jumpBuf > 0 && (s.grounded || s.air < MOVE.coyote) && s.vy <= 0.01) {
     if (!s.crouched || s.mode === MODE.slide || w.fits(s.x, s.y, s.z, stand, radius)) {
       if (s.mode === MODE.slide) s.slideCd = MOVE.slideCooldown;
