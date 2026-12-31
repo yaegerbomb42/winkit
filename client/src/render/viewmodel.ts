@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { MODE, MOVE, WEAPONS, WP, clamp, horizSpeed, lerp, spring, type SimState } from "@winkit/shared";
+import { MODE, MOVE, WEAPONS, WP, clamp, gunOf, horizSpeed, lerp, spring, type SimState } from "@winkit/shared";
 import { Kit, WEBBING, kitMaterial, setSkin } from "./kit";
 import { DRUM, PUMP_TRAVEL } from "./arsenal";
 import { SLIDE_TRAVEL } from "./sidearms";
@@ -87,7 +87,7 @@ export class ViewModel {
   /** `sunlit` 0..1 and `ambient` 0..1 describe the light where the player stands; `sunDir` is in view space. */
   update(s: SimState, ads: number, dt: number, sunlit: number, ambient: number, sunDir: THREE.Vector3, blind: number) {
     const ease = (r: number) => 1 - Math.exp(-r * dt), to = (v: number, g: number, r: number) => v + (g - v) * ease(r);
-    this.equip(s.weapon); const w0 = WEAPONS[s.weapon]!, H = this.hold; this.t += dt; this.sinceFire += dt;
+    this.equip(s.weapon); const w0 = gunOf(s.weapon, s.fit), H = this.hold; this.t += dt; this.sinceFire += dt;
     const sp = s.grounded ? horizSpeed(s) : 0;
     this.speed = to(this.speed, sp, 10); this.fallLag = to(this.fallLag, s.grounded ? 0 : clamp(s.vy / 9, -1, 1), 9);
     this.sprint = to(this.sprint, s.sprint ? (s.sprint === 2 ? 1.25 : 1) : 0, 13); this.slide = to(this.slide, s.mode === MODE.slide ? 1 : 0, 11);
@@ -132,7 +132,7 @@ export class ViewModel {
     const it = this.item, f = this.sinceFire, u = (a: number, b: number) => { const k = clamp((f - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
     if (it.pump) { const back = (u(0.2, 0.36) - u(0.42, 0.6)) * PUMP_TRAVEL; it.pump.position.z = back; if (s.reload <= 0) this.left.position.z += back; }
     if (!it.drum) return;
-    const w = WEAPONS[s.weapon]!, step = Math.PI / 3, goal = (w.magazine - s.ammo) * step; this.drum += (goal - this.drum) * Math.min(1, u(0.05, 0.16)); it.drum.rotation.z = this.drum;
+    const w = gunOf(s.weapon, s.fit), step = Math.PI / 3, goal = (w.magazine - s.ammo) * step; this.drum += (goal - this.drum) * Math.min(1, u(0.05, 0.16)); it.drum.rotation.z = this.drum;
     if (s.weapon === WP.revolver) { const t = s.reload > 0 ? 1 - s.reload / s.reloadDur : 0, k = (a: number, b: number) => clamp((t - a) / (b - a), 0, 1), out = k(0.12, 0.24) - k(0.76, 0.86); it.drum.position.set(DRUM[0] - out * 0.036, DRUM[1] - out * 0.016, DRUM[2]); }
   }
   private drum = 0;
@@ -158,7 +158,7 @@ export class ViewModel {
   private pose = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, mag: 0, hand: new THREE.Vector3(), hx: 0, hz: 0 };
   /** Reload is posed from the simulation's timer, so it always finishes exactly when the magazine is full. */
   private reloadPose(s: SimState) {
-    const p = this.pose, t = s.reload > 0 ? 1 - s.reload / s.reloadDur : 0, empty = s.reloadDur > WEAPONS[s.weapon]!.reload + 0.01 || s.ammo === 0;
+    const p = this.pose, t = s.reload > 0 ? 1 - s.reload / s.reloadDur : 0, empty = s.reloadDur > gunOf(s.weapon, s.fit).reload + 0.01 || s.ammo === 0;
     const seg = (a: number, b: number) => { const k = clamp((t - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
     const tilt = seg(0, 0.12) - seg(0.84, 1), jolt = Math.exp(-Math.pow((t - 0.62) * 26, 2)), rack = empty ? seg(0.7, 0.77) - seg(0.8, 0.87) : 0;
     p.x = -0.02 * tilt; p.y = 0.03 * tilt + jolt * 0.012; p.z = 0.035 * tilt; p.rx = 0.2 * tilt + jolt * 0.03; p.ry = 0.1 * tilt; p.rz = -0.5 * tilt - rack * 0.06;

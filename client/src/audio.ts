@@ -1,4 +1,5 @@
-import { MATERIALS, WEAPONS, WP, clamp, type Vec3, type WorldPhysics } from "@winkit/shared";
+import { MATERIALS, WP, clamp, gunOf, type Vec3, type WorldPhysics } from "@winkit/shared";
+import { isMuffled } from "./gunfire";
 import { isTouch, settings } from "./settings";
 
 /*
@@ -89,6 +90,10 @@ function recipes(sr: number): Record<string, [number, () => Gen]> {
     falling: [6, () => { let w = 0; const a = lp(), b = lp(); return (t) => { const k = t / 6, n = rnd(); w += (6.283 * (1750 - 1150 * k * k)) / sr; return (Math.sin(w + 0.6 * Math.sin(w * 0.013)) * 0.2 * (1 - 0.5 * k) + a(n, 0.06 + 0.2 * k) * 1.5 * k * k + b(n, 0.012) * 3.4 * k * k * k) * Math.min(1, t / 0.8) * clamp((6 - t) / 0.03, 0, 1); }; }],
     // A spent case on something hard: brass rings high, and skips twice
     casing: [0.34, () => { const f = 4300 + Math.random() * 1500; return (t) => { let s = 0; for (const [at, g] of [[0, 1], [0.085, 0.5], [0.14, 0.3], [0.175, 0.16]] as const) { const u = t - at; if (u > 0) s += (Math.sin(6.283 * f * u) + 0.6 * Math.sin(6.283 * f * 1.62 * u) + 0.3 * rnd() * Math.exp(-u * 900)) * env(u, 0.0004, 0.017) * g; } return s * 0.5; }; }],
+    // A shot through a can: the gas is gone, the action and a dull cough are left
+    muffled: [0.32, () => { const l = lp(), h = lp(); return (t) => { const n = rnd(); return Math.tanh(l(n, 0.22) * env(t, 0.0008, 0.035) * 3.4 + (n - h(n, 0.3)) * env(t, 0.0004, 0.006) * 0.7 + Math.sin(6.283 * 150 * t) * env(t, 0.001, 0.03) * 0.8 + Math.sin(6.283 * 2300 * t) * env(Math.max(0, t - 0.045), 0.0006, 0.008) * (t > 0.045 ? 0.22 : 0)) * 0.8; }; }],
+    // Coils letting go: a crack, a falling whine and a crackle after it
+    arc: [1.1, () => { const l = lp(), h = lp(); return (t) => { const n = rnd(); return Math.tanh((n - h(n, 0.25)) * env(t, 0.0003, 0.02) * 2.6 + l(n, 0.12) * env(t, 0.001, 0.14) * 3.2 + Math.sin(6.283 * (240 * t + 120 * (1 - Math.exp(-t * 9)))) * env(t, 0.001, 0.2) * 0.9 + (Math.random() < 0.02 * Math.exp(-t * 6) ? rnd() * 0.7 : 0)) * 0.85; }; }],
     knife: [0.22, () => { const l = lp(), h = lp(); return (t) => { const n = l(rnd(), 0.18 + 0.4 * t); return (n - h(n, 0.04)) * env(t, 0.012, 0.07) * 2.2 + Math.sin(6.283 * 180 * t) * env(t, 0.001, 0.03) * 0.25; }; }],
     geiger: [0.5, () => { let q = 0; return (t) => { if (Math.random() < 0.0011) q = 1; q *= 0.94; return q * (Math.random() > 0.5 ? 0.8 : -0.8) * clamp((0.5 - t) / 0.05, 0, 1); }; }],
     riser: [0.7, () => { let w = 0; const h = lp(); return (t) => { w += (6.283 * (300 + 1500 * t * t)) / sr; const n = rnd(); return (Math.sin(w) * 0.2 + (n - h(n, 0.4)) * 0.2) * clamp(t / 0.6, 0, 1) ** 2 * clamp((0.7 - t) / 0.05, 0, 1); }; }],
@@ -119,7 +124,7 @@ const LOOPS: ReadonlySet<string> = new Set(["wind", "drone", "rush"]), SEAM = 0.
 /** Sounds loud enough to come back off the walls, and sounds that must never be ducked. */
 /** Cut-off (Hz) of ears that nothing has happened to. */
 const OPEN_EAR = 20000;
-const ECHO = new Set(["bell", "falling", "casing", "shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "blast", "crash", "thunk", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
+const ECHO = new Set(["bell", "falling", "casing", "shot", "shotFar", "sniper", "sniperFar", "mini", "miniFar", "axeHit", "blast", "crash", "thunk", "arc", "bark", "ricochet", "hit_metal", "land", "step_metal", "step_concrete"]);
 const FEEDBACK = new Set(["mark", "markHead", "killThump", "killBell", "medal", "medalBig", "victory", "defeat", "xp", "levelUp", "heart", "hurt", "ui", "beep", "go", "med", "armor", "crate", "boom", "riser", "pulse", "siren", "geiger", "streakReady"]);
 /** The rock around the valley answers a loud noise: seconds later, and how strongly. */
 const CLIFFS = [[0.46, 0.2], [0.83, 0.11]] as const;
@@ -129,7 +134,10 @@ const RIFLE_VOICE: GunVoice = { id: "shot", rate: 1, near: 1, own: 0.72 };
 const GUN_VOICE: Readonly<Record<number, GunVoice>> = {
   [WP.sniper]: { id: "sniper", rate: 1, near: 1, own: 0.95 }, [WP.minigun]: { id: "mini", rate: 1, near: 0.55, own: 0.42 }, [WP.pistol]: { id: "shot", rate: 1.17, near: 0.7, own: 0.62 },
   [WP.shotgun]: { id: "shot", rate: 0.66, near: 1, own: 0.8, thump: 0.34 }, [WP.smg]: { id: "shot", rate: 1.32, near: 0.6, own: 0.46 }, [WP.marksman]: { id: "sniper", rate: 1.18, near: 0.85, own: 0.72 }, [WP.revolver]: { id: "shot", rate: 0.82, near: 0.95, own: 0.78, thump: 0.24 },
+  [WP.lmg]: { id: "shot", rate: 0.88, near: 1, own: 0.72, thump: 0.12 }, [WP.burst]: { id: "shot", rate: 1.1, near: 0.9, own: 0.62 }, [WP.double]: { id: "shot", rate: 0.58, near: 1, own: 0.9, thump: 0.46 }, [WP.carbine]: { id: "shot", rate: 1.06, near: 0.8, own: 0.6 },
+  [WP.lever]: { id: "sniper", rate: 1.3, near: 0.9, own: 0.74, thump: 0.18 }, [WP.machine]: { id: "shot", rate: 1.42, near: 0.55, own: 0.42 }, [WP.rail]: { id: "sniper", rate: 0.8, near: 1, own: 0.8 },
 };
+const voiceOf = (weapon: number): GunVoice => GUN_VOICE[weapon] ?? RIFLE_VOICE;
 const VARIANTS: Record<string, number> = { shot: 5, step_concrete: 4, step_dirt: 4, step_wood: 3, step_metal: 3, hit_metal: 2, ricochet: 3, crack: 2, casing: 4, arrowHit: 2, axeHit: 2 };
 export const footSurface = (m: number) => { const n = MATERIALS[m]; return n === "metal" ? "step_metal" : n === "wood" || n === "tatami" ? "step_wood" : n === "dirt" || n === "sandbag" ? "step_dirt" : "step_concrete"; };
 export const impactSound = (m: number) => { const n = MATERIALS[m]; return n === "metal" ? "hit_metal" : n === "wood" || n === "tatami" || n === "shoji" ? "hit_wood" : n === "dirt" || n === "sandbag" ? "hit_dirt" : "hit_concrete"; };
@@ -247,10 +255,12 @@ export class AudioSystem {
     s.start(c.currentTime + soundDelay(d));
   }
   /** One shot by somebody else, with whatever they carry. */
-  gunshot(p: Vec3, weapon: number, mega: boolean) {
+  gunshot(p: Vec3, weapon: number, mega: boolean, fit = 0) {
     if (weapon === WP.knife) { this.at("knife", p, 0.7, 10); return; }
     if (weapon === WP.launcher) { this.at("thunk", p, 0.9, 90); return; }
-    const w = WEAPONS[weapon] ?? WEAPONS[0]!, g = GUN_VOICE[weapon] ?? RIFLE_VOICE, id = g.id, near = this.bufs.has(id) ? id : "shot", dist = this.bufs.has(`${id}Far`) ? `${id}Far` : "shotFar";
+    if (isMuffled(weapon, fit)) { this.at("muffled", p, 0.9 * (mega ? 1.5 : 1), gunOf(weapon, fit).sound, voiceOf(weapon).rate * (0.96 + Math.random() * 0.08)); return; }
+    if (weapon === WP.rail) { this.at("arc", p, 1.1, gunOf(weapon, fit).sound, mega ? 0.75 : 0.97 + Math.random() * 0.06); return; }
+    const w = gunOf(weapon, fit), g = voiceOf(weapon), id = g.id, near = this.bufs.has(id) ? id : "shot", dist = this.bufs.has(`${id}Far`) ? `${id}Far` : "shotFar";
     const d = Math.hypot(p.x - this.pos.x, p.y - this.pos.y, p.z - this.pos.z), rate = (0.96 + Math.random() * 0.08) * (mega ? 0.72 : 1) * g.rate, loud = g.near;
     const far = clamp((d - 22) / 18, 0, 1); // One hands over to the other: both at full at once sounds like an echo
     if (far < 1) this.at(near, p, 1.05 * (1 - far) * loud, 75, rate);
@@ -264,11 +274,12 @@ export class AudioSystem {
   /** The case of a shot just fired reaching the floor. Not one for every round of a fast gun: they run together. */
   casing(material: number): void { const c = this.ctx; if (!c || footSurface(material) === "step_dirt" || c.currentTime < this.caseAt) return; this.caseAt = c.currentTime + 0.1; this.play("casing", 0.09, 0.92 + Math.random() * 0.16, 0.42 + Math.random() * 0.12); }
   /** The player's own shot. */
-  ownShot(weapon: number, mega: boolean) {
+  ownShot(weapon: number, mega: boolean, fit = 0) {
     const v = 0.97 + Math.random() * 0.06, low = mega ? 0.7 : 1;
     if (weapon === WP.bow) this.play("bowShot", 0.9, v * low); else if (weapon === WP.tomahawk) this.play("axeThrow", 0.9, v * low); else if (weapon === WP.knife) this.play("knife", 0.85, v);
-    else if (weapon === WP.launcher) this.play("thunk", 0.7, v * low);
-    else { const g = GUN_VOICE[weapon] ?? RIFLE_VOICE; this.play(this.bufs.has(g.id) ? g.id : "shot", g.own, v * low * g.rate); if (g.thump) this.play("boom", g.thump, 1.5); }
+    else if (weapon === WP.launcher) this.play("thunk", 0.7, v * low); else if (weapon === WP.crossbow) { this.play("bowShot", 0.8, v * low * 0.78); this.play("thunk", 0.3, 1.5); }
+    else if (isMuffled(weapon, fit)) this.play("muffled", 0.75, v * low * voiceOf(weapon).rate); else if (weapon === WP.rail) { this.play("arc", 0.8, v * low); this.play("boom", 0.3, 1.4); }
+    else { const g = voiceOf(weapon); this.play(this.bufs.has(g.id) ? g.id : "shot", g.own, v * low * g.rate); if (g.thump) this.play("boom", g.thump, 1.5); }
     if (mega) this.play("boom", weapon === WP.minigun ? 0.12 : 0.4, 1.3);
   }
 

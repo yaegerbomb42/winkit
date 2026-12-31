@@ -31,7 +31,7 @@ describe("swapping weapons", () => {
     g.step(BTN.swap); expect(g.step(BTN.fire) & EV.fire).toBeTruthy();
   });
   it("neither does trading guns on the ground", () => {
-    const g = duel(WP.sniper), { a } = g; g.m.drops.push({ id: 50, weapon: WP.rifle, ammo: 30, x: a.sim.x, y: a.sim.y, z: a.sim.z, fallen: false });
+    const g = duel(WP.sniper), { a } = g; g.m.drops.push({ id: 50, weapon: WP.rifle, fit: 0, ammo: 30, x: a.sim.x, y: a.sim.y, z: a.sim.z, fallen: false });
     const press = (buttons: number): void => { g.input(a, { buttons }); g.ticks(1); }; press(BTN.fire); expect(a.sim.ammo).toBe(4);
     press(BTN.use); expect(a.sim.weapon).toBe(WP.rifle); press(0); press(BTN.use); expect(a.sim.weapon).toBe(WP.sniper); press(0); press(BTN.fire); expect(a.sim.ammo).toBe(4);
   });

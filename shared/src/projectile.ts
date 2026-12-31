@@ -1,8 +1,9 @@
-import { DT, WEAPONS } from "./constants";
+import { DT } from "./constants";
+import { gunOf } from "./loadout";
 import type { WorldPhysics } from "./physics";
 
 /** An arrow or a tomahawk in the air. Both ends run this, so only the throw itself needs to be sent. */
-export interface Flyer { id: number; owner: number; weapon: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; mega: boolean; bounces: number }
+export interface Flyer { id: number; owner: number; weapon: number; /** What was on the weapon that sent it. */ fit: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; mega: boolean; bounces: number }
 /** A tomahawk stuck in the world, waiting to be collected by the player who threw it. */
 export interface Resting { id: number; owner: number; x: number; y: number; z: number; nx: number; ny: number; nz: number }
 export interface FlyStep { /** Metres covered this tick, before any wall. */ length: number; dx: number; dy: number; dz: number; hit: boolean; nx: number; ny: number; nz: number; material: number; /** What was put up in this match and struck; 0 is the map. */ piece: number }
@@ -10,7 +11,7 @@ const step: FlyStep = { length: 0, dx: 0, dy: 0, dz: 0, hit: false, nx: 0, ny: 0
 
 /** Works out the next tick of flight without moving anything, so the caller can test bodies along it first. Reused object. */
 export function flightStep(p: Flyer, w: WorldPhysics): FlyStep {
-  p.vy -= WEAPONS[p.weapon]!.flight!.gravity * DT;
+  p.vy -= gunOf(p.weapon, p.fit).flight!.gravity * DT;
   const v = Math.hypot(p.vx, p.vy, p.vz) || 1; step.dx = p.vx / v; step.dy = p.vy / v; step.dz = p.vz / v; step.length = v * DT;
   const h = w.castShot(p.x, p.y, p.z, step.dx, step.dy, step.dz, step.length);
   step.hit = !!h; if (h) { step.length = h.distance; step.nx = h.nx; step.ny = h.ny; step.nz = h.nz; step.material = h.material; step.piece = h.piece; }

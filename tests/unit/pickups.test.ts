@@ -6,7 +6,7 @@ import { cmd } from "./helpers";
 const HAIR = 1e-6;
 const taker = (sim: Partial<SimState> = {}, rest: Partial<Taker> = {}): Taker => ({ id: 1, health: HEALTH, sim: { ...createSim(WP.pistol), ...sim }, ...rest });
 const item = (kind: ItemKind, x = 0, y = 0, z = 0) => ({ kind, x, y, z });
-const drop = (x: number, y = 0, z = 0): Drop => ({ id: 1, weapon: WP.rifle, ammo: 30, x, y, z, fallen: false });
+const drop = (x: number, y = 0, z = 0): Drop => ({ id: 1, weapon: WP.rifle, fit: 0, ammo: 30, x, y, z, fallen: false });
 const axe = (x: number, y = 0, z = 0, owner = 1): Resting => ({ id: 1, owner, x, y, z, nx: 0, ny: 1, nz: 0 });
 
 describe("reach of a player", () => {
@@ -32,10 +32,10 @@ describe("only what does some good", () => {
   it("weapons one does not have are worth taking", () => { expect(canTakeItem(taker(), item("rifle"))).toBe(true); expect(canTakeDrop(taker(), drop(0))).toBe(true); });
   it("a weapon one already has is only worth its ammunition", () => {
     const full = WEAPONS[WP.rifle]!.magazine;
-    for (const [ammo, useful] of [[full, false], [full - 1, true]] as const) for (const sim of [{ weapon: WP.rifle, ammo }, { weapon: WP.knife, holster: WP.rifle, holsterAmmo: ammo }]) {
+    for (const [ammo, useful] of [[full, false], [full - 1, true]] as const) for (const sim of [{ weapon: WP.rifle, fit: 0, ammo }, { weapon: WP.knife, holster: WP.rifle, holsterAmmo: ammo }]) {
       expect(canTakeItem(taker(sim), item("rifle"))).toBe(useful); expect(canTakeDrop(taker(sim), { ...drop(0), ammo: full })).toBe(useful);
     }
-    expect(canTakeDrop(taker({ weapon: WP.rifle, ammo: 12 }), { ...drop(0), ammo: 12 })).toBe(false);
+    expect(canTakeDrop(taker({ weapon: WP.rifle, fit: 0, ammo: 12 }), { ...drop(0), ammo: 12 })).toBe(false);
   });
   it("tomahawks need their owner, tomahawk in hand", () => { const p = taker({ weapon: WP.tomahawk }); expect(canTakeAxe(p, axe(0))).toBe(true); expect(canTakeAxe(p, axe(0, 0, 0, 2))).toBe(false); expect(canTakeAxe(taker({ weapon: WP.rifle }), axe(0))).toBe(false); });
 });

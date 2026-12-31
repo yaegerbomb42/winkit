@@ -1,6 +1,6 @@
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css";
-import { BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
+import { BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, gunOf, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
 import { BuildBar } from "./build-bar";
 import type { Game } from "./game";
 import { leaderboard } from "./leaderboard";
@@ -32,7 +32,7 @@ const POWER_LIST = `<div class="plist">${POWERS.map((p, i) => `<p>${icon(i)}<spa
 const STREAK_LIST = `<div class="slist"><h3>Kill streaks</h3><p>Kills in one life earn these. Press <kbd>B</kbd> to call one in.</p>${STREAKS.map((s) => `<p><b>${s.kills}</b><span><strong>${s.name}</strong> ${s.summary}</span></p>`).join("")}</div>`;
 /** Lines in a player list, so 50 fit on a screen; fewer after a match, above the buttons. */
 const MOST_ROWS = 14, END_ROWS = 7;
-const ARSENAL = ["Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"][WEAPONS.length - 10] ?? String(WEAPONS.length);
+const ARSENAL = ["Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen", "Twenty"][WEAPONS.length - 12] ?? String(WEAPONS.length);
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export class UI {
@@ -284,7 +284,7 @@ export class UI {
     for (const k of ["vital", "cross", "gun", "powers", "streaks"] as const) h[k]!.hidden = !on || film || (k !== "vital" && aloft(sim)); h.mini!.hidden = film || s.phase === "ended" || g.drop.onIsland; h.top!.hidden = film || s.phase === "ended"; h.feed!.hidden = film;
     const building = on && g.input.building, afoot = on && !film && !aloft(sim) && !sim.ride && (s.phase === "live" || s.phase === "waiting"); if (building) h.powers!.hidden = true; if (isTouch) $("#touch").classList.toggle("building", building);
     if (afoot) this.buildBar.draw(g.building, g.remote.serverTick(performance.now()), building, g.input.usingPad); else this.buildBar.hide();
-    if (on) { const W = WEAPONS[sim.weapon]!; this.drawStreaks(g, sim);
+    if (on) { const W = gunOf(sim.weapon, sim.fit); this.drawStreaks(g, sim);
       this.set(h.hp!, String(Math.ceil(g.health))); h.bar!.style.width = `${Math.min(100, g.health)}%`; h.over!.style.width = `${Math.min(100, Math.max(0, ((g.health - HEALTH) / 200) * 100))}%`; h.vital!.classList.toggle("low", g.health <= 35); this.set(h.limp!, sim.leg > 0.2 ? (sim.legFloor > 0 ? "Leg badly hurt" : "Limping") : "");
       this.set(h.ammo!, sim.weapon === WP.knife ? "" : sim.reload > 0 ? "<small>Reloading</small>" : `${sim.ammo}<small> / ${W.magazine}</small>`, true); h.ammo!.classList.toggle("low", sim.weapon !== WP.knife && sim.ammo <= W.magazine * 0.25 && sim.reload <= 0); this.set(h.wn!, W.name);
       POWERS.forEach((p, i) => { // Only what you hold, or what is still running, is there at all

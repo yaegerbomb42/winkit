@@ -68,8 +68,10 @@ export const FL = {
   flash: 256, mega: 512, protected: 1024, shield: 2048, crouch: 4096, atv: 8192, car: 16384, juggernaut: 32768,
   /** Falling from a plane. */ dive: 65536, /** Leaning on it. */ horn: 131072,
 } as const;
-export interface EntitySample extends Pose { id: number; flags: number; weapon: number; /** Which way their vehicle points, when they are in one. */ head?: number }
+export interface EntitySample extends Pose { id: number; flags: number; weapon: number; /** What is on that weapon, packed. */ fit?: number; /** Which way their vehicle points, when they are in one. */ head?: number }
 const RIDING = FL.atv | FL.car;
+/** Set on the weapon's number when two bytes about its attachments follow. A bare gun costs nothing extra. */
+const FITTED = 128;
 export const ENTITY_BYTES = 17;
 /** Steps per metre: 8 mm, and room for a map 500 m across. */
 const POS = 130, ANG = 32768 / Math.PI;
@@ -78,13 +80,14 @@ export function writeEntity(w: Writer, e: EntitySample) {
   w.u8(e.id); w.u16(e.flags & 0xffff); w.u8(e.flags >>> 16);
   w.i16(e.x * POS); w.i16(e.y * POS); w.i16(e.z * POS);
   w.i16(Math.atan2(Math.sin(e.yaw), Math.cos(e.yaw)) * ANG); w.i16(e.pitch * ANG);
-  w.u8(clamp(Math.round(e.eye * 120), 0, 255)); w.u8(e.weapon); w.u8(clamp(Math.round((e.size - 1) * 60), 0, 255));
+  w.u8(clamp(Math.round(e.eye * 120), 0, 255)); w.u8(e.weapon | (e.fit ? FITTED : 0)); w.u8(clamp(Math.round((e.size - 1) * 60), 0, 255));
+  if (e.fit) w.u16(e.fit);
   if (e.flags & RIDING) w.i16(wrapAngle(e.head ?? e.yaw) * ANG);
 }
 export function readEntity(r: Reader): EntitySample {
   const id = r.u8(), flags = r.u16() | (r.u8() << 16), x = r.i16() / POS, y = r.i16() / POS, z = r.i16() / POS;
-  const yaw = r.i16() / ANG, pitch = r.i16() / ANG, eye = r.u8() / 120, weapon = r.u8(), size = 1 + r.u8() / 60;
-  return { id, flags, x, y, z, yaw, pitch, eye, weapon, size, ...(flags & RIDING ? { head: r.i16() / ANG } : {}) };
+  const yaw = r.i16() / ANG, pitch = r.i16() / ANG, eye = r.u8() / 120, carried = r.u8(), size = 1 + r.u8() / 60;
+  return { id, flags, x, y, z, yaw, pitch, eye, weapon: carried & ~FITTED, size, fit: carried & FITTED ? r.u16() : 0, ...(flags & RIDING ? { head: r.i16() / ANG } : {}) };
 }
 
 export function writeSim(w: Writer, s: SimState) { for (const f of SIM_FIELDS) w.f32(s[f]); }
@@ -97,7 +100,7 @@ export function readSim(r: Reader): SimState {
 const TOLERANCE: Partial<Record<keyof SimState, number>> = {
   x: 0.004, y: 0.004, z: 0.004, vx: 0.03, vy: 0.03, vz: 0.03, eye: 0.02, mode: 0, crouched: 0, grounded: 0,
   leg: 0.01, legFloor: 0.01, ammo: 0, reload: 0.02, pounceCd: 0.05, hasPounce: 0, hasFlash: 0, hasMega: 0, hasShield: 0, flashT: 0.05, megaT: 0.05, shieldT: 0.05, size: 0.01, spin: 0.05, recP: 0.0005, recY: 0.0005, tac: 0.05, ads: 0.02,
-  shots: 0, weapon: 0, holster: 0, holsterAmmo: 0, holsterCd: 0.05, ride: 0, wheel: 0.02, skid: 0.05, doubleT: 0.05, juggT: 0.1, uavT: 0.1,
+  shots: 0, weapon: 0, holster: 0, holsterAmmo: 0, holsterCd: 0.05, ride: 0, wheel: 0.02, skid: 0.05, doubleT: 0.05, juggT: 0.1, uavT: 0.1, fit: 0, holsterFit: 0, volley: 0,
 };
 /** The same for the heading of a vehicle, in radians. */
 const HEADING = 0.01;

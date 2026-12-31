@@ -83,7 +83,7 @@ export class Player {
   }
   record(tick: number) {
     const s = this.sim, e = this.ring[tick % NET.historyTicks]!;
-    e.flags = this.flags(tick); e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.size = s.size; e.weapon = s.weapon; e.head = s.rideYaw;
+    e.flags = this.flags(tick); e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.size = s.size; e.weapon = s.weapon; e.fit = s.fit; e.head = s.rideYaw;
     if (this.newest !== tick - 1 && this.newest !== tick) this.oldest = tick;
     this.newest = tick; this.oldest = Math.max(this.oldest, tick - NET.historyTicks + 1);
   }
@@ -97,7 +97,7 @@ export class Player {
     let dy = q.yaw - p.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     out.id = this.id; out.flags = p.flags;
     out.x = p.x + (q.x - p.x) * k; out.y = p.y + (q.y - p.y) * k; out.z = p.z + (q.z - p.z) * k;
-    out.yaw = p.yaw + dy * k; out.pitch = p.pitch + (q.pitch - p.pitch) * k; out.eye = p.eye + (q.eye - p.eye) * k; out.head = (p.head ?? 0) + wrapAngle((q.head ?? 0) - (p.head ?? 0)) * k; out.size = p.size + (q.size - p.size) * k; out.weapon = p.weapon;
+    out.yaw = p.yaw + dy * k; out.pitch = p.pitch + (q.pitch - p.pitch) * k; out.eye = p.eye + (q.eye - p.eye) * k; out.head = (p.head ?? 0) + wrapAngle((q.head ?? 0) - (p.head ?? 0)) * k; out.size = p.size + (q.size - p.size) * k; out.weapon = p.weapon; out.fit = p.fit;
     return out;
   }
 }

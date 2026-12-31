@@ -43,11 +43,13 @@ export class Loose {
 
   /** `from` is the hand or string it is seen to leave. Local throws come in with id 0 and learn their real id later. */
   fly(f: Flyer, from: Vec3 | null) { this.air.push({ f: { ...f }, id: f.id, acc: 0, turn: 0, age: 0, done: false, ox: from ? from.x - f.x : 0, oy: from ? from.y - f.y : 0, oz: from ? from.z - f.z : 0 }); if (this.air.length > 40) this.air.shift(); }
+  /** What was on the weapon that sent this one; 0 if it was never seen. */
+  fitOf(id: number): number { return this.air.find((a) => a.id === id)?.f.fit ?? 0; }
   /** The server confirmed one of our own throws. */
   name(id: number, weapon: number) { const a = this.air.find((q) => q.id === 0 && q.f.weapon === weapon); if (a) a.id = id; return !!a; }
-  land(id: number, at: Vec3, n: Vec3, body: boolean, rest: Resting | null) {
+  land(id: number, at: Vec3, _n: Vec3, body: boolean, rest: Resting | null) {
     const i = this.air.findIndex((q) => q.id === id), a = i >= 0 ? this.air[i]! : null; if (a) this.air.splice(i, 1);
-    if (rest) this.rest.set(rest.id, rest); else if (!body && a?.f.weapon === WP.bow && at.y > -20) this.plant(at, a ? this.d.set(a.f.vx, a.f.vy, a.f.vz).normalize() : this.d.set(-n.x, -n.y, -n.z), a.f.mega);
+    if (rest) this.rest.set(rest.id, rest); else if (!body && a && isShaft(a.f.weapon) && at.y > -20) this.plant(at, this.d.set(a.f.vx, a.f.vy, a.f.vz).normalize(), a.f.mega);
   }
   private plant(at: Vec3, d: THREE.Vector3, mega: boolean) { const q = new THREE.Quaternion().setFromUnitVectors(FWD, d), k = 0.62 * (mega ? 2.6 : 1); this.stuck.push({ x: at.x - d.x * k, y: at.y - d.y * k, z: at.z - d.z * k, q, s: mega ? 2.6 : 1 }); if (this.stuck.length > ARROWS) this.stuck.shift(); }
   adopt(list: Resting[]) { for (const r of list) this.rest.set(r.id, r); }
@@ -62,8 +64,8 @@ export class Loose {
       while (a.acc >= DT && !a.done) { a.acc -= DT; const s = flightStep(f, phys); if (touch(f, s.length, s.dx, s.dy, s.dz)) { a.done = true; break; } if (flightAdvance(f, s)) a.done = true; }
       if (a.done && f.weapon !== WP.tomahawk) continue; // Waiting for the server to say where it ended
       const v = Math.hypot(f.vx, f.vy, f.vz), k = Math.exp(-a.age * 16), t = a.done ? 0 : a.acc, s = f.mega ? 2.6 : 1; this.d.set(f.vx / v, f.vy / v, f.vz / v); this.p.set(f.x + f.vx * t + a.ox * k, f.y + f.vy * t + a.oy * k, f.z + f.vz * t + a.oz * k); this.q.setFromUnitVectors(FWD, this.d);
-      if (ns < 40 && !a.done) { const l = Math.min(f.weapon === WP.bow ? 5 : 1.6, v * a.age), c = this.p.clone().addScaledVector(this.d, -l / 2); this.streaks.setMatrixAt(ns++, this.m.compose(c, this.q, this.s.set(s * 1.6, s * 1.6, l))); }
-      if (f.weapon === WP.bow) { this.p.addScaledVector(this.d, 0.6); this.arrows.setMatrixAt(na++, this.m.compose(this.p, this.q, this.s.setScalar(s))); }
+      if (ns < 40 && !a.done) { const l = Math.min(isShaft(f.weapon) ? 5 : 1.6, v * a.age), c = this.p.clone().addScaledVector(this.d, -l / 2); this.streaks.setMatrixAt(ns++, this.m.compose(c, this.q, this.s.set(s * 1.6, s * 1.6, l))); }
+      if (isShaft(f.weapon)) { this.p.addScaledVector(this.d, 0.6); this.arrows.setMatrixAt(na++, this.m.compose(this.p, this.q, this.s.setScalar(s))); }
       else if (f.weapon === WP.launcher) { if (ng < SHELLS) { a.turn += dt * 9; this.q.multiply(new THREE.Quaternion().setFromAxisAngle(FWD, a.turn)); this.shells.setMatrixAt(ng++, this.m.compose(this.p, this.q, this.s.setScalar(s * 1.5))); } }
       else if (nx < AXES) { a.turn -= a.done ? 0 : dt * 25; this.q.setFromAxisAngle(UP, Math.atan2(-this.d.x, -this.d.z)).multiply(new THREE.Quaternion().setFromAxisAngle(RIGHT, a.turn)); this.p.addScaledVector(this.d.set(0, -0.12, 0).applyQuaternion(this.q), s); this.axes.setMatrixAt(nx++, this.m.compose(this.p, this.q, this.s.setScalar(s))); }
     }
@@ -99,4 +101,6 @@ export class Loose {
 }
 /** What another player would carry, centred so it turns on the spot, and small things a little larger so they can be found. */
 function lying(i: number): THREE.BufferGeometry { const k = new Kit(); addWorldWeapon(k, i); const g = k.build(), s = i === WP.pistol || i === WP.knife ? 1.5 : 1; g.center(); return g.rotateX(i === WP.bow || i === WP.tomahawk ? 0 : 0.12).scale(s, s, s); }
+/** Flies like an arrow and is drawn as one. */
+const isShaft = (weapon: number): boolean => weapon === WP.bow || weapon === WP.crossbow;
 const RIGHT = new THREE.Vector3(1, 0, 0);

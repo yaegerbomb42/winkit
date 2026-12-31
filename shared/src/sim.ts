@@ -1,5 +1,6 @@
-import { BODY, BTN, DT, LEG, MOVE, POWER, POWERS, PW, RECOIL_DELAY, WEAPONS } from "./constants";
+import { BODY, BTN, DT, LEG, MOVE, POWER, POWERS, PW, RECOIL_DELAY } from "./constants";
 import { approach, hash01, v3, viewDir, type Vec3 } from "./math";
+import type { WeaponDef } from "./constants";
 import { gunOf } from "./loadout";
 import { slipping, swing } from "./crash";
 import { stepFall } from "./fall";
@@ -36,6 +37,7 @@ export const SIM_FIELDS = [
   "holster", "holsterAmmo", "holsterCd",
   "ride", "rideYaw", "wheel", "skid", "doubleT", "juggT", "uavT",
   "fit", "holsterFit", "perks",
+  /** Rounds still to come of a burst that has begun. */ "volley",
 ] as const;
 export type SimField = (typeof SIM_FIELDS)[number];
 export type SimState = Record<SimField, number>;
@@ -43,7 +45,7 @@ export type SimState = Record<SimField, number>;
 export function createSim(weapon = 0): SimState {
   const s = {} as SimState;
   for (const f of SIM_FIELDS) s[f] = 0;
-  s.eye = BODY.standEye; s.tac = MOVE.tacTime; s.weapon = weapon; s.ammo = WEAPONS[weapon]!.magazine; s.sinceShot = 9; s.size = 1; s.holster = -1;
+  s.eye = BODY.standEye; s.tac = MOVE.tacTime; s.weapon = weapon; s.ammo = gunOf(weapon, 0).magazine; s.sinceShot = 9; s.size = 1; s.holster = -1;
   return s;
 }
 export function copySim(from: SimState, to: SimState): SimState {
@@ -141,7 +143,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
 export function swapHands(s: SimState): void {
   const weapon = s.weapon, ammo = s.ammo, fit = s.fit, wait = Math.max(0, s.fireCd);
   s.weapon = s.holster; s.ammo = s.holsterAmmo; s.fireCd = s.holsterCd;
-  s.fit = s.holsterFit; s.holsterFit = fit; s.holster = weapon; s.holsterAmmo = ammo; s.holsterCd = wait; s.reload = s.spin = s.ads = 0;
+  s.fit = s.holsterFit; s.holsterFit = fit; s.holster = weapon; s.holsterAmmo = ammo; s.holsterCd = wait; s.reload = s.spin = s.ads = s.volley = 0;
 }
 
 /** In the plane or falling from it: nothing to do with one's hands but walk and steer. */
@@ -279,6 +281,21 @@ function integrate(s: SimState, w: WorldPhysics, out: StepOut, height: number, r
     s.vy = 0;
   } else { s.grounded = 0; s.air += DT; }
 }
+/** Seconds until the next round. Counts down a burst, and starts one where the gun fires them. */
+function nextShot(s: SimState, g: WeaponDef): number {
+  const v = g.salvo; if (!v || (!s.volley && v.aimed && s.ads < 0.5)) return g.interval;
+  s.volley = (s.volley || v.count) - 1; return s.volley ? g.interval : v.wait;
+}
+/** Seconds one round takes, for a gun that is fed by hand. */
+const perRound = (g: WeaponDef): number => (g.reloadEmpty - g.oneByOne!) / g.magazine;
+/** How long a reload takes with `ammo` left in it. */
+export const reloadTime = (g: WeaponDef, ammo: number): number => (g.oneByOne !== undefined ? g.oneByOne + (g.magazine - ammo) * perRound(g) : ammo > 0 ? g.reload : g.reloadEmpty);
+/** Off the beat of the clock, so that rounding never puts a round in one tick earlier on one side of the wire. */
+const OFF_BEAT = 0.0031;
+/** Rounds that went in since there were `was` seconds left. The last one is counted at the end, with the magazine full. */
+function feed(s: SimState, g: WeaponDef, was: number): void {
+  const each = perRound(g), left = (t: number): number => Math.ceil((t - g.oneByOne! / 2 - OFF_BEAT) / each); s.ammo = Math.min(g.magazine, s.ammo + Math.max(0, left(was) - Math.max(0, left(s.reload))));
+}
 function weapon(s: SimState, pressed: number, out: StepOut, wantAds: boolean, wantFire: boolean) {
   const g = gunOf(s.weapon, s.fit), busy = s.mode === MODE.climb || s.weaponLock > 0;
   s.ads = approach(s.ads, wantAds && !busy && s.mode !== MODE.mantle ? 1 : 0, DT / g.adsTime);
@@ -287,11 +304,11 @@ function weapon(s: SimState, pressed: number, out: StepOut, wantAds: boolean, wa
   if (s.reload > 0) {
     if (pressed & BTN.fire && s.ammo > 0) s.reload = 0;
     else {
-      s.reload = down(s.reload);
+      const was = s.reload; s.reload = down(s.reload); if (g.oneByOne !== undefined) feed(s, g, was);
       if (s.reload <= 0) { s.reload = 0; s.ammo = g.magazine; out.ev |= EV.reloaded; }
     }
   } else if (s.ammo < g.magazine && ((pressed & BTN.reload) || (s.ammo === 0 && s.sinceShot > 0.18))) {
-    s.reload = s.reloadDur = s.ammo > 0 ? g.reload : g.reloadEmpty; out.ev |= EV.reload;
+    s.reload = s.reloadDur = reloadTime(g, s.ammo); s.volley = 0; out.ev |= EV.reload;
   }
 
   // Recoil settles, then the burst index walks back toward the first, most accurate shot.
@@ -304,14 +321,15 @@ function weapon(s: SimState, pressed: number, out: StepOut, wantAds: boolean, wa
   const amp = g.sway * s.ads * (s.crouched ? 0.5 : 1) * (1 + Math.min(1, horizSpeed(s) / MOVE.walk));
   s.swY = Math.sin(s.time * 1.35) * amp; s.swP = Math.sin(s.time * 2.15 + 1) * amp * 0.65;
 
-  const ready = wantFire && !busy && s.reload <= 0;
-  if (g.spin) s.spin = approach(s.spin, ready && s.ammo > 0 ? 1 : 0, DT / (ready ? g.spin : 0.6));
+  if (busy || s.ammo <= 0) s.volley = 0;
+  const ready = (wantFire || s.volley > 0) && !busy && s.reload <= 0;
+  if (g.spin) s.spin = approach(s.spin, ready && s.ammo > 0 && !(g.charges && s.fireCd > 0) ? 1 : 0, DT / (ready ? g.spin : 0.6));
   if (!ready || s.fireCd > 0) return;
   if (s.ammo <= 0) { if (pressed & BTN.fire) out.ev |= EV.empty; return; }
   if (g.spin && s.spin < 1) return;
 
   // ---- Shot
-  s.ammo--; s.fireCd = (s.fireCd < 1e-5 - DT ? 0 : s.fireCd) + g.interval / (s.doubleT > 0 ? STREAK.doubleRate : 1); s.sinceShot = 0; s.shots = (s.shots + 1) % 4096;
+  s.ammo--; s.fireCd = (s.fireCd < 1e-5 - DT ? 0 : s.fireCd) + nextShot(s, g) / (s.doubleT > 0 ? STREAK.doubleRate : 1); if (g.charges) s.spin = 0; s.sinceShot = 0; s.shots = (s.shots + 1) % 4096;
   eyePosition(s, eye);
   const i = Math.floor(s.burst);
   const spread = g.adsSpread * s.ads + (1 - s.ads) * (Math.min(g.hipSpreadMax, g.hipSpreadFirst + g.hipSpreadStep * i) + g.moveSpread * Math.min(1, horizSpeed(s) / MOVE.sprint))
