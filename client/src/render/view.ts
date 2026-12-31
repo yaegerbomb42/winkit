@@ -7,6 +7,7 @@ import { AdaptiveScale } from "./adaptive";
 import { Effects } from "./effects";
 import { Birds } from "./birds";
 import { Blasts } from "./blasts";
+import { BuiltView } from "./built-view";
 import { Craters } from "./craters";
 import { Target } from "./target";
 import { Drums } from "./drums";
@@ -35,7 +36,7 @@ export class View {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(82, 1, 0.05, 600);
   readonly quality: Quality;
-  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; crates!: SkyCrates; drums!: Drums; birds!: Birds; planes!: Planes; craters!: Craters; target!: Target; private world!: World;
+  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; crates!: SkyCrates; drums!: Drums; birds!: Birds; planes!: Planes; craters!: Craters; target!: Target; built!: BuiltView; private world!: World;
   /** Pictures of the weapons, for menus. */ portraits: string[] = [];
   readonly actors = new Map<number, Actor>();
   private corpses: { soldier: Soldier; pose: EntitySample; t: number; fly: Fling | null }[] = [];
@@ -58,12 +59,12 @@ export class View {
     const q = this.quality, atlas = buildSpriteAtlas();
     [this.world] = await Promise.all([World.create(this.scene, this.renderer, q, progress), loadGuns(q.pbr, q.anisotropy), loadTexture("cloth", false, 2).then(setCloth)]);
     warmSoldiers(q.pbr); keepStill((await this.world.load(phys.map, phys)).group);
-    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.planes = new Planes(this.scene, q); this.craters = new Craters(this.scene); this.target = new Target(this.scene); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows);
+    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.planes = new Planes(this.scene, q); this.craters = new Craters(this.scene); this.target = new Target(this.scene); this.built = new BuiltView(this.scene, q); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows);
     this.world.show(this.camera); this.portraits = portraits(this.renderer, this.scene.environment, q.pbr); this.resize();
     // Compile everything now so the first firefight does not stutter.
-    const s = new Soldier(q.pbr); this.scene.add(s.root); this.renderer.shadowMap.needsUpdate = true;
+    const s = new Soldier(q.pbr); this.scene.add(s.root); this.built.warm(true); this.renderer.shadowMap.needsUpdate = true;
     this.renderer.compile(this.scene, this.camera); this.renderer.compile(this.vm.scene, this.vm.camera);
-    this.renderer.render(this.scene, this.camera); this.scene.remove(s.root); this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.render(this.scene, this.camera); this.scene.remove(s.root); this.built.warm(false); this.renderer.shadowMap.needsUpdate = true;
   }
   /** The weather the server chose for this match; 0 behind the menus. */
   setSky(n: number): void { if (n === this.sky) return; this.sky = n; this.world.setSky(n); this.vm.scene.environmentIntensity = this.scene.environmentIntensity; }

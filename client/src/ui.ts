@@ -1,6 +1,7 @@
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css";
 import { BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
+import { BuildBar } from "./build-bar";
 import type { Game } from "./game";
 import { leaderboard } from "./leaderboard";
 import { showLobbies } from "./lobbies";
@@ -26,7 +27,7 @@ const icon = (i: number) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="tru
 const el = <T extends HTMLElement = HTMLElement>(html: string): T => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild as T; };
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s)!;
 const time = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fire"], ["Right mouse", "aim down sights"], ["Shift", "sprint"], ["Shift twice", "tactical sprint"], ["C", "crouch. While sprinting: slide, and again to get up at once"], ["Space", "jump, vault, climb"], ["E", "pick up, open, get in"], ["Left / right click, or → / ←", "next / previous player while watching"], ["R", "reload"], ["T or mouse wheel", "swap knife and gun"], ...POWERS.map((p, i): [string, string] => [`${p.key} or ${i + 1}`, p.name]), ["B", "call in a kill streak reward"], ["V", "talk, when set to push to talk"], ["M", "full map"], ["Tab", "scoreboard"], ["Esc", "menu"], ["Controller", "sticks move and look, RT fire, LT aim, A jump, B crouch, X reload, D-pad down pick up, D-pad up swap, Start kill streak reward, Back scoreboard, RB / LB next / previous player while watching"]];
+const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fire"], ["Right mouse", "aim down sights"], ["Shift", "sprint"], ["Shift twice", "tactical sprint"], ["C", "crouch. While sprinting: slide, and again to get up at once"], ["Space", "jump, vault, climb"], ["E", "pick up, open, get in"], ["Left / right click, or → / ←", "next / previous player while watching"], ["R", "reload"], ["T or mouse wheel", "swap knife and gun"], ...POWERS.map((p, i): [string, string] => [`${p.key} or ${i + 1}`, p.name]), ["Q", "build. Then 1 to 7 or the wheel choose, click places, R turns"], ["B", "call in a kill streak reward"], ["V", "talk, when set to push to talk"], ["M", "full map"], ["Tab", "scoreboard"], ["Esc", "menu"], ["Controller", "sticks move and look, RT fire, LT aim, A jump, B crouch, X reload, D-pad down pick up, D-pad up swap, D-pad left build (RB / LB choose, X turn, RT place), Start kill streak reward, Back scoreboard, RB / LB next / previous player while watching"]];
 const POWER_LIST = `<div class="plist">${POWERS.map((p, i) => `<p>${icon(i)}<span><b>${p.name}</b> <kbd>${p.key}</kbd><br>${p.summary}</span></p>`).join("")}</div>`;
 const STREAK_LIST = `<div class="slist"><h3>Kill streaks</h3><p>Kills in one life earn these. Press <kbd>B</kbd> to call one in.</p>${STREAKS.map((s) => `<p><b>${s.kills}</b><span><strong>${s.name}</strong> ${s.summary}</span></p>`).join("")}</div>`;
 /** Lines in a player list, so 50 fit on a screen; fewer after a match, above the buttons. */
@@ -35,7 +36,7 @@ const ARSENAL = ["Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"][WEAPONS.leng
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export class UI {
-  private map!: Minimap; private hits = new Map<number, { e: HTMLElement; sum: number; t: number }>(); private talkers = "";
+  private buildBar!: BuildBar; private map!: Minimap; private hits = new Map<number, { e: HTMLElement; sum: number; t: number }>(); private talkers = "";
   private screens = $("#screens"); private hudEl = $("#hud"); private game!: Game; private h: Record<string, HTMLElement> = {}; private cache = new Map<HTMLElement, string>(); private marks = new Map<number, HTMLElement>(); private hurtT = 0; private lobbyOpen = false; private endTitle = ""; private film: HTMLElement | null = null; private refresh: (() => void) | null = null;
 
   bind(game: Game) {
@@ -49,11 +50,11 @@ export class UI {
     for (const k of ["mk", "cross", "hitm", "top", "a", "time", "b", "feed", "vital", "hp", "limp", "powers", "wn", "alert", "prompt", "fall", "chain", "picked", "nums", "talkers", "mini", "gun", "ammo", "elim", "medals", "note", "dead", "prot", "count", "stats", "watching", "board", "streaks"]) this.h[k] = $(`.${k}`, h);
     POWERS.forEach((_, i) => { const e = this.h.powers!.children[i] as HTMLElement; e.style.setProperty("--c", POWER_COLOR[i]!); });
     this.h.bar = $(".hpbar i", h); this.h.over = $(".hpbar u", h); this.map = new Minimap(this.h.mini as HTMLCanvasElement);
-    game.energy.mount(h);
     if (isTouch) {
       const t = $("#touch"), b = (bit: number, label: string, css: string) => `<div data-b="${bit}" style="${css}">${label}</div>`;
       t.innerHTML = `<div class="knob"></div>${b(BTN.fire, "FIRE", "right:26px;bottom:78px;width:84px;height:84px")}${b(BTN.ads, "AIM", "right:122px;bottom:120px")}${b(BTN.jump, "JUMP", "right:26px;bottom:176px")}${b(BTN.crouch, "DUCK", "right:122px;bottom:40px")}${b(BTN.reload, "LOAD", "right:200px;bottom:78px;width:52px;height:52px")}${b(BTN.use, "USE", "right:200px;bottom:140px;width:52px;height:52px")}${b(BTN.swap, "SWAP", "right:262px;bottom:78px;width:52px;height:52px")}${POWERS.map((_, i) => b([BTN.pounce, BTN.flash, BTN.mega, BTN.shield][i]!, icon(i), `right:${26 + i * 60}px;bottom:252px;width:52px;height:52px`)).join("")}<div data-s="1" role="button" style="right:26px;bottom:312px;width:112px;height:44px;border-radius:22px" hidden>STREAK</div><div data-w="-1" role="button" aria-label="Previous player">‹ PREVIOUS</div><div data-w="1" role="button" aria-label="Next player">NEXT ›</div>`;
     }
+    game.energy.mount(h); this.buildBar = new BuildBar(isTouch ? $("#touch") : h, isTouch);
     this.game.input.onLock = (on) => { if (!on) game.skipReplay(); if (on) this.close(); else if (game.net.connected && !this.endTitle && !this.film && !game.killcam.playing && game.phase !== "ended") this.lobby(); $("#touch").hidden = !on || !isTouch; };
     this.game.input.onEscape = () => { if (game.killcam.playing) game.killcam.stop(); };
     addEventListener("keydown", (e) => { if (game.killcam.playing && !game.replaying && (e.code === "Space" || e.code === "Escape")) game.killcam.stop(); });
@@ -281,6 +282,8 @@ export class UI {
     const h = this.h, s = g.state, sim = g.predict.cur, on = g.alive && g.predict.active && !g.drop.onIsland; if (!s) return; const film = !!this.film;
     if (this.lobbyOpen && s.phaseEnd) this.refresh?.();
     for (const k of ["vital", "cross", "gun", "powers", "streaks"] as const) h[k]!.hidden = !on || film || (k !== "vital" && aloft(sim)); h.mini!.hidden = film || s.phase === "ended" || g.drop.onIsland; h.top!.hidden = film || s.phase === "ended"; h.feed!.hidden = film;
+    const building = on && g.input.building, afoot = on && !film && !aloft(sim) && !sim.ride && (s.phase === "live" || s.phase === "waiting"); if (building) h.powers!.hidden = true; if (isTouch) $("#touch").classList.toggle("building", building);
+    if (afoot) this.buildBar.draw(g.building, g.remote.serverTick(performance.now()), building, g.input.usingPad); else this.buildBar.hide();
     if (on) { const W = WEAPONS[sim.weapon]!; this.drawStreaks(g, sim);
       this.set(h.hp!, String(Math.ceil(g.health))); h.bar!.style.width = `${Math.min(100, g.health)}%`; h.over!.style.width = `${Math.min(100, Math.max(0, ((g.health - HEALTH) / 200) * 100))}%`; h.vital!.classList.toggle("low", g.health <= 35); this.set(h.limp!, sim.leg > 0.2 ? (sim.legFloor > 0 ? "Leg badly hurt" : "Limping") : "");
       this.set(h.ammo!, sim.weapon === WP.knife ? "" : sim.reload > 0 ? "<small>Reloading</small>" : `${sim.ammo}<small> / ${W.magazine}</small>`, true); h.ammo!.classList.toggle("low", sim.weapon !== WP.knife && sim.ammo <= W.magazine * 0.25 && sim.reload <= 0); this.set(h.wn!, W.name);
