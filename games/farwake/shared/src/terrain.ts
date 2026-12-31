@@ -88,7 +88,7 @@ export class Terrain {
     h += a * smooth(44, 68, qx - (qx - x) * 0.6) * (1 - smooth(18, 96, qz)) * smooth(-150, -40, qz) * (30 + fbm(x / 21, z / 21, s + 51, 3) * 8);
     h += a * smooth(-33, -104, qx) * smooth(-95, 25, qz) * (1 - smooth(95, 290, qz)) * (27 + fbm(x / 34, z / 34, s + 52, 3) * 8);
     // The yard and the ledge across from it are level.
-    const yard = smooth(9.5, 12.5, x) * (1 - smooth(43, 46.5, x)) * smooth(-42, -36, z) * (1 - smooth(52, 66, z)); h = lerp(h, 120 + noise2(x / 6, z / 6, s + 53) * 0.05, yard);
+    const yard = smooth(9.5, 12.5, x) * (1 - smooth(43, 46.5, x)) * smooth(-42, -36, z) * (1 - smooth(52, 66, z)); h = lerp(h, 119.8 + noise2(x / 6, z / 6, s + 53) * 0.05, yard);
     const ledge = smooth(-31, -26, x) * (1 - smooth(-12.5, -10, x)) * smooth(-24, -16, z) * (1 - smooth(10, 20, z)); h = lerp(h, 120 + noise2(x / 5, z / 5, s + 54) * 0.12, ledge);
     // The ford is shallow enough to wade.
     const ford = (1 - smooth(4, 9, Math.abs(z - 97))) * (1 - smooth(11, 17, Math.abs(x))); h = lerp(h, 107.45 + noise2(x / 2.2, z / 2.2, s + 55) * 0.28, ford);

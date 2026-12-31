@@ -33,13 +33,13 @@ export function builtMaterial(s: Surfaces, o: { name?: string; ghost?: boolean }
   float tex = 0., size = 2.4, ns = 1.; vec3 c; float r = .8, me = 0.; gAo = 1.;
   if (L == 2) { tex = 1.; size = 2.2; } else if (L == 3) { tex = 2.; size = 1.6; } else if (L >= 4 && L <= 8) { tex = 3.; size = 2.; } else if (L == 9) { tex = 8.; size = 1.7; } else if (L == 11) { tex = 7.; size = 3.; }
   if (L == 9 && !flatF && abs(A.y) > .7) u = u.yx; vec2 q = u / size + seed * .37; c = fwAlb2(q, tex, slow); vec3 nr = fwNrm2(q, tex, slow); r = nr.z; vec2 nt = (nr.xy * 2. - 1.);
-  float drip = 0., damp = fwWet;
+  float drip = 0., damp = fwWet; float open = clamp(fwSee(vFwPos + N * .7).a * 1.6, 0., 1.);
   if (!flatF) { float s = fwNoise(vec2(u.x * 2.6 + seed * 3., u.y * .16)), s2 = fwNoise(vec2(u.x * 9., u.y * .35 + 5.)); drip = smoothstep(.55, .95, s * .75 + s2 * .35) * smoothstep(.2, .7, big + .12); }
   if (L <= 1) { // Concrete poured in boards, stained by eighty years of rain
     c = mix(c, vec3(dot(c, vec3(.33))), .35) * mix(.72, 1.16, big); c *= mix(vec3(1.), vec3(.93, .9, .82), mid * .6);
     if (!flatF) { vec2 g = vec2(u.x / 2.44, u.y / 1.22); vec2 f = abs(fract(g) - .5); float seam = smoothstep(.496, .4995, f.x) + smoothstep(.493, .499, f.y); c *= 1. - .3 * min(seam, 1.); vec2 h = fract(g * 2.) - .5; h *= vec2(1.22, .61); float hole = 1. - smoothstep(.013, .02, length(h)); c *= 1. - .6 * hole; gAo *= 1. - .5 * hole; }
     c *= 1. - .5 * drip; c = mix(c, c * vec3(1.02, .84, .6), smoothstep(.62, .85, fwNoise(vec2(u.x * 1.3 + 9., u.y * .12))) * (flatF ? 0. : .5)); ns = 1.4;
-    float moss = smoothstep(.55, .8, big * .8 + mid * .35 + (L == 1 ? .22 : -.03) + (flatF ? .06 : 0.)); vec3 mc = fwAlb(u / 1.1, 6.) * vec3(.62, .72, .42); c = mix(c, mc, moss * (L == 1 ? .8 : .5)); r = mix(r, .95, moss); if (L == 1) { damp = min(1., damp + .35); c *= .74; }
+    float moss = smoothstep(.55, .8, big * .8 + mid * .35 + (L == 1 ? .22 : -.03) + (flatF ? .06 : 0.)) * smoothstep(.35, .8, open); vec3 mc = fwAlb(u / 1.1, 6.) * vec3(.62, .72, .42); c = mix(c, mc, moss * (L == 1 ? .8 : .5)); r = mix(r, .95, moss); if (L == 1) { damp = min(1., damp + .35); c *= .74; }
   } else if (L == 2) { c = mix(c, c * vec3(.78, .86, .82), step(u.y, 121.5 + dot(vec3(0.), P)) * 0.); c *= mix(.62, 1.08, big) * (1. - .45 * drip); r = mix(r, .72, .5); }
   else if (L == 3) { c *= mix(.55, .95, big) * vec3(.94, .9, .9); }
   else if (L == 4 || L == 7 || L == 8) { me = .9; c = c * vec3(.52, .54, .55); r = clamp(r * .6 + .28 + mid * .2, .2, .9); float ru = smoothstep(.5, .72, mid * .6 + big * .55 + edge * .18 + drip * .25); vec3 rc = mix(vec3(.23, .1, .045), vec3(.33, .17, .08), fwNoise(u * 13.)) * (.55 + .8 * nr.z); c = mix(c, rc, ru); me = mix(me, .05, ru); r = mix(r, .9, ru);
@@ -50,7 +50,7 @@ export function builtMaterial(s: Surfaces, o: { name?: string; ghost?: boolean }
   else if (L == 11) { c *= mix(.65, 1.15, big); c = mix(c, fwAlb(u / 2., 5.) * .55, smoothstep(.56, .8, big * .7 + mid * .42)); }
   if (L == 8 && flatF) { vec2 g = abs(fract(u / vec2(.034, .1)) - .5); float fw = fwidth(u.x / .034); float hole = step(g.x, .36) * step(g.y, .44); float far = smoothstep(.25, .9, fw); diffuseColor.a = mix(1. - hole, .62, far); if (diffuseColor.a < .5 && far < .5) discard; c *= .7; }
   // Rain: darker, and smoother where it stands
-  float open = clamp(fwSee(vFwPos + N * .7).a * 1.6, 0., 1.); damp *= mix(.12, 1., open); float pool = flatF && N.y > 0. && L != 8 && L != 7 ? smoothstep(.5, .62, fwFbm(P.xz * .55 + 4.) + .12 * damp - .06) * damp : 0.; float por = me > .5 ? .06 : .42; c *= 1. - por * damp * (.75 + .25 * mid); r = mix(r, r * .62, damp * .75); r = mix(r, .06, pool); nt *= 1. - pool * .95;
+  damp *= mix(.12, 1., open); float pool = flatF && N.y > 0. && L != 8 && L != 7 ? smoothstep(.5, .62, fwFbm(P.xz * .55 + 4.) + .12 * damp - .06) * damp : 0.; float por = me > .5 ? .06 : .42; c *= 1. - por * damp * (.75 + .25 * mid); r = mix(r, r * .62, damp * .75); r = mix(r, .06, pool); nt *= 1. - pool * .95;
   gNorm = normalize(N + (T * nt.x - B * nt.y * -1.) * ns * .9); gRough = clamp(r, .05, 1.); gMetal = me; diffuseColor.rgb = c * (.55 + .45 * gAo); }`,
     rough: `roughnessFactor = gRough; metalnessFactor = gMetal;`, normal: `normal = normalize((viewMatrix * vec4(gNorm, 0.)).xyz) * faceDirection;`,
   });

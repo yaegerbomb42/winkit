@@ -25,7 +25,7 @@ export class Region {
   readonly world: World; readonly build: Build; readonly people = new Map<number, Person>(); readonly byKey = new Map<string, Person>(); private nextId = 1; private nextThing: number; tick = 0; readonly boot = randomBytes(6).toString("hex");
   private bullets: Bullet[] = []; readonly drops = new Map<number, DropRow>(); readonly spent = new Map<number, number>(); readonly boxes = new Map<number, Pack>(); readonly places = new Map<number, Place>(); private wear = new Map<string, { i: number; j: number; n: number }>(); private records: { grp: number; r: Record0 }[] = [];
   private dirtyParts = new Set<number>(); private goneParts = new Set<number>(); private dirtyBoxes = new Set<number>(); private dirtyDrops = new Set<number>(); private goneDrops = new Set<number>(); private dirtySpent = new Set<number>(); private dirtyWear = new Set<string>(); private dirtyPlaces = new Set<number>(); private gonePlaces = new Set<number>();
-  readonly event: EventState = { phase: "quiet", hoist: 0, breaker: 0, until: 0, held: 0, need: 60, pattern: false, power: false }; private gate: Solid; private gateShut = true; private hit = newHit(); private now: () => number; readonly most: number; private quiet: number; private friends = new Map<string, Set<string>>();
+  readonly event: EventState = { phase: "quiet", hoist: 0, breaker: 0, until: 0, held: 0, need: 60, pattern: false, power: false, shut: true }; private gate: Solid; private gateShut = true; private hit = newHit(); private now: () => number; readonly most: number; private quiet: number; private friends = new Map<string, Set<string>>();
   private partsIn = new Map<string, Set<number>>(); lastFlush = 0; readonly costs: number[] = [];
 
   constructor(readonly store: Store, o: RegionOptions = {}) {
@@ -61,7 +61,7 @@ export class Region {
       this.store.savePlayer(key, doc.gun.serial, name, JSON.stringify(doc), this.now());
     }
     if (m.squad) this.squadJoin(p, m.squad);
-    this.send(p, { t: "welcome", v: PROTOCOL, id: p.id, seed: this.world.terrain.seed, gen: GEN_VERSION, tick: this.tick, me: p.me(), cells: this.crowd(), people: [...this.people.values()].filter((q) => q.ws).length, event: this.event, code: p.squad, shelter: p.alive, boot: this.boot });
+    this.send(p, { t: "welcome", v: PROTOCOL, id: p.id, seed: this.world.terrain.seed, gen: GEN_VERSION, tick: this.tick, me: p.me(), cells: this.crowd(), people: [...this.people.values()].filter((q) => q.ws).length, event: this.event, code: p.squad, alive: p.alive, cot: this.cotOf(p) !== undefined, boot: this.boot });
     this.send(p, { t: "records", list: this.store.records(null, 40), places: this.named() });
     if (p.alive) this.send(p, { t: "enter", body: BODY_KEYS.map((k) => p.body[k]), hp: p.hp, first: false, tick: this.tick });
     return p;
@@ -76,11 +76,12 @@ export class Region {
   }
   private remove(p: Person): void { this.savePerson(p); this.people.delete(p.id); this.byKey.delete(p.key); for (const q of this.people.values()) if (q.known.delete(p.id)) this.send(q, { t: "who", add: [], gone: [p.id] }); p.gone = true; }
 
+  private cotOf(p: Person): Part | undefined { for (const q of this.build.parts.values()) if (q.kind === "cot" && q.owner === p.key) return q; return undefined; }
   enter(p: Person, where: Where): void {
-    if (p.alive) return; const g = this.world.ground; let x = SPAWN.x, z = SPAWN.z, yaw = SPAWN.yaw; const n = p.id * 2.4, first = p.doc.gun.lives === 0;
+    if (p.alive) { p.queue.length = 0; this.send(p, { t: "enter", body: BODY_KEYS.map((k) => p.body[k]), hp: p.hp, first: false, tick: this.tick }); return; } const g = this.world.ground; let x = SPAWN.x, z = SPAWN.z, yaw = SPAWN.yaw; const n = p.id * 2.4, first = p.doc.gun.lives === 0;
     if (where === "wild") { const a = hash2(this.tick, p.id, 5) / 4294967296, dir = a < 0.5 ? -1 : 1; z = dir * (760 + 900 * ((a * 7) % 1)); x = this.world.terrain.riverX(0, z) + 46 * (a > 0.25 && a < 0.75 ? 1 : -1); yaw = dir > 0 ? 0 : Math.PI; for (let i = 0; i < 40 && (this.world.terrain.slope(x, z) > 0.55 || this.world.terrain.water(x, z) > g.at(x, z)); i++) x += 7; }
     else if (where === "squad") { const m = this.mates(p).find((q) => q.alive && q.combat <= 0 && q.downed === 0); if (m) { x = m.body.x + 2; z = m.body.z + 1.5; yaw = m.body.yaw; } }
-    else if (where === "shelter") { const c = [...this.build.parts.values()].find((q) => q.kind === "cot" && q.owner === p.key); if (c) { x = c.x + Math.sin(c.yaw) * 1.1; z = c.z + Math.cos(c.yaw) * 1.1; yaw = c.yaw; this.start(p, x, c.y, z, yaw, first); return; } }
+    else if (where === "shelter") { const c = this.cotOf(p); if (c) { x = c.x + Math.sin(c.yaw) * 1.1; z = c.z + Math.cos(c.yaw) * 1.1; yaw = c.yaw; this.start(p, x, c.y, z, yaw, first); return; } }
     if (where === "frontier") { x += Math.cos(n) * 2.2; z += Math.sin(n) * 2.2; } this.start(p, x, g.at(x, z), z, yaw, first);
   }
   private start(p: Person, x: number, y: number, z: number, yaw: number, first: boolean): void {
@@ -216,7 +217,7 @@ export class Region {
     if (t > e.until) { e.phase = "quiet"; e.power = false; e.pattern = false; e.until = t + this.quiet * 1000; this.tellEvent(); }
   }
   /** The blast door never closes on anybody: it waits until the way is clear. */
-  private shut(on: boolean): void { if (on === this.gateShut) return; if (on && [...this.people.values()].some((p) => p.alive && inside(this.gate, p.body))) return; if (on) this.world.space.add(this.gate); else this.world.space.remove(this.gate); this.gateShut = on; }
+  private shut(on: boolean): void { if (on === this.gateShut) return; if (on && [...this.people.values()].some((p) => p.alive && inside(this.gate, p.body))) return; if (on) this.world.space.add(this.gate); else this.world.space.remove(this.gate); this.gateShut = on; this.event.shut = on; }
 
   // ---- One tick
   step(): void {

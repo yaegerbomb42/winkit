@@ -25,12 +25,12 @@ export type ToServer =
 
 export interface Who { id: number; name: string; serial: string; fit: Fit; squad: string }
 export interface Drop { id: number; x: number; y: number; z: number; what: "pack" | "pattern"; from: string; until: number }
-export interface EventState { phase: "quiet" | "called" | "power" | "open"; hoist: number; breaker: number; until: number; held: number; need: number; pattern: boolean; power: boolean }
+export interface EventState { phase: "quiet" | "called" | "power" | "open"; hoist: number; breaker: number; until: number; held: number; need: number; pattern: boolean; power: boolean; /** The blast door is shut. */ shut: boolean }
 export interface Record0 { at: number; kind: string; who: string; x: number; z: number; text: string }
 export interface GunLife { serial: string; name: string; made: number; lives: number; shots: number; downs: number; built: number; cells: number; fits: number; notes: { at: number; text: string }[] }
 export interface Me { known: string[]; deeds: Record<string, number>; saves: { name: string; fit: Fit }[]; gun: GunLife; fit: Fit; pack: Pack; cells: string[] }
 export type ToPage =
-  | { t: "welcome"; v: number; id: number; seed: number; gen: number; tick: number; me: Me; cells: { i: number; j: number; people: number }[]; people: number; event: EventState; code: string; shelter: boolean; boot: string }
+  | { t: "welcome"; v: number; id: number; seed: number; gen: number; tick: number; me: Me; cells: { i: number; j: number; people: number }[]; people: number; event: EventState; code: string; /** Still out there from before. */ alive: boolean; /** Has a bedroll standing somewhere. */ cot: boolean; boot: string }
   | { t: "refused"; why: string; code: "version" | "full" | "name" | "bad" }
   | { t: "enter"; body: number[]; hp: number; first: boolean; tick: number }
   | { t: "who"; add: Who[]; gone: number[] }

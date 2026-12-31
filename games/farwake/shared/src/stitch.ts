@@ -103,7 +103,7 @@ function blocked(space: Space, parts: Plan0[]): string {
     for (const [q, r] of [[HOIST, 1.7], [BREAKER, 1.7], [GATE, 2.2], [BENCHES[0], 1.9], [BENCHES[1], 1.9]] as const) if (Math.hypot(p.x - q.x, p.z - q.z) < r + p.sx * 0.3 && Math.abs(p.y - q.y) < 3) return "Kept clear for everybody";
     const flatOnes = p.kind === "deck" || p.kind === "ramp" || p.kind === "roof" || p.kind === "floor";
     for (const s of solidsOf(p)) {
-      const e = flatOnes ? 0.05 : 0.1, t: Solid = { ...s, hx: s.hx - (flatOnes ? 0.45 : 0.12), hy: Math.max(0.01, s.hy - e), hz: Math.max(0.01, s.hz - (flatOnes ? 0.12 : 0.05)) };
+      const e = flatOnes ? 0.05 : 0.1, t: Solid = { ...s, hx: s.hx - (p.kind === "ramp" ? 0.68 : flatOnes ? 0.45 : 0.12), hy: Math.max(0.01, s.hy - e), hz: Math.max(0.01, s.hz - (flatOnes ? 0.12 : 0.05)) };
       for (const o of space.near(p.x, p.z, p.sx / 2 + 0.6, near)) if (boxesTouch(t, o)) { if (p.kind === "post" && o.part) continue; return o.part ? "Something is built here" : "In the way"; }
       const g = space.ground.at(p.x, p.z); if (!space.ground.terrain.carved(p.x, p.y, p.z) && g > p.y + (flatOnes ? 0.45 : p.sy / 2)) return "Under the ground";
     }

@@ -6,8 +6,16 @@
   "engines": {
     "node": ">=22"
   },
-  "scripts": {},
+  "scripts": {
+    "dev": "node tools/dev.mjs",
+    "play": "node tools/play.mjs",
+    "build": "tsc -p . && vite build --logLevel warn && node tools/bundle.mjs",
+    "test": "vitest run",
+    "check": "tsc -p ."
+  },
   "dependencies": {
+    "@fontsource-variable/instrument-sans": "^6.0.1",
+    "@fontsource-variable/martian-mono": "^6.0.3",
     "three": "^0.188.0",
     "ws": "^8.23.4"
   },
