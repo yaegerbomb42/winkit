@@ -1,8 +1,11 @@
+import { FLASH_HEAT } from "../gunfire";
 import * as THREE from "three";
 import { TRAILS } from "../looks";
 import { DECAL, MATERIALS, SURFACE_BODY, SURFACE_NONE, type Vec3 } from "@winkit/shared";
 import type { Quality } from "../settings";
 
+/** Most points of light along one charged shot. */
+const MOST_SPARKS = 70;
 const QUAD = new THREE.PlaneGeometry(1, 1);
 /** Which atlas hole each surface shows. */
 const HOLE: Record<string, number> = { concrete: 0, plaster: 0, asphalt: 0, dirt: 3, wood: 1, metal: 2, sandbag: 3, lamp: 0, brick: 0, grass: 3, rock: 0, marble: 0, tile: 0, shingle: 0, tatami: 3, shoji: 1 };
@@ -141,16 +144,20 @@ export class Effects {
   }
   /** Trail behind someone running at full tilt. */
   streak(p: Vec3, vx: number, vz: number) { const R = Math.random; for (let i = 0; i < 2; i++) this.emit({ x: p.x + (R() - 0.5) * 0.6, y: p.y + 0.2 + R() * 1.5, z: p.z + (R() - 0.5) * 0.6, vx: vx * 0.25, vz: vz * 0.25, life: 0.28, max: 0.28, size: 0.02, r: 1.2, g: 2.6, b: 4, a: 0.9, tile: 5, streak: 0.16 }); }
-  tracer(from: Vec3, to: Vec3, mega = false) {
-    const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z, l = Math.hypot(dx, dy, dz);
+  tracer(from: Vec3, to: Vec3, mega = false, arc = false) {
+    const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z, l = Math.hypot(dx, dy, dz); if (arc) this.scorchedAir(from, dx / l, dy / l, dz / l, l);
     if (l < (mega ? 0.5 : 4)) return;
     const t = this.tracerCount < this.tracers.length ? this.tracers[this.tracerCount++]! : this.tracers[Math.floor(Math.random() * this.tracers.length)]!;
     t.x = from.x; t.y = from.y; t.z = from.z; t.dx = dx / l; t.dy = dy / l; t.dz = dz / l; t.at = 1; t.end = l; t.speed = mega ? 190 : 420; t.mega = mega ? 1 : 0;
   }
-  muzzle(p: Vec3, dx: number, dy: number, dz: number, firstPerson: boolean, size = 1) {
-    if (!firstPerson) this.emit({ x: p.x + dx * 0.1, y: p.y + dy * 0.1, z: p.z + dz * 0.1, life: 0.045, max: 0.045, size: (0.5 + Math.random() * 0.25) * size, r: 3, g: 2.3, b: 1.4, tile: 6 });
+  /** The line a charged shot leaves glowing behind it, thinner the farther it goes. */
+  private scorchedAir(p: Vec3, dx: number, dy: number, dz: number, l: number): void {
+    const n = Math.min(MOST_SPARKS, Math.ceil(l / 0.45)); for (let i = 0; i < n; i++) { const d = ((i + 0.6) / n) ** 1.5 * l, life = 0.22 + Math.random() * 0.3; this.emit({ x: p.x + dx * d, y: p.y + dy * d, z: p.z + dz * d, vx: (Math.random() - 0.5) * 0.3, vy: Math.random() * 0.3, vz: (Math.random() - 0.5) * 0.3, life, max: life, size: 0.05 + Math.random() * 0.05, r: 0.5, g: 1.5, b: 3.2, tile: 6 }); }
+  }
+  muzzle(p: Vec3, dx: number, dy: number, dz: number, firstPerson: boolean, size = 1, color = FLASH_HEAT) {
+    if (!firstPerson) this.emit({ x: p.x + dx * 0.1, y: p.y + dy * 0.1, z: p.z + dz * 0.1, life: 0.045, max: 0.045, size: (0.5 + Math.random() * 0.25) * size, ...(color === FLASH_HEAT ? { r: 3, g: 2.3, b: 1.4 } : { r: 0.9, g: 2, b: 3.4 }), tile: 6 });
     this.emit({ x: p.x + dx * 0.15, y: p.y + dy * 0.15, z: p.z + dz * 0.15, vx: dx * 1.8, vy: dy * 1.8 + 0.25, vz: dz * 1.8, life: 0.4, max: 0.4, size: 0.07, grow: 0.75, r: 0.7, g: 0.68, b: 0.64, a: firstPerson ? 0.1 : 0.2, drag: 4 });
-    if (this.light) { this.light.position.set(p.x + dx * 0.3, p.y + dy * 0.3, p.z + dz * 0.3); this.light.intensity = 9 * size; this.lightT = 0.05; }
+    if (this.light) { this.light.position.set(p.x + dx * 0.3, p.y + dy * 0.3, p.z + dz * 0.3); this.light.color.setHex(color); this.light.intensity = 9 * size; this.lightT = 0.05; }
   }
   brass(p: Vec3, rx: number, rz: number, floor: number) { this.emit({ ...p, vx: rx * (1.7 + Math.random()), vy: 1.5 + Math.random(), vz: rz * (1.7 + Math.random()), life: 1, max: 1, size: 0.013, r: 0.78, g: 0.56, b: 0.24, tile: 7, gravity: 11, floor: floor + 0.01, streak: 0.006 }); }
   dust(x: number, y: number, z: number, n: number, size = 0.2) { for (let i = 0; i < n; i++) this.emit({ x: x + (Math.random() - 0.5) * 0.4, y: y + 0.05, z: z + (Math.random() - 0.5) * 0.4, vx: Math.random() - 0.5, vy: 0.3 + Math.random() * 0.3, vz: Math.random() - 0.5, life: 0.7, max: 0.7, size, grow: 0.7, r: 0.55, g: 0.47, b: 0.35, a: 0.24, drag: 2 }); }

@@ -151,8 +151,8 @@ describe("powers", () => {
 
 describe("weapons in the hand", () => {
   it.each(WEAPONS.map((w, i) => [w.name, i] as const))("%s: rate of fire, magazine and reload hold", (_, i) => {
-    const g = WEAPONS[i]!, s = at(0, 0, 0, i); let shots = 0; const count = (o: { ev: number }) => { if (o.ev & EV.fire) shots++; }, secs = Math.min(1.5, (g.magazine - 1) * g.interval * 0.9);
-    run(s, flat, Math.round((secs + g.spin) * 60), { buttons: BTN.fire }, count); expect(shots).toBeGreaterThanOrEqual(Math.floor(secs / g.interval) - 1); expect(shots).toBeLessThanOrEqual(Math.ceil(secs / g.interval) + 2); expect(s.ammo).toBe(g.magazine - shots);
+    const g = WEAPONS[i]!, s = at(0, 0, 0, i), beat = g.interval + (g.charges ? g.spin : 0) + (g.salvo && !g.salvo.aimed ? (g.salvo.wait - g.interval) / g.salvo.count : 0); let shots = 0; const count = (o: { ev: number }) => { if (o.ev & EV.fire) shots++; }, secs = Math.min(1.5, (g.magazine - 1) * beat * 0.9);
+    run(s, flat, Math.round((secs + g.spin) * 60), { buttons: BTN.fire }, count); expect(shots).toBeGreaterThanOrEqual(Math.floor(secs / beat) - 1); expect(shots).toBeLessThanOrEqual(Math.ceil(secs / beat) + 2); expect(s.ammo).toBe(g.magazine - shots);
     run(s, flat, 40, {}); run(s, flat, 1, { buttons: BTN.reload }); run(s, flat, Math.ceil(g.reloadEmpty * 60) + 5, {}); expect(s.ammo).toBe(g.magazine);
   });
 });

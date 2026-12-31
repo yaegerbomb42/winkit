@@ -100,7 +100,7 @@ export interface ClientMessages {
   class: ClassSetup;
   callClass: Record<string, never>;
   /** Practice rooms only: a weapon or reward by its number, health and powers, a crate from the sky, or somebody to shoot at. */
-  practice: { give: "weapon" | "streak" | "supplies" | "crate" | "target"; i: number };
+  practice: { give: "weapon" | "streak" | "supplies" | "crate" | "target"; i: number; /** Attachments to go on the weapon. */ fit?: number };
   /** Put this up here. The server finds the exact height and may refuse. */
   build: Place;
   voice: { on: boolean };
@@ -110,7 +110,7 @@ export interface ClientMessages {
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
 export const PROTOCOL_VERSION = 20;
-export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
+export interface Drop { id: number; weapon: number; /** What is still on it. */ fit: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 /** As long as the longest name on CrazyGames. */
 export const NAME_LENGTH = 20;
 export const cleanName = (v: unknown): string => {

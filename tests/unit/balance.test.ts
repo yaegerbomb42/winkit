@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { HEALTH, REGION, WEAPONS, WP, weaponDamage, type WeaponId } from "@winkit/shared";
+import { HEALTH, REGION, WEAPONS, WP, weaponDamage, type WeaponDef, type WeaponId } from "@winkit/shared";
 
+const HIP = 10; // Nearer than this nobody aims
+/** Seconds from the first shot until `shots` have gone: charging, waiting between bursts and reloading a gun that is empty all count. */
+const salvoTime = (g: WeaponDef, shots: number, aimed: boolean): number => { let t = g.spin; for (let i = 1; i < shots; i++) t += (i % g.magazine === 0 ? g.reloadEmpty : g.salvo && (aimed || !g.salvo.aimed) && i % g.salvo.count === 0 ? g.salvo.wait : g.interval) + (g.charges ? g.spin : 0); return t; };
 /** Seconds from the first shot, spin-up included, until a healthy person falls to hits on the chest. */
 const toKill = (id: WeaponId, distance: number, region: number = REGION.chest) => {
   const g = WEAPONS[WP[id]]!, hit = weaponDamage(WP[id], region, distance) * (g.pellets?.count ?? 1) + (g.blast?.damage ?? 0), shots = Math.ceil(HEALTH / hit);
-  return distance > g.range ? Infinity : g.spin + (shots - 1) * g.interval + (g.flight ? distance / g.flight.speed : 0);
+  return distance > g.range ? Infinity : salvoTime(g, shots, distance > HIP) + (g.flight ? distance / g.flight.speed : 0);
 };
-const FOUND: WeaponId[] = ["rifle", "sniper", "bow", "tomahawk", "minigun", "shotgun", "smg", "marksman", "revolver", "launcher"];
+const FOUND: WeaponId[] = ["rifle", "sniper", "bow", "tomahawk", "minigun", "shotgun", "smg", "marksman", "revolver", "launcher", "lmg", "burst", "double", "crossbow", "carbine", "lever", "machine", "rail"];
 
 describe("no weapon is best everywhere", () => {
   it("nothing that fires fast kills quicker than people can answer", () => {
-    for (const id of ["rifle", "minigun", "pistol", "smg", "marksman", "revolver"] as const) for (const d of [3, 20, 60]) { expect(toKill(id, d), `${id} at ${d} m`).toBeGreaterThan(0.33); expect(toKill(id, d, REGION.head), `${id} to the head at ${d} m`).toBeGreaterThan(0.12); }
+    for (const id of ["rifle", "minigun", "pistol", "smg", "marksman", "revolver", "lmg", "carbine", "lever", "machine"] as const) for (const d of [3, 20, 60]) { expect(toKill(id, d), `${id} at ${d} m`).toBeGreaterThan(0.33); expect(toKill(id, d, REGION.head), `${id} to the head at ${d} m`).toBeGreaterThan(0.12); }
   });
   it("one bullet to the body kills from a sniper only, which pays with the slowest second shot", () => {
     for (const g of WEAPONS) { const once = weaponDamage(WP[g.id], REGION.chest, 1) >= HEALTH; expect(once, g.id).toBe(g.id === "sniper"); if (!once && !g.pellets && !g.blast) expect(g.interval, g.id).toBeLessThan(WEAPONS[WP.sniper]!.interval / 2); if (!once) expect(g.interval, g.id).toBeLessThan(WEAPONS[WP.sniper]!.interval); }
@@ -25,7 +28,17 @@ describe("no weapon is best everywhere", () => {
     const run = (d: number) => toKill("minigun", d) - WEAPONS[WP.minigun]!.spin; expect(run(8)).toBeLessThan(toKill("rifle", 8)); expect(toKill("minigun", 45)).toBeGreaterThan(toKill("rifle", 45) * 1.3);
   });
   it("everything found on the ground is within reach of the others at its own distance", () => {
-    const home: Record<string, number> = { rifle: 30, sniper: 90, bow: 30, tomahawk: 10, minigun: 8, shotgun: 5, smg: 10, marksman: 70, revolver: 20, launcher: 15 };
-    for (const id of FOUND) expect(toKill(id, home[id]!), id).toBeLessThan(0.9);
+    const home: Record<string, number> = { rifle: 30, sniper: 90, bow: 30, tomahawk: 10, minigun: 8, shotgun: 5, smg: 10, marksman: 70, revolver: 20, launcher: 15, lmg: 40, burst: 35, double: 4, crossbow: 25, carbine: 20, lever: 30, machine: 6, rail: 90 };
+    for (const id of FOUND) expect(toKill(id, home[id]!, id === "crossbow" ? REGION.head : REGION.chest), id).toBeLessThan(0.9); // A crossbow has one bolt: it is for heads
+  });
+  it("each of the later weapons is the best of its kind at one thing and worse than its nearest neighbour at another", () => {
+    const w = (id: WeaponId) => WEAPONS[WP[id]]!;
+    expect(w("lmg").magazine).toBeGreaterThan(w("rifle").magazine * 2); expect(w("lmg").adsTime).toBeGreaterThan(w("rifle").adsTime * 1.5);
+    expect(toKill("burst", 30, REGION.head)).toBeLessThan(toKill("rifle", 30, REGION.head)); expect(toKill("burst", 30)).toBeGreaterThan(toKill("rifle", 30));
+    expect(toKill("double", 5)).toBe(0); expect(toKill("double", 14)).toBeGreaterThan(toKill("shotgun", 14)); expect(w("double").magazine).toBe(2);
+    expect(w("carbine").sound).toBeLessThan(w("rifle").sound / 3); expect(toKill("carbine", 45)).toBeGreaterThan(toKill("rifle", 45));
+    expect(w("lever").interval).toBeGreaterThan(w("marksman").interval); expect(w("lever").damage.chest).toBeGreaterThan(w("marksman").damage.chest);
+    expect(w("machine").sprintOut).toBeLessThan(w("smg").sprintOut); expect(w("machine").speed).toBeGreaterThan(w("smg").speed); expect(toKill("machine", 25)).toBeGreaterThan(toKill("smg", 25));
+    expect(toKill("rail", 120)).toBeLessThan(toKill("sniper", 120) + 1.2); expect(w("rail").damage.chest).toBeLessThan(HEALTH); expect(toKill("crossbow", 25)).toBeLessThan(0.9 + w("crossbow").reloadEmpty);
   });
 });

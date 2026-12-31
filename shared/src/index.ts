@@ -3,6 +3,7 @@ export * from "./math";
 export * from "./loadout";
 export * from "./perks";
 export * from "./classes";
+export { TRAITS, benchParts, type Change, type FittedPart, type PartLook, type Trait } from "./attachments";
 export * from "./map/builder";
 export * from "./map/geometry";
 export * from "./map/props";

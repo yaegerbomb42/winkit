@@ -19,7 +19,8 @@ const TOUCHING = 4, NEAR = 40;
 /** How far an engine is heard; the browser plays it from the vehicle itself. */
 const ENGINE = 75;
 /** Ticks for which the map marks somebody who fired or used a power, plus a little for the way there. */
-export const SHOT_SHOWS = Math.round(1.9 * TICK_RATE), POWER_SHOWS = Math.round(2.6 * TICK_RATE);
+/** How long a shot or a power gives a place away. A muffled shot only long enough to draw where it came from. */
+export const MUFFLED_SHOWS = Math.round(0.3 * TICK_RATE), SHOT_SHOWS = Math.round(1.9 * TICK_RATE), POWER_SHOWS = Math.round(2.6 * TICK_RATE);
 
 /** Places on or around a player: eyes, where the eyes will be, a step to each side, feet, and above or behind. */
 const EYE = 0, SOON = 1, EAST = 2, WEST = 3, SOUTH = 4, NORTH = 5, FEET = 6, ABOVE = 7, PLACES = 8;

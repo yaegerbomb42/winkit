@@ -1,3 +1,4 @@
+import { benchNames, benchParts, fitted } from "./attachments";
 import { WEAPONS, type WeaponDef } from "./constants";
 
 /*
@@ -27,12 +28,21 @@ export interface ClassGun { weapon: number; fit: Fit }
 export interface ClassSetup { name: string; primary: ClassGun; secondary: ClassGun; perks: Perks }
 
 /** The numbers of a gun with its attachments on. Everything that asks what a gun in somebody's hands does goes through here. */
-export function gunOf(weapon: number, _fit: number): WeaponDef { return WEAPONS[weapon] ?? WEAPONS[0]!; }
+export function gunOf(weapon: number, fit: number): WeaponDef {
+  const bare = WEAPONS[weapon] ?? WEAPONS[0]!; if (!fit) return bare;
+  const key = weapon * FITS + fit, known = built.get(key); if (known) return known;
+  const f = unpackFit(fit), parts = FIT_SLOTS.flatMap((slot, i) => benchParts(weapon, slot).filter((p) => p.id === f[i])), g = parts.length ? fitted(bare, parts) : bare;
+  if (packFit(cleanFit(weapon, f)) === fit) built.set(key, g); // Only what can really be carried is worth remembering, so nobody can fill this up
+  return g;
+}
+const FITS = 1 << (BITS * FIT_SLOTS.length), built = new Map<number, WeaponDef>();
 
 /** One thing that can go on a gun. `id` is 1 to 15, counts within its slot, and never changes its meaning. */
 export interface Part { id: number; name: string; summary: string }
 /** What fits on a gun in one place, the bare gun aside. */
-export function partsFor(_weapon: number, _slot: FitSlot): readonly Part[] { return []; }
+export function partsFor(weapon: number, slot: FitSlot): readonly Part[] { return benchParts(weapon, slot); }
+/** What this gun calls that place: a bow has limbs where others have a barrel. */
+export const slotName = (weapon: number, slot: FitSlot): string => benchNames(weapon)[slot];
 /** Only what this gun can carry: anything else a page sends is taken off. */
 export function cleanFit(weapon: number, fit: Fit): Fit {
   const [o, b, m, g] = FIT_SLOTS.map((slot, i) => (partsFor(weapon, slot).some((p) => p.id === fit[i]) ? fit[i]! : 0)) as [number, number, number, number]; return [o, b, m, g];

@@ -1,6 +1,6 @@
 import { soar, type Fling } from "./fling";
 import * as THREE from "three";
-import { FL, WEAPONS, WP, clamp, lerp, type EntitySample, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
+import { FL, WP, clamp, gunOf, lerp, type EntitySample, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
 import type { Light } from "../lens";
 import { QUALITY, pickPreset, settings, type Quality } from "../settings";
 import { AdaptiveScale } from "./adaptive";
@@ -149,7 +149,7 @@ export class View {
     }
     this.sunView.copy(SUN).applyQuaternion(cam.quaternion.clone().invert());
     this.vm.update(sim, ads, dt, this.light.sun, this.light.sky, this.sunView, blind);
-    this.vm.camera.fov = lerp(52, WEAPONS[sim.weapon]!.zoom < 0.5 ? 26 : 40, ads); this.vm.camera.updateProjectionMatrix(); this.vm.reach(cam);
+    this.vm.camera.fov = lerp(52, gunOf(sim.weapon, sim.fit).zoom < 0.5 ? 26 : 40, ads); this.vm.camera.updateProjectionMatrix(); this.vm.reach(cam);
     r.clearDepth(); r.render(this.vm.scene, this.vm.camera);
   }
   /** Screen position of a world point in CSS pixels, or null when behind the camera. */

@@ -27,7 +27,7 @@ export class Input {
   locked = false; scoreboard = false; /** Full map, held open or toggled. */ map = false; /** Push to talk is down. */ talk = false; touching = false;
   usingPad = false;
   onMenu: (act: "up" | "down" | "left" | "right" | "ok" | "back") => void = () => {};
-  /** Call in the next streak reward. */ onStreak: () => void = () => {}; /** Call in the class. */ onClass: () => void = () => {};
+  /** Call in the next streak reward. */ onStreak: () => void = () => {}; /** Call in the class. */ onClass: () => void = () => {}; /** Wants to look the weapon over. */ onInspect: () => void = () => {};
   /** Previous or next player, asked for while watching. */ onWatch: (dir: -1 | 1) => void = () => {};
   onBuild: (act: BuildAct, i?: number) => void = () => {};
   /** In build mode: the trigger is down as of the last tick, or went down and up again since somebody asked. */ private placing = false; private placed = false;
@@ -106,6 +106,7 @@ export class Input {
       return;
     }
     if (e.code === "KeyB") { if (down) this.onStreak(); return; } if (e.code === "KeyH") { if (down) this.onClass(); return; }
+    if (e.code === "KeyI") { if (down) this.onInspect(); return; }
     if (down && this.buildKey(e.code)) return;
     const b = KEYS[e.code]; if (!b) return;
     if (b === BTN.crouch && settings.toggleCrouch) { if (down) { this.crouchOn = !this.crouchOn; this.tapped |= this.crouchOn ? b : 0; } return; }

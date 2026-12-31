@@ -263,7 +263,7 @@ const scenarios = {
     for (const [w, g] of WEAPONS.entries()) {
       if (w === WP.knife) { await ready(w); place(m, ia, ...A); place(m, ib, A[0], A[1] - 1.6); foe.health = 1; await sleep(400); await a.aim(A[0], 1.25, A[1] - 1.6); for (let i = 0; i < 6 && foe.alive; i++) { await a.shoot(); await sleep(450); } check(!foe.alive, "Knife kills"); ok("Knife hits and kills"); continue; }
       await ready(w); foe.health = 1; if (w === WP.sniper) { await a.page.mouse.down({ button: "right" }); await until(() => a.g((g) => g.predict.cur.ads === 1), "scoped", 3000); await sleep(200); check(await a.page.isVisible("#scope"), "scope shown"); } await a.aim(B[0], 1.25, B[1]);
-      for (let i = 0; i < 6 && foe.alive; i++) { await a.shoot(w === WP.minigun ? 700 : 40); await sleep(500); await a.aim(B[0], 1.25, B[1]); } await a.page.mouse.up({ button: "right" }); check(!foe.alive, `${g.name} kills`); await until(() => b.g((g) => !g.alive), "victim's browser agrees", 3000);
+      for (let i = 0; i < 6 && foe.alive; i++) { await a.shoot(w === WP.minigun || w === WP.rail ? 700 : 40); await sleep(500); await a.aim(B[0], 1.25, B[1]); } await a.page.mouse.up({ button: "right" }); check(!foe.alive, `${g.name} kills`); await until(() => b.g((g) => !g.alive), "victim's browser agrees", 3000);
       await until(async () => (await b.page.textContent(".dead")).includes(g.name), "death screen names the weapon", 2000); ok(`${g.name} hits and kills`);
     }
     // Five tomahawks out, five back. ready() refills the hand, so first clear the one thrown above

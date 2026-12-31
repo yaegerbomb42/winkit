@@ -11,7 +11,7 @@ export interface KillClip {
   /** Poses are sampled every `step` ticks. frames[i] holds everyone present at start + i * step. */
   step: number; frames: EntitySample[][];
   shots: ClipShot[]; region: number; distance: number;
-  weapon: { id: number; ads: number; ammo: number; mega: boolean };
+  weapon: { id: number; fit: number; ads: number; ammo: number; mega: boolean };
   score: number; reason: "winning" | "best";
 }
 /** How much of a kill a clip holds: the film everybody sees at the end, and the short one for whoever just died. */
