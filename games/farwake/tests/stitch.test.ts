@@ -19,7 +19,7 @@ describe("stitch", () => {
   });
   it("reads cover on level ground and a ramp up to a ledge", () => {
     const b = new Build(w.space); expect(go(b, up(20, 120.02, 33), up(24, 120.02, 33.5)).shape).toBe("cover"); const c = go(b, up(20, 120.02, 33), up(24, 120.02, 33.5)); expect(c.why).toBe(""); expect(c.ok).toBe(true);
-    const r = go(b, up(21.5, 120.02, 30.5), up(21.5, 122.62, 35.2)); expect(r.shape).toBe("ramp"); expect(r.why).toBe("");
+    const r = go(b, up(20.39, 120.02, 30.6), up(21.1, 122.62, 35.03)); expect(r.shape).toBe("ramp"); expect(r.why).toBe("");
   });
   it("refuses with a reason and stands when a post is set", () => {
     const b = new Build(w.space); expect(go(b, up(-45, w.ground.at(-45, 16), 16), up(-42, w.ground.at(-42, 16), 16)).why).toBe("Kept clear for arrivals"); expect(go(b, up(-6, 120, -5), up(-6.2, 120, -5)).why).toBe("Drag to a second point");

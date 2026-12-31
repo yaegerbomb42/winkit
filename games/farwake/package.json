@@ -11,7 +11,8 @@
     "play": "node tools/play.mjs",
     "build": "tsc -p . && vite build --logLevel warn && node tools/bundle.mjs",
     "test": "vitest run",
-    "check": "tsc -p ."
+    "check": "tsc -p .",
+    "test:browser": "tsx tests/browser/run.mjs"
   },
   "dependencies": {
     "@fontsource-variable/instrument-sans": "^6.0.1",
@@ -24,6 +25,7 @@
     "@types/three": "^0.188.0",
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1",
     "sharp": "^0.35.6",
     "tsx": "^4.23.18",
     "typescript": "^7.1.2",

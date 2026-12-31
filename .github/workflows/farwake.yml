@@ -1,0 +1,42 @@
+# Checks Farwake on its feature branches. It publishes nothing.
+name: farwake
+on:
+  push:
+    branches-ignore: [main]
+    paths: ["games/farwake/**", ".github/workflows/farwake.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: farwake-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: games/farwake
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: games/farwake/package-lock.json }
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+  play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: { scenario: [loop, stills] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: games/farwake/package-lock.json }
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:browser -- ${{ matrix.scenario }}
+        env: { SHOTS: output/shots }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "shots-${{ matrix.scenario }}", path: games/farwake/output/shots, if-no-files-found: ignore, retention-days: 7 }

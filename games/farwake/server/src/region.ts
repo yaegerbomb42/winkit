@@ -50,7 +50,7 @@ export class Region {
     const key = Region.keyOf(m.token); let p = this.byKey.get(key);
     if (p) { // The same person came back, or opened a second page. The newest page has them
       if (p.ws && p.ws !== ws) { this.send(p, { t: "bye", why: "Farwake is open in another tab." }); const old = p.ws; p.ws = null; old.close(4001); }
-      p.ws = ws; p.left = 0; p.known.clear(); p.cells.clear(); p.queue.length = 0; const n = cleanName(m.name); if (n) p.name = n;
+      p.ws = ws; p.left = 0; p.lastSeq = 0; p.known.clear(); p.cells.clear(); p.queue.length = 0; const n = cleanName(m.name); if (n) p.name = n;
     } else {
       if (this.people.size >= this.most) { say({ t: "refused", why: "This region is full. Try again in a minute.", code: "full" }); return null; }
       const row = this.store.player(key); let doc: Doc, name: string;
