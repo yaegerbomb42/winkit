@@ -1,3 +1,4 @@
+import { releaseRoutes } from "./release";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import express, { type Application, type Response } from "express";
@@ -45,6 +46,7 @@ export async function startServer(o: AppOptions) {
     express: (app) => {
       app.disable("x-powered-by");
       app.get("/health", (_q, r) => { r.json({ ok: true }); });
+      releaseRoutes(app, async () => publicMatches().filter(m => m.phase === "live").length);
       app.get("/status", async (_q, r) => {
         sendStatus(r, { players: await matchMaker.stats.getGlobalCCU(), matches: publicMatches() });
       });

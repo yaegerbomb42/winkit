@@ -19,7 +19,9 @@ git clone https://github.com/yaegerbomb42/winkit.git && cd winkit && ./deploy/vp
 
 It installs Docker if it is missing, builds for the machine's own processor (Arm or x86), starts the server behind HTTPS, waits until it answers and prints the address. It does not touch the firewall or anything else running there. If ports 80 or 443 are already in use, it starts only the game server and prints the few lines to add to your existing web server.
 
-To update later: `git pull && ./deploy/vps.sh`. Running matches end when the server restarts.
+For updates run `git pull && ./deploy/vps.sh`. The script builds first, then holds new public rounds while live ones finish. It waits for all workers to report zero live public rounds for 12 seconds, then replaces the container and verifies the release. The VPS client offers a refresh between rounds. Private rooms and practice may disconnect. Direct Compose restarts skip this protection.
+
+The first upgrade from a release without /release waits for an empty public server. Use a quiet window as the legacy server cannot prevent new joins. If a deployment stops before replacement, the pause expires within a minute. Retry the script after fixing the cause.
 The site updates itself on every push, the server does not. After a change to the map, movement or messages, the menu says the server needs an update until this is run.
 
 To use your own name: `WINKIT_HOST=play.example.com ./deploy/vps.sh`.

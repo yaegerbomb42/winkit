@@ -29,9 +29,33 @@ printf 'WINKIT_HOST=%s\nLOBBIES=%s\nPRIVATE_ROOMS=%s\nWORKERS=%s\nMETRICS=%s\nWI
 env | grep -E "^(BUILD|SHOP|STRIPE)_" >> .env || true # Settings of building and the shop that were given now or before
 chmod 600 .env # It may hold keys
 
+# Build before pausing public rounds. The running container keeps its old image.
+export WINKIT_RELEASE="$(git rev-parse HEAD)"
+$DOCKER compose build winkit
+OLD="$($DOCKER compose ps -q winkit)"
+if [ -n "$OLD" ]; then
+  say "Waiting for public rounds to finish"
+  clear_pause() { $DOCKER exec "$OLD" rm -f /tmp/winkit-drain >/dev/null 2>&1 || true; }
+  trap clear_pause EXIT
+  $DOCKER exec -i "$OLD" node --input-type=module < deploy/drain.mjs
+fi
+
+wait_for_server() {
+  for _ in $(seq 1 60); do
+    if curl -fsS --max-time 4 "http://127.0.0.1:${WINKIT_PORT:-2567}/health" >/dev/null 2>&1 &&
+       curl -fsS --max-time 4 "http://127.0.0.1:${WINKIT_PORT:-2567}/release" | grep -Fq "$WINKIT_RELEASE"; then
+      return 0
+    fi
+    sleep 2
+  done
+  say "Updated server did not become ready. Check docker compose logs winkit."
+  return 1
+}
+
 OURS="$($DOCKER compose --profile tls ps -q caddy 2>/dev/null || true)"
 if [ -z "$OURS" ] && ss -ltnH '( sport = :80 or sport = :443 )' | grep -q .; then
-  $DOCKER compose up -d --build winkit
+  $DOCKER compose up -d --no-build winkit
+  wait_for_server
   say "The game server is running on 127.0.0.1:${WINKIT_PORT:-2567}, but another program already uses port 80 or 443, so HTTPS was not started.
 Add this to that web server instead. Caddy:
 
@@ -50,11 +74,12 @@ nginx (inside a server block that already has a certificate for the name):
     proxy_set_header X-Forwarded-For \$remote_addr;
     proxy_read_timeout 3600s;
   }"
-  exit 2
+  exit 0
 fi
 
-say "Building and starting (a few minutes the first time)"
-$DOCKER compose --profile tls up -d --build
+say "Starting the new release"
+$DOCKER compose --profile tls up -d --no-build
+wait_for_server
 say "Waiting for https://$WINKIT_HOST"
 for _ in $(seq 1 45); do
   if curl -fsS --max-time 5 "https://$WINKIT_HOST/health" >/dev/null 2>&1; then
