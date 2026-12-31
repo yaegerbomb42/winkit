@@ -1,3 +1,4 @@
+import { accountRoutes } from "./accounts";
 import { Router, text, type ErrorRequestHandler, type Request, type Response } from "express";
 import { isPass, type Profile } from "@winkit/shared";
 import { logFault } from "../faults";
@@ -24,6 +25,7 @@ const refuse = (r: Response, status: number, error: string): void => { r.status(
 export function profiles(store: Store): Router {
   const app = Router(), may = limiter(EACH, TOTAL, WINDOW), paths = ["/profile", "/profile/wear", "/profile/forget"];
   const tidy = (): void => { try { store.tidy(); } catch (e) { logFault("Old play counts were not cleared away", e); } };
+  app.use("/account", accountRoutes(store));
   tidy(); setInterval(tidy, TIDY_MS).unref();
   // Plain text, because a browser on another address may send that without asking first
   app.use(paths, (_q, r, next) => { r.set("Access-Control-Allow-Origin", "*"); r.set("Cache-Control", "no-store"); next(); });

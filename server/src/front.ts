@@ -1,3 +1,4 @@
+import { releaseRoutes } from "./release";
 import { fork, type ChildProcess } from "node:child_process";
 import { request, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import { connect, type Socket } from "node:net";
@@ -71,6 +72,10 @@ export async function startFront(o: FrontOptions): Promise<Front> {
 
   const app = express(); app.disable("x-powered-by");
   app.get("/health", (_q, r) => { const ok = up().length === o.workers; r.status(ok ? 200 : 503).json({ ok }); });
+  releaseRoutes(app, async () => {
+    const all = await survey();
+    return all.length === o.workers ? all.flatMap(x => x.info.matches).filter(m => m.phase === "live").length : null;
+  });
   app.get("/status", async (_q, r) => { const all = await survey(); sendStatus(r, { players: all.reduce((n, x) => n + x.info.players, 0), matches: all.flatMap((x) => x.info.matches) } satisfies ServerStatus); });
   if (o.metrics) app.get("/metrics", async (_q, r) => { r.json(together((await Promise.all(up().map((w) => ask<Metrics>(w, "/metrics")))).filter((m) => m !== null))); });
   app.use((q, r, next) => {

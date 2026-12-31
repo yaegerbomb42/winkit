@@ -65,6 +65,7 @@ export class Rewards {
     this.lines.push(["Match finished", 150]); this.xp += 150;
     if (won) { this.lines.push(["Victory", 250]); this.xp += 250; }
     const c = this.career; c.xp += this.xp; c.kills += this.kills; c.headshots += this.headshots; c.matches++; if (won) c.wins++; c.bestStreak = Math.max(c.bestStreak, this.best);
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("winkit-bank"));
     try { localStorage.setItem(KEY, JSON.stringify(c)); } catch { /* Private browsing: counts for this visit only. */ }
   }
   get summary() { return { from: this.before, to: this.career.xp, lines: this.lines, medals: [...this.medals], best: this.best }; }

@@ -1,3 +1,4 @@
+import { draining } from "./release";
 import { randomInt } from "node:crypto";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
@@ -72,6 +73,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   private stop: (() => void) | null = null;
 
   async onCreate(o: JoinOptions) {
+    if (draining() && !o?.private && !o?.practice) throw new ServerError(4110, "Updating between matches");
     const practising = o?.practice === true, isPrivate = practising || o?.private === true;
     if (isPrivate ? sideRooms.size >= PRIVATE_ROOMS : lobbies.size >= LOBBIES) throw new ServerError(4110, "The server is busy");
     this.maxClients = isPrivate ? MAX_PLAYERS + SPECTATOR_SLOTS : MAX_PLAYERS;
@@ -124,6 +126,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   }
 
   onJoin(client: Client, o: JoinOptions) {
+    if (this.crew && draining()) throw new ServerError(4110, "Updating between matches");
     if (o?.spectate === true && this.match.opts.isPrivate) { this.ids.set(client.sessionId, 0); return; }
     const id = this.seat();
     if (!id) throw new ServerError(4100, "This match is full");
@@ -197,6 +200,10 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   }
   private update() {
     const m = this.match;
+    if (this.crew && m.phase !== "live" && draining()) {
+      if (this.state.phase !== m.phase) this.sync();
+      return;
+    }
     this.crew?.drive();
     m.tick();
     if (m.snapshotDue()) {

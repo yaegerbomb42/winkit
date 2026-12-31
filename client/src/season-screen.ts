@@ -15,9 +15,9 @@ export function openSeason(season: SeasonState, worn: () => void, back: () => vo
     const p = season.profile; find("h2").textContent = SEASONS[p?.season ?? -1]?.name ?? "Your things";
     if (!p) { find(".sub").textContent = "Season progress is not available right now. You can still play"; find(".body").replaceChildren(); return; }
     find(".sub").textContent = "Finish matches, place high and win to earn stars. It is all for show: nothing here makes anybody stronger.";
-    find(".body").innerHTML = `<h3>Today's dares</h3>${daresHtml(p)}${p.season < 0 ? "" : `<h3>Rewards</h3>${trackHtml(p)}`}${SLOTS.map((s) => lockerHtml(s, p)).join("")}<p class="sub">Your progress belongs to this browser. No name or address is saved with it.</p><button class="btn fit forget">Delete my progress</button>`;
+    find(".body").innerHTML = `<h3>Today's dares</h3>${daresHtml(p)}${p.season < 0 ? "" : `<h3>Rewards</h3>${trackHtml(p)}`}${SLOTS.map((s) => lockerHtml(s, p)).join("")}<p class="sub">Deleting progress also removes any linked login and saved career.</p><button class="btn fit forget">Delete my progress</button>`;
     for (const b of n.querySelectorAll<HTMLButtonElement>(".locker button")) b.onclick = () => void attempt(async () => { await season.wear(b.dataset.slot as Slot, Number(b.dataset.i)); worn(); });
-    const f = find<HTMLButtonElement>(".forget"); f.onclick = () => { if (f.dataset.sure) { void attempt(async () => { await season.forget(); await season.load(); worn(); }); return; } f.dataset.sure = "1"; f.textContent = SURE; };
+    const f = find<HTMLButtonElement>(".forget"); f.onclick = () => { if (f.dataset.sure) { void attempt(async () => { await season.forget(); localStorage.removeItem("winkit.career"); location.reload(); }); return; } f.dataset.sure = "1"; f.textContent = SURE; };
   };
   const attempt = async (what: () => Promise<void>): Promise<void> => { said.textContent = ""; try { await what(); draw(); } catch { said.textContent = FAILED; } };
   draw(); void season.load().then(() => { if (n.isConnected) draw(); });
