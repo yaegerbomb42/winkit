@@ -50,3 +50,6 @@ h1, h2, h3 { font-weight: 600; letter-spacing: -.015em; line-height: 1.15; } h2 
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
 .place { position: absolute; left: 50%; top: 17%; translate: -50% 0; display: grid; gap: 2px; text-align: center; pointer-events: none; animation: place 5.2s both; text-shadow: 0 1px 14px rgb(0 0 0 / .55); } .place b { font-size: 34px; font-weight: 500; letter-spacing: .01em; } .place span { font-size: 15px; opacity: .85; }
 @keyframes place { 0% { opacity: 0; } 14%, 74% { opacity: 1; } 100% { opacity: 0; } }
+.call { left: 50%; top: calc(var(--safe-t) + 48px); transform: translateX(-50%); display: grid; justify-items: center; gap: 6px; font-size: 15px; } .call .bar { width: 220px; height: 3px; background: rgb(16 22 23 / .5); } .call .bar i { display: block; height: 100%; background: var(--orange); } .event:not([hidden]) + .call { top: calc(var(--safe-t) + 104px); } .call[hidden], .warm[hidden] { display: none; }
+.warm { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; font: 500 13px/1 var(--mono); font-stretch: 75%; } .warm .hp i { background: var(--ice, #a4d5dc); }
+.compass span.m.s { color: var(--orange); }

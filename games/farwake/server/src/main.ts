@@ -8,12 +8,12 @@ import type { Person } from "./person.ts";
 import { Region } from "./region.ts";
 import { Store } from "./store.ts";
 
-export interface ServeOptions { port: number; host?: string; data: string | null; site?: string | null; origins?: string[]; most?: number; quiet?: number; log?: boolean }
+export interface ServeOptions { port: number; host?: string; data: string | null; site?: string | null; origins?: string[]; most?: number; quiet?: number; calls?: number; now?: () => number; log?: boolean }
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".webmanifest": "application/manifest+json", ".wasm": "application/wasm", ".glb": "model/gltf-binary", ".webp": "image/webp", ".jpg": "image/jpeg", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ktx2": "image/ktx2", ".bin": "application/octet-stream", ".ogg": "audio/ogg", ".mp3": "audio/mpeg" };
 
 /** Starts one region on its own port. It shares nothing with the Battle Royale server: not a process, not a file, not a socket. */
 export async function serve(o: ServeOptions) {
-  const store = new Store(o.data), region = new Region(store, { ...(o.most ? { most: o.most } : {}), ...(o.quiet !== undefined ? { quiet: o.quiet } : {}) }), say = (s: string): void => { if (o.log) console.log(`${new Date().toISOString()} ${s}`); }; let closing = false;
+  const store = new Store(o.data), region = new Region(store, { ...(o.most ? { most: o.most } : {}), ...(o.quiet !== undefined ? { quiet: o.quiet } : {}), ...(o.calls !== undefined ? { calls: o.calls } : {}), ...(o.now ? { now: o.now } : {}) }), say = (s: string): void => { if (o.log) console.log(`${new Date().toISOString()} ${s}`); }; let closing = false;
   const http = createServer((q, r) => answer(q, r)), wss = new WebSocketServer({ noServer: true, maxPayload: 8192, perMessageDeflate: false });
   const zipped = new Map<string, Buffer>();
   function answer(q: IncomingMessage, r: ServerResponse): void {

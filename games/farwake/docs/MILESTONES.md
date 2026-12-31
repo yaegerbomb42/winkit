@@ -20,7 +20,9 @@ Evidence is a test, a run of the `farwake` workflow or a picture drawn by the re
 ## 4. Expand: started
 - Endless valleys, three kinds of country, streaming and the atlas work.
 - Villages, sawmills, quarries, substations, relays and camps stand in most 384 m squares, on levelled ground, with stores, cover and some workbenches. `tests/finds.test.ts`.
-- Next: more to survive, salvage events away from the station, voice.
+- Cold and wet (`shared/src/climate.ts`): weather, height, wind-free roofs, swimming and fires move a body's warmth. A cold body stops mending, slows, and at nothing left loses health. The Fire shape burns 6 minutes per 5 timber, 20 at most, faster in rain.
+- Sealed crates: every 12 minutes one is called at a place 180 to 1500 m from somebody, under orange smoke that shows across a valley. Opening takes 30 s alone, 60 s in company, and everybody hears it. `tests/cold.test.ts`.
+- Next: voice.
 
 ## 5. Harden: not started
 - Frame times on the M4 Max, 16 and 32 people, loss and delay, backups restored, save versions.
