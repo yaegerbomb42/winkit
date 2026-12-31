@@ -9,6 +9,7 @@ export const shared = {
   fwOrigin: { value: new THREE.Vector3() }, fwCam: { value: new THREE.Matrix4() }, fwTime: { value: 0 }, fwWet: { value: 0.6 }, fwWind: { value: new THREE.Vector3(0.8, 0.35, 0.5) },
   fwSun: { value: new THREE.Vector3(0.4, 0.6, 0.3) }, fwSunColor: { value: new THREE.Color(1, 1, 1) }, fwZenith: { value: new THREE.Color(0.4, 0.5, 0.6) }, fwHorizon: { value: new THREE.Color(0.7, 0.75, 0.8) }, fwGlow: { value: new THREE.Color(0, 0, 0) },
   /** Thickness at the valley floor, height at which it is a third of that, floor height, and distance at which nothing is left. */
+  /** Metres of air before the mist begins: rooms hold less of it. */ fwIn: { value: 0 },
   fwFog: { value: new THREE.Vector4(0.0016, 46, 108, 5200) },
   fwVis: { value: null as THREE.Data3DTexture | null }, fwVisMin: { value: new THREE.Vector3(1e6, 0, 0) }, fwVisSize: { value: new THREE.Vector3(1, 1, 1) }, fwBounce: { value: new THREE.Color(0.2, 0.19, 0.17) }, fwSnow: { value: 262 },
 };
@@ -16,7 +17,7 @@ export type Shared = typeof shared;
 
 const PARS = /* glsl */ `
 varying vec3 vFwPos;
-uniform vec3 fwOrigin, fwSun, fwSunColor, fwZenith, fwHorizon, fwGlow, fwVisMin, fwVisSize, fwBounce, fwWind; uniform vec4 fwFog; uniform float fwTime, fwWet, fwSnow; uniform highp sampler3D fwVis;
+uniform vec3 fwOrigin, fwSun, fwSunColor, fwZenith, fwHorizon, fwGlow, fwVisMin, fwVisSize, fwBounce, fwWind; uniform vec4 fwFog; uniform float fwTime, fwWet, fwSnow, fwIn; uniform highp sampler3D fwVis;
 float fwHash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float fwNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(fwHash(i), fwHash(i + vec2(1, 0)), f.x), mix(fwHash(i + vec2(0, 1)), fwHash(i + vec2(1, 1)), f.x), f.y); }
 float fwFbm(vec2 p) { float s = 0., a = .5; for (int i = 0; i < 4; i++) { s += a * fwNoise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= .5; } return s; }
@@ -24,7 +25,7 @@ vec3 fwWorld() { return vFwPos + fwOrigin; }
 /** Share of the sky that reaches this point (a) and the side it comes from (xyz). */
 vec4 fwSee(vec3 p) { vec3 u = (p + fwOrigin - fwVisMin) / fwVisSize; vec3 e = min(u, 1. - u); float in_ = smoothstep(0., .02, min(e.x, min(e.y, e.z))); if (in_ <= 0.) return vec4(0., 0., 0., 1.); vec4 t = texture(fwVis, u); return mix(vec4(0., 0., 0., 1.), vec4(t.xyz * 2. - 1., t.a * t.a), in_); }
 vec3 fwAir(vec3 dir) { float h = clamp(dir.y, 0., 1.); vec3 c = mix(fwHorizon, fwZenith, 1. - pow(1. - h, 3.2)); float s = max(dot(dir, fwSun), 0.); return c + fwGlow * (pow(s, 5.) * .35 + pow(s, 48.)); }
-float fwMist(vec3 a, vec3 b) { float d = distance(a, b), h0 = a.y - fwFog.z, dy = b.y - a.y, k = 1. / fwFog.y; float t = abs(dy) > .5 ? (1. - exp(-clamp(dy * k, -30., 30.))) / (dy * k) : 1.; float o = fwFog.x * exp(-clamp(h0 * k, -4., 30.)) * t * d + d / fwFog.w * .55; return 1. - exp(-o); }
+float fwMist(vec3 a, vec3 b) { float d = max(0., distance(a, b) - fwIn), h0 = a.y - fwFog.z, dy = b.y - a.y, k = 1. / fwFog.y; float t = abs(dy) > .5 ? (1. - exp(-clamp(dy * k, -30., 30.))) / (dy * k) : 1.; float o = fwFog.x * exp(-clamp(h0 * k, -4., 30.)) * t * d + d / fwFog.w * .55; return 1. - exp(-o); }
 `;
 const VERT_PARS = /* glsl */ `varying vec3 vFwPos; uniform mat4 fwCam; uniform float fwTime; uniform vec3 fwWind, fwOrigin;`;
 
