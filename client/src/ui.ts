@@ -203,10 +203,10 @@ export class UI {
       const p = g.view.project(m.x, m.y, m.z); if (!p) continue; seen.add(m.id);
       let e = box.querySelector<HTMLElement>(`[data-id="${m.id}"]`);
       if (!e) { e = el(`<div class="tag" data-id="${m.id}"><b></b><small></small></div>`); box.append(e); }
-      e.className = `tag${m.me ? " me" : ""}${m.host ? " host" : ""}${g.friend(m.id) ? " mate" : ""}`;
+      e.className = `tag${m.me ? " me" : ""}${m.host ? " host" : ""}`;
       const x = Math.max(52, Math.min(innerWidth - 52, p.x)), y = Math.max(36, Math.min(innerHeight - 12, p.y));
       e.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
-      this.set(e.firstElementChild as HTMLElement, m.name); this.set(e.lastElementChild as HTMLElement, `${m.host ? "Host · " : ""}${WEAPONS[m.weapon]?.name ?? ""}`); e.classList.toggle("talk", g.voice.speaking(m.id, performance.now()));
+      this.set(e.firstElementChild as HTMLElement, m.name); (e.firstElementChild as HTMLElement).style.color = g.friend(m.id) ? g.colorOf(m.id) : ""; this.set(e.lastElementChild as HTMLElement, `${m.host ? "Host · " : ""}${WEAPONS[m.weapon]?.name ?? ""}`); e.classList.toggle("talk", g.voice.speaking(m.id, performance.now()));
     }
     for (const e of [...box.children]) if (!seen.has(Number((e as HTMLElement).dataset.id))) e.remove();
   }

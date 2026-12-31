@@ -588,7 +588,7 @@ export class Game {
       yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking, color: mate ? this.colorOf(id) : "", tag };
     }
   }
-  private colorOf(id: number): string { const p = this.rowOf(id); return p ? mateColor(this.state!.players.values(), p) : "#fff"; }
+  colorOf(id: number): string { const p = this.rowOf(id); return p ? mateColor(this.state!.players.values(), p) : "#fff"; }
   /** Teammates, for the map: they are on it wherever they are. */
   *team(): Generator<{ x: number; z: number; yaw: number; color: string }> { if (this.state?.teams) for (const [id, t] of this.remote.tracks) if (t.shown && this.friend(id)) yield { x: t.out.x, z: t.out.z, yaw: t.out.yaw, color: this.colorOf(id) }; }
   /** What the little map shows besides walls. Enemies appear only when they have just given themselves away. */
