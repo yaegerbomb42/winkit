@@ -1,3 +1,4 @@
+import { accounts } from "./accounts";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -10,12 +11,12 @@ import { HAS_SKIN, SHOP_TABLES } from "../shop/tables";
 import { current, fresh, settle } from "./progress";
 
 /*
- * Season progress and play counts, in one file that every game process may write to. People are known only by a
- * scrambled secret their browser made up: no names, no addresses.
+ * Season progress and play counts, in one file that every game process may write to. Optional usernames link to the same profile keys.
  */
 export type Site = "winkit" | "crazygames" | "other";
 export interface DayCount { day: string; visitors: number; /** Never seen before that day. */ fresh: number; players: number; joins: number; finished: number; minutes: number; /** New ones who came again the day after. */ back: number }
 export interface Store {
+  accounts: ReturnType<typeof accounts>;
   read(key: string): Profile;
   /** Adds a finished match. */
   settle(key: string, facts: MatchFacts): Progress;
@@ -78,15 +79,16 @@ export function openStore(dir: string | null, now: () => number = Date.now, dice
     const row = find.get(key) as { data: string | null } | undefined; if (!row?.data) return fresh(now());
     try { return dressed(key, current(decode(row.data, now()), now())); } catch (e) { logFault("A saved profile cannot be read and starts again", e); return fresh(now()); }
   };
+  const users = accounts(db);
   return {
-    read,
+    accounts: users, read,
     settle: (key, facts) => all(() => { const r = settle(read(key), facts, now()); mark(key, 0, 1); save.run(encode(r.profile), key); return r; }),
     wear: (key, wanted) => all(() => {
       const p = read(key), skin = (wanted as { skin?: unknown } | null | undefined)?.skin, id = bought(key, skin) ? idAt("skin", skin as number) : null, next = { ...p, look: wear(p.look, wanted, id ? [...p.owned, id] : p.owned) };
       if (!p.finished && next.look.skin < FIRST_CRATE_SKIN && p.look.skin < FIRST_CRATE_SKIN) return next; // Nothing to keep yet
       meet.run(key, today(), today()); save.run(encode(next), key); return next;
     }),
-    forget: (key) => { all(() => { db.prepare("DELETE FROM days WHERE key = ?").run(key); db.prepare("DELETE FROM profiles WHERE key = ?").run(key); db.prepare("DELETE FROM crate_skins WHERE key = ?").run(key); db.prepare("UPDATE crate_orders SET key = '' WHERE key = ?").run(key); }); }, // Payments stay in the books, belonging to nobody
+    forget: (key) => { all(() => { users.forget(key); db.prepare("DELETE FROM days WHERE key = ?").run(key); db.prepare("DELETE FROM profiles WHERE key = ?").run(key); db.prepare("DELETE FROM crate_skins WHERE key = ?").run(key); db.prepare("UPDATE crate_orders SET key = '' WHERE key = ?").run(key); }); }, // Payments stay in the books, belonging to nobody
     visit: (key, site) => { all(() => { mark(key); from.run(site, key, today()); }); },
     join: (key) => { all(() => mark(key, 1)); },
     stay: (key, seconds) => { all(() => mark(key, 0, 0, Math.max(0, Math.round(seconds)))); },
