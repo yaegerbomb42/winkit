@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { Fit, Stats } from "../../../shared/src/gun.ts";
 import { SLOTS } from "../../../shared/src/gun.ts";
-import { files } from "./files.ts";
+import { made } from "./models.ts";
 import { dress } from "./shade.ts";
 
 /** Where things are on a finished gun, in metres from the pistol grip. The barrel points along -z. */
@@ -10,7 +10,7 @@ export interface Gun { group: THREE.Group; points: GunPoints; fit: Fit }
 /** Builds guns out of the parts in one file. Without the file there is a plain block of the right size, so that the game never stops for a picture. */
 export class Armoury {
   private parts = new Map<string, THREE.Object3D>(); ready = false;
-  async load(open: (bytes: ArrayBuffer) => Promise<THREE.Group>): Promise<void> { try { const g = await open(await files.bytes("models/gun.glb")); for (const c of [...g.children]) this.parts.set(c.name, c); this.ready = true; } catch (e) { console.warn("Farwake: no gun model yet", e); } }
+  async load(): Promise<void> { try { for (const [k, v] of await made("models/gun.glb")) this.parts.set(k, v); this.ready = true; } catch (e) { console.warn("Farwake: no gun model", e); } }
   has(id: string): boolean { return this.parts.has(id); }
   build(fit: Fit): Gun {
     const group = new THREE.Group(), v = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z), points: GunPoints = { muzzle: v(0, 0.05, -0.55), sight: v(0, 0.105, 0), port: v(0.02, 0.06, -0.06), mag: null, bolt: null, sockets: {} };

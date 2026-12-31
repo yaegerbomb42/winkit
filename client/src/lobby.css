@@ -53,3 +53,4 @@ body:has(#screens > *) > .chat { display: none; }
 @media (min-width: 861px) {
   .lobbying .panel { position: relative; } .lobbying .invite { position: absolute; right: 18px; top: 12px; width: 360px; margin: 0; } .lobbying .matchset { float: left; margin-right: 22px; } .lobbying .vox { width: fit-content; } .lobbying .vox p:not(.bad) { display: none; } .lobbying .cols { clear: both; }
 }
+.modes { display: flex; gap: 22px; margin: 2px 0 10px; border-bottom: 1px solid rgb(255 255 255 / .16); } .modes a { padding: 8px 0 9px; margin-bottom: -1px; border-bottom: 3px solid transparent; font: 600 19px/1.2 var(--display, inherit); letter-spacing: .02em; color: inherit; opacity: .72; text-decoration: none; } .modes a.on { border-color: #ffb52e; opacity: 1; } .modes a:hover, .modes a:focus-visible { opacity: 1; }
