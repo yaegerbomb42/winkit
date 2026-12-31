@@ -2,8 +2,8 @@ import { materialIndex, type MapBox } from "./map/builder";
 import { enters, solidOf, type Entry, type Solid } from "./solid";
 
 /** One box of a piece. */
-interface Part { piece: number; order: number; solid: Solid; material: number; move: boolean; shot: boolean; cells: readonly number[] }
-export interface PieceHit { distance: number; nx: number; ny: number; nz: number; material: number; piece: number; solid: Solid }
+interface Part { piece: number; order: number; solid: Solid; material: number; move: boolean; shot: boolean; door: boolean; cells: readonly number[] }
+export interface PieceHit { distance: number; nx: number; ny: number; nz: number; material: number; piece: number; solid: Solid; /** It is a door, and shut. */ door: boolean }
 
 const CELL = 4;
 /** Cells are numbered from far outside any map, so that no number is negative. */
@@ -18,6 +18,8 @@ const NONE: readonly Part[] = [];
 export class Pieces {
   private parts = new Map<number, readonly Part[]>();
   private grid = new Map<number, readonly Part[]>();
+  /** When something last changed in each cell, counted in changes. Cells with nothing in them are left out. */
+  private stamps = new Map<number, number>(); private changes = 0;
   private entry: Entry = { t: 0, axis: 0, sign: 0 };
 
   get size(): number { return this.parts.size; }
@@ -27,21 +29,26 @@ export class Pieces {
     const parts = boxes.map((b, order): Part => {
       const { ex, ez, ...solid } = solidOf(b), cells: number[] = [];
       for (let j = cellOf(b.z - ez); j <= cellOf(b.z + ez); j++) for (let i = cellOf(b.x - ex); i <= cellOf(b.x + ex); i++) cells.push(j * ROW + i);
-      return { piece, order, solid, material: materialIndex(b.mat), move: b.move, shot: b.shot, cells };
+      return { piece, order, solid, material: materialIndex(b.mat), move: b.move, shot: b.shot, door: b.shut === true, cells };
     });
     this.parts.set(piece, parts);
     // Always in the same order: which box pushes first decides where a body ends up, and both ends have to agree
+    this.changes++; for (const p of parts) for (const c of p.cells) this.stamps.set(c, this.changes);
     for (const p of parts) for (const c of p.cells) this.grid.set(c, [...(this.grid.get(c) ?? NONE), p].sort((a, b) => a.piece - b.piece || a.order - b.order));
   }
   remove(piece: number): boolean {
     const parts = this.parts.get(piece); if (!parts) return false;
+    this.changes++;
     for (const p of parts) {
       p.solid.gone = true;
-      for (const c of p.cells) { const left = this.grid.get(c)!.filter((q) => q !== p); if (left.length) this.grid.set(c, left); else this.grid.delete(c); }
+      for (const c of p.cells) { const left = this.grid.get(c)!.filter((q) => q !== p); if (left.length) { this.grid.set(c, left); this.stamps.set(c, this.changes); } else { this.grid.delete(c); this.stamps.delete(c); } }
     }
     return this.parts.delete(piece);
   }
   clear(): void { for (const id of [...this.parts.keys()]) this.remove(id); }
+
+  /** A number that is different after every change near a place, and 0 where nothing stands. */
+  stampAt(x: number, z: number): number { return this.stamps.get(cellOf(z) * ROW + cellOf(x)) ?? 0; }
 
   /** Adds everything that stops people near a place to `near`, each once. */
   gather(x: number, z: number, y0: number, y1: number, r: number, stamp: number, near: Solid[]): void {
@@ -66,6 +73,6 @@ export class Pieces {
     }
     if (!best) return null;
     const m = best.solid.m, n = (k: number): number => (axis < 0 ? 0 : m[axis * 3 + k]! * sign);
-    return { distance, nx: n(0), ny: n(1), nz: n(2), material: best.material, piece: best.piece, solid: best.solid };
+    return { distance, nx: n(0), ny: n(1), nz: n(2), material: best.material, piece: best.piece, solid: best.solid, door: best.door };
   }
 }

@@ -3,6 +3,7 @@ import { KIND, KINDS, LEVEL, boxesOf, middleOf, type PieceRow, type Place } from
 import type { Ghost } from "../build-mode";
 import { placeIn } from "../built";
 import type { Quality } from "../settings";
+import { DoorView } from "./door-view";
 import { Kit } from "./kit";
 
 /** How many ways a piece can look: whole, cracked, nearly gone. */
@@ -64,15 +65,15 @@ function rimShape(kind: number): THREE.BufferGeometry { const g = ghostShape(kin
 export class BuiltView {
   private meshes = new Map<number, THREE.InstancedMesh>(); private shapes = new Map<number, THREE.BufferGeometry>(); private seen = -1;
   private ghosts: THREE.Mesh[]; private edge = new THREE.LineBasicMaterial({ transparent: true, opacity: 0.9, depthWrite: false }); private glass = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.2, depthWrite: false, side: THREE.DoubleSide });
-  private wood: THREE.Material; private m = new THREE.Matrix4(); private c = new THREE.Color();
+  readonly doors: DoorView; private wood: THREE.Material; private m = new THREE.Matrix4(); private c = new THREE.Color();
   constructor(private readonly scene: THREE.Scene, quality: Quality) {
-    this.wood = boardMaterial(quality.pbr);
+    this.wood = boardMaterial(quality.pbr); this.doors = new DoorView(scene, this.wood);
     this.ghosts = Array.from({ length: KINDS }, (_, kind) => { const g = new THREE.Mesh(ghostShape(kind), this.glass); g.visible = false; g.renderOrder = 2; g.matrixAutoUpdate = false; g.frustumCulled = false; const rim = new THREE.LineSegments(rimShape(kind), this.edge); rim.frustumCulled = false; rim.renderOrder = 3; g.add(rim); scene.add(g); return g; });
   }
   /** Whether anything changed, so that the shadows can follow. */
-  sync(version: number, rows: () => readonly PieceRow[]): boolean {
-    if (version === this.seen) return false; this.seen = version;
-    const groups = new Map<number, PieceRow[]>(); for (const r of rows()) { const key = r[1] * STATES + r[6], g = groups.get(key); if (g) g.push(r); else groups.set(key, [r]); }
+  sync(version: number, rows: () => readonly PieceRow[], now = 0): boolean {
+    if (version === this.seen) return this.doors.update(now); this.seen = version;
+    const groups = new Map<number, PieceRow[]>(); const all = rows(); this.doors.sync(all, now); this.doors.update(now); for (const r of all) { const key = r[1] * STATES + r[6], g = groups.get(key); if (g) g.push(r); else groups.set(key, [r]); }
     for (const [key, mesh] of this.meshes) if (!groups.has(key)) { mesh.count = 0; mesh.visible = false; }
     for (const [key, list] of groups) this.fill(this.room(key, list.length), list);
     return true;
