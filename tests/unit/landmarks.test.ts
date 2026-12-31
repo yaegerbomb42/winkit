@@ -46,3 +46,29 @@ describe("landmarks", () => {
     }
   });
 });
+
+// Keep the walk inside the footprint so a path around the outside cannot pass.
+describe("Meridian combat landmarks", () => {
+  for (const [name, x, z, hx, hz, entry, exit, offset] of [
+    ["laundry", -90, -39, 4, 5, -2, 2, 0],
+    ["signals", -70, 113, 5.8, 5, -3.6, 3.6, 0],
+    ["dispatch", 208, -38, 6, 4.5, -3.8, 3.8, 1.65],
+    ["market", 154, 135, 7.3, 5, -2, 2, 3.7],
+  ] as const) {
+    it(name + " connects both approaches and both pickups", () => {
+      const places = walk({ name, x0: x - hx, x1: x + hx, z0: z - hz - 0.5, z1: z + hz + 0.5, from: [x + entry, z - hz - 0.45] });
+      const reached = (u: number, v: number) => places.some(p => Math.hypot(p.x - u, p.z - v) < 0.4);
+      expect(reached(x + exit, z + hz + 0.4)).toBe(true);
+      const inside = (p: { x: number; z: number }) => Math.abs(p.x - x) < hx && Math.abs(p.z - z) < hz;
+      const items = map.items.filter(inside);
+      expect(items).toHaveLength(2);
+      for (const p of items) expect(reached(p.x, p.z)).toBe(true);
+      expect([...map.spawns, ...map.props, ...map.fuel].filter(inside)).toEqual([]);
+    });
+    it(name + " shields a crouched player and leaves a standing firing lane", () => {
+      const shot = (height: number) => w.castShot(x + offset, height, z + (name === "market" ? 1.7 : 0) - 2.4, 0, 0, 1, 4.8);
+      expect(shot(BODY.crouchEye)).not.toBeNull();
+      expect(shot(BODY.standEye)).toBeNull();
+    });
+  }
+});
