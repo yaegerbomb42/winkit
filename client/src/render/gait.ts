@@ -11,7 +11,7 @@ export interface Walk {
   crouch: number; limp: boolean; /** Off the ground, or holding on to something: feet are not put down. */ loose: boolean;
 }
 const foot = (): Foot => ({ x: 0, z: 0, yaw: 0, lift: 0, pitch: 0, step: -1, fromX: 0, fromZ: 0, fromYaw: 0, from: 0 });
-const STILL = 0.3, STEP_TIME = 0.24, WIDTH = 0.115, FORE = 0.085, APART = 0.12, TWIST = 0.4, FAR = 1.5, LEASH = 0.34, FULL_TURN = Math.PI * 2;
+const STILL = 0.3, STEP_TIME = 0.24, WIDTH = 0.115, FORE = 0.05, APART = 0.12, TWIST = 0.4, FAR = 1.5, LEASH = 0.34, FULL_TURN = Math.PI * 2;
 const smooth = (t: number): number => t * t * (3 - 2 * t);
 /** Metres from one step of a foot to its next, and the share of that during which it carries weight. */
 export const stride = (v: number): number => 0.8 + 0.42 * v;

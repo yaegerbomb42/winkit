@@ -83,7 +83,7 @@ export class Soldier {
     d.subVectors(target, a).normalize();
     const x = clamp((l1 * l1 - l2 * l2 + len * len) / (2 * len), -l1, l1), h = Math.sqrt(Math.max(0, l1 * l1 - x * x));
     const p = t2.copy(pole).addScaledVector(d, -pole.dot(d)).normalize(), mid = t3.copy(a).addScaledVector(d, x).addScaledVector(p, h);
-    this.segment(upper, a, mid, pole); this.segment(lower, mid, target, pole);
+    this.segment(upper, a, mid, p); this.segment(lower, mid, target, p); // The way it bends is the front of both, whichever way `pole` leans
     return target;
   }
   /** An arm whose hand closes round `axis` at `grip`, thumb towards its end; the wrist follows from where the arm comes from. Moves `grip` if it is out of reach. */
@@ -123,7 +123,7 @@ export class Soldier {
   private onEdge(e: EntitySample, g: Edge, side: number, out: THREE.Vector3): THREE.Vector3 { return this.local(out.set(g.x + g.ax * 0.05 - g.az * side * 0.22, g.y + 0.035, g.z + g.az * 0.05 + g.ax * side * 0.22), e); }
   /** Where a hand or foot is on the ladder, in body space. */
   private onLadder(e: EntitySample, l: Ladder, foot: boolean, side: number, out: THREE.Vector3): THREE.Vector3 {
-    const h = rung(l, e.y, foot, side > 0), slide = slidingDown(this.rate), y = lerp(h.y, e.y + (foot ? 0.3 : 1.45 + side * 0.08) * e.size, slide), n = 0.04 + h.off * REACH_OFF * (1 - slide);
+    const h = rung(l, e.y, foot, side > 0), slide = slidingDown(this.rate), y = lerp(h.y, e.y + (foot ? 0.3 : 1.45 + side * 0.08) * e.size, slide), n = (foot ? 0.04 : 0) + h.off * REACH_OFF * (1 - slide);
     onRungs(l, side * (foot ? lerp(0.13, 0.26, slide) : handApart(slide)), y + (foot ? ANKLE * 0.7 : 0), out); out.x += l.nx * n; out.z += l.nz * n;
     if (foot) { out.x += l.nx * 0.05; out.z += l.nz * 0.05; } return this.local(out, e);
   }
@@ -217,9 +217,9 @@ export class Soldier {
     if (this.reload > 0.02) { // Hand travels magazine well <-> pouch
       const c = Math.sin(this.t * 3.85) * 0.5 + 0.5; h2.copy(H.mag).applyQuaternion(gb.quaternion).add(gb.position).lerp(h3.set(-0.1, J.chest - 0.1, -0.2), c); handL.lerp(h2, this.reload); axisL.lerp(h2.set(0, 0.95, -0.3).applyQuaternion(gb.quaternion), this.reload);
     }
-    if (e.weapon === WP.tomahawk) { handL.set(-0.29, J.hip + 0.06 + bob + Math.abs(lead) * 0.05 * m, -0.1 + lead * (0.16 + this.run * 0.12)); axisL.set(0.25, 0.25, -1); } // The free arm swings against the leg
+    if (e.weapon === WP.tomahawk) { handL.set(-0.25, J.hip + 0.1 + bob + Math.abs(lead) * 0.05 * m, -0.24 + lead * (0.16 + this.run * 0.12)); axisL.set(0.25, 0.45, -1); } // The free arm swings against the leg
     if (ladder) handL.lerp(this.onLadder(e, ladder, false, -1, h2), grip); if (edge) handL.lerp(this.onEdge(e, edge, -1, h2), hang);
-    const elbowL = (e.weapon === WP.tomahawk ? pv.set(-0.35, -0.3, 1) : pv.set(-0.5, -1, 0.15)).normalize(); if (ladder || edge) { elbowL.applyAxisAngle(Y, this.legYaw); axisL.lerp(h2.set(1, 0, 0).applyAxisAngle(Y, this.legYaw), Math.max(grip, hang)); }
+    const elbowL = (e.weapon === WP.tomahawk ? pv.set(-0.2, -0.5, 1) : pv.set(-0.5, -1, 0.15)).normalize(); if (ladder || edge) { elbowL.applyAxisAngle(Y, this.legYaw); axisL.lerp(h2.set(1, 0, 0).applyAxisAngle(Y, this.legYaw), Math.max(grip, hang)); }
     this.reach(-1, sL, handL, axisL, elbowL);
 
     // ---- Legs
