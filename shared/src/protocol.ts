@@ -5,6 +5,7 @@ import type { Crate } from "./crates";
 import type { KillClip } from "./killcam";
 import type { Flight } from "./planes";
 import type { Flyer, Resting } from "./projectile";
+import type { Danger, RigRow, Shell, Wreck } from "./callins";
 import type { Bolt, DogRow, Parked, RollRow } from "./streaks";
 import type { Progress } from "./season";
 import type { Zone } from "./zone";
@@ -55,6 +56,12 @@ export interface ServerMessages {
   streak: { by: number; streak: number };
   dogs: DogRow[];
   bolt: Bolt;
+  /** Everything called in that stands or flies. */
+  rigs: RigRow[];
+  wreck: Wreck;
+  /** Only to whoever it is about. */
+  danger: Danger;
+  shell: Shell;
   /** A vehicle standing somewhere, and somebody getting into it (0: it was cleared away). */
   park: Parked;
   board: { id: number; by: number };

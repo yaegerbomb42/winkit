@@ -23,7 +23,6 @@ export class StreakBoard {
   }
   called(by: string, mine: boolean, streak: number, at: Vec3 | null): void {
     const s = STREAKS[streak]; if (!s) return;
-    if (streak === ST.uav) this.view.machines.launchDrone(STREAK.uavTime);
     if (mine) { this.audio.play(streak === ST.juggernaut ? "armor" : "mega", 0.8, 0.85); this.ui.notice(s.name); if (at) this.view.effects.burst(at, 0xffd08a); return; }
     this.ui.streakCalled(by, s.name); if (at) { this.view.effects.burst(at, 0xff7a4a); this.audio.at("mega", at, 0.8, 50, 0.85); }
   }
@@ -71,5 +70,5 @@ export class StreakBoard {
     if (own) this.audio.play("engine", 0.3, rate); else this.audio.at("engine", at, 0.8, 75, rate);
   }
   /** How a death by one of these reads, or null when it was something else. */
-  static verb(cause: number): string | null { return cause === CAUSE.bolt ? "struck down" : cause === CAUSE.dog ? "set a dog on" : cause === CAUSE.roadkill ? "ran over" : cause === CAUSE.fuel ? "blew up a drum by" : null; }
+  static verb(cause: number): string | null { return cause === CAUSE.bolt ? "struck down" : cause === CAUSE.dog ? "set a dog on" : cause === CAUSE.roadkill ? "ran over" : cause === CAUSE.fuel ? "blew up a drum by" : cause === CAUSE.sentry ? "left a sentry gun for" : cause === CAUSE.drone ? "flew a drone into" : cause === CAUSE.gunship ? "sent a gunship after" : null; }
 }

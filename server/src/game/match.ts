@@ -333,7 +333,7 @@ export class Match {
 
   /** One command of movement, and what follows when it ends a fall from a plane. */
   private advance(p: Player, c: Command) {
-    const up = aloft(p.sim); stepPlayer(p.sim, c, this.phys, this.env, this.out); if (up && !aloft(p.sim)) this.landed(p, this.out.landSpeed);
+    const up = aloft(p.sim); if (p.sim.droneT > 0) this.streaks.drones.fly(p, c); stepPlayer(p.sim, c, this.phys, this.env, this.out); if (up && !aloft(p.sim)) this.landed(p, this.out.landSpeed);
   }
 
   private power(p: Player, power: number) { this.reveal(p, POWER_SHOWS); this.sink.send(null, "power", { id: p.id, power }); }
@@ -372,10 +372,14 @@ export class Match {
   }
   /** A drum goes off on account of whoever lit it. */
   burst(by: number, x: number, y: number, z: number): void {
-    const from = this.players.get(by); if (from) this.shockwave(from, x, y, z, { radius: FUEL.radius, damage: FUEL.damage, weapon: CAUSE.fuel, lag: 0, origin: [from.sim.x, from.sim.y, from.sim.z] }, null);
+    this.wave(by, x, y, z, { radius: FUEL.radius, damage: FUEL.damage, cause: CAUSE.fuel });
+  }
+  /** Anything that goes off without having been thrown. */
+  wave(by: number, x: number, y: number, z: number, b: { radius: number; damage: number; cause: number }): void {
+    const from = this.players.get(by); if (from) this.shockwave(from, x, y, z, { ...b, weapon: b.cause, lag: 0, origin: [from.sim.x, from.sim.y, from.sim.z] }, null);
   }
   private shockwave(from: Player, x: number, y: number, z: number, b: { radius: number; damage: number; weapon: number; lag: number; origin: [number, number, number] }, direct: { who: Player; region: number } | null) {
-    const hits: Hits = new Map(), o = b.origin; this.streaks.traffic.blast(from.id, x, y, z, b.radius);
+    const hits: Hits = new Map(), o = b.origin; this.streaks.blast(from.id, x, y, z, b.radius, b.damage);
     for (const q of this.players.values()) {
       if (!q.alive) continue; const s = q.sim, mid = s.y + 0.9 * s.size, d = Math.max(0, Math.hypot(s.x - x, mid - y, s.z - z) - 0.4); if (d >= b.radius) continue;
       if (q !== direct?.who && !this.phys.clear(x, y, z, s.x, mid, s.z) && !this.phys.clear(x, y, z, s.x, s.y + s.eye * s.size, s.z)) continue;
@@ -404,7 +408,7 @@ export class Match {
       const wall = this.phys.castShot(ox, oy, oz, dx, dy, dz, range - gone), piece = wall?.piece ?? 0, door = wall?.door ?? false, max = wall ? wall.distance : range - gone;
       const ev: ShotEvent = { id: p.id, chain: leg > 0, x: 0, y: 0, z: 0, nx: wall?.nx ?? 0, ny: wall?.ny ?? 0, nz: wall?.nz ?? 0, surface: wall?.material ?? SURFACE_NONE };
       const fat = mega ? POWER.megaRadius : 0, hit = this.firstBody(p, seen, ox, oy, oz, dx, dy, dz, max, fat), reach = hit ? hit.distance : max;
-      const bark = this.streaks.shootDog(p, t - seen, ox, oy, oz, dx, dy, dz, reach, fat, weaponDamage(p.sim.weapon, REGION.chest, gone + reach) * (mega ? POWER.megaDamage : 1)), d = bark < 0 ? reach : bark;
+      const bark = this.streaks.shoot(p, t - seen, ox, oy, oz, dx, dy, dz, reach, fat, weaponDamage(p.sim.weapon, REGION.chest, gone + reach) * (mega ? POWER.megaDamage : 1)), d = bark < 0 ? reach : bark;
       ev.x = ox + dx * d; ev.y = oy + dy * d; ev.z = oz + dz * d; if (hit || bark >= 0) ev.surface = SURFACE_BODY;
       this.shots.push(ev);
       this.trace(p, [ox, oy, oz], [ev.x, ev.y, ev.z], hit && bark < 0 ? hit.who.id : 0);
@@ -437,6 +441,8 @@ export class Match {
       const f = this.flyers[i]!, p = this.players.get(f.owner); if (!p) { this.flyers.splice(i, 1); continue; }
       const g = WEAPONS[f.weapon]!, ox = f.x, oy = f.y, oz = f.z, st = flightStep(f, this.phys);
       const hit = this.firstBody(p, this.tickNo - f.lag, ox, oy, oz, st.dx, st.dy, st.dz, st.length, g.flight!.radius + (f.mega ? POWER.megaRadius : 0));
+      const reach = hit ? hit.distance : st.length, clank = this.streaks.shoot(p, f.lag, ox, oy, oz, st.dx, st.dy, st.dz, reach, g.flight!.radius, weaponDamage(f.weapon, REGION.chest, 0) * (f.mega ? POWER.megaDamage : 1));
+      if (clank >= 0) { this.flyers.splice(i, 1); this.ringOff(f, ox + st.dx * clank, oy + st.dy * clank, oz + st.dz * clank, st); if (this.over) return; continue; }
       if (hit) {
         this.flyers.splice(i, 1); const x = ox + st.dx * hit.distance, y = oy + st.dy * hit.distance, z = oz + st.dz * hit.distance;
         let rest: Resting | null = null;
@@ -456,6 +462,12 @@ export class Match {
       else if (st.piece) this.building.hurt([[st.piece, weaponDamage(f.weapon, REGION.chest, Math.hypot(f.x - f.o[0], f.y - f.o[1], f.z - f.o[2])) * (f.mega ? POWER.megaDamage : 1)]]);
     }
     this.tryAxes();
+  }
+  /** Struck a dog or a machine. A thrown axe drops to the ground below. */
+  private ringOff(f: Flyer & { lag: number; o: [number, number, number] }, x: number, y: number, z: number, d: { dx: number; dy: number; dz: number }): void {
+    const down = f.weapon === WP.tomahawk ? this.phys.rayDistance(x, y, z, 0, -1, 0, DEEP) : -1, rest = down >= 0 ? this.stick(f, x, y - down, z, 0, 1, 0) : null;
+    this.sink.send(null, "land", { id: f.id, weapon: f.weapon, x, y, z, nx: -d.dx, ny: -d.dy, nz: -d.dz, surface: SURFACE_BODY, rest });
+    if (WEAPONS[f.weapon]!.blast) this.explode(f, x - d.dx * 0.1, y - d.dy * 0.1, z - d.dz * 0.1, null);
   }
   private stick(f: Flyer, x: number, y: number, z: number, nx: number, ny: number, nz: number): Resting {
     const r = (n: number) => Math.round(n * 1000) / 1000, a = { id: f.id, owner: f.owner, x: r(x), y: r(y), z: r(z), nx: r(nx), ny: r(ny), nz: r(nz) }; this.axes.push(a); return a;

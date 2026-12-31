@@ -214,7 +214,7 @@ export const WEAPONS: readonly WeaponDef[] = [
 ];
 export const WP = { rifle: 0, sniper: 1, bow: 2, tomahawk: 3, minigun: 4, knife: 5, pistol: 6, shotgun: 7, smg: 8, marksman: 9, revolver: 10, launcher: 11 } as const satisfies Record<WeaponId, number>;
 /** Kills that no weapon made. Sent where a weapon index would be. */
-export const CAUSE = { blast: 101, bolt: 102, dog: 103, roadkill: 104, fuel: 105 } as const;
+export const CAUSE = { blast: 101, bolt: 102, dog: 103, roadkill: 104, fuel: 105, sentry: 106, drone: 107, gunship: 108 } as const;
 export const RECOIL_DELAY = 0.11;
 export const clampWeapon = (a: unknown) => (Number.isInteger(a) && (a as number) >= 0 && (a as number) < WEAPONS.length ? (a as number) : 0);
 

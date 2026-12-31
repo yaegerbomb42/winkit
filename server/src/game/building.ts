@@ -1,5 +1,5 @@
 import {
-  BODY, DOOR, FLING, MODE, SWING, Structure, TICK_RATE, awayFrom, doorFor, hasDoor, horizSpeed, leafOf, solidsOf, type DoorAt, VEHICLES, boxesOf, middleOf, nearestOn, placeOf, siteOf, solidOf, spendCharges, eyePosition, farFrom, aloft,
+  BODY, DOOR, FLING, MODE, SWING, Structure, TICK_RATE, awayFrom, doorFor, hasDoor, horizSpeed, leafOf, solidsOf, type DoorAt, VEHICLES, boxesOf, middleOf, nearestOn, placeOf, siteOf, solidOf, spendCharges, eyePosition, farFrom, aloft, RIG, SENTRY,
   type BuildRules, type Phase, type PieceRow, type Place, type Refusal, type ServerMessages, type WorldPhysics,
 } from "@winkit/shared";
 import type { Player } from "./player";
@@ -9,7 +9,7 @@ export interface BuildHost {
   readonly tickNo: number; readonly phase: Phase; readonly phys: WorldPhysics; readonly players: ReadonlyMap<number, Player>;
   readonly sink: { send<K extends keyof ServerMessages>(to: number | null, type: K, msg: ServerMessages[K]): void };
   /** Vehicles nobody drives, and crates on their way down or waiting. */
-  readonly streaks: { readonly parked: readonly { kind: number; x: number; y: number; z: number }[] }; readonly crates: { readonly list: readonly { x: number; y: number; z: number }[] };
+  readonly streaks: { readonly parked: readonly { kind: number; x: number; y: number; z: number }[]; readonly rigs: { readonly list: readonly { kind: number; x: number; y: number; z: number }[] } }; readonly crates: { readonly list: readonly { x: number; y: number; z: number }[] };
   /** Pieces went: whatever lay on them, stuck in them or stood on them has nothing to hold on to near these places. */
   loosened(places: readonly { x: number; y: number; z: number }[]): void;
 }
@@ -63,7 +63,7 @@ export class Building {
     if (own.length >= this.rules.perPlayer || this.built.size > this.rules.perMatch) this.take([own[0]!]);
     return null;
   }
-  private free(p: Player): boolean { return p.alive && !p.sim.ride && !aloft(p.sim) && p.sim.mode !== MODE.seat && (this.m.phase === "live" || this.m.phase === "waiting"); }
+  private free(p: Player): boolean { return p.alive && !p.sim.ride && p.sim.droneT <= 0 && !aloft(p.sim) && p.sim.mode !== MODE.seat && (this.m.phase === "live" || this.m.phase === "waiting"); }
   private reaches(p: Player, place: Place): boolean { return farFrom(eyePosition(p.sim), place) <= this.rules.reach; }
   /** Somebody, a vehicle, a place where people start or something to pick up is in the way. */
   private blocked(place: Place, boxes: ReturnType<typeof boxesOf>): Refusal | null {
@@ -79,6 +79,7 @@ export class Building {
   private catches(at: { x: number; z: number }, boxes: ReturnType<typeof boxesOf>): boolean {
     const hits = (q: { x: number; y: number; z: number }, height: number, radius: number): boolean => Math.hypot(q.x - at.x, q.z - at.z) < NEAR && this.m.phys.inBody(boxes, q.x, q.y, q.z, height, radius);
     for (const { alive, sim: s } of this.m.players.values()) { const v = VEHICLES[s.ride]; if (alive && hits(s, v?.height ?? BODY.standHeight * s.size, v?.radius ?? BODY.radius * s.size)) return true; }
+    if (this.m.streaks.rigs.list.some((q) => q.kind === RIG.sentry && hits(q, SENTRY.height, SENTRY.radius))) return true;
     return this.m.streaks.parked.some((q) => hits(q, VEHICLES[q.kind]!.height, VEHICLES[q.kind]!.radius));
   }
 

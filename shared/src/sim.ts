@@ -34,7 +34,7 @@ export const SIM_FIELDS = [
   "ads", "ammo", "reload", "reloadDur", "fireCd", "burst", "sinceShot", "shots", "recP", "recY", "swP", "swY", "weaponLock", "time",
   "weapon", "spin", "size", "pounceCd", "hasPounce", "hasFlash", "hasMega", "hasShield", "flashT", "megaT", "shieldT",
   "holster", "holsterAmmo", "holsterCd",
-  "ride", "rideYaw", "wheel", "skid", "doubleT", "juggT", "uavT",
+  "ride", "rideYaw", "wheel", "skid", "doubleT", "juggT", "uavT", "droneT", "jamT",
   "fit", "holsterFit", "perks",
 ] as const;
 export type SimField = (typeof SIM_FIELDS)[number];
@@ -91,6 +91,7 @@ const tmp = v3(), eye = v3();
 
 export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEnv, out: StepOut): void {
   out.ev = 0;
+  if (s.droneT > 0) { s.droneT = down(s.droneT); c = { ...c, buttons: 0, mx: 0, my: 0, yaw: s.yaw, pitch: s.pitch }; } // Hands and eyes are with the drone
   const ride = VEHICLES[s.ride] ?? null, btn = env.frozen ? 0 : ride ? c.buttons & DRIVER_BUTTONS : c.buttons, pressed = btn & ~s.prev;
   let mx = env.frozen ? 0 : c.mx, my = env.frozen ? 0 : c.my;
   const ml = Math.hypot(mx, my);
@@ -107,7 +108,7 @@ export function stepPlayer(s: SimState, c: Command, w: WorldPhysics, env: StepEn
   s.sinceShot = Math.min(9, s.sinceShot + DT); s.weaponLock = down(s.weaponLock);
   if (s.leg > s.legFloor) s.leg = Math.max(s.legFloor, s.leg - DT * LEG.recoverPerSecond);
 
-  s.doubleT = down(s.doubleT); s.juggT = down(s.juggT); s.uavT = down(s.uavT);
+  s.doubleT = down(s.doubleT); s.juggT = down(s.juggT); s.uavT = down(s.uavT); s.jamT = down(s.jamT);
   powers(s, pressed, mx, my, out);
 
   const wantAds = (btn & BTN.ads) !== 0 && s.reload <= 0;
