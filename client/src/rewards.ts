@@ -47,7 +47,7 @@ export class Rewards {
     if (s?.champion && s.champion === m.victim) add("Off with the crown", 100, 2);
     if (this.nemesis === m.victim) { add("Payback", 25, 1); this.nemesis = 0; }
     if (ended >= 3) add("Streak ended", 50, 1);
-    if (live && s && m.left === 1) add("Last one standing", 300, 3);
+    if (live && s && m.sides === 1) add("Last one standing", 300, 3);
     const revenge = out.some((q) => q.name === "Payback"), line = this.chain > 1 ? ["", "", "double", "triple", "quad", "rampage"][Math.min(this.chain, 5)]! : revenge ? "revenge" : m.region === 0 ? "headshot" : "";
     const xp = KILL_XP + out.reduce((n, q) => n + q.xp, 0);
     if (live) { this.kills++; this.xp += xp; if (m.region === 0) this.headshots++; for (const q of out) this.medals.set(q.name, (this.medals.get(q.name) ?? 0) + 1); }

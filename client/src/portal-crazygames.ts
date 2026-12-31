@@ -22,7 +22,7 @@ function fetchKit(): Promise<CrazySdk> {
   });
 }
 const inTime = <T>(p: Promise<T>): Promise<T> => Promise.race([p, new Promise<never>((_, fail) => { setTimeout(() => fail(new Error("The portal did not answer")), PATIENCE); })]);
-const codeOf = (p: Record<string, string> | null | undefined): string => (/^[A-Za-z0-9]{6}$/.test(p?.code ?? "") ? p!.code!.toUpperCase() : "");
+const codeOf = (p: Record<string, string> | null | undefined): string => (/^[A-Za-z0-9]{5,6}$/.test(p?.code ?? "") ? p!.code!.toUpperCase() : "");
 /** Their kit may fail at any time; the game goes on. */
 const quietly = <T>(what: () => T, otherwise: T): T => { try { return what(); } catch { return otherwise; } };
 

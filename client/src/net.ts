@@ -1,8 +1,8 @@
 import { Client, type Room } from "@colyseus/sdk";
 import { MSG, type ClientMessages, type JoinOptions, type Phase, type ServerMessages } from "@winkit/shared";
 
-export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean; bot: boolean; /** What they wear, packed, and how often they have won. */ look: number; wins: number }
-export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; practice: boolean; timeLimit: number; /** The weather, and who won the match before; 0 is nobody. */ sky: number; champion: number; players: Map<string, PlayerRow> }
+export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean; bot: boolean; /** What they wear, packed, and how often they have won. */ look: number; wins: number; /** Whose side they are on; 0 without teams. */ team: number }
+export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; practice: boolean; teams: boolean; timeLimit: number; /** The weather, and who won the match before; 0 is nobody. */ sky: number; champion: number; players: Map<string, PlayerRow> }
 
 const TOKEN = "winkit.session";
 /** Where the match server lives. Pages builds set VITE_SERVER_URL; a self-hosted build uses its own origin. */
@@ -20,6 +20,8 @@ export class Net {
   private room: Room<unknown, MatchState> | null = null;
   constructor(private h: Handlers) {}
   get connected() { return this.room !== null; }
+  /** What friends need to follow here. */
+  get code(): string { return this.room?.roomId ?? ""; }
 
   quick(o: JoinOptions) { return this.enter(() => this.client.joinOrCreate("match", { ...o })); }
   create(o: JoinOptions) { return this.enter(() => this.client.create("match", { ...o, private: true })); }

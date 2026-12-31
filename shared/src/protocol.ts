@@ -126,8 +126,8 @@ export interface ClientMessages {
   /** Something else was put on: the server looks up what. */
   look: Record<string, never>;
   rtc: { to: number; data: unknown };
-  /** Something said to everybody in this match, at any time. */
-  chat: { text: string };
+  /** Something said to everybody in this match, at any time, or to one's own team. */
+  chat: { text: string; team?: boolean };
   /** Throw a camera, look through the newest one, stop looking, or blow it up. */
   lethal: { act: LethalAct };
 }

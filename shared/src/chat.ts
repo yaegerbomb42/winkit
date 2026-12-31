@@ -2,7 +2,7 @@ import { isRude } from "./names";
 
 /* Text chat of one match. Whatever a page sends goes through `cleanChat` on the server, and every page escapes it again before showing it. */
 
-export interface ChatLine { /** Who said it; 0 is the game itself. */ id: number; name: string; text: string }
+export interface ChatLine { /** Who said it; 0 is the game itself. */ id: number; name: string; text: string; /** Said to their own team only. */ team?: true }
 /** `burst` lines at once, then one every `every` seconds. `keep` lines wait for whoever joins later. */
 export const CHAT = { length: 140, burst: 4, every: 1.5, keep: 30 } as const;
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}]/gu; // Control characters and marks that turn text around; joined emoji fall apart, which is fine

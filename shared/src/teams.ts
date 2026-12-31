@@ -17,10 +17,10 @@ export interface TeamJoin {
 export interface Wish { party: string; size: number; fill: boolean }
 export const cleanMode = (v: unknown): Mode => (v === "teams" ? "teams" : "solo");
 const PARTY = new RegExp(`^[A-Z2-9]{${TEAM.code}}$`), MATCH = /^[A-Z2-9]{6}$/;
-export const isPartyCode = (v: unknown): v is string => typeof v === "string" && PARTY.test(v);
+export const isPartyCode = (v: unknown): boolean => typeof v === "string" && PARTY.test(v);
 export const isMatchCode = (v: unknown): v is string => typeof v === "string" && MATCH.test(v);
 export function cleanWish(o: TeamJoin | null | undefined): Wish {
-  const party = isPartyCode(o?.party) ? o.party : "", n = Number(o?.size);
+  const party = isPartyCode(o?.party) ? o!.party! : "", n = Number(o?.size);
   return { party, size: party && Number.isInteger(n) ? Math.min(TEAM.most, Math.max(1, n)) : 1, fill: o?.fill !== false };
 }
 
@@ -44,6 +44,6 @@ export interface MateRow { id: number; health: number; /** What of it is a Shiel
 // ---- A party, before the match
 
 export interface PartyMember { id: number; name: string; ready: boolean; connected: boolean }
-export interface PartyClientMessages { ready: { on: boolean }; fill: { on: boolean }; /** The leader is in a match: everybody after them. */ go: { match: string } }
+export interface PartyClientMessages { ready: { on: boolean }; fill: { on: boolean }; name: { name: string }; /** The leader is in a match: everybody after them. */ go: { match: string } }
 export interface PartyServerMessages { go: { match: string; size: number; fill: boolean }; you: { id: number } }
 export const PARTY_ROOM = "party";

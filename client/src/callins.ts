@@ -13,7 +13,7 @@ const WARNINGS: Record<number, [text: string, where: boolean]> = { [ST.dog]: ["A
 
 /** The rest of the game, as far as this needs it. */
 export interface Stage {
-  view: View; audio: AudioSystem; phys: () => WorldPhysics; me: () => number; look: () => { yaw: number };
+  view: View; audio: AudioSystem; phys: () => WorldPhysics; me: () => number; /** Somebody on my side. */ friend: (id: number) => boolean; look: () => { yaw: number };
   body: () => SimState; explosion: (p: Vec3, radius: number) => void; alert: (text: string, near: boolean) => void; notice: (text: string) => void;
 }
 
@@ -71,6 +71,6 @@ export class CallIns {
   }
   /** For the little map: my own, whatever is in the sky for all to see, and sentries that gave themselves away. */
   *marks(now: number, uav: boolean): Generator<{ kind: number; x: number; z: number; yaw: number; mine: boolean }> {
-    const me = this.on.me(); for (const [kind, id, owner, x, , z, yaw] of this.rows) if (owner === me ? id !== this.pilot.id : uav || kind === RIG.gunship || kind === RIG.uav || now - (this.fired.get(id) ?? -Infinity) < SHOWN) yield { kind, x, z, yaw, mine: owner === me };
+    const me = this.on.me(); for (const [kind, id, owner, x, , z, yaw] of this.rows) if (owner === me ? id !== this.pilot.id : this.on.friend(owner) || uav || kind === RIG.gunship || kind === RIG.uav || now - (this.fired.get(id) ?? -Infinity) < SHOWN) yield { kind, x, z, yaw, mine: owner === me || this.on.friend(owner) };
   }
 }

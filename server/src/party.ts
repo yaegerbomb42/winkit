@@ -31,6 +31,7 @@ export class PartyRoom extends Room<{ state: PartyState }> {
       this.onMessage(type, (c: Client, m: unknown) => { const me = this.of(c); if (me) fn(me, (m && typeof m === "object" ? m : {}) as Partial<PartyClientMessages[K]>); });
     };
     on("ready", (me, m) => { me.ready = m.on === true; });
+    on("name", (me, m) => { me.name = cleanName(m.name); });
     on("fill", (me, m) => { if (me.id === s.leader) s.fill = m.on === true; });
     on("go", (me, m) => { if (me.id === s.leader && isMatchCode(m.match)) this.leave(me, m.match); });
     this.onMessage("hello", (c: Client) => { const me = this.of(c); if (me) c.send("you", { id: me.id } satisfies PartyServerMessages["you"]); });

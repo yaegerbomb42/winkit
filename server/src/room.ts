@@ -112,7 +112,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     if (practising) on<ClientMessages["practice"]>("practice", (id, msg) => { practice(this.match, id, msg); }); else on("start", (id) => this.match.requestStart(id));
     on("build", (id, msg) => { this.match.building.ask(id, msg); });
     on<ClientMessages["lethal"]>("lethal", (id, m) => { this.match.gadgets.act(id, m.act); });
-    on<ClientMessages["chat"]>("chat", (id, m) => { this.say(id, m.text); });
+    on<ClientMessages["chat"]>("chat", (id, m) => { this.say(id, m.text, m.team === true); });
     on("look", (id) => { this.dress(id); });
     on("streak", (id) => { this.match.streaks.callIn(id); });
     on("class", (id, msg) => { this.match.classes.choose(id, msg); }); on("callClass", (id) => { this.match.classes.callIn(id); });
@@ -146,9 +146,9 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.known.set(id, { key, since: Date.now() }); attempt("A visit was not counted", () => saved().join(key)); this.dress(id);
   }
   /** Everybody in the room reads it, the dead and those who only watch as well. */
-  private say(id: number, text: unknown): void {
-    const p = this.match.players.get(id); if (!p) return; const line = this.chat.say(id, p.name, text, Date.now() / 1000);
-    if (line === "slow") this.byId.get(id)?.send("notice", { text: "Slow down a little" } satisfies ServerMessages["notice"]); else if (line) this.broadcast("chat", line);
+  private say(id: number, text: unknown, team = false): void {
+    const p = this.match.players.get(id); if (!p) return; const own = team && p.team > 0, line = this.chat.say(id, p.name, text, Date.now() / 1000, own);
+    if (line === "slow") this.byId.get(id)?.send("notice", { text: "Slow down a little" } satisfies ServerMessages["notice"]); else if (line && own) for (const q of this.match.squads!.members(p.team)) this.byId.get(q.id)?.send("chat", line); else if (line) this.broadcast("chat", line);
   }
   private dress(id: number): void {
     const k = this.known.get(id), p = this.match.players.get(id); if (!k || !p) return;

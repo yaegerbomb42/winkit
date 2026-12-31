@@ -18,6 +18,7 @@ async function boot() {
   if (new URLSearchParams(location.search).has("debug")) (window as unknown as { winkit: Game }).winkit = game;
   if (import.meta.env.VITE_WINKIT_RELEASE) watchRelease(game, import.meta.env.VITE_WINKIT_RELEASE);
   game.start(); ui.ready(); portal.loaded(); portal.onMute((m) => game.audio.hush(m)); portal.onJoin((code) => { game.leave(); ui.joinMatch(code); });
+  void ui.party.resume();
   if (sessionStorage.getItem("winkit.session")) { game.begin(); if (await game.net.resume()) return; game.leave(); return; }
   if (portal.invited) ui.joinMatch(portal.invited); else if (portal.instant) ui.playNow(); else ui.showMenu();
 }
