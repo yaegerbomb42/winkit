@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { FL, MODE, TICK_RATE, WP, clamp, createSim, gunOf, lerp, rideOf, strideLength, type EntitySample, type SimState } from "@winkit/shared";
+import { FL, MODE, SCOPED, TICK_RATE, clamp, createSim, gunOf, lerp, rideOf, strideLength, type EntitySample, type SimState } from "@winkit/shared";
 import type { Shot } from "./film";
 
 /** The gun in the hands of whoever we look through, and how far it is at their eye. `scoped` means there is only the scope to see. */
@@ -7,7 +7,7 @@ export interface Hands { sim: SimState; ads: number; scoped: boolean }
 
 /** Ticks over which a recorded walk is measured. */
 export const STRIDE = 4;
-const HIP_FOV = 90, SCOPED = 0.86, STEEP = 1.5;
+const HIP_FOV = 90, BEHIND_SCOPE = 0.86, STEEP = 1.5;
 
 /** Somebody else's eyes and hands, rebuilt from recorded poses. */
 export class BorrowedEyes {
@@ -24,7 +24,7 @@ export class BorrowedEyes {
       grounded: has(FL.grounded) ? 1 : 0, sprint: has(FL.sprint) ? 1 : 0, crouched: has(FL.crouch) ? 1 : 0, megaT: has(FL.mega) ? 1 : 0, reload: has(FL.reload) ? Math.max(0.01, gun.reload - this.loading) : 0, reloadDur: gun.reload,
     };
     if (has(FL.grounded)) this.gait += (Math.hypot(vx, vz) * dt / strideLength({ crouched: has(FL.crouch), sprint: has(FL.sprint), size: e.size })) * Math.PI;
-    return { sim, ads: this.ads, scoped: e.weapon === WP.sniper && this.ads > SCOPED };
+    return { sim, ads: this.ads, scoped: SCOPED.has(e.weapon) && this.ads > BEHIND_SCOPE };
   }
   /** What they see. */
   view(e: EntitySample): Shot {

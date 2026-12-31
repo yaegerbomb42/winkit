@@ -145,6 +145,9 @@ const GUN_VOICE: Readonly<Record<number, GunVoice>> = {
   [WP.shotgun]: { id: "shot", rate: 0.66, near: 1, own: 0.8, thump: 0.34 }, [WP.smg]: { id: "shot", rate: 1.32, near: 0.6, own: 0.46 }, [WP.marksman]: { id: "sniper", rate: 1.18, near: 0.85, own: 0.72 }, [WP.revolver]: { id: "shot", rate: 0.82, near: 0.95, own: 0.78, thump: 0.24 },
   [WP.lmg]: { id: "shot", rate: 0.88, near: 1, own: 0.72, thump: 0.12 }, [WP.burst]: { id: "shot", rate: 1.1, near: 0.9, own: 0.62 }, [WP.double]: { id: "shot", rate: 0.58, near: 1, own: 0.9, thump: 0.46 }, [WP.carbine]: { id: "shot", rate: 1.06, near: 0.8, own: 0.6 },
   [WP.lever]: { id: "sniper", rate: 1.3, near: 0.9, own: 0.74, thump: 0.18 }, [WP.machine]: { id: "shot", rate: 1.42, near: 0.55, own: 0.42 }, [WP.rail]: { id: "sniper", rate: 0.8, near: 1, own: 0.8 },
+  [WP.skyglass]: { id: "sniper", rate: 0.92, near: 1, own: 0.96 }, [WP.sixfoot]: { id: "sniper", rate: 0.78, near: 1, own: 1, thump: 0.28 }, [WP.desert]: { id: "shot", rate: 0.78, near: 0.95, own: 0.8, thump: 0.26 },
+  [WP.slug]: { id: "sniper", rate: 1.05, near: 0.95, own: 0.82, thump: 0.22 }, [WP.whisper]: { id: "sniper", rate: 1.22, near: 0.7, own: 0.55 }, [WP.saddle]: { id: "sniper", rate: 1.25, near: 0.9, own: 0.74, thump: 0.16 },
+  [WP.coil]: { id: "sniper", rate: 0.76, near: 1, own: 0.82 }, [WP.stitch]: { id: "sniper", rate: 1.12, near: 0.88, own: 0.7 }, [WP.needle]: { id: "shot", rate: 1.2, near: 0.7, own: 0.55 },
 };
 const voiceOf = (weapon: number): GunVoice => GUN_VOICE[weapon] ?? RIFLE_VOICE;
 const VARIANTS: Record<string, number> = { shot: 5, step_concrete: 4, step_dirt: 4, step_wood: 3, step_metal: 3, hit_metal: 2, ricochet: 3, crack: 2, casing: 4, arrowHit: 2, axeHit: 2 };
@@ -268,7 +271,7 @@ export class AudioSystem {
     if (weapon === WP.knife) { this.at("knife", p, 0.7, 10); return; }
     if (weapon === WP.launcher) { this.at("thunk", p, 0.9, 90); return; }
     if (isMuffled(weapon, fit)) { this.at("muffled", p, 0.9 * (mega ? 1.5 : 1), gunOf(weapon, fit).sound, voiceOf(weapon).rate * (0.96 + Math.random() * 0.08)); return; }
-    if (weapon === WP.rail) { this.at("arc", p, 1.1, gunOf(weapon, fit).sound, mega ? 0.75 : 0.97 + Math.random() * 0.06); return; }
+    if (weapon === WP.rail || weapon === WP.coil) { this.at("arc", p, 1.1, gunOf(weapon, fit).sound, mega ? 0.75 : 0.97 + Math.random() * 0.06); return; }
     const w = gunOf(weapon, fit), g = voiceOf(weapon), id = g.id, near = this.bufs.has(id) ? id : "shot", dist = this.bufs.has(`${id}Far`) ? `${id}Far` : "shotFar";
     const d = Math.hypot(p.x - this.pos.x, p.y - this.pos.y, p.z - this.pos.z), rate = (0.96 + Math.random() * 0.08) * (mega ? 0.72 : 1) * g.rate, loud = g.near;
     const far = clamp((d - 22) / 18, 0, 1); // One hands over to the other: both at full at once sounds like an echo
@@ -286,9 +289,9 @@ export class AudioSystem {
   ownShot(weapon: number, mega: boolean, fit = 0) {
     const v = 0.97 + Math.random() * 0.06, low = mega ? 0.7 : 1;
     if (weapon === WP.bow) this.play("bowShot", 0.9, v * low); else if (weapon === WP.tomahawk) this.play("axeThrow", 0.9, v * low); else if (weapon === WP.knife) this.play("knife", 0.85, v);
-    else if (weapon === WP.launcher) this.play("thunk", 0.7, v * low); else if (weapon === WP.crossbow) { this.play("bowShot", 0.8, v * low * 0.78); this.play("thunk", 0.3, 1.5); }
+    else if (weapon === WP.launcher) this.play("thunk", 0.7, v * low); else if (weapon === WP.crossbow || weapon === WP.quarrel) { this.play("bowShot", 0.8, v * low * 0.78); this.play("thunk", 0.3, 1.5); }
     else if (weapon === WP.stars) this.play("axeThrow", 0.7, v * low * 1.5); else if (weapon === WP.blowdart) this.play("jump", 0.9, v * low * 1.9); else if (weapon === WP.smoker) this.play("slide", 0.6, v * low * 1.6);
-    else if (isMuffled(weapon, fit)) this.play("muffled", 0.75, v * low * voiceOf(weapon).rate); else if (weapon === WP.rail) { this.play("arc", 0.8, v * low); this.play("boom", 0.3, 1.4); }
+    else if (isMuffled(weapon, fit)) this.play("muffled", 0.75, v * low * voiceOf(weapon).rate); else if (weapon === WP.rail || weapon === WP.coil) { this.play("arc", 0.8, v * low); this.play("boom", 0.3, 1.4); }
     else { const g = voiceOf(weapon); this.play(this.bufs.has(g.id) ? g.id : "shot", g.own, v * low * g.rate); if (g.thump) this.play("boom", g.thump, 1.5); }
     if (mega) this.play("boom", weapon === WP.minigun ? 0.12 : 0.4, 1.3);
   }

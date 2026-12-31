@@ -3,7 +3,7 @@ import { ClassCall } from "./class-call";
 import { flung } from "./render/fling";
 import * as THREE from "three";
 import {
-  BELL, BTN, CAUSE, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
+  BELL, BTN, CAUSE, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
   unpackClip, type Solid, type Crate, type EntitySample, type KillClip, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { whyNot } from "./build-bar";
@@ -313,7 +313,7 @@ export class Game {
   private remoteShot(id: number, end: Vec3, surface: number, nx: number, ny: number, nz: number, bounced: Vec3 | null, more: boolean) {
     const a = this.view.actors.get(id), t = this.remote.tracks.get(id); if (!t) return; const w = t.out.weapon, fit = t.out.fit ?? 0, hushed = isMuffled(w, fit), pellet = more && !!WEAPONS[w]?.pellets, mega = (t.out.flags & FL.mega) !== 0;
     const m = bounced ? new THREE.Vector3(bounced.x, bounced.y, bounced.z) : a?.soldier.root.visible ? a.soldier.muzzle.clone() : new THREE.Vector3(t.out.x, t.out.y + (t.out.eye - 0.1) * t.out.size, t.out.z), dx = end.x - m.x, dy = end.y - m.y, dz = end.z - m.z, l = Math.hypot(dx, dy, dz) || 1;
-    if (!bounced && !pellet) { a?.soldier.fire(); if (spitsFire(w)) this.view.effects.muzzle(m, dx / l, dy / l, dz / l, false, flashSize(w, fit) * (mega ? 1.8 : 1), flashColor(w)); this.audio.gunshot(m, w, mega, fit); if (spitsFire(w) && !hushed) { this.startle(m); this.pings.set(id, performance.now() + 1800); } } if (w !== WP.knife) this.view.effects.tracer(m, end, mega, w === WP.rail);
+      if (!bounced && !pellet) { a?.soldier.fire(); if (spitsFire(w)) this.view.effects.muzzle(m, dx / l, dy / l, dz / l, false, flashSize(w, fit) * (mega ? 1.8 : 1), flashColor(w)); this.audio.gunshot(m, w, mega, fit); if (spitsFire(w) && !hushed) { this.startle(m); this.pings.set(id, performance.now() + 1800); } } if (w !== WP.knife) this.view.effects.tracer(m, end, mega, w === WP.rail || w === WP.coil);
     this.view.effects.impact(end, nx, ny, nz, surface, Math.hypot(end.x - this.view.camera.position.x, end.z - this.view.camera.position.z) < 25, mega);
     if (surface < SURFACE_BODY) { if (!pellet || Math.random() < 0.25) this.audio.at(impactSound(surface), end, w === WP.minigun || pellet ? 0.35 : 0.6, 26, 0.9 + Math.random() * 0.2); if (mega || (surface === 5 && Math.random() < 0.25)) this.audio.at("ricochet", end, 0.5, 30, mega ? 0.8 : 1); }
     // Near miss: the supersonic crack passes close to the head
@@ -371,7 +371,7 @@ export class Game {
     for (let leg = 0; ; leg++) {
       const w = this.phys.castShot(ox, oy, oz, dx, dy, dz, g.range - gone), wall = w ? { ...w } : null; let dist = wall?.distance ?? g.range - gone, body = false;
       for (const t of this.remote.tracks.values()) { if (!t.shown) continue; const h = rayBody(t.out, ox, oy, oz, dx, dy, dz, dist, mega ? POWER.megaRadius : 0); if (h) { dist = h.distance; body = true; } }
-      const end = { x: ox + dx * dist, y: oy + dy * dist, z: oz + dz * dist }; if (s.weapon !== WP.knife) fx.tracer(from, end, mega, s.weapon === WP.rail); fx.impact(end, wall?.nx ?? 0, wall?.ny ?? 0, wall?.nz ?? 0, body ? SURFACE_BODY : wall ? wall.material : SURFACE_NONE, dist < 25, mega);
+      const end = { x: ox + dx * dist, y: oy + dy * dist, z: oz + dz * dist }; if (s.weapon !== WP.knife) fx.tracer(from, end, mega, s.weapon === WP.rail || s.weapon === WP.coil); fx.impact(end, wall?.nx ?? 0, wall?.ny ?? 0, wall?.nz ?? 0, body ? SURFACE_BODY : wall ? wall.material : SURFACE_NONE, dist < 25, mega);
       if (!heard) { /* Its neighbours speak for it */ } else if (body) this.audio.at("flesh", end, 0.7, 60); else if (wall) { this.audio.at(impactSound(wall.material), end, s.weapon === WP.minigun ? 0.4 : 0.7, 34); if (mega) this.audio.at("ricochet", end, 0.6, 60, 0.8); }
       if (body || !wall || !mega || leg >= POWER.bounces) return;
       gone += dist; const k = 2 * (dx * wall.nx + dy * wall.ny + dz * wall.nz); dx -= k * wall.nx; dy -= k * wall.ny; dz -= k * wall.nz; ox = end.x + wall.nx * 0.02; oy = end.y + wall.ny * 0.02; oz = end.z + wall.nz * 0.02; from = end;
@@ -432,7 +432,7 @@ export class Game {
     const s = this.predict.cur, show = this.alive && this.predict.active, ads = show ? lerp(this.predict.prev.ads, s.ads, b) : 0;
     this.lens.update(dt, show && !this.away(s) ? this.view.lightHere() : null); this.view.gain = this.lens.gain;
     this.view.render(dt, this.phys, show && !this.away(s) && !this.input.building ? s : null, ads * ads * (3 - 2 * ads), 0);
-    this.ui.overlay(Math.max(this.flashK, this.streaks.flash), this.fallout, show ? s : null); this.ui.scope(show && s.weapon === WP.sniper && ads > 0.8); this.ui.prompt(hint); this.energy.update(now, dt, this.alive && this.phase === "live"); this.ui.hud(this, ads);
+    this.ui.overlay(Math.max(this.flashK, this.streaks.flash), this.fallout, show ? s : null); this.ui.scope(show && SCOPED.has(s.weapon) && ads > 0.8); this.ui.prompt(hint); this.energy.update(now, dt, this.alive && this.phase === "live"); this.ui.hud(this, ads);
     this.beep();
   }
   private beep(): void { if (this.phase !== "countdown") return; const c = Math.ceil(this.clock); if (c !== this.countdownBeep && c <= 3 && c > 0) this.audio.play("beep", 0.8); this.countdownBeep = c; }
@@ -501,7 +501,7 @@ export class Game {
   /** What gives somebody away: light off a scope pointed at you, and dust from under a slide. */
   private tells(e: EntitySample, dt: number): void {
     if (e.flags & FL.slide && Math.random() < dt * 26) this.view.effects.dust(e.x, e.y, e.z, 1);
-    if (!(e.flags & FL.ads) || (e.weapon !== WP.sniper && e.weapon !== WP.marksman)) return;
+    if (!(e.flags & FL.ads) || (e.weapon !== WP.marksman && !SCOPED.has(e.weapon))) return;
     const c = this.view.camera.position, x = e.x, y = e.y + e.eye * e.size, z = e.z, d = Math.hypot(c.x - x, c.y - y, c.z - z); if (d < GLINT.from) return;
     const v = viewDir(e.yaw, e.pitch), on = ((c.x - x) * v.x + (c.y - y) * v.y + (c.z - z) * v.z) / d; if (on > GLINT.aim) this.view.effects.glint({ x: x + v.x * 0.5, y: y + v.y * 0.5, z: z + v.z * 0.5 }, d, dt);
   }
@@ -616,7 +616,7 @@ const HOLE_DEPTH = 0.05, MOST_DUST = 8;
 /** Hands off everything, while the eyes are on a camera. */
 const STILL = { buttons: 0, mx: 0, my: 0 } as const;
 /** What a thing that flies sounds like when it leaves, and how high. */
-const FLIGHT_SOUNDS: Readonly<Record<number, readonly [name: string, rate: number]>> = { [WP.bow]: ["bowShot", 1], [WP.crossbow]: ["bowShot", 0.78], [WP.launcher]: ["thunk", 1], [WP.stars]: ["axeThrow", 1.5], [WP.blowdart]: ["jump", 1.9], [WP.smoker]: ["slide", 1.6] };
+const FLIGHT_SOUNDS: Readonly<Record<number, readonly [name: string, rate: number]>> = { [WP.bow]: ["bowShot", 1], [WP.crossbow]: ["bowShot", 0.78], [WP.quarrel]: ["bowShot", 0.78], [WP.launcher]: ["thunk", 1], [WP.stars]: ["axeThrow", 1.5], [WP.blowdart]: ["jump", 1.9], [WP.smoker]: ["slide", 1.6] };
 const flightSound = (weapon: number): readonly [string, number] => FLIGHT_SOUNDS[weapon] ?? ["axeThrow", 1];
 /** Degrees more than usual through the wide lens of a drone. */
 const DRONE_FOV = 8;
