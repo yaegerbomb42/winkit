@@ -66,7 +66,7 @@ export function readCommand(b: Uint8Array): Command | null {
 export const FL = {
   grounded: 1, slide: 2, mantle: 4, climb: 8, ads: 16, reload: 32, sprint: 64, limp: 128,
   flash: 256, mega: 512, protected: 1024, shield: 2048, crouch: 4096, atv: 8192, car: 16384, juggernaut: 32768,
-  /** Falling from a plane. */ dive: 65536, /** Leaning on it. */ horn: 131072,
+  /** Falling from a plane. */ dive: 65536, /** Leaning on it. */ horn: 131072, /** Steps that carry less far. */ quiet: 1 << 22,
 } as const;
 export interface EntitySample extends Pose { id: number; flags: number; weapon: number; /** Which way their vehicle points, when they are in one. */ head?: number }
 const RIDING = FL.atv | FL.car;
@@ -97,7 +97,7 @@ export function readSim(r: Reader): SimState {
 const TOLERANCE: Partial<Record<keyof SimState, number>> = {
   x: 0.004, y: 0.004, z: 0.004, vx: 0.03, vy: 0.03, vz: 0.03, eye: 0.02, mode: 0, crouched: 0, grounded: 0,
   leg: 0.01, legFloor: 0.01, ammo: 0, reload: 0.02, pounceCd: 0.05, hasPounce: 0, hasFlash: 0, hasMega: 0, hasShield: 0, flashT: 0.05, megaT: 0.05, shieldT: 0.05, size: 0.01, spin: 0.05, recP: 0.0005, recY: 0.0005, tac: 0.05, ads: 0.02,
-  shots: 0, weapon: 0, holster: 0, holsterAmmo: 0, holsterCd: 0.05, ride: 0, wheel: 0.02, skid: 0.05, doubleT: 0.05, juggT: 0.1, uavT: 0.1, droneT: 0.1, jamT: 0.1,
+  shots: 0, weapon: 0, holster: 0, holsterAmmo: 0, holsterCd: 0.05, fit: 0, holsterFit: 0, perks: 0, ride: 0, wheel: 0.02, skid: 0.05, doubleT: 0.05, juggT: 0.1, uavT: 0.1, droneT: 0.1, jamT: 0.1,
 };
 /** The same for the heading of a vehicle, in radians. */
 const HEADING = 0.01;

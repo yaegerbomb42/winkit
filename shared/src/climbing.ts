@@ -1,6 +1,7 @@
 import { BODY, BTN, DT, MOVE } from "./constants";
 import type { Ladder } from "./map/builder";
 import { approach, clamp } from "./math";
+import { tuningOf } from "./perks";
 import type { WorldPhysics } from "./physics";
 import { EV, MODE, type SimState, type StepOut } from "./sim";
 
@@ -78,7 +79,7 @@ export function tryMantle(s: SimState, w: WorldPhysics): boolean {
   const low = to.rise <= MOVE.vaultMax, speed = Math.hypot(s.vx, s.vz), hurt = 1 + s.leg * 0.5, way = Math.hypot(to.x - s.x, to.z - s.z);
   const out = low && to.over ? clamp(speed, 3.4, 9) : low ? clamp(speed * 0.85, 2, 7) : 2.4;
   const time = low ? clamp((2 * way) / (Math.max(speed, 3) + out), 0.2, 0.36) : 0.22 + to.rise * 0.13;
-  begin(s, to, a.x, a.z, low && speed > RUNNING ? speed : 0.5, time * hurt, out); return true;
+  begin(s, to, a.x, a.z, low && speed > RUNNING ? speed : 0.5, (time * hurt) / tuningOf(s.perks).climb, out); return true;
 }
 
 // ---- Ladders. On one, `mout` tells which way forward leads: up, or down for whoever got on at the top
@@ -103,7 +104,7 @@ export function climbLadder(s: SimState, l: Ladder, btn: number, pressed: number
   const way = s.mout < 0 || s.pitch < DOWNWARD ? -my : my, slides = (btn & BTN.crouch) !== 0;
   // Letting go of the rungs ends the climb at once
   s.vy = slides ? approach(clamp(s.vy, -MOVE.ladderSlide, 0), -MOVE.ladderSlide, MOVE.ladderSlideAccel * DT)
-    : approach(Math.max(s.vy, -MOVE.ladderSlide), way * MOVE.climb * (1 - s.leg * 0.4), MOVE.climbAccel * DT);
+    : approach(Math.max(s.vy, -MOVE.ladderSlide), way * MOVE.climb * tuningOf(s.perks).climb * (1 - s.leg * 0.4), MOVE.climbAccel * DT);
   // Held on the middle of the ladder, clear of the platform above
   s.vx = clamp(((l.x0 + l.x1) / 2 - s.x) * 10, -2, 2); s.vz = clamp(((l.z0 + l.z1) / 2 - s.z) * 10, -2, 2);
   if (pressed & BTN.jump) { s.mode = MODE.walk; s.vx = l.nx * 3.2; s.vz = l.nz * 3.2; s.vy = 2; s.jumpBuf = 0; }

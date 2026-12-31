@@ -99,12 +99,13 @@ export class MatchRoom extends Room<{ state: RoomState }> {
       });
     this.onMessage("hello", (client: Client) => {
       const welcome: ServerMessages["welcome"] = { id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, crates: this.match.crates.list, burnt: this.match.scenery.spent(), flight: this.match.flight, pieces: this.match.building.rows(), rules: this.match.building.rules, full: this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.builtFull ?? 0, earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
-      client.send("welcome", welcome);
+      client.send("welcome", welcome); const p = this.match.players.get(welcome.id); if (p) this.match.classes.tell(p);
     });
     if (practising) on<ClientMessages["practice"]>("practice", (id, msg) => { practice(this.match, id, msg); }); else on("start", (id) => this.match.requestStart(id));
     on("build", (id, msg) => { this.match.building.ask(id, msg); });
     on("look", (id) => { this.dress(id); });
     on("streak", (id) => { this.match.streaks.callIn(id); });
+    on("class", (id, msg) => { this.match.classes.choose(id, msg); }); on("callClass", (id) => { this.match.classes.callIn(id); });
     on<{ yes: boolean }>("rematch", (id, m) => this.match.vote(id, m.yes === true));
     on<{ on: boolean }>("voice", (id, m) => { const p = this.match.players.get(id); if (p) { p.voice = m.on === true; this.sync(); } });
     // Browsers agree on a direct voice link through here. The server carries the envelope to one person in the same room and never hears the audio.
@@ -123,7 +124,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     const id = this.seat();
     if (!id) throw new ServerError(4100, "This match is full");
     this.ids.set(client.sessionId, id); this.byId.set(id, client);
-    this.match.join(id, this.uniqueName(cleanName(o?.name)));
+    this.match.join(id, this.uniqueName(cleanName(o?.name))); this.match.classes.choose(id, o?.class);
     this.recognise(id, o?.pass); this.restaff(); this.sync();
   }
   /** Whose progress a player here adds to, and since when they have been here. The same browser counts once in a match. */

@@ -4,6 +4,7 @@ import type { Player } from "./player";
 /** What the crates need from the match they fall into. */
 export interface CrateHost {
   readonly tickNo: number; readonly phase: Phase; readonly zone: Zone | null; readonly phys: WorldPhysics & { readonly map: GameMap };
+  readonly classes: { open(p: Player): void };
   readonly sink: { send<K extends keyof ServerMessages>(to: number | null, type: K, msg: ServerMessages[K]): void };
 }
 
@@ -12,6 +13,8 @@ const secs = (s: number): number => Math.round(s * TICK_RATE), r2 = (n: number):
 const SKY = 120, LEVEL = 0.25, TRIES = 60;
 /** A crate is only worth letting go where the fallout will not be for this many seconds, by at least this many metres. */
 const SAFE_FOR = 45, SAFE_BY = 6;
+/** Where to look for a place near somebody: how far from them, in how many directions, and how much higher or lower. */
+const RINGS = [5, 9, 14, 20, 28], WAYS = 8, STEP = 1.5;
 
 /** Powers that come down from the sky. During a match one is let go every so often; whoever gets there first has it. */
 export class Crates {
@@ -27,17 +30,28 @@ export class Crates {
     if (this.m.phase !== "live" || !this.next || this.m.tickNo < this.next) return;
     this.next = this.m.tickNo + secs(CRATE.every + (this.rnd() * 2 - 1) * CRATE.jitter);
     this.list = this.list.filter((c) => this.safe(c.x, c.z, 0) || this.lose(c));
-    const at = this.list.length < CRATE.most ? this.place() : null; if (at) this.drop(Math.floor(this.rnd() * POWERS.length), at);
+    const at = this.list.filter((c) => !c.owner).length < CRATE.most ? this.place() : null; if (at) this.drop(Math.floor(this.rnd() * POWERS.length), at);
   }
   /** Lets one go. `lead` is how many seconds of its fall are already behind it. */
-  drop(power: number, at: { x: number; y: number; z: number }, lead = 0): Crate {
-    const c: Crate = { id: this.id++, power, x: r2(at.x), y: r2(at.y), z: r2(at.z), at: this.m.tickNo - secs(lead) };
+  drop(power: number, at: { x: number; y: number; z: number }, lead = 0, owner = 0): Crate {
+    const c: Crate = { id: this.id++, power, x: r2(at.x), y: r2(at.y), z: r2(at.z), at: this.m.tickNo - secs(lead), ...(owner ? { owner } : {}) };
     this.list = [...this.list, c]; this.m.sink.send(null, "crate", c); return c;
   }
   /** Somebody pressing E: opens the crate they stand at. */
   use(p: Player, who: Taker): boolean {
     const c = this.list.find((q) => canOpenCrate(who, q, this.m.tickNo)); if (!c) return false;
-    this.list = this.list.filter((q) => q !== c); grantPower(p.sim, c.power); p.tally.crates++; this.m.sink.send(null, "crateOpen", { id: c.id, by: p.id }); return true;
+    this.list = this.list.filter((q) => q !== c); this.m.sink.send(null, "crateOpen", { id: c.id, by: p.id });
+    if (c.owner) this.m.classes.open(p); else { grantPower(p.sim, c.power); p.tally.crates++; } return true;
+  }
+  /** Takes one away unopened. */
+  take(id: number): void { const c = this.list.find((q) => q.id === id); if (c) { this.list = this.list.filter((q) => q !== c); this.lose(c); } }
+  /** Open ground close to somebody, ahead of them first, that the fallout leaves alone for a while. */
+  near(s: { x: number; y: number; z: number; yaw: number }): { x: number; y: number; z: number } | null {
+    for (const r of RINGS) for (let i = 0; i < WAYS; i++) {
+      const a = s.yaw + ((i % 2 ? -1 : 1) * Math.ceil(i / 2) * 2 * Math.PI) / WAYS, at = this.ground(s.x - Math.sin(a) * r, s.z - Math.cos(a) * r);
+      if (at && Math.abs(at.y - s.y) < STEP && this.safe(at.x, at.z, SAFE_FOR)) return at;
+    }
+    return null;
   }
 
   /** The first thing under the sky here, or null if it is a roof, a slope or a car: a crate must be reachable by all. */

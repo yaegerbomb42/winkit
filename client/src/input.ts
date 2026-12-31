@@ -27,7 +27,7 @@ export class Input {
   locked = false; scoreboard = false; /** Full map, held open or toggled. */ map = false; /** Push to talk is down. */ talk = false; touching = false;
   usingPad = false;
   onMenu: (act: "up" | "down" | "left" | "right" | "ok" | "back") => void = () => {};
-  /** Call in the next streak reward. */ onStreak: () => void = () => {};
+  /** Call in the next streak reward. */ onStreak: () => void = () => {}; /** Call in the class. */ onClass: () => void = () => {};
   /** Previous or next player, asked for while watching. */ onWatch: (dir: -1 | 1) => void = () => {};
   onBuild: (act: BuildAct, i?: number) => void = () => {};
   /** In build mode: the trigger is down as of the last tick, or went down and up again since somebody asked. */ private placing = false; private placed = false;
@@ -105,7 +105,7 @@ export class Input {
       if (down) { const t = performance.now(); if (t - this.lastShift < DOUBLE_TAP) this.tac = true; this.lastShift = t; } else this.tac = false;
       return;
     }
-    if (e.code === "KeyB") { if (down) this.onStreak(); return; }
+    if (e.code === "KeyB") { if (down) this.onStreak(); return; } if (e.code === "KeyH") { if (down) this.onClass(); return; }
     if (down && this.buildKey(e.code)) return;
     const b = KEYS[e.code]; if (!b) return;
     if (b === BTN.crouch && settings.toggleCrouch) { if (down) { this.crouchOn = !this.crouchOn; this.tapped |= this.crouchOn ? b : 0; } return; }
@@ -146,7 +146,7 @@ export class Input {
     this.padNavigate(down, p.axes[0] ?? 0, p.axes[1] ?? 0, !playing);
     if (!playing) { this.padPrev = 0; return null; }
     if (this.watching) { this.padPrev = 0; this.usingPad = true; if (fresh & WATCH_PAD.next) this.onWatch(1); if (fresh & WATCH_PAD.prev) this.onWatch(-1); return null; }
-    if (fresh & (1 << 9)) this.onStreak(); // Start
+    if (fresh & (1 << 9)) this.onStreak(); if (fresh & (1 << 15)) this.onClass(); // Start, D-pad right
     if (fresh & PAD_BUILD) this.onBuild("toggle"); if (this.building) for (const [i, act] of BUILD_PAD) if (fresh & (1 << i)) this.onBuild(act);
     const live = down & ~this.padSpent & ~(this.building ? BUILD_PAD.reduce((m, [i]) => m | (1 << i), 0) : 0);
     let b = 0; for (const [i, bit] of PAD) if (live & (1 << i)) b |= bit;
@@ -176,7 +176,7 @@ export class Input {
       this.onGesture(); if (!this.captured) return; knob = root.querySelector<HTMLElement>(".knob")!;
       const w = (e.target as HTMLElement).closest<HTMLElement>("[data-w]"); if (w) { if (this.watching) this.onWatch(w.dataset.w === "1" ? 1 : -1); return; }
       const g = (e.target as HTMLElement).closest<HTMLElement>("[data-g]"); if (g) { const [act, i] = g.dataset.g!.split(":"); this.onBuild(act as BuildAct, i === undefined ? undefined : Number(i)); return; }
-      if ((e.target as HTMLElement).closest("[data-s]")) { this.onStreak(); return; }
+      if ((e.target as HTMLElement).closest("[data-s]")) { this.onStreak(); return; } if ((e.target as HTMLElement).closest("[data-k]")) { this.onClass(); return; }
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-b]");
       if (b && this.building && Number(b.dataset.b) === BTN.ads) { this.onBuild("turn"); return; }
       if (b) { this.touchBtn |= Number(b.dataset.b); this.tapped |= Number(b.dataset.b); this.urgent ||= performance.now(); b.classList.add("on"); if (Number(b.dataset.b) === BTN.fire && look < 0) { look = e.pointerId; px = e.clientX; py = e.clientY; } b.setPointerCapture(e.pointerId); return; }

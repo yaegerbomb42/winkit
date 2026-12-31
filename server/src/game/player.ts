@@ -1,4 +1,4 @@
-import { BTN, FL, HEALTH, MODE, NET, RIDE, WP, createSim, wrapAngle, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
+import { BTN, FL, HEALTH, MODE, NET, RIDE, WP, createSim, tuningOf, wrapAngle, type ClassSetup, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
 import { emptyTally, type Tally } from "./awards";
 import type { Sighting } from "./sight";
 
@@ -11,6 +11,8 @@ export class Player {
   legHits = 0;
   /** Kills since the last death, the rewards still to be called in, and whether the extra health is on. */
   streak = 0; earned: readonly number[] = []; juggernaut = false;
+  /** The class they set up, the one in their crate, which crate that is, and whether they have it. `Classes` keeps it. */
+  setup: ClassSetup | null = null; kit: { crate: number; setup: ClassSetup | null; worn: boolean } = { crate: 0, setup: null, worn: false };
   /** For the awards at the end. */
   tally: Tally = emptyTally();
   killTicks: number[] = [];
@@ -79,7 +81,7 @@ export class Player {
       | (s.mode === MODE.climb ? FL.climb : 0) | (s.ads > 0.5 ? FL.ads : 0) | (s.reload > 0 ? FL.reload : 0) | (s.sprint ? FL.sprint : 0)
       | (s.leg > 0.2 ? FL.limp : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0)
       | (s.shieldT > 0 ? FL.shield : 0) | (s.crouched ? FL.crouch : 0) | (tick < this.protectedUntil ? FL.protected : 0)
-      | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0) | (s.ride && s.prev & BTN.crouch ? FL.horn : 0);
+      | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0) | (s.ride && s.prev & BTN.crouch ? FL.horn : 0) | (tuningOf(s.perks).steps < 1 ? FL.quiet : 0);
   }
   record(tick: number) {
     const s = this.sim, e = this.ring[tick % NET.historyTicks]!;

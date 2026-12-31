@@ -46,6 +46,8 @@ const HEARD = 1, EARSHOT = 0.15;
 const DRIFT = 0.07, WIDER = 1.4;
 /** Ticks a look to the side lasts while on the move, and how far it goes. */
 const GLANCE_MIN = 25, GLANCE_MAX = 95, GLANCE = 0.75;
+/** How likely one with a class calls it in at each decision once it may: within half a minute or so. */
+const CALLS = 0.005;
 /** Better first. */
 const RANK = [6, 4, 4, 2, 5, 0, 1, 5, 5, 6, 3, 3];
 /** Rewards that ask for no driving. */
@@ -170,7 +172,7 @@ export class Bot {
     if (item >= 0) { const it = m.phys.map.items[item]!; this.goTo(m, it.x, it.z); this.ask(s, it); this.item = item; return; }
     if (this.crate && (m.crates.list.every((c) => c.id !== this.crate) || m.tickNo - this.goalSince > GOAL_TIME)) { this.skipped = this.crate; this.crate = 0; this.goal = null; }
     if (this.crate) return;
-    const drop = m.crates.list.filter((c) => c.id !== this.skipped && Math.abs(c.y - s.y) < 1 && flat(c, s) < CRATE_RANGE && !crossesGap(m.phys.map, s, c)).sort((a, b) => flat(a, s) - flat(b, s))[0];
+    const drop = m.crates.list.filter((c) => (!c.owner || c.owner === p.id) && c.id !== this.skipped && Math.abs(c.y - s.y) < 1 && flat(c, s) < CRATE_RANGE && !crossesGap(m.phys.map, s, c)).sort((a, b) => flat(a, s) - flat(b, s))[0];
     if (drop) { this.goTo(m, drop.x, drop.z); this.ask(s, drop); this.crate = drop.id; return; }
     if (this.goal && flat(this.goal, s) > GOAL_REACHED && m.tickNo - this.goalSince < GOAL_TIME) return;
     const others = [...m.players.values()].filter((q) => q !== p && q.alive), loud = others.filter((q) => this.hears(p, q)), from = loud.length ? loud : others;
@@ -244,7 +246,7 @@ export class Bot {
 
   // ---- What to press
 
-  private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && (!AIMED.has(next) || this.target) && (next !== ST.drone || !this.target) && this.rnd() < 0.03) m.streaks.callIn(p.id); }
+  private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && (!AIMED.has(next) || this.target) && (next !== ST.drone || !this.target) && this.rnd() < 0.03) m.streaks.callIn(p.id); if (p.setup && !this.target && m.classes.canCall(p) && this.rnd() < CALLS) m.classes.callIn(p.id); }
 
   private travel(m: Match, p: Player): Command {
     const s = p.sim, g = WEAPONS[s.weapon]!; const fetching = (this.item >= 0 || this.crate > 0 || this.loot > 0) && this.goal !== null, away = fetching ? flat(this.goal!, s) : Infinity; let b: number = away > 3 && !this.climbing && (fetching || m.tickNo < this.huntUntil || this.pace(m)) ? BTN.sprint : 0;
