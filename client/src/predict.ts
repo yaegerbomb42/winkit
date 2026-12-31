@@ -48,7 +48,7 @@ export class Predictor {
     if (!s.self) return;
     if (!this.active) { copySim(s.self, this.cur); copySim(s.self, this.prev); this.active = true; this.falling = aloft(this.cur); this.replay(); return; }
     if (acked && acked.cmd.seq === s.ack && !simDiffers(acked.after, s.self)) return;
-    if (!acked && this.pending.length) return; // Nothing new was simulated
+    if (!acked && (this.pending.length || !simDiffers(this.cur, s.self))) return; // Nothing new was simulated, or a slow browser is told again what it knows
     const { x, y, z, vy } = this.cur;
     const px = this.cur.x - this.prev.x, py = this.cur.y - this.prev.y, pz = this.cur.z - this.prev.z;
     copySim(s.self, this.cur); this.replay(); this.corrections++;

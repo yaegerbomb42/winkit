@@ -45,6 +45,8 @@ export interface Opening { at: number; w: number; y?: number; h: number }
 type Opts = Partial<Pick<MapBox, "yaw" | "pitch" | "tint" | "move" | "shot" | "vis" | "fine">>;
 
 /** Builds a map with 180 degree rotational symmetry: anything inside `both` is placed for each side. */
+/** Stops people only: neither seen nor shot. */
+const HIDDEN = { vis: false, shot: false } as const;
 export class MapBuilder {
   readonly map: GameMap;
   private flip = false;
@@ -96,6 +98,10 @@ export class MapBuilder {
   wallZ(z0: number, z1: number, x: number, y: number, h: number, t: number, mat: Material, ops: Opening[] = [], o: Opts = {}) {
     this.wall(z0, z1, y, h, ops, (a, b, c, d) => this.span(x - t / 2, x + t / 2, c, d, a, b, mat, o));
   }
+  /** What fills the space below a ramp, so that nobody walks into the steps from the side. Stays below the ramp, which alone is walked on. */
+  private underStairs(rise: number, fill: (from: number, to: number, height: number) => void): void {
+    const n = Math.max(1, Math.round(rise / 0.7)); for (let i = 1; i < n; i++) fill(i / n, (i + 1) / n, (rise * i) / n - 0.25);
+  }
   /** Stairs along X from (xLow, y) up to (xHigh, y + rise): stepped visuals over a smooth collision ramp. */
   stairsX(xLow: number, xHigh: number, z0: number, z1: number, y: number, rise: number, mat: Material, tint = 0xffffff) {
     const run = Math.abs(xHigh - xLow), dir = Math.sign(xHigh - xLow), n = Math.round(rise / 0.2);
@@ -103,6 +109,7 @@ export class MapBuilder {
       const a = xLow + (dir * run * i) / n, b = xLow + (dir * run * (i + 1)) / n;
       this.span(Math.min(a, b), Math.max(a, b), y, y + (rise * (i + 1)) / n, z0, z1, mat, { move: false, tint });
     }
+    this.underStairs(rise, (a, b, h) => this.span(Math.min(xLow + dir * run * a, xLow + dir * run * b), Math.max(xLow + dir * run * a, xLow + dir * run * b), y, y + h, z0, z1, mat, HIDDEN));
     // The ramp's top surface runs from the first riser to the landing edge.
     const len = Math.hypot(run, rise), ang = Math.atan2(rise, run), th = 0.2;
     const cx = (xLow + xHigh) / 2 + dir * Math.sin(ang) * (th / 2), cy = y + rise / 2 - Math.cos(ang) * (th / 2);
@@ -116,6 +123,7 @@ export class MapBuilder {
       const a = zLow + (dir * run * i) / n, b = zLow + (dir * run * (i + 1)) / n;
       this.span(x0, x1, y, y + (rise * (i + 1)) / n, Math.min(a, b), Math.max(a, b), mat, { move: false, tint });
     }
+    this.underStairs(rise, (a, b, h) => this.span(x0, x1, y, y + h, Math.min(zLow + dir * run * a, zLow + dir * run * b), Math.max(zLow + dir * run * a, zLow + dir * run * b), mat, HIDDEN));
     const len = Math.hypot(run, rise), ang = Math.atan2(rise, run), th = 0.2;
     const cz = (zLow + zHigh) / 2 + dir * Math.sin(ang) * (th / 2), cy = y + rise / 2 - Math.cos(ang) * (th / 2);
     this.box((x0 + x1) / 2, cy - th / 2, cz, x1 - x0, th, len, mat, { yaw: dir > 0 ? Math.PI : 0, pitch: ang, vis: false, shot: false });

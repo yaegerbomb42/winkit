@@ -4,6 +4,7 @@ import { slipping, swing } from "./crash";
 import { stepFall } from "./fall";
 import type { WorldPhysics } from "./physics";
 import { DIVE, MODE_DIVE, MODE_SEAT, aloft } from "./planes";
+import { climbLadder, ladderAt, pullOver, tryMantle } from "./climbing";
 import { STREAK, VEHICLES, scrape, steer, type VehicleDef } from "./streaks";
 import { boing, hop, tuned, turbo } from "./stunts";
 
@@ -180,38 +181,10 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
   const wx = cos * mx - sin * my, wz = -sin * mx - cos * my; // World-space wish direction
   s.jumpBuf = pressed & BTN.jump ? MOVE.jumpBuffer : down(s.jumpBuf);
 
-  if (s.mode === MODE.mantle) {
-    s.modeT += DT;
-    const t = Math.min(1, s.modeT / s.mdur), up = ease(Math.min(1, t / 0.65)), fwd = ease(Math.max(0, (t - 0.3) / 0.7));
-    s.x = s.fx + (s.tx - s.fx) * fwd; s.y = s.fy + (s.ty - s.fy) * up; s.z = s.fz + (s.tz - s.fz) * fwd;
-    if (t >= 1) {
-      const d = Math.hypot(s.tx - s.fx, s.tz - s.fz) || 1;
-      s.vx = ((s.tx - s.fx) / d) * s.mout; s.vz = ((s.tz - s.fz) / d) * s.mout; s.vy = 0;
-      s.mode = MODE.walk; s.grounded = 0; s.air = 0;
-    }
-    return;
-  }
+  if (s.mode === MODE.mantle) { pullOver(s); return; }
 
-  // ---- Ladders
-  let ladder = null;
-  for (const l of w.ladders) if (s.x > l.x0 && s.x < l.x1 && s.z > l.z0 && s.z < l.z1 && s.y > l.y0 - 0.1 && s.y < l.y1) ladder = l;
-  if (ladder && (s.mode === MODE.climb || -(wx * ladder.nx + wz * ladder.nz) > 0.3)) {
-    s.mode = MODE.climb; s.crouched = 0; s.air = 0;
-    const dir = s.pitch < -0.7 ? -my : my;
-    s.vy = dir * MOVE.climb * (1 - s.leg * 0.4);
-    // Hold the climber on the ladder's centre line, clear of the platform above.
-    const cx = (ladder.x0 + ladder.x1) / 2, cz = (ladder.z0 + ladder.z1) / 2;
-    s.vx = clamp((cx - s.x) * 10, -2, 2); s.vz = clamp((cz - s.z) * 10, -2, 2);
-    if (pressed & BTN.jump) {
-      s.mode = MODE.walk; s.vx = ladder.nx * 3.2; s.vz = ladder.nz * 3.2; s.vy = 2; s.jumpBuf = 0;
-    } else if (s.vy > 0 && s.y + s.vy * DT >= ladder.y1 - 0.02) {
-      s.mode = MODE.walk; s.vx = -ladder.nx * 3; s.vz = -ladder.nz * 3; s.vy = 1.6;
-    }
-    w.move(s, s.vx * DT, s.vy * DT, s.vz * DT, stand, radius, false);
-    s.grounded = w.grounded ? 1 : 0;
-    if (s.grounded && s.vy < 0) s.mode = MODE.walk;
-    return;
-  }
+  const ladder = ladderAt(s, w, wx, wz, btn);
+  if (ladder) { climbLadder(s, ladder, btn, pressed, my, w, out); return; }
   if (s.mode === MODE.climb) s.mode = MODE.walk;
 
   let speed = horizSpeed(s);
@@ -266,7 +239,7 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
 
   // ---- Jump, vault, mantle
   const canClimb = my > 0 && (s.jumpBuf > 0 || (!s.grounded && (btn & BTN.jump) !== 0 && s.vy < 3.5));
-  if (canClimb && tryMantle(s, w, speed)) { s.jumpBuf = 0; s.slideCd = Math.max(s.slideCd, 0.2); out.ev |= EV.mantle; return; }
+  if (canClimb && tryMantle(s, w)) { s.jumpBuf = 0; s.slideCd = Math.max(s.slideCd, 0.2); out.ev |= EV.mantle; return; }
   if (s.jumpBuf > 0 && (s.grounded || s.air < MOVE.coyote) && s.vy <= 0.01) {
     if (!s.crouched || s.mode === MODE.slide || w.fits(s.x, s.y, s.z, stand, radius)) {
       if (s.mode === MODE.slide) s.slideCd = MOVE.slideCooldown;
@@ -304,40 +277,6 @@ function integrate(s: SimState, w: WorldPhysics, out: StepOut, height: number, r
     s.vy = 0;
   } else { s.grounded = 0; s.air += DT; }
 }
-const ease = (t: number) => t * t * (3 - 2 * t);
-
-/** Looks for a ledge ahead. Low thin obstacles are vaulted, taller ones climbed. */
-function tryMantle(s: SimState, w: WorldPhysics, speed: number): boolean {
-  const dx = -Math.sin(s.yaw), dz = -Math.cos(s.yaw), reach = BODY.radius + MOVE.mantleReach * 0.7;
-  let wall = -1, open = -1;
-  for (let h = MOVE.mantleMin - 0.05; h <= MOVE.mantleMax + 0.15; h += 0.2) {
-    const d = w.rayDistance(s.x, s.y + h, s.z, dx, 0, dz, reach + 0.3, true);
-    if (d >= 0 && d <= reach) wall = d;
-    else if (wall >= 0) { open = h; break; }
-  }
-  if (open < 0) return false;
-  const px = s.x + dx * (wall + 0.06), pz = s.z + dz * (wall + 0.06);
-  const down = w.rayDistance(px, s.y + open, pz, 0, -1, 0, 0.45, true);
-  if (down < 0) return false;
-  const top = s.y + open - down, rise = top - s.y;
-  if (rise < MOVE.mantleMin || rise > MOVE.mantleMax) return false;
-  // Prefer standing on it; otherwise carry over to the far side.
-  let fwd = wall + BODY.radius + 0.04;
-  let tx = s.x + dx * fwd, tz = s.z + dz * fwd;
-  const floor = w.rayDistance(tx, top + 0.1, tz, 0, -1, 0, 0.2, true);
-  const over = floor < 0;
-  if (over) { fwd = wall + BODY.radius + 0.36; tx = s.x + dx * fwd; tz = s.z + dz * fwd; }
-  if (!w.fits(tx, top + 0.01, tz, BODY.crouchHeight, BODY.radius)) return false;
-  // The body must be able to rise beside the ledge.
-  if (w.rayDistance(s.x, s.y + 0.4, s.z, 0, 1, 0, Math.max(0.1, rise + 0.7), true) >= 0) return false;
-  const low = rise <= MOVE.vaultMax;
-  s.fx = s.x; s.fy = s.y; s.fz = s.z; s.tx = tx; s.ty = top + 0.01; s.tz = tz;
-  s.mdur = (low ? 0.15 + rise * 0.1 : 0.22 + rise * 0.13) * (1 + s.leg * 0.5);
-  s.mout = low && over ? clamp(speed, 3.4, 9) : low ? clamp(speed * 0.85, 2, 7) : 2.4;
-  s.mode = MODE.mantle; s.modeT = 0; s.grounded = 0; s.vx = s.vy = s.vz = 0; s.crouched = 1;
-  return true;
-}
-
 function weapon(s: SimState, pressed: number, out: StepOut, wantAds: boolean, wantFire: boolean) {
   const g = WEAPONS[s.weapon]!, busy = s.mode === MODE.climb || s.weaponLock > 0;
   s.ads = approach(s.ads, wantAds && !busy && s.mode !== MODE.mantle ? 1 : 0, DT / g.adsTime);

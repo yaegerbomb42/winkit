@@ -64,6 +64,10 @@ export const MOVE = {
   slideTime: 1.2, slideCooldown: 0.45,
   /** Ledges between step height and mantleMax can be climbed; low thin ones are vaulted. */
   mantleMin: 0.45, vaultMax: 1.3, mantleMax: 2.15, mantleReach: 0.75,
+  /** Metres to one side by which a window beside the line of approach still counts. */
+  mantleAside: 0.6,
+  /** On a ladder: how fast the climb picks up, sliding down it with crouch, and how far below its top one starts to climb over the edge. */
+  climbAccel: 32, ladderSlide: 8, ladderOver: 1.05,
   jumpBuffer: 0.12, coyote: 0.09,
 } as const;
 
