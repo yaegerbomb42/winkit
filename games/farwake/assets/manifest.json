@@ -1,0 +1,16 @@
+{
+  "note": "Everything that is not made by code in this repository. status: final = may ship; dev = works for now and should be replaced; id is what the game asks for, so a replacement only changes this file and the source.",
+  "assets": [
+    { "id": "tex/concrete", "kind": "material", "name": "concrete_layers_02", "author": "Poly Haven", "url": "https://polyhaven.com/a/concrete_layers_02", "license": "CC0-1.0", "source": "textures/concrete", "metres": 2.4, "status": "final" },
+    { "id": "tex/plaster", "kind": "material", "name": "peeling_painted_wall", "author": "Poly Haven", "url": "https://polyhaven.com/a/peeling_painted_wall", "license": "CC0-1.0", "source": "textures/plaster", "metres": 2.2, "status": "final" },
+    { "id": "tex/brick", "kind": "material", "name": "Poly Haven brick, from Winkit's own set", "author": "Poly Haven", "url": "https://polyhaven.com/textures/brick", "license": "CC0-1.0", "source": "textures/brick", "metres": 1.6, "status": "final" },
+    { "id": "tex/metal", "kind": "material", "name": "blue_metal_plate", "author": "Poly Haven", "url": "https://polyhaven.com/a/blue_metal_plate", "license": "CC0-1.0", "source": "textures/metal", "metres": 2, "status": "final" },
+    { "id": "tex/rock", "kind": "material", "name": "Poly Haven rock, from Winkit's own set", "author": "Poly Haven", "url": "https://polyhaven.com/textures/rock", "license": "CC0-1.0", "source": "textures/rock", "metres": 4, "status": "final" },
+    { "id": "tex/dirt", "kind": "material", "name": "brown_mud_dry", "author": "Poly Haven", "url": "https://polyhaven.com/a/brown_mud_dry", "license": "CC0-1.0", "source": "textures/dirt", "metres": 2, "status": "final" },
+    { "id": "tex/grass", "kind": "material", "name": "forrest_ground_01", "author": "Poly Haven", "url": "https://polyhaven.com/a/forrest_ground_01", "license": "CC0-1.0", "source": "textures/grass", "metres": 2.5, "status": "final" },
+    { "id": "tex/asphalt", "kind": "material", "name": "asphalt_02", "author": "Poly Haven", "url": "https://polyhaven.com/a/asphalt_02", "license": "CC0-1.0", "source": "textures/asphalt", "metres": 3, "status": "final" },
+    { "id": "tex/wood", "kind": "material", "name": "brown_planks_09", "author": "Poly Haven", "url": "https://polyhaven.com/a/brown_planks_09", "license": "CC0-1.0", "source": "textures/wood", "metres": 1.7, "status": "final" },
+    { "id": "tex/sandbag", "kind": "material", "name": "hessian_230", "author": "Poly Haven", "url": "https://polyhaven.com/a/hessian_230", "license": "CC0-1.0", "source": "textures/sandbag", "metres": 0.5, "status": "final" },
+    { "id": "plant/pine", "kind": "leaf", "name": "pine twig and bark from ez-tree 1.1.0", "author": "Daniel Greenheck", "url": "https://github.com/dgreenheck/ez-tree", "license": "MIT", "source": "plants/pine", "status": "dev", "why": "The package is MIT but does not say who photographed the twig. Replace with a scanned fir." }
+  ]
+}

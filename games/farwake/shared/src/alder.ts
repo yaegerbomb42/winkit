@@ -130,7 +130,7 @@ export function alderReach(terrain: Terrain): Site {
   prop("crate", 51.1, 120, 4.7, 0.2); hull(MAT.wood, 51.1, 120.5, 4.7, 1.2, 1, 1, 0.2);
 
   // ---- Yard and substation
-  c("asphalt", 11.5, 119.4, -36, 44, 120.02, 58);
+  c("asphalt", 11.5, 119.4, -36, 44, 120.02, -16); c("asphalt", 11.5, 119.4, -16, 17, 120.02, 28); c("asphalt", 41, 119.4, -16, 44, 120.02, 28); c("asphalt", 11.5, 119.4, 28, 44, 120.02, 58);
   for (const [x, z, y] of [[21.5, 37.5, 0.16], [19.6, 46, -0.1]] as const) { prop("container", x, 120.02, z, y); for (const s of [-1, 1]) { const cs = Math.cos(y), sn = Math.sin(y); hull(MAT.steel, x + cs * s * 1.19, 121.3, z - sn * s * 1.19, 0.08, 2.56, 6.06, y); } hull(MAT.steel, x, 122.58, z, 2.44, 0.08, 6.06, y); hull(MAT.steel, x, 120.1, z, 2.44, 0.12, 6.06, y); const e = z === 46 ? 1 : -1; hull(MAT.steel, x + Math.sin(y) * 3 * e, 121.3, z + Math.cos(y) * 3 * e, 2.44, 2.56, 0.08, y); }
   for (const z of [36.5, 43]) { prop("transformer", 38, 120.02, z, 0); hull(MAT.steel, 38, 121.35, z, 2.6, 2.6, 3); } c("concrete", 35.8, 120, 34, 40.2, 120.14, 45.6);
   prop("pylon", 39, 120, 52); hull(MAT.steel, 39, 121.5, 52, 1, 3, 1); prop("pylon", -58, terrain.height(-58, -26), -26, 0.5);
