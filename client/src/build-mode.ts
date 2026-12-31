@@ -1,4 +1,4 @@
-import { BODY, KINDS, boxesOf, chargesLeft, defaultBuildRules, eyePosition, farFrom, placeOf, siteOf, type BuildRules, type PieceRow, type Place, type Refusal, type SimState, type WorldPhysics } from "@winkit/shared";
+import { BODY, KINDS, solidsOf, chargesLeft, defaultBuildRules, eyePosition, farFrom, placeOf, siteOf, type BuildRules, type PieceRow, type Place, type Refusal, type SimState, type WorldPhysics } from "@winkit/shared";
 import { aimAt } from "./aim";
 import { nextCharge } from "./build-bar";
 import { placeIn, type Built } from "./built";
@@ -54,7 +54,7 @@ export class BuildMode {
   private judge(p: Place, f: BuildFrame, eye: { x: number; y: number; z: number }): Ghost {
     const site = siteOf(this.phys, this.built.structure, p); if (typeof site === "string") return { place: p, why: site, asked: false };
     const { place } = site, s = f.sim; if (this.asked.has(keyOf(place))) return { place, why: null, asked: true };
-    const why: Refusal | null = farFrom(eye, place) > this.rules.reach ? "reach" : this.phys.inBody(boxesOf(place), s.x, s.y, s.z, BODY.standHeight * s.size, BODY.radius * s.size) ? "person" : this.left(f.tick) < 1 ? "charges" : null;
+    const why: Refusal | null = farFrom(eye, place) > this.rules.reach ? "reach" : this.phys.inBody(solidsOf(place), s.x, s.y, s.z, BODY.standHeight * s.size, BODY.radius * s.size) ? "person" : this.left(f.tick) < 1 ? "charges" : null;
     return { place, why, asked: false };
   }
 }

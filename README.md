@@ -92,15 +92,21 @@ Kills without dying earn rewards. They wait until you call them in with B, oldes
 
 | Kills | Reward | What it does |
 |---:|---|---|
-| 1 | UAV | Everyone shows on your map for 30 seconds |
+| 1 | UAV | Everyone shows on your map for 30 seconds, or until somebody shoots it down |
 | 2 | Double Punch | Shoot twice as fast for 25 seconds |
 | 3 | ATV | A quad bike, delivered under you |
 | 4 | Attack Dog | Hunts the nearest enemy for 45 seconds |
 | 5 | Lightning Strike | A real bolt where you are looking. A roof stops it |
 | 6 | Car | Fast, armoured, and hard on anyone in front of it |
-| 7 | Juggernaut | 200% health for 3 minutes |
-| 8 | Dog Pack | Three attack dogs at once |
-| 10 | Thunderstorm | Six bolts look for people out in the open |
+| 7 | Sentry Gun | Stands where you put it for a minute and fires at anyone it sees |
+| 8 | Strike Drone | You fly it, and fire sets it off. Your body stays behind |
+| 9 | EMP | Everybody else's machines go dead and their rewards stay silent for 15 seconds |
+| 10 | Juggernaut | 200% health for 3 minutes |
+| 11 | Dog Pack | Three attack dogs at once |
+| 12 | Gunship | One pass over the spot you look at, firing at whoever is in the open |
+| 13 | Thunderstorm | Six bolts look for people out in the open |
+
+Whoever a reward is after is told so, and from which side. Everything that stands or flies can be shot down, explosions hurt dogs and machines, and walls you build stop them. A sentry fires at the piece you hid behind, and a car flattens it. In a drone, Space climbs, C sinks, Shift is faster, and E leaves it.
 
 Steer with A and D; the view turns with the vehicle and the mouse looks around. Hold Shift for the turbo. Space hops, and held it slides. C is the horn. Vehicles bounce off walls and hard landings, and turn in the air. They have weight: a car sends an ATV flying, a hit on the tail spins it, and parked ones are knocked into the next. A hard crash hurts, a harder one throws you out, and a drum of fuel in the way goes up. Jump out at speed and yours rolls on without you. Press E to get out. Fourteen stand on the map at the start of a public match, shown on the map, and anyone can take one that is parked.
 

@@ -6,6 +6,8 @@ import { MAX_PLAYERS, type ServerStatus } from "@winkit/shared";
 import { logFault } from "./faults";
 import { reports } from "./reports";
 import { profiles } from "./season/routes";
+import { shop } from "./shop/routes";
+import type { ShopSettings } from "./shop/settings";
 import { openStore } from "./season/store";
 import { sendStatus, serveStatic, type Metrics, type WorkerInfo } from "./app";
 
@@ -15,7 +17,7 @@ import { sendStatus, serveStatic, type Metrics, type WorkerInfo } from "./app";
  * address already (/<process>/<room>), so browsers need not know.
  */
 export interface FrontOptions {
-  port: number; host?: string; workers: number; /** Public matches allowed at once, and private or practice ones. */ lobbies: number; privateRooms: number; staticDir?: string; metrics?: boolean; ntfyUrl?: string | null; /** Where season progress is kept. Workers write to the same place. */ dataDir?: string | null;
+  port: number; host?: string; workers: number; /** Public matches allowed at once, and private or practice ones. */ lobbies: number; privateRooms: number; staticDir?: string; metrics?: boolean; ntfyUrl?: string | null; /** Where season progress is kept. Workers write to the same place. */ dataDir?: string | null; shop?: ShopSettings | null;
   /** What to start for each worker. */
   entry: string; execArgv?: string[];
 }
@@ -37,7 +39,7 @@ export async function startFront(o: FrontOptions): Promise<Front> {
   const share = (index: number, isPrivate: boolean): number => (isPrivate ? part(o.privateRooms, o.workers - 1 - index) : part(o.lobbies, index));
   const start = (index: number): Promise<void> => new Promise((ready, failed) => {
     const port = o.port + 1 + index;
-    const child = fork(o.entry, [], { execArgv: o.execArgv ?? [], env: { ...process.env, WORKERS: "1", WORKER: "1", PORT: String(port), HOST: LOOPBACK, STATIC_DIR: "", METRICS: o.metrics ? "1" : "0", DATA_DIR: o.dataDir ?? "", LOBBIES: String(share(index, false)), PRIVATE_ROOMS: String(share(index, true)) } });
+    const child = fork(o.entry, [], { execArgv: o.execArgv ?? [], env: { ...process.env, STRIPE_SECRET_KEY: "", STRIPE_WEBHOOK_SECRET: "", WORKERS: "1", WORKER: "1", PORT: String(port), HOST: LOOPBACK, STATIC_DIR: "", METRICS: o.metrics ? "1" : "0", DATA_DIR: o.dataDir ?? "", LOBBIES: String(share(index, false)), PRIVATE_ROOMS: String(share(index, true)) } });
     const w: Worker = { index, port, child, id: null }; workers[index] = w;
     const late = setTimeout(() => child.kill("SIGKILL"), START_MS);
     child.once("message", (m: { id: string }) => { clearTimeout(late); w.id = m.id; ready(); });
@@ -79,7 +81,7 @@ export async function startFront(o: FrontOptions): Promise<Front> {
       await inTurn(async () => { const w = await choose(m[1]!, m[2]!, asksPrivate(body)); if (w) await pass(q, r, w, body); else busy(r); });
     })().catch((e: unknown) => { logFault("Matchmaking failed", e); busy(r); });
   });
-  app.use(reports({ ntfyUrl: o.ntfyUrl ?? null })); app.use(profiles(store));
+  app.use(reports({ ntfyUrl: o.ntfyUrl ?? null })); app.use(profiles(store)); app.use(shop(store, o.shop ?? null));
   if (o.staticDir) serveStatic(app, o.staticDir);
 
   await Promise.all(Array.from({ length: o.workers }, (_, i) => start(i)));

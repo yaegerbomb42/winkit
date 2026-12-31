@@ -1,4 +1,4 @@
-import { POWER_COLOR, ZONE, clamp, riverAt, riverHalf, wallAt, type GameMap, type Material } from "@winkit/shared";
+import { POWER_COLOR, RIG, ZONE, clamp, riverAt, riverHalf, wallAt, type GameMap, type Material } from "@winkit/shared";
 import type { Game } from "./game";
 
 const GROUND: Record<Material, string> = { concrete: "#5b5d5a", plaster: "#6b655a", asphalt: "#3b3f41", dirt: "#544a39", wood: "#5d4a33", metal: "#4d5557", sandbag: "#665c44", lamp: "#777", brick: "#5c463c", grass: "#3d4a2c", rock: "#5a5850", marble: "#77736a", tile: "#4f7472", shingle: "#44544f", tatami: "#6d6444", shoji: "#74694f" };
@@ -22,6 +22,13 @@ function plan(m: GameMap) {
   }
   c.fillStyle = "rgba(38,54,28,.8)"; for (const p of m.props) if (p.kind !== "rock" && p.kind !== "bush") { c.beginPath(); c.arc(p.x, p.z, p.size * 2, 0, 7); c.fill(); }
   const o = { img, k }; drawn.set(m.id, o); return o;
+}
+
+/** A square for a sentry, a cross of rotors for whatever flies, bigger for a gunship. */
+function machineMark(c: CanvasRenderingContext2D, r: { kind: number; x: number; z: number; yaw: number }, u: number): void {
+  c.save(); c.translate(r.x, r.z); c.rotate(-r.yaw); c.beginPath(); const s = (r.kind === RIG.gunship ? 7 : 4) * u;
+  if (r.kind === RIG.sentry) { c.rect(-s * 0.8, -s * 0.8, s * 1.6, s * 1.6); c.rect(-s * 0.2, -s * 1.9, s * 0.4, s * 1.1); } else for (const a of [0, Math.PI / 2]) { c.save(); c.rotate(a + Math.PI / 4); c.rect(-s, -s * 0.25, s * 2, s * 0.5); c.restore(); }
+  c.stroke(); c.fill(); c.restore();
 }
 
 /** The little map in the corner, and the full one on M. Heading up; enemies show only when they give themselves away. */
@@ -54,8 +61,13 @@ export class Minimap {
     const course = g.drop.course; if (course) { c.strokeStyle = "#ffd08a"; c.lineWidth = 1.6 * u; c.setLineDash([6 * u, 5 * u]); c.beginPath(); c.moveTo(course.x, course.z); c.lineTo(course.x + course.dx * course.length, course.z + course.dz * course.length); c.stroke(); c.setLineDash([]); }
     const spot = g.view.target.at; if (spot) { c.strokeStyle = "#ffd24a"; c.lineWidth = 2.4 * u; c.beginPath(); c.arc(spot.x, spot.z, 5 * u, 0, 7); c.stroke(); }
     for (const v of g.streaks.lot) { if (!full && Math.hypot(v.x - x0, v.z - z0) > 62) continue; c.save(); c.translate(v.x, v.z); c.rotate(-v.yaw); if (full) c.scale(1.7, 1.7); c.fillStyle = "#f2ead2"; c.strokeStyle = "rgba(0,0,0,.8)"; c.lineWidth = u; c.beginPath(); c.rect(-2.4 * u, -4 * u, 4.8 * u, 8 * u); c.fill(); c.stroke(); c.fillStyle = "#2b3236"; c.fillRect(-1.7 * u, -2.4 * u, 3.4 * u, 1.8 * u); c.restore(); }
+    const now = performance.now(); for (const r of g.calls.marks(now, g.alive && g.predict.cur.uavT > 0)) { c.fillStyle = r.mine ? "#54e08a" : "#ff5b3a"; c.strokeStyle = "rgba(0,0,0,.8)"; c.lineWidth = u; machineMark(c, r, (full ? 1.5 : 1) * u); }
     for (const p of g.drop.planes) arrow(p.x, p.z, p.yaw, 8 * u, "#ffd08a");
     for (const q of g.contacts()) { c.globalAlpha = q.fade; c.fillStyle = "#ff5b3a"; c.strokeStyle = "rgba(0,0,0,.7)"; c.lineWidth = u; c.beginPath(); c.arc(q.x, q.z, 4 * u, 0, 7); c.fill(); c.stroke(); } c.globalAlpha = 1;
-    arrow(eye.x, eye.z, g.view.camera.rotation.y, 6 * u, "#fff"); c.restore();
+    arrow(eye.x, eye.z, g.view.camera.rotation.y, 6 * u, "#fff"); c.restore(); if (g.alive && g.predict.cur.jamT > 0) this.snow(w, h);
+  }
+  /** Silenced: nothing but noise, and the outline of the map under it. */
+  private snow(w: number, h: number): void {
+    const c = this.c; c.save(); c.beginPath(); c.arc(w / 2, h / 2, Math.min(w, h) / 2, 0, 7); c.clip(); c.fillStyle = "rgba(12,20,26,.72)"; c.fillRect(0, 0, w, h); for (let i = 0; i < 90; i++) { c.fillStyle = `rgba(160,215,240,${Math.random() * 0.6})`; c.fillRect(Math.random() * w, Math.random() * h, w * 0.05 * (0.3 + Math.random()), h * 0.012); } c.restore();
   }
 }

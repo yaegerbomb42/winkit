@@ -3,7 +3,8 @@ import { CRATE, POWER_HEX, crateHeight, type Crate } from "@winkit/shared";
 import type { Quality } from "../settings";
 import { Kit, kitMaterial } from "./kit";
 
-const MOST = CRATE.most * 2, UP = new THREE.Vector3(0, 1, 0), BEAM = 70;
+/** Room for the power crates, and for the classes of many people at once. */
+const MOST = CRATE.most * 2 + 24, UP = new THREE.Vector3(0, 1, 0), BEAM = 70;
 /** Seconds the canopy takes to fold once the crate is down. */
 const FOLD = 1.4;
 

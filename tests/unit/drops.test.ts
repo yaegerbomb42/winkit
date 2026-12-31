@@ -42,7 +42,7 @@ describe("computer opponents and what the dead leave", () => {
   /** One bot with a pistol in the open, and a gun on the ground some way off. */
   const scene = (drop: Partial<Drop>, holding: number = WP.pistol) => {
     const g = duel(holding); g.a.sim.holster = WP.knife; g.place(g.b, 42, -42); g.b.protectedUntil = Infinity; g.m.phys.map.items.forEach((_, i) => { (g.m as unknown as { taken: number[] }).taken[i] = 1e9; });
-    g.m.drops.push({ id: 900, weapon: WP.rifle, ammo: 30, x: g.a.sim.x + 7, y: 0, z: g.a.sim.z, fallen: true, ...drop }); const bot = new Bot(g.a.id, 1, 3, new Nav(g.m.phys));
+    g.m.drops.push({ id: 900, weapon: WP.rifle, fit: 0, ammo: 30, x: g.a.sim.x + 7, y: 0, z: g.a.sim.z, fallen: true, ...drop }); const bot = new Bot(g.a.id, 1, 3, new Nav(g.m.phys));
     const run = (n: number): void => g.ticks(n, () => { const c = bot.think(g.m); if (c) g.m.command(bot.id, c); }); return { ...g, bot, run };
   };
   it("run for a better gun and keep it", () => { const g = scene({}); g.run(420); expect(g.a.sim.weapon).toBe(WP.rifle); expect(g.m.drops.map((d) => d.weapon)).toEqual([WP.pistol]); });

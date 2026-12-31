@@ -7,6 +7,8 @@ import { initPhysics, type LobbyInfo, type ServerStatus } from "@winkit/shared";
 import { MatchRoom, prepareWorld, publicMatches, useStore } from "./room";
 import { reports } from "./reports";
 import { profiles } from "./season/routes";
+import { shop } from "./shop/routes";
+import type { ShopSettings } from "./shop/settings";
 import { openStore } from "./season/store";
 import { ticker, traffic } from "./ticker";
 
@@ -17,6 +19,8 @@ export interface AppOptions { port: number; host?: string; staticDir?: string; m
   worker?: boolean;
   /** Where season progress and play counts are kept, or null for memory only. */
   dataDir?: string | null;
+  /** What selling skin crates needs, or null to sell nothing. */
+  shop?: ShopSettings | null;
 }
 /** What a front needs to know about a process to send people to it. `rooms` holds the codes of all matches, private ones too. */
 export interface WorkerInfo { players: number; rooms: string[]; matches: LobbyInfo[] }
@@ -55,7 +59,7 @@ export async function startServer(o: AppOptions) {
         } satisfies Metrics);
         last = { cpu: process.cpuUsage(), at: performance.now(), t };
       });
-      if (!o.worker) { app.use(reports({ ntfyUrl: o.ntfyUrl ?? null })); app.use(profiles(store)); }
+      if (!o.worker) { app.use(reports({ ntfyUrl: o.ntfyUrl ?? null })); app.use(profiles(store)); app.use(shop(store, o.shop ?? null)); }
       if (o.staticDir) serveStatic(app, o.staticDir);
     },
   });

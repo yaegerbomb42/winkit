@@ -11,6 +11,12 @@ const BY_WEAPON: Readonly<Record<number, readonly string[]>> = {
   [WP.launcher]: ["Some assembly now required", "The floor disagreed with you"],
   [WP.shotgun]: ["All of it hit you", "Ventilation, installed free of charge"],
   [WP.minigun]: ["One of those had to hit", "They paid for all those bullets, too"],
+  [WP.lmg]: ["They brought enough for everybody", "Belt-fed regret"],
+  [WP.double]: ["Both barrels, one opinion", "Two shells. You were worth it"],
+  [WP.crossbow]: ["You had half a second to notice", "Stuck to the plan. And to you"],
+  [WP.carbine]: ["You never heard a thing", "Shh"],
+  [WP.lever]: ["This town was not big enough", "Yee, and also, haw"],
+  [WP.rail]: ["That bright light was not the exit", "Fully charged. You, less so"],
 };
 const HEAD = ["Right in the thinking part", "Lost your head for a second", "Hats would not have helped"], LONG = ["That came from another postcode", "You will hear the shot tomorrow"], NEAR = ["Close enough to shake hands", "They could smell your lunch"], LEGS = ["Kneecapped. Literally", "Leg day was cancelled"], HEAVY = ["That was a bit much", "Overkill, by the book"];
 

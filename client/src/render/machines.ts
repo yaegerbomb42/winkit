@@ -93,10 +93,6 @@ function dogParts() {
     }),
   };
 }
-/** The eye in the sky: a slim drone with a long wing. */
-function droneBody(): THREE.BufferGeometry {
-  const k = new Kit(); k.paint(0x8d9498, 0.5, 0.2).turned([[2.2, 0.05], [1.9, 0.3], [1.2, 0.36], [-1.4, 0.22], [-2.2, 0.1]], [0, 0, 0], 14, [1, 1, 1], [-H, 0, 0]).box(9, 0.07, 0.6, [0, 0.12, 0.1]); for (const s of [-1, 1]) k.box(0.05, 1, 0.5, [s * 0.45, 0.4, 2], [0, 0, -s * 0.7]); return k.build();
-}
 
 // ---- Lightning
 
@@ -116,15 +112,14 @@ function boltShape(): THREE.BufferGeometry {
   run([kink(24), BOLT_TOP, kink(24)], [0, 0, 0], 0.13, 2); return k.build();
 }
 
-/** Vehicles, dogs, the drone overhead and lightning: everything a kill streak puts into the world. */
+/** Vehicles, dogs and lightning. What stands or flies by itself is in rigs.ts. */
 export class Machines {
   private mat: THREE.Material; private geo: { atv: THREE.BufferGeometry; bars: THREE.BufferGeometry; car: THREE.BufferGeometry; atvWheel: THREE.BufferGeometry; carWheel: THREE.BufferGeometry }; private dog = dogParts(); private legs = [this.dog.leg(true), this.dog.leg(false)];
   private parked = new Map<number, Still>(); private ridden = new Map<number, Ridden>(); private dogs = new Map<number, DogView>(); private flashes: Flash[] = [];
-  private drone: THREE.Mesh; private droneLeft = 0; private t = 0; private glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 6, 9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  private t = 0; private glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 6, 9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
   private fire = new THREE.ConeGeometry(0.13, 0.9, 10, 1, true).rotateX(H).translate(0, 0, 0.45); private burn = Machines.flameOf(1.5, 0.32, 0.03, 0.75); private hot = Machines.flameOf(1.6, 1.1, 0.35, 0.8);
   constructor(private scene: THREE.Scene, pbr: boolean, private shadows: boolean) {
     this.mat = kitMaterial(pbr, 0.6); this.geo = { atv: atvBody(), bars: atvBars(), car: carBody(), atvWheel: wheel(0.3, 0.24, 18), carWheel: wheel(0.4, 0.26, 22) };
-    this.drone = new THREE.Mesh(droneBody(), this.mat); this.drone.visible = false; scene.add(this.drone);
   }
   private static flameOf(r: number, g: number, b: number, opacity: number): THREE.MeshBasicMaterial { return new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }); }
   private mesh(g: THREE.BufferGeometry): THREE.Mesh { const m = new THREE.Mesh(g, this.mat); m.castShadow = this.shadows; m.receiveShadow = true; return m; }
@@ -153,7 +148,6 @@ export class Machines {
   }
   /** Where the dogs are, for sound and the map. */
   *pack(): Generator<{ owner: number; pos: THREE.Vector3 }> { for (const d of this.dogs.values()) yield { owner: d.owner, pos: d.root.position }; }
-  launchDrone(seconds: number): void { this.droneLeft = Math.max(this.droneLeft, seconds); }
   strike(p: Vec3): void { const mesh = new THREE.Mesh(boltShape(), this.glow); mesh.position.set(p.x, p.y, p.z); mesh.frustumCulled = false; this.scene.add(mesh); this.flashes.push({ mesh, t: BOLT_LIFE }); }
 
   // ---- Each frame
@@ -187,7 +181,6 @@ export class Machines {
     for (const { rig: { root } } of this.parked.values()) root.visible = Math.hypot(root.position.x - eye.x, root.position.z - eye.z) < PARKED_SEEN;
     this.t += dt; for (const [id, r] of this.ridden) { if (!r.seen) { this.scene.remove(r.rig.root); this.ridden.delete(id); } r.seen = false; }
     for (const d of this.dogs.values()) this.animate(d, dt);
-    this.droneLeft -= dt; this.drone.visible = this.droneLeft > 0; if (this.drone.visible) { const a = this.t * 0.22; this.drone.position.set(Math.cos(a) * 85, 78, Math.sin(a) * 85); this.drone.rotation.set(0, -a + Math.PI, 0.3); }
     for (const f of this.flashes) { f.t -= dt; f.mesh.visible = f.t > 0 && (f.t > BOLT_LIFE * 0.7 || Math.sin(f.t * 90) > 0); if (f.t <= 0) { this.scene.remove(f.mesh); f.mesh.geometry.dispose(); } }
     this.flashes = this.flashes.filter((f) => f.t > 0);
   }
@@ -212,6 +205,6 @@ export class Machines {
   }
   clear(): void {
     for (const r of [...this.parked.values(), ...this.ridden.values()].map((q) => q.rig)) this.scene.remove(r.root); for (const d of this.dogs.values()) this.scene.remove(d.root); for (const f of this.flashes) { this.scene.remove(f.mesh); f.mesh.geometry.dispose(); }
-    this.parked.clear(); this.ridden.clear(); this.dogs.clear(); this.flashes = []; this.droneLeft = 0; this.drone.visible = false;
+    this.parked.clear(); this.ridden.clear(); this.dogs.clear(); this.flashes = [];
   }
 }

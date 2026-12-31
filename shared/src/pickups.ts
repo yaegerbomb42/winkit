@@ -1,4 +1,5 @@
-import { ARMOR_MAX, HEALTH, ITEM_REACH, WEAPONS, WP, isWeaponItem, weaponOfItem, type ItemKind } from "./constants";
+import { ARMOR_MAX, HEALTH, ITEM_REACH, WP, isWeaponItem, weaponOfItem, type ItemKind } from "./constants";
+import { gunOf } from "./loadout";
 import type { Resting } from "./projectile";
 import type { Drop } from "./protocol";
 import type { SimState } from "./sim";
@@ -21,12 +22,12 @@ export function usefulItem(p: Taker, kind: ItemKind): boolean {
   const s = p.sim;
   if (kind === "med") return p.health < HEALTH || s.leg > 0;
   if (kind === "armor") return p.health < ARMOR_MAX;
-  return isWeaponItem(kind) && usefulGun(s, weaponOfItem(kind), WEAPONS[weaponOfItem(kind)]!.magazine);
+  return isWeaponItem(kind) && usefulGun(s, weaponOfItem(kind), Infinity);
 }
 /** A gun one already carries is only good for the rounds in it. */
 function usefulGun(s: SimState, weapon: number, ammo: number): boolean {
-  if (s.weapon === weapon) return ammo > s.ammo;
-  return s.holster !== weapon || ammo > s.holsterAmmo;
+  if (s.weapon === weapon) return Math.min(ammo, gunOf(weapon, s.fit).magazine) > s.ammo;
+  return s.holster !== weapon || Math.min(ammo, gunOf(weapon, s.holsterFit).magazine) > s.holsterAmmo;
 }
 export const canTakeItem = (p: Taker, it: Place & { kind: ItemKind }) => nearItem(p.sim, it) && usefulItem(p, it.kind);
 /** A gun someone left on the ground. */

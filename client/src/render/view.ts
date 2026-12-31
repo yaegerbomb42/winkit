@@ -1,6 +1,6 @@
 import { soar, type Fling } from "./fling";
 import * as THREE from "three";
-import { FL, WEAPONS, WP, clamp, lerp, type EntitySample, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
+import { FL, WP, clamp, gunOf, lerp, type EntitySample, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
 import type { Light } from "../lens";
 import { QUALITY, pickPreset, settings, type Quality } from "../settings";
 import { AdaptiveScale } from "./adaptive";
@@ -15,6 +15,7 @@ import { loadGuns } from "./gun";
 import { Loose } from "./loose";
 import { setCloth } from "./kit";
 import { Machines } from "./machines";
+import { RigModels } from "./rigs";
 import { Planes } from "./planes";
 import { portraits } from "./portraits";
 import { SkyCrates } from "./skycrates";
@@ -36,7 +37,7 @@ export class View {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(82, 1, 0.05, 600);
   readonly quality: Quality;
-  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; crates!: SkyCrates; drums!: Drums; birds!: Birds; planes!: Planes; craters!: Craters; target!: Target; built!: BuiltView; private world!: World;
+  effects!: Effects; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; rigs!: RigModels; crates!: SkyCrates; drums!: Drums; birds!: Birds; planes!: Planes; craters!: Craters; target!: Target; built!: BuiltView; private world!: World;
   /** Pictures of the weapons, for menus. */ portraits: string[] = [];
   readonly actors = new Map<number, Actor>();
   private corpses: { soldier: Soldier; pose: EntitySample; t: number; fly: Fling | null }[] = [];
@@ -59,7 +60,7 @@ export class View {
     const q = this.quality, atlas = buildSpriteAtlas();
     [this.world] = await Promise.all([World.create(this.scene, this.renderer, q, progress), loadGuns(q.pbr, q.anisotropy), loadTexture("cloth", false, 2).then(setCloth)]);
     warmSoldiers(q.pbr); keepStill((await this.world.load(phys.map, phys)).group);
-    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.planes = new Planes(this.scene, q); this.craters = new Craters(this.scene); this.target = new Target(this.scene); this.built = new BuiltView(this.scene, q); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows);
+    this.effects = new Effects(this.scene, atlas, q); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.planes = new Planes(this.scene, q); this.craters = new Craters(this.scene); this.target = new Target(this.scene); this.built = new BuiltView(this.scene, q); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows); this.rigs = new RigModels(this.scene, q.pbr, q.playerShadows);
     this.world.show(this.camera); this.portraits = portraits(this.renderer, this.scene.environment, q.pbr); this.resize();
     // Compile everything now so the first firefight does not stutter.
     const s = new Soldier(q.pbr); this.scene.add(s.root); this.built.warm(true); this.renderer.shadowMap.needsUpdate = true;
@@ -148,7 +149,7 @@ export class View {
     }
     this.sunView.copy(SUN).applyQuaternion(cam.quaternion.clone().invert());
     this.vm.update(sim, ads, dt, this.light.sun, this.light.sky, this.sunView, blind);
-    this.vm.camera.fov = lerp(52, WEAPONS[sim.weapon]!.zoom < 0.5 ? 26 : 40, ads); this.vm.camera.updateProjectionMatrix();
+    this.vm.camera.fov = lerp(52, gunOf(sim.weapon, sim.fit).zoom < 0.5 ? 26 : 40, ads); this.vm.camera.updateProjectionMatrix(); this.vm.reach(cam);
     r.clearDepth(); r.render(this.vm.scene, this.vm.camera);
   }
   /** Screen position of a world point in CSS pixels, or null when behind the camera. */

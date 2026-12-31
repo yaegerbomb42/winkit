@@ -1,7 +1,8 @@
 import {
-  BTN, HEALTH, ST, aloft, crossesGap, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE,
-  type Command, type Drop, type ItemKind, type Vec3,
+  BTN, HEALTH, RIG, RIG_BODY, ST, aloft, crossesGap, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE, gunOf,
+  type Command, type Drop, type ItemKind, type Vec3, type WeaponDef,
 } from "@winkit/shared";
+import { Breach, inTheWay, type Answer, type Obstacle } from "./breach";
 import type { Match } from "./match";
 import type { Nav, Plan, Spot } from "./nav";
 import type { Player } from "./player";
@@ -16,8 +17,8 @@ import { ClimbOut, Jump, detour, edgeAhead, onLand, stepsOff } from "./ways";
 const THINK_EVERY = 8;
 const SIGHT = 95, NOTICE = 14, FIELD_OF_VIEW = 1.25, LOOKS = 4;
 const ITEM_RANGE = 45, GOAL_REACHED = 4, FALLOUT_MARGIN = 32;
-/** Close enough to pick something up, and to turn toward the next corner. */
-const AT_ITEM = 0.9, AT_CORNER = 0.4;
+/** Close enough to pick something up, to shoot down what is in the way, and to turn toward the next corner. */
+const AT_ITEM = 0.9, AT_WALL = 1.3, AT_CORNER = 0.4;
 /** Everyone looks for a weapon first: nobody starts a fight this early, though they answer one. */
 const OPENING = 9 * TICK_RATE;
 /** A goal nobody reaches is dropped after this many ticks. */
@@ -30,7 +31,7 @@ const RUN_OUT = 18;
 const STUCK_EVERY = 40, STUCK_DISTANCE = 1.1;
 const FEELER = 5, TURNS = [0, 0.45, -0.45, 0.95, -0.95, 1.5, -1.5, 2.2, -2.2, Math.PI];
 /** The distance each weapon likes to fight at, and the furthest it bothers to shoot. By weapon index. */
-const LIKES = [22, 60, 28, 12, 12, 1.2, 14, 6, 11, 45, 20, 24], REACH = [80, 95, 65, 24, 38, 2.4, 40, 16, 40, 95, 55, 45];
+const LIKES = [22, 60, 28, 12, 12, 1.2, 14, 6, 11, 45, 20, 24, 32, 28, 4, 26, 16, 20, 7, 55], REACH = [80, 95, 65, 24, 38, 2.4, 40, 16, 40, 95, 55, 45, 85, 80, 9, 60, 45, 65, 26, 95];
 /** The first shots at somebody go wide and close in, so a fight announces itself before it hurts. */
 const WARNING = 5, SETTLE = 1.1 * TICK_RATE;
 /** Never more than this many after the same person, unless that person is on top of them. */
@@ -45,10 +46,18 @@ const HEARD = 1, EARSHOT = 0.15;
 const DRIFT = 0.07, WIDER = 1.4;
 /** Ticks a look to the side lasts while on the move, and how far it goes. */
 const GLANCE_MIN = 25, GLANCE_MAX = 95, GLANCE = 0.75;
+/** How likely one with a class calls it in at each decision once it may: within half a minute or so. */
+const CALLS = 0.005;
+/** Guns with less than this between shots are worth holding the trigger for, in seconds. */
+const HELD = 0.12;
 /** Better first. */
-const RANK = [6, 4, 4, 2, 5, 0, 1, 5, 5, 6, 3, 3];
+const RANK = [6, 4, 4, 2, 5, 0, 1, 5, 5, 6, 3, 3, 5, 5, 4, 4, 5, 5, 4, 6];
 /** Rewards that ask for no driving. */
-const ON_FOOT = new Set<number>([ST.uav, ST.double, ST.dog, ST.lightning, ST.juggernaut, ST.pack, ST.storm]);
+const ON_FOOT = new Set<number>([ST.uav, ST.double, ST.dog, ST.lightning, ST.juggernaut, ST.pack, ST.storm, ST.sentry, ST.drone, ST.emp, ST.gunship]);
+/** Those that need somebody in view, and the one that is only safe with nobody there. */
+const AIMED = new Set<number>([ST.lightning, ST.sentry, ST.gunship]);
+/** How near a hostile machine must be for one to shoot at it. */
+const NUISANCE = 38;
 
 const between = (r: number, lo: number, hi: number) => lo + (hi - lo) * r;
 const flat = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -71,6 +80,8 @@ export class Bot {
   private loot = 0; private left = new Set<number>();
   private fleeing = false; private planned = 0; private huntUntil = 0; private slide = 0;
   private readonly jumper: Jump; private readonly climber = new ClimbOut(); private climbing = false;
+  /** Something people built that is in the way, and what to do about it. */
+  private met: Obstacle | null = null; private answer: Answer = "walk"; private readonly breach = new Breach();
   private spawned = -1; private health = HEALTH;
 
   /** `skill` runs from 0 (slow and wild) to 1 (quick and steady). */
@@ -86,13 +97,15 @@ export class Bot {
     if (aloft(p.sim)) return this.fall(m, p);
     if (m.phase === "live") this.liveSince = Math.min(this.liveSince, m.tickNo); else this.liveSince = Infinity;
     this.seq = Math.max(this.seq, p.lastSeq); this.jump = this.leap = false;
-    if (m.phase !== "countdown" && (m.tickNo + this.id) % STUCK_EVERY === 0) this.checkStuck(p); // Nobody can move before the start
+    if (m.phase !== "countdown" && (m.tickNo + this.id) % STUCK_EVERY === 0) this.checkStuck(m, p); // Nobody can move before the start
     if (this.plan?.way) { this.path = this.plan.way; this.plan = null; }
-    if ((m.tickNo + this.id) % THINK_EVERY === 0) { this.look(m, p); this.choose(m, p); this.heading = this.route(m, p); this.reward(m, p); }
+    if ((m.tickNo + this.id) % THINK_EVERY === 0) { this.look(m, p); this.choose(m, p); this.heading = this.route(m, p); this.minds(m, p); this.reward(m, p); }
     else if (this.path.length) this.heading = this.route(m, p); // Corners need a steady hand
     const enemy = this.enemy(m);
     if (this.fleeing && (this.item < 0 || p.health > HURT * 1.5)) this.fleeing = false;
-    return enemy && !this.fleeing ? this.fight(m, p, enemy) : this.travel(m, p);
+    if (enemy && !this.fleeing) return this.fight(m, p, enemy);
+    if (this.met && this.answer !== "walk") return this.force(m, p, this.met);
+    const machine = this.fleeing ? null : this.nuisance(m, p); return machine ? this.shootDown(m, p, machine) : this.travel(m, p);
   }
 
   /** In the plane, and on the way down. The quiet opening begins on the ground. */
@@ -102,7 +115,7 @@ export class Bot {
   }
 
   private reborn(p: Player) {
-    this.spawned = p.spawnTick; this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.crate = this.skipped = 0; this.loot = 0; this.stay(); this.given.clear(); this.left.clear(); this.stuck = 0; this.health = p.health;
+    this.spawned = p.spawnTick; this.met = null; this.answer = "walk"; this.breach.reset(); this.target = 0; this.huntUntil = 0; this.fleeing = false; this.slide = 0; this.goal = null; this.item = -1; this.crate = this.skipped = 0; this.loot = 0; this.stay(); this.given.clear(); this.left.clear(); this.stuck = 0; this.health = p.health;
     this.yaw = this.heading = p.sim.yaw; this.pitch = 0; this.markX = p.sim.x; this.markZ = p.sim.z; this.lastSeen = -999;
   }
   private enemy(m: Match): Player | null { const q = this.target ? m.players.get(this.target) : undefined; return q?.alive ? q : null; }
@@ -161,7 +174,7 @@ export class Bot {
     if (item >= 0) { const it = m.phys.map.items[item]!; this.goTo(m, it.x, it.z); this.ask(s, it); this.item = item; return; }
     if (this.crate && (m.crates.list.every((c) => c.id !== this.crate) || m.tickNo - this.goalSince > GOAL_TIME)) { this.skipped = this.crate; this.crate = 0; this.goal = null; }
     if (this.crate) return;
-    const drop = m.crates.list.filter((c) => c.id !== this.skipped && Math.abs(c.y - s.y) < 1 && flat(c, s) < CRATE_RANGE && !crossesGap(m.phys.map, s, c)).sort((a, b) => flat(a, s) - flat(b, s))[0];
+    const drop = m.crates.list.filter((c) => (!c.owner || c.owner === p.id) && c.id !== this.skipped && Math.abs(c.y - s.y) < 1 && flat(c, s) < CRATE_RANGE && !crossesGap(m.phys.map, s, c)).sort((a, b) => flat(a, s) - flat(b, s))[0];
     if (drop) { this.goTo(m, drop.x, drop.z); this.ask(s, drop); this.crate = drop.id; return; }
     if (this.goal && flat(this.goal, s) > GOAL_REACHED && m.tickNo - this.goalSince < GOAL_TIME) return;
     const others = [...m.players.values()].filter((q) => q !== p && q.alive), loud = others.filter((q) => this.hears(p, q)), from = loud.length ? loud : others;
@@ -170,7 +183,7 @@ export class Bot {
     }
     const b = m.phys.map.bounds, c = z ?? { x: 0, z: 0 }; this.goTo(m, lerp((this.rnd() * 2 - 1) * b.x * 0.8, c.x, 0.4), lerp((this.rnd() * 2 - 1) * b.z * 0.8, c.z, 0.4));
   }
-  private hears(p: Player, q: Player): boolean { return q.sim.sinceShot < HEARD && flat(q.sim, p.sim) < WEAPONS[q.sim.weapon]!.sound; }
+  private hears(p: Player, q: Player): boolean { return q.sim.sinceShot < HEARD && flat(q.sim, p.sim) < gunOf(q.sim.weapon, q.sim.fit).sound; }
   private goTo(m: Match, x: number, z: number) { const p = m.players.get(this.id); this.goal = p ? onLand(m.phys.map, p.sim, { x, z }) : { x, z }; this.goalSince = m.tickNo; this.item = -1; this.crate = this.loot = 0; this.stay(); }
   /** Forgets the planned way, also one still being worked out. */
   private stay() { this.path = []; if (this.plan) this.plan.wanted = false; this.plan = null; }
@@ -218,9 +231,15 @@ export class Bot {
     }
     return best;
   }
-  private checkStuck(p: Player) {
+  /** Looks for pieces on the way to the next corner. A way that is known already leads around them, or through where that is shorter. */
+  private minds(m: Match, p: Player) {
+    const s = p.sim, to = this.path[0] ?? (this.goal && detour(m.phys.map, s, this.goal)); this.met = to && !this.climbing ? inTheWay(m.phys, s, to, this.stuck > 0) : null;
+    this.answer = this.breach.decide(this.met, m.tickNo, { ask: this.goal !== null && Math.abs(s.y) < 0.6, waiting: this.plan !== null });
+    if (this.answer === "ask") { this.ask(s, detour(m.phys.map, s, this.goal!)); this.answer = "walk"; }
+  }
+  private checkStuck(m: Match, p: Player) {
     const s = p.sim, moved = Math.hypot(s.x - this.markX, s.z - this.markZ); this.markX = s.x; this.markZ = s.z;
-    if (moved > STUCK_DISTANCE || !this.goal) { this.stuck = 0; return; }
+    if (moved > STUCK_DISTANCE || !this.goal || (this.answer !== "walk" && this.breach.busy(m.tickNo))) { this.stuck = 0; return; }
     this.stuck++; this.jump = true;
     if (this.stuck % 3 === 2) this.side = -this.side;
     if (this.stuck === 3) this.leap = true; // Pounce clears most things
@@ -229,10 +248,10 @@ export class Bot {
 
   // ---- What to press
 
-  private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && this.rnd() < 0.03) m.streaks.callIn(p.id); }
+  private reward(m: Match, p: Player) { const next = p.earned[0]; if (next !== undefined && ON_FOOT.has(next) && (!AIMED.has(next) || this.target) && (next !== ST.drone || !this.target) && this.rnd() < 0.03) m.streaks.callIn(p.id); if (p.setup && !this.target && m.classes.canCall(p) && this.rnd() < CALLS) m.classes.callIn(p.id); }
 
   private travel(m: Match, p: Player): Command {
-    const s = p.sim, g = WEAPONS[s.weapon]!; const fetching = (this.item >= 0 || this.crate > 0 || this.loot > 0) && this.goal !== null, away = fetching ? flat(this.goal!, s) : Infinity; let b: number = away > 3 && !this.climbing && (fetching || m.tickNo < this.huntUntil || this.pace(m)) ? BTN.sprint : 0;
+    const s = p.sim, g = gunOf(s.weapon, s.fit); const fetching = (this.item >= 0 || this.crate > 0 || this.loot > 0) && this.goal !== null, away = fetching ? flat(this.goal!, s) : Infinity; let b: number = away > 3 && !this.climbing && (fetching || m.tickNo < this.huntUntil || this.pace(m)) ? BTN.sprint : 0;
     if (s.weapon === WP.knife && s.holster >= 0 && s.holster !== WP.knife) b |= this.pulse(m, BTN.swap);
     else if (s.ammo < g.magazine * 0.5 && s.reload <= 0) b |= this.pulse(m, BTN.reload);
     if (away < GOAL_REACHED && this.waiting(m)) b |= this.pulse(m, BTN.use);
@@ -243,11 +262,22 @@ export class Bot {
     this.turn(this.heading + (this.fleeing || away < GOAL_REACHED || this.stuck ? 0 : this.glance), 0, 0.11); return this.command(m, b, 0, away < AT_ITEM && !this.climbing ? 0.3 : 1, this.heading);
   }
 
+  /** Opens the door in the way, climbs over what is low, and shoots down the rest. */
+  private force(m: Match, p: Player, at: Obstacle): Command {
+    const s = p.sim, eye = eyePosition(s), yaw = Math.atan2(-(at.x - s.x), -(at.z - s.z)), g = gunOf(s.weapon, s.fit);
+    if (this.answer === "knock") { this.turn(yaw, 0, 0.14); return this.command(m, BTN.sprint | this.pulse(m, BTN.use), 0, 1, yaw); }
+    if (this.answer === "climb") { this.jump = (m.tickNo + this.id) % 40 < 30; this.turn(yaw, 0, 0.14); return this.command(m, 0, 0, 1, yaw); }
+    this.turn(yaw, Math.atan2(at.y - eye.y, Math.max(0.3, at.far)), 0.12); const other = s.holster >= 0 && s.holster !== s.weapon;
+    if (other && (g.blast || (s.weapon === WP.knife && s.holsterAmmo > 0 && !WEAPONS[s.holster]!.blast))) return this.command(m, this.pulse(m, BTN.swap), 0, 0, yaw); // Nothing that goes off in one's own face
+    const b = s.ammo <= 0 ? this.pulse(m, BTN.reload) : Math.abs(wrapAngle(yaw - this.yaw)) < 0.15 ? this.trigger(m, g, at.far) : 0;
+    return this.command(m, b, 0, at.far > AT_WALL ? 0.5 : 0, yaw);
+  }
+
   /** Runs most of the time, walks and listens for the rest. */
   private pace(m: Match): boolean { return (m.tickNo + this.id * 97) % 600 < 420; }
 
   private fight(m: Match, p: Player, q: Player): Command {
-    const s = p.sim, eye = eyePosition(s), g = WEAPONS[s.weapon]!, d = flat(q.sim, s), fresh = m.tickNo - this.lastSeen < THINK_EVERY * 2;
+    const s = p.sim, eye = eyePosition(s), g = gunOf(s.weapon, s.fit), d = flat(q.sim, s), fresh = m.tickNo - this.lastSeen < THINK_EVERY * 2;
     if (!fresh) return this.watch(m, p);
     this.missYaw += (this.driftYaw - this.missYaw) * DRIFT; this.missPitch += (this.driftPitch - this.missPitch) * DRIFT;
     const lead = g.flight ? d / g.flight.speed : 0, x = q.sim.x + q.sim.vx * lead, z = q.sim.z + q.sim.vz * lead;
@@ -257,7 +287,7 @@ export class Bot {
     let b = 0;
     const steady = Math.abs(wrapAngle(yaw - this.yaw)) < 0.05 + 0.4 / Math.max(1, d), ready = m.tickNo - this.seenSince > this.reaction;
     if (d > 9 && s.weapon !== WP.knife) b |= BTN.ads;
-    if (ready && steady && d < REACH[s.weapon]! && s.ammo > 0) b |= this.trigger(m, s.weapon, d);
+    if (ready && steady && d < REACH[s.weapon]! && s.ammo > 0) b |= this.trigger(m, g, d);
     if (s.ammo <= 0 && s.reload <= 0) b |= this.pulse(m, BTN.reload);
     if (ready && s.hasMega > 0 && s.megaT <= 0 && this.rnd() < 0.02) b |= BTN.mega;
     if (ready && p.health < HEALTH * 0.75 && s.hasShield > 0 && this.rnd() < 0.02) b |= BTN.shield;
@@ -267,15 +297,25 @@ export class Bot {
     const [mx, my, along] = this.footwork(m, s.weapon, d), exposed = d < LIKES[s.weapon]! * 2 && (s.ammo <= 0 || s.reload > 0.4 || p.health < HURT * 0.8);
     return this.command(m, b, exposed && !mx ? this.side : mx, exposed ? -1 : my, along); // Gives ground while unable to fight back
   }
+  /** A sentry or a drone of somebody else, near and in plain view. */
+  private nuisance(m: Match, p: Player): Vec3 | null {
+    const s = p.sim, all = m.streaks.rigs.list; if (!all.length || s.ammo <= 0 || REACH[s.weapon]! < NUISANCE / 2) return null; const y = s.y + s.eye;
+    const r = all.find((q) => q.owner !== p.id && (q.kind === RIG.sentry || q.kind === RIG.drone) && flat(q, s) < Math.min(NUISANCE, REACH[s.weapon]!) && m.phys.clear(s.x, y, s.z, q.x, q.y + RIG_BODY[q.kind]!.mid, q.z)); return r ? { x: r.x, y: r.y + RIG_BODY[r.kind]!.mid, z: r.z } : null;
+  }
+  private shootDown(m: Match, p: Player, at: Vec3): Command {
+    const s = p.sim, e = eyePosition(s), d = Math.max(1, flat(at, s)), yaw = Math.atan2(-(at.x - e.x), -(at.z - e.z)) + this.missYaw; this.turn(yaw, Math.atan2(at.y - e.y, d), lerp(0.05, 0.12, this.skill));
+    const [mx, my, along] = this.footwork(m, s.weapon, d); return this.command(m, Math.abs(wrapAngle(yaw - this.yaw)) < 0.05 + 0.3 / d ? this.trigger(m, gunOf(s.weapon, s.fit), d) : 0, mx, my, along);
+  }
   /** Lost sight of them: keeps the gun on the place they went, and reloads if it can be spared. */
   private watch(m: Match, p: Player): Command {
-    const s = p.sim, eye = eyePosition(s), at = this.seenAt, d = flat(at, s), g = WEAPONS[s.weapon]!;
+    const s = p.sim, eye = eyePosition(s), at = this.seenAt, d = flat(at, s), g = gunOf(s.weapon, s.fit);
     this.turn(Math.atan2(-(at.x - eye.x), -(at.z - eye.z)), Math.atan2(at.y + 1.2 - eye.y, Math.max(1, d)), lerp(0.05, 0.12, this.skill));
     return this.command(m, s.ammo < g.magazine * 0.35 && s.reload <= 0 ? this.pulse(m, BTN.reload) : d > 9 && s.weapon !== WP.knife ? BTN.ads : 0, this.strafe * 0.6, 0, this.yaw);
   }
   /** Holds the trigger in bursts at a distance; guns that fire once per press are released in between. */
-  private trigger(m: Match, weapon: number, d: number): number {
-    if (weapon === WP.rifle || weapon === WP.minigun || weapon === WP.smg) return d < 15 || (m.tickNo + this.id * 7) % 50 < 26 ? BTN.fire : 0;
+  private trigger(m: Match, g: WeaponDef, d: number): number {
+    if (g.charges) return BTN.fire; // Let go too soon and it never fires
+    if (g.interval < HELD || g.salvo) return d < 15 || (m.tickNo + this.id * 7) % 50 < 26 ? BTN.fire : 0;
     return this.pulse(m, BTN.fire, lerp(28, 16, this.skill));
   }
   private footwork(m: Match, weapon: number, d: number): [mx: number, my: number, along: number] {

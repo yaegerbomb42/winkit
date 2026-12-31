@@ -1,6 +1,6 @@
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css";
-import { BTN, CAUSE, HEALTH, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone } from "@winkit/shared";
+import { BTN, CAUSE, HEALTH, LADDER, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone, gunOf, perkGun } from "@winkit/shared";
 import { BuildBar } from "./build-bar";
 import type { Game } from "./game";
 import { leaderboard } from "./leaderboard";
@@ -13,9 +13,13 @@ import { isTouch, saveSettings, settings, type Settings } from "./settings";
 import { practiceKit } from "./practice";
 import { openReport } from "./report-box";
 import { standings } from "./standings";
+import { cardLine } from "./class-html";
+import { openClasses } from "./class-screen";
+import { activeClass, loadClasses, saveClasses } from "./classes";
 import { cardHtml, starsHtml } from "./season-html";
 import { openSeason } from "./season-screen";
 import { myPass } from "./season";
+import { PilotHud } from "./pilot-hud";
 import { StreakBoard } from "./streaks";
 import { esc, ordinal } from "./text";
 
@@ -27,17 +31,17 @@ const icon = (i: number) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="tru
 const el = <T extends HTMLElement = HTMLElement>(html: string): T => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild as T; };
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s)!;
 const time = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fire"], ["Right mouse", "aim down sights"], ["Shift", "sprint"], ["Shift twice", "tactical sprint"], ["C", "crouch. While sprinting: slide, and again to get up at once"], ["Space", "jump, vault, climb"], ["E", "pick up, open, get in"], ["Left / right click, or → / ←", "next / previous player while watching"], ["R", "reload"], ["T or mouse wheel", "swap knife and gun"], ...POWERS.map((p, i): [string, string] => [`${p.key} or ${i + 1}`, p.name]), ["Q", "build. Then 1 to 7 or the wheel choose, click places, R turns"], ["B", "call in a kill streak reward"], ["V", "talk, when set to push to talk"], ["M", "full map"], ["Tab", "scoreboard"], ["Esc", "menu"], ["Controller", "sticks move and look, RT fire, LT aim, A jump, B crouch, X reload, D-pad down pick up, D-pad up swap, D-pad left build (RB / LB choose, X turn, RT place), Start kill streak reward, Back scoreboard, RB / LB next / previous player while watching"]];
+const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fire"], ["Right mouse", "aim down sights"], ["Shift", "sprint"], ["Shift twice", "tactical sprint"], ["C", "crouch. While sprinting: slide, and again to get up at once"], ["Space", "jump, vault, climb"], ["E", "pick up, open and close, get in"], ["Left / right click, or → / ←", "next / previous player while watching"], ["R", "reload"], ["I", "look your weapon over"], ["T or mouse wheel", "swap knife and gun"], ...POWERS.map((p, i): [string, string] => [`${p.key} or ${i + 1}`, p.name]), ["Q", "build. Then 1 to 7 or the wheel choose, click places, R turns"], ["B", "call in a kill streak reward"], ["H", "call in your class, once per match"], ["V", "talk, when set to push to talk"], ["M", "full map"], ["Tab", "scoreboard"], ["Esc", "menu"], ["Controller", "sticks move and look, RT fire, LT aim, A jump, B crouch, X reload, D-pad down pick up, D-pad up swap, D-pad left build (RB / LB choose, X turn, RT place), Start kill streak reward, D-pad right call in your class, Back scoreboard, RB / LB next / previous player while watching"]];
 const POWER_LIST = `<div class="plist">${POWERS.map((p, i) => `<p>${icon(i)}<span><b>${p.name}</b> <kbd>${p.key}</kbd><br>${p.summary}</span></p>`).join("")}</div>`;
-const STREAK_LIST = `<div class="slist"><h3>Kill streaks</h3><p>Kills in one life earn these. Press <kbd>B</kbd> to call one in.</p>${STREAKS.map((s) => `<p><b>${s.kills}</b><span><strong>${s.name}</strong> ${s.summary}</span></p>`).join("")}</div>`;
+const STREAK_LIST = `<div class="slist"><h3>Kill streaks</h3><p>Kills in one life earn these. Press <kbd>B</kbd> to call one in.</p>${LADDER.map((s) => `<p><b>${s.kills}</b><span><strong>${s.name}</strong> ${s.summary}</span></p>`).join("")}</div>`;
 /** Lines in a player list, so 50 fit on a screen; fewer after a match, above the buttons. */
 const MOST_ROWS = 14, END_ROWS = 7;
-const ARSENAL = ["Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"][WEAPONS.length - 10] ?? String(WEAPONS.length);
+const ARSENAL = ["Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen", "Twenty"][WEAPONS.length - 12] ?? String(WEAPONS.length);
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export class UI {
   private buildBar!: BuildBar; private map!: Minimap; private hits = new Map<number, { e: HTMLElement; sum: number; t: number }>(); private talkers = "";
-  private screens = $("#screens"); private hudEl = $("#hud"); private game!: Game; private h: Record<string, HTMLElement> = {}; private cache = new Map<HTMLElement, string>(); private marks = new Map<number, HTMLElement>(); private hurtT = 0; private lobbyOpen = false; private endTitle = ""; private film: HTMLElement | null = null; private refresh: (() => void) | null = null;
+  private screens = $("#screens"); private hudEl = $("#hud"); private game!: Game; private h: Record<string, HTMLElement> = {}; private cache = new Map<HTMLElement, string>(); private marks = new Map<number, HTMLElement>(); private pilotHud!: PilotHud; private hurtT = 0; private lobbyOpen = false; private endTitle = ""; private film: HTMLElement | null = null; private refresh: (() => void) | null = null;
 
   bind(game: Game) {
     this.game = game;
@@ -52,9 +56,9 @@ export class UI {
     this.h.bar = $(".hpbar i", h); this.h.over = $(".hpbar u", h); this.map = new Minimap(this.h.mini as HTMLCanvasElement);
     if (isTouch) {
       const t = $("#touch"), b = (bit: number, label: string, css: string) => `<div data-b="${bit}" style="${css}">${label}</div>`;
-      t.innerHTML = `<div class="knob"></div>${b(BTN.fire, "FIRE", "right:26px;bottom:78px;width:84px;height:84px")}${b(BTN.ads, "AIM", "right:122px;bottom:120px")}${b(BTN.jump, "JUMP", "right:26px;bottom:176px")}${b(BTN.crouch, "DUCK", "right:122px;bottom:40px")}${b(BTN.reload, "LOAD", "right:200px;bottom:78px;width:52px;height:52px")}${b(BTN.use, "USE", "right:200px;bottom:140px;width:52px;height:52px")}${b(BTN.swap, "SWAP", "right:262px;bottom:78px;width:52px;height:52px")}${POWERS.map((_, i) => b([BTN.pounce, BTN.flash, BTN.mega, BTN.shield][i]!, icon(i), `right:${26 + i * 60}px;bottom:252px;width:52px;height:52px`)).join("")}<div data-s="1" role="button" style="right:26px;bottom:312px;width:112px;height:44px;border-radius:22px" hidden>STREAK</div><div data-w="-1" role="button" aria-label="Previous player">‹ PREVIOUS</div><div data-w="1" role="button" aria-label="Next player">NEXT ›</div>`;
+      t.innerHTML = `<div class="knob"></div>${b(BTN.fire, "FIRE", "right:26px;bottom:78px;width:84px;height:84px")}${b(BTN.ads, "AIM", "right:122px;bottom:120px")}${b(BTN.jump, "JUMP", "right:26px;bottom:176px")}${b(BTN.crouch, "DUCK", "right:122px;bottom:40px")}${b(BTN.reload, "LOAD", "right:200px;bottom:78px;width:52px;height:52px")}${b(BTN.use, "USE", "right:200px;bottom:140px;width:52px;height:52px")}${b(BTN.swap, "SWAP", "right:262px;bottom:78px;width:52px;height:52px")}${POWERS.map((_, i) => b([BTN.pounce, BTN.flash, BTN.mega, BTN.shield][i]!, icon(i), `right:${26 + i * 60}px;bottom:252px;width:52px;height:52px`)).join("")}<div data-s="1" role="button" hidden>STREAK</div><div data-k="1" role="button" hidden>CLASS</div><div data-w="-1" role="button" aria-label="Previous player">‹ PREVIOUS</div><div data-w="1" role="button" aria-label="Next player">NEXT ›</div>`;
     }
-    game.energy.mount(h); this.buildBar = new BuildBar(isTouch ? $("#touch") : h, isTouch);
+    game.energy.mount(h); game.classCall.mount(h); this.pilotHud = new PilotHud(h); this.buildBar = new BuildBar(isTouch ? $("#touch") : h, isTouch);
     this.game.input.onLock = (on) => { if (!on) game.skipReplay(); if (on) this.close(); else if (game.net.connected && !this.endTitle && !this.film && !game.killcam.playing && game.phase !== "ended") this.lobby(); $("#touch").hidden = !on || !isTouch; };
     this.game.input.onEscape = () => { if (game.killcam.playing) game.killcam.stop(); };
     addEventListener("keydown", (e) => { if (game.killcam.playing && !game.replaying && (e.code === "Space" || e.code === "Escape")) game.killcam.stop(); });
@@ -98,13 +102,13 @@ export class UI {
       <label class="field"><span>Name</span><input type="text" maxlength="${NAME_LENGTH}" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
       <div class="stack"><button class="btn go play">Play</button><div class="row"><button class="btn create">Create private match</button><button class="btn practice">Practice</button></div><button class="btn joinb">Join match</button>
       <form class="row joinf" hidden><input type="text" class="code" maxlength="6" autocomplete="off" aria-label="Match code" placeholder="CODE"><button class="btn fit">Join</button><button type="button" class="btn fit watch">Watch</button></form>
-      <button class="btn season" hidden></button><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button></div></div><p class="error" role="alert"></p><a class="small" href="privacy.html" target="_blank" rel="noopener">Privacy</a><div class="live" hidden></div></section></main>`);
-    n.append(el(`<section class="pick"><h2>${RULES.name}</h2><p>Everyone starts with a pistol and a knife. Find guns and plates on the ground and inside buildings. Press E to pick them up. Powers come down in crates now and then: everybody sees them on the map, and whoever opens one first keeps it.</p>${POWER_LIST}${STREAK_LIST}</section>`));
+      <button class="btn classcard card">${cardLine(loadClasses())}</button><button class="btn season" hidden></button><div class="row"><button class="btn set">Settings</button><button class="btn bug">Report a bug</button></div></div><p class="error" role="alert"></p><a class="small" href="privacy.html" target="_blank" rel="noopener">Privacy</a><div class="live" hidden></div></section></main>`);
+    n.append(el(`<section class="pick"><h2>${RULES.name}</h2><p>Everyone starts with a pistol and a knife. Find guns and plates on the ground and inside buildings. Press E to pick them up. Powers come down in crates now and then: everybody sees them on the map, and whoever opens one first keeps it. Later on you can call in the class you set up, once.</p>${POWER_LIST}${STREAK_LIST}</section>`));
     const name = $<HTMLInputElement>("input", n), code = $<HTMLInputElement>(".code", n), err = $(".error", n), form = $<HTMLFormElement>(".joinf", n); if (portal.name) { settings.name = portal.name; name.closest<HTMLElement>(".field")!.hidden = true; } name.value = settings.name; err.textContent = error;
     name.oninput = () => { settings.name = name.value; saveSettings(); };
     const go = async (fn: (o: JoinOptions) => Promise<void>, spectate = false) => {
       this.game.audio.unlock(); const all = n.querySelectorAll<HTMLButtonElement>(".btn"); all.forEach((b) => (b.disabled = true)); err.textContent = "Connecting…";
-      try { this.game.begin(spectate); await fn({ name: settings.name, spectate, pass: myPass() }); }
+      try { this.game.begin(spectate); await fn({ name: settings.name, spectate, pass: myPass(), class: activeClass(loadClasses()) }); }
       catch (e) { this.game.leave(); this.screens.querySelector(".error")!.textContent = e instanceof Error ? e.message : String(e); }
     };
     $(".play", n).onclick = () => void go((o) => this.game.net.quick(o)); $(".create", n).onclick = () => void go((o) => this.game.net.create(o)); $(".practice", n).onclick = () => void go((o) => this.game.net.practice(o));
@@ -112,7 +116,8 @@ export class UI {
     const join = (spec: boolean) => { const c = code.value.trim().toUpperCase(); if (c.length < 6) { err.textContent = "Codes are six characters"; return; } void go((o) => this.game.net.join(c, o), spec); };
     form.onsubmit = (e) => { e.preventDefault(); join(false); }; $(".watch", n).onclick = () => join(true); $(".set", n).onclick = () => this.settings(() => this.showMenu()); $(".bug", n).onclick = () => this.report(() => this.showMenu());
     if (invite) { code.value = invite; openJoin(); err.textContent = error || "You have been invited. Join when you are ready."; }
-    this.screens.replaceChildren(n); showLobbies($(".live", n), SERVER_URL); this.seasonCard($(".season", n));
+    this.screens.replaceChildren(n); showLobbies($(".live", n), SERVER_URL); this.seasonCard($(".season", n)); $(".classcard", n).onclick = () => this.classes(() => this.showMenu());
+    if (import.meta.env.VITE_PORTAL !== "crazygames") void import("./shop/menu").then((m) => m.offerSkins(n, this.game, (s) => this.show(s), () => this.showMenu())).catch(() => {}); // The menu works without it
   }
   /** Stays away until the server has answered, so nobody sees an empty season. */
   private seasonCard(b: HTMLElement): void {
@@ -121,15 +126,21 @@ export class UI {
   }
   private season(back: () => void): void { this.show(openSeason(this.game.season, () => this.game.net.send("look", {}), back)); }
 
+  /** The server hears of a class only when the one they play is another. */
+  private classes(back: () => void): void {
+    let told = JSON.stringify(activeClass(loadClasses()));
+    this.show(openClasses({ set: loadClasses(), pictures: this.game.view.portraits, back, keep: (s) => { const c = activeClass(s), now = JSON.stringify(c); if (now !== told) { told = now; this.game.net.send("class", c); } return saveClasses(s); } }));
+  }
+
   // ---- Lobby, pause and settings share one place: the panel shown whenever the mouse is free
 
   enterMatch() { this.hudEl.hidden = false; this.h.feed!.replaceChildren(); this.lobby(); }
   lobby() {
     this.lobbyOpen = true; const g = this.game;
-    const n = el(`<div class="screen dimmed"><div class="labels"></div><div class="panel"><div class="starts" role="timer" hidden><b></b><span>until the match starts</span></div><h2></h2><p class="sub"></p><div class="invite" hidden><strong></strong><button class="btn fit copy">Copy invite link</button></div><div class="matchset" hidden></div><div class="kit" hidden></div><div class="v"></div><div class="teams"></div><div class="stack"><div class="row main"></div><div class="row"><button class="btn season">Season</button><button class="btn set">Settings</button><button class="btn bug">Report a bug</button><button class="btn quit">Leave</button></div></div></div></div>`);
+    const n = el(`<div class="screen dimmed"><div class="labels"></div><div class="panel"><div class="starts" role="timer" hidden><b></b><span>until the match starts</span></div><h2></h2><p class="sub"></p><div class="invite" hidden><strong></strong><button class="btn fit copy">Copy invite link</button></div><div class="matchset" hidden></div><div class="kit" hidden></div><div class="v"></div><div class="teams"></div><div class="stack"><div class="row main"></div><div class="row"><button class="btn classcard">Classes</button><button class="btn season">Season</button><button class="btn set">Settings</button><button class="btn bug">Report a bug</button><button class="btn quit">Leave</button></div></div></div></div>`);
     this.show(n); if (portal.voice) $(".v", n).replaceWith(this.voiceSwitch());
     $(".copy", n).onclick = async (e) => { const url = portal.invite(g.state?.code ?? "") ?? `${location.origin}${location.pathname}#${g.state?.code}`; try { await navigator.clipboard.writeText(url); (e.target as HTMLElement).textContent = "Copied"; } catch { prompt("Invite link", url); } };
-    $(".quit", n).onclick = () => { history.replaceState(null, "", location.pathname); g.leave(); }; $(".set", n).onclick = () => this.settings(() => this.lobby()); $(".bug", n).onclick = () => this.report(() => this.lobby()); $(".season", n).onclick = () => this.season(() => this.lobby());
+    $(".quit", n).onclick = () => { history.replaceState(null, "", location.pathname); g.leave(); }; $(".set", n).onclick = () => this.settings(() => this.lobby()); $(".bug", n).onclick = () => this.report(() => this.lobby()); $(".season", n).onclick = () => this.season(() => this.lobby()); $(".classcard", n).onclick = () => this.classes(() => this.lobby());
     const main = $(".main", n); let shape = "";
     this.refresh = () => {
       const s = g.state; if (!s) { $("h2", n).textContent = "Joining"; return; }
@@ -226,7 +237,7 @@ export class UI {
 
   private flash(e: HTMLElement, ms: number) { for (const a of e.getAnimations()) a.cancel(); e.animate([{ opacity: 1 }, { opacity: 1, offset: 0.7 }, { opacity: 0 }], { duration: ms, fill: "forwards" }); }
   notice(t: string) { this.h.note!.textContent = t; this.flash(this.h.note!, 1800); }
-  streakReady(name: string): void { const p = isTouch ? "Tap STREAK" : this.game.input.usingPad ? "Press Start" : "Press B"; this.banner(`${p} to call it in`, name, 2.2); }
+  streakReady(name: string, what: "streak" | "class" = "streak"): void { const own = what === "class", p = isTouch ? (own ? "Tap CLASS" : "Tap STREAK") : this.game.input.usingPad ? (own ? "Press D-pad right" : "Press Start") : own ? "Press H" : "Press B"; this.banner(`${p} to call it in`, name, 2.2); }
   streakCalled(by: string, name: string): void { const d = el(`<div><b>${esc(by)}</b><span>called in</span><b>${name}</b></div>`); this.h.feed!.append(d); while (this.h.feed!.childElementCount > 5) this.h.feed!.firstElementChild!.remove(); setTimeout(() => d.remove(), 5500); }
   hitmarker(head: boolean, kill: boolean) { const m = this.h.hitm!; m.className = `hitm${kill ? " kill" : head ? " head" : ""}`; this.flash(m, kill ? 420 : 200); if (kill || head) m.animate([{ scale: kill ? "1.7" : "1.35" }, { scale: "1" }], { duration: 130, easing: "ease-out" }); }
   /** A number that floats off whoever you hit. Rapid hits add up in place. */
@@ -263,7 +274,7 @@ export class UI {
   }
   damageFrom(world: number, dmg: number, yaw: () => number) { this.hurtT = Math.min(1, this.hurtT + dmg / 45); const d = el(`<div class="dmg"></div>`); this.hudEl.append(d); const t0 = performance.now(), run = () => { const k = (performance.now() - t0) / 1100; if (k >= 1) { d.remove(); return; } d.style.transform = `rotate(${yaw() - world}rad)`; d.style.opacity = String(1 - k * k); requestAnimationFrame(run); }; run(); }
   killfeed(a: PlayerRow | undefined, b: PlayerRow | undefined, k: ServerMessages["kill"], mine: boolean) { const f = this.h.feed!, n = (p?: PlayerRow) => `<b>${esc(p ? shownName(p) : "?")}</b>`; const d = el(k.weapon === CAUSE.blast ? `<div class="${mine ? "mine" : ""}">${n(b)}<span>was lost to the fallout</span></div>` : `<div class="${mine ? "mine" : ""}">${n(a)}<span>${StreakBoard.verb(k.weapon) ?? `${WEAPONS[k.weapon]?.verb ?? "shot"}`}</span>${n(b)}${k.region === 0 && k.weapon < 100 ? "<span>headshot</span>" : ""}</div>`); f.append(d); while (f.childElementCount > 5) f.firstElementChild!.remove(); setTimeout(() => d.remove(), 5500); }
-  died(name: string, k: ServerMessages["kill"], out: boolean) { this.h.dead!.innerHTML = `${k.weapon === CAUSE.blast ? "The fallout got you" : k.weapon === CAUSE.bolt ? `Struck by ${esc(name)}'s lightning` : k.weapon === CAUSE.dog ? `${esc(name)}'s dog got you` : k.weapon === CAUSE.roadkill ? `Run over by ${esc(name)}` : k.weapon === CAUSE.fuel ? `${esc(name)} set off the fuel drum next to you` : `${esc(name)}, ${WEAPONS[k.weapon]?.name ?? ""}, ${k.distance} m, ${REGION_NAMES[k.region]}`}<b></b>`; this.diedAt = performance.now(); this.out = out ? k.left + 1 : 0; }
+  died(name: string, k: ServerMessages["kill"], out: boolean) { this.h.dead!.innerHTML = `${k.weapon === CAUSE.blast ? "The fallout got you" : k.weapon === CAUSE.bolt ? `Struck by ${esc(name)}'s lightning` : k.weapon === CAUSE.dog ? `${esc(name)}'s dog got you` : k.weapon === CAUSE.roadkill ? `Run over by ${esc(name)}` : k.weapon === CAUSE.sentry ? `${esc(name)}'s sentry gun got you` : k.weapon === CAUSE.drone ? `${esc(name)} flew a drone into you` : k.weapon === CAUSE.gunship ? `${esc(name)}'s gunship got you` : k.weapon === CAUSE.fuel ? `${esc(name)} set off the fuel drum next to you` : `${esc(name)}, ${WEAPONS[k.weapon]?.name ?? ""}, ${k.distance} m, ${REGION_NAMES[k.region]}`}<b></b>`; this.diedAt = performance.now(); this.out = out ? k.left + 1 : 0; }
   private out = 0;
   private diedAt = 0;
   connection(t: string) { $(".net")?.remove(); if (t) { const n = el(`<div class="net" role="status"></div>`); n.textContent = t; document.body.append(n); } }
@@ -272,19 +283,19 @@ export class UI {
 
   /** The next reward in line, how far off the following one is, and clocks for whatever is running. */
   private drawStreaks(g: Game, sim: SimState): void {
-    const b = g.streaks, next = STREAKS.find((s) => s.kills > b.streak), ready = STREAKS[b.list[0] ?? -1], timers: [string, number][] = [["UAV", sim.uavT], ["Double Punch", sim.doubleT], ["Juggernaut", sim.juggT]];
+    const b = g.streaks, next = LADDER.find((s) => s.kills > b.streak), ready = STREAKS[b.list[0] ?? -1], timers: [string, number][] = [["UAV", sim.uavT], ["Double Punch", sim.doubleT], ["Juggernaut", sim.juggT], ["Silenced by EMP", sim.jamT]];
     const run = timers.filter(([, t]) => t > 0).map(([n, t]) => `<em>${n} ${time(Math.ceil(t))}</em>`).join(""), more = b.list.length > 1 ? `<small>+${b.list.length - 1} more</small>` : "";
     this.set(this.h.streaks!, `${run}${ready ? `<div class="ready"><kbd>${isTouch ? "!" : "B"}</kbd><b>${ready.name}</b>${more}</div>` : ""}${next ? `<span>${next.name} in ${next.kills - b.streak} ${next.kills - b.streak === 1 ? "kill" : "kills"}</span>` : ""}`, true);
     if (isTouch) $("#touch [data-s]").hidden = !ready;
   }
   /** Called every frame; touches the DOM only where a value changed. */
   hud(g: Game, ads: number) {
-    const h = this.h, s = g.state, sim = g.predict.cur, on = g.alive && g.predict.active && !g.drop.onIsland; if (!s) return; const film = !!this.film;
+    const h = this.h, s = g.state, sim = g.predict.cur, on = g.alive && g.predict.active && !g.drop.onIsland; if (!s) return; const film = !!this.film, flying = on && g.calls.flying(sim);
     if (this.lobbyOpen && s.phaseEnd) this.refresh?.();
-    for (const k of ["vital", "cross", "gun", "powers", "streaks"] as const) h[k]!.hidden = !on || film || (k !== "vital" && aloft(sim)); h.mini!.hidden = film || s.phase === "ended" || g.drop.onIsland; h.top!.hidden = film || s.phase === "ended"; h.feed!.hidden = film;
-    const building = on && g.input.building, afoot = on && !film && !aloft(sim) && !sim.ride && (s.phase === "live" || s.phase === "waiting"); if (building) h.powers!.hidden = true; if (isTouch) $("#touch").classList.toggle("building", building);
+    for (const k of ["vital", "cross", "gun", "powers", "streaks"] as const) h[k]!.hidden = !on || film || (k !== "vital" && aloft(sim)) || (k !== "vital" && k !== "streaks" && flying); this.pilotHud.draw(flying && !film ? g.calls.gauges(sim) : null, g.input.usingPad); h.mini!.hidden = film || s.phase === "ended" || g.drop.onIsland; h.top!.hidden = film || s.phase === "ended"; h.feed!.hidden = film;
+    const building = on && g.input.building, afoot = on && !film && !aloft(sim) && !sim.ride && !flying && (s.phase === "live" || s.phase === "waiting"); if (building) h.powers!.hidden = true; if (isTouch) $("#touch").classList.toggle("building", building);
     if (afoot) this.buildBar.draw(g.building, g.remote.serverTick(performance.now()), building, g.input.usingPad); else this.buildBar.hide();
-    if (on) { const W = WEAPONS[sim.weapon]!; this.drawStreaks(g, sim);
+    if (on) { const W = perkGun(gunOf(sim.weapon, sim.fit), sim.perks); this.drawStreaks(g, sim);
       this.set(h.hp!, String(Math.ceil(g.health))); h.bar!.style.width = `${Math.min(100, g.health)}%`; h.over!.style.width = `${Math.min(100, Math.max(0, ((g.health - HEALTH) / 200) * 100))}%`; h.vital!.classList.toggle("low", g.health <= 35); this.set(h.limp!, sim.leg > 0.2 ? (sim.legFloor > 0 ? "Leg badly hurt" : "Limping") : "");
       this.set(h.ammo!, sim.weapon === WP.knife ? "" : sim.reload > 0 ? "<small>Reloading</small>" : `${sim.ammo}<small> / ${W.magazine}</small>`, true); h.ammo!.classList.toggle("low", sim.weapon !== WP.knife && sim.ammo <= W.magazine * 0.25 && sim.reload <= 0); this.set(h.wn!, W.name);
       POWERS.forEach((p, i) => { // Only what you hold, or what is still running, is there at all

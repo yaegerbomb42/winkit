@@ -1,4 +1,5 @@
 import { mulberry } from "./math";
+import { FIRST_CRATE_SKIN, crateSkin } from "./skins";
 
 /*
  * What a season gives and what it takes. Everything here is for show: nothing changes a fight.
@@ -27,16 +28,26 @@ export const FREE: readonly string[] = SLOTS.map((s) => COSMETICS[s][0]!.id);
 
 export type Look = Record<Slot, number>;
 export const PLAIN: Look = { skin: 0, crater: 0, trail: 0, pose: 0 };
-/** One byte each. */
-export const packLook = (l: Look): number => SLOTS.reduce((n, s, i) => n + l[s] * 256 ** i, 0);
+/*
+ * One whole number of 32 bits. It began as one byte for each slot, of which nobody used more than the lower half: those
+ * upper halves now carry the upper bits of the skin, so looks saved before there were thousands of skins read as they did.
+ * That leaves 20 bits for the skin and 4 for each of the others.
+ */
+const LOW = 256, HALF = 16;
+/** More than this of anything but skins would not fit. */
+export const MOST_OF_A_SLOT = HALF;
+export const packLook = (l: Look): number => { const high = Math.floor(l.skin / LOW), up = (i: number): number => Math.floor(high / HALF ** i) % HALF; return l.skin % LOW + LOW * (l.crater + HALF * up(0)) + LOW ** 2 * (l.trail + HALF * up(1)) + LOW ** 3 * (l.pose + HALF * up(2)); };
 export function unpackLook(n: number): Look {
-  const at = (i: number, s: Slot): number => { const v = Math.floor(n / 256 ** i) % 256; return v < COSMETICS[s].length ? v : 0; };
-  return { skin: at(0, "skin"), crater: at(1, "crater"), trail: at(2, "trail"), pose: at(3, "pose") };
+  const byte = (i: number): number => Math.floor(n / LOW ** i) % LOW, high = (i: number): number => Math.floor(byte(i) / HALF), at = (i: number, s: Slot): number => { const v = byte(i) % HALF; return COSMETICS[s][v] ? v : 0; };
+  const skin = byte(0) + LOW * (high(1) + HALF * high(2) + HALF ** 2 * high(3));
+  return { skin: idAt("skin", skin) ? skin : 0, crater: at(1, "crater"), trail: at(2, "trail"), pose: at(3, "pose") };
 }
+/** The id of what a number in a look stands for, skins from crates included, or null. */
+export const idAt = (s: Slot, i: number): string | null => (s === "skin" && i >= FIRST_CRATE_SKIN ? crateSkin(i)?.id : COSMETICS[s][i]?.id) ?? null;
 /** `wanted` as far as it is owned; anything else in it stays as it was. */
 export function wear(look: Look, wanted: unknown, owned: readonly string[]): Look {
   const w = (wanted && typeof wanted === "object" ? wanted : {}) as Partial<Record<Slot, unknown>>;
-  const pick = (s: Slot): number => { const i = w[s], x = Number.isInteger(i) ? COSMETICS[s][i as number] : undefined; return x && (owned.includes(x.id) || FREE.includes(x.id)) ? (i as number) : look[s]; };
+  const pick = (s: Slot): number => { const i = w[s], id = Number.isInteger(i) ? idAt(s, i as number) : null; return id !== null && (owned.includes(id) || FREE.includes(id)) ? (i as number) : look[s]; };
   return { skin: pick("skin"), crater: pick("crater"), trail: pick("trail"), pose: pick("pose") };
 }
 

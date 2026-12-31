@@ -1,10 +1,13 @@
 import { isRude } from "./names";
 import type { BuildRules, PieceRow, Place, Refusal } from "./building";
 import type { MatchSettings } from "./constants";
+import type { KitState } from "./classes";
 import type { Crate } from "./crates";
+import type { ClassSetup } from "./loadout";
 import type { KillClip } from "./killcam";
 import type { Flight } from "./planes";
 import type { Flyer, Resting } from "./projectile";
+import type { Danger, RigRow, Shell, Wreck } from "./callins";
 import type { Bolt, DogRow, Parked, RollRow } from "./streaks";
 import type { Progress } from "./season";
 import type { Zone } from "./zone";
@@ -18,7 +21,7 @@ export const REPORT_LIMITS = { text: 500, name: 16, about: 300, message: 300, st
 export interface ServerStatus { players: number; matches: LobbyInfo[] }
 /** A name as everybody sees it, so no bot passes for a person. */
 export const shownName = (p: { name: string; bot: boolean }): string => (p.bot ? `${p.name} (bot)` : p.name);
-export interface JoinOptions { name?: string; private?: boolean; spectate?: boolean; /** A private room for trying everything out, whose match never starts. */ practice?: boolean; /** The secret this browser made up to find its season progress again. */ pass?: string }
+export interface JoinOptions { name?: string; private?: boolean; spectate?: boolean; /** A private room for trying everything out, whose match never starts. */ practice?: boolean; /** The secret this browser made up to find its season progress again. */ pass?: string; /** What they want to play with, once they may. */ class?: ClassSetup }
 
 /** Low-rate messages, server -> client. */
 export interface ServerMessages {
@@ -52,9 +55,17 @@ export interface ServerMessages {
   bell: Record<string, never>;
   /** Streak rewards waiting to be called in, oldest first, and kills since the last death. */
   earned: { list: number[]; streak: number };
+  /** To one player: how far along their class is. */
+  kit: KitState;
   streak: { by: number; streak: number };
   dogs: DogRow[];
   bolt: Bolt;
+  /** Everything called in that stands or flies. */
+  rigs: RigRow[];
+  wreck: Wreck;
+  /** Only to whoever it is about. */
+  danger: Danger;
+  shell: Shell;
   /** A vehicle standing somewhere, and somebody getting into it (0: it was cleared away). */
   park: Parked;
   board: { id: number; by: number };
@@ -65,6 +76,8 @@ export interface ServerMessages {
   piece: PieceRow;
   crack: [id: number, crack: number];
   gone: number[];
+  /** A door stands differently now, see DOOR; `kicked` tells how. */
+  door: { id: number; door: number; kicked: boolean };
   /** To the builder alone: the tick at which all charges are back, and why something was not built. */
   charges: { full: number };
   refused: { why: Refusal };
@@ -83,8 +96,11 @@ export interface ClientMessages {
   settings: Partial<MatchSettings>;
   /** Call in the next streak reward. */
   streak: Record<string, never>;
+  /** Another class was chosen or changed, and: send it down to me. */
+  class: ClassSetup;
+  callClass: Record<string, never>;
   /** Practice rooms only: a weapon or reward by its number, health and powers, a crate from the sky, or somebody to shoot at. */
-  practice: { give: "weapon" | "streak" | "supplies" | "crate" | "target"; i: number };
+  practice: { give: "weapon" | "streak" | "supplies" | "crate" | "target"; i: number; /** Attachments to go on the weapon. */ fit?: number };
   /** Put this up here. The server finds the exact height and may refuse. */
   build: Place;
   voice: { on: boolean };
@@ -93,8 +109,8 @@ export interface ClientMessages {
   rtc: { to: number; data: unknown };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 19;
-export interface Drop { id: number; weapon: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
+export const PROTOCOL_VERSION = 20;
+export interface Drop { id: number; weapon: number; /** What is still on it. */ fit: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 /** As long as the longest name on CrazyGames. */
 export const NAME_LENGTH = 20;
 export const cleanName = (v: unknown): string => {

@@ -21,6 +21,7 @@
     "portal:test": "tsx tests/e2e/portal.mjs",
     "start": "npm run start -w server",
     "typecheck": "tsc -p tsconfig.json",
+    "sheet": "tsx scripts/sheet.ts",
     "test": "vitest run",
     "test:e2e": "npm run build -w client && tsx tests/e2e/run.mjs",
     "test:quick": "npm run typecheck && npm run test:e2e -- practice reports terrain",

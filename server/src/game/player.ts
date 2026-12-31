@@ -1,4 +1,4 @@
-import { BTN, FL, HEALTH, MODE, NET, RIDE, WP, createSim, wrapAngle, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
+import { BTN, FL, HEALTH, MODE, NET, RIDE, WP, createSim, tuningOf, wrapAngle, type ClassSetup, type ClipShot, type Command, type EntitySample, type SimState } from "@winkit/shared";
 import { emptyTally, type Tally } from "./awards";
 import type { Sighting } from "./sight";
 
@@ -11,6 +11,8 @@ export class Player {
   legHits = 0;
   /** Kills since the last death, the rewards still to be called in, and whether the extra health is on. */
   streak = 0; earned: readonly number[] = []; juggernaut = false;
+  /** The class they set up, the one in their crate, which crate that is, and whether they have it. `Classes` keeps it. */
+  setup: ClassSetup | null = null; kit: { crate: number; setup: ClassSetup | null; worn: boolean } = { crate: 0, setup: null, worn: false };
   /** For the awards at the end. */
   tally: Tally = emptyTally();
   killTicks: number[] = [];
@@ -79,11 +81,11 @@ export class Player {
       | (s.mode === MODE.climb ? FL.climb : 0) | (s.ads > 0.5 ? FL.ads : 0) | (s.reload > 0 ? FL.reload : 0) | (s.sprint ? FL.sprint : 0)
       | (s.leg > 0.2 ? FL.limp : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0)
       | (s.shieldT > 0 ? FL.shield : 0) | (s.crouched ? FL.crouch : 0) | (tick < this.protectedUntil ? FL.protected : 0)
-      | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0) | (s.ride && s.prev & BTN.crouch ? FL.horn : 0);
+      | (s.ride === RIDE.atv ? FL.atv : s.ride === RIDE.car ? FL.car : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0) | (s.ride && s.prev & BTN.crouch ? FL.horn : 0) | (tuningOf(s.perks).steps < 1 ? FL.quiet : 0);
   }
   record(tick: number) {
     const s = this.sim, e = this.ring[tick % NET.historyTicks]!;
-    e.flags = this.flags(tick); e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.size = s.size; e.weapon = s.weapon; e.head = s.rideYaw;
+    e.flags = this.flags(tick); e.x = s.x; e.y = s.y; e.z = s.z; e.yaw = s.yaw; e.pitch = s.pitch; e.eye = s.eye; e.size = s.size; e.weapon = s.weapon; e.fit = s.fit; e.head = s.rideYaw;
     if (this.newest !== tick - 1 && this.newest !== tick) this.oldest = tick;
     this.newest = tick; this.oldest = Math.max(this.oldest, tick - NET.historyTicks + 1);
   }
@@ -97,7 +99,7 @@ export class Player {
     let dy = q.yaw - p.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     out.id = this.id; out.flags = p.flags;
     out.x = p.x + (q.x - p.x) * k; out.y = p.y + (q.y - p.y) * k; out.z = p.z + (q.z - p.z) * k;
-    out.yaw = p.yaw + dy * k; out.pitch = p.pitch + (q.pitch - p.pitch) * k; out.eye = p.eye + (q.eye - p.eye) * k; out.head = (p.head ?? 0) + wrapAngle((q.head ?? 0) - (p.head ?? 0)) * k; out.size = p.size + (q.size - p.size) * k; out.weapon = p.weapon;
+    out.yaw = p.yaw + dy * k; out.pitch = p.pitch + (q.pitch - p.pitch) * k; out.eye = p.eye + (q.eye - p.eye) * k; out.head = (p.head ?? 0) + wrapAngle((q.head ?? 0) - (p.head ?? 0)) * k; out.size = p.size + (q.size - p.size) * k; out.weapon = p.weapon; out.fit = p.fit;
     return out;
   }
 }

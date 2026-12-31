@@ -54,7 +54,7 @@ describe("a piece under fire", () => {
   });
   it("takes down what stood on it, in one message", () => { const g = field(); const id = wall(g); build(g, KIND.floor, 0, 0, 0, LEVEL); g.m.building.hurt([[id, 999]]); expect(g.of("gone")).toEqual([[1, 2]]); });
   it("drops the guns that lay on it and loses the tomahawks that stuck in it", () => {
-    const g = field(); wall(g); build(g, KIND.floor, 0, 0, 0, LEVEL); g.m["leaveDrop"](WP.smg, 9, 1.5, LEVEL / 100 + 0.15, 1.5); g.m.axes.push({ id: 5, owner: g.a.id, x: 1.5, y: 1, z: 0.1, nx: 0, ny: 0, nz: 1 }, { id: 6, owner: g.a.id, x: 9, y: 0, z: 0, nx: 0, ny: 1, nz: 0 });
+    const g = field(); wall(g); build(g, KIND.floor, 0, 0, 0, LEVEL); g.m["leaveDrop"](WP.smg, 0, 9, 1.5, LEVEL / 100 + 0.15, 1.5); g.m.axes.push({ id: 5, owner: g.a.id, x: 1.5, y: 1, z: 0.1, nx: 0, ny: 0, nz: 1 }, { id: 6, owner: g.a.id, x: 9, y: 0, z: 0, nx: 0, ny: 1, nz: 0 });
     g.m.building.hurt([[1, 999]]); expect(g.m.drops).toHaveLength(1); expect(g.m.drops[0]).toMatchObject({ weapon: WP.smg, ammo: 9 }); expect(g.m.drops[0]!.y).toBeCloseTo(0, 3); expect(g.m.axes.map((a) => a.id)).toEqual([6]);
   });
   it("a vehicle on it comes down too", () => {

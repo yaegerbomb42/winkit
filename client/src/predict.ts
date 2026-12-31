@@ -33,6 +33,9 @@ export class Predictor {
     return this.writer.bytes();
   }
 
+  /** The command of the latest tick, as the server will read it. */
+  get last(): Command | undefined { return this.pending.at(-1)?.cmd; }
+
   /** A landing is felt exactly once, also when the server had to correct the fall around it. */
   private landOnce(): void {
     const o = this.out; if (this.owed) { o.ev |= EV.land | EV.crash; o.landSpeed = this.owed; this.owed = 0; return; }
@@ -48,7 +51,7 @@ export class Predictor {
     if (!s.self) return;
     if (!this.active) { copySim(s.self, this.cur); copySim(s.self, this.prev); this.active = true; this.falling = aloft(this.cur); this.replay(); return; }
     if (acked && acked.cmd.seq === s.ack && !simDiffers(acked.after, s.self)) return;
-    if (!acked && this.pending.length) return; // Nothing new was simulated
+    if (!acked && (this.pending.length || !simDiffers(this.cur, s.self))) return; // Nothing new was simulated, or a slow browser is told again what it knows
     const { x, y, z, vy } = this.cur;
     const px = this.cur.x - this.prev.x, py = this.cur.y - this.prev.y, pz = this.cur.z - this.prev.z;
     copySim(s.self, this.cur); this.replay(); this.corrections++;

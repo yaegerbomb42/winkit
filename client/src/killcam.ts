@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { REGION_NAMES, WEAPONS, WP, clamp, fatalShot, lerp, lerpAngle, type EntitySample, type KillClip, type Prop, type WorldPhysics } from "@winkit/shared";
 import type { AudioSystem } from "./audio";
+import { flashColor, flashSize, spitsFire } from "./gunfire";
 import { CLASSIC, FALLS, HITS, OPENS, RIDES, ease, fallShot, hitShot, openShot, rideShot, type Cut, type Line, type Ride, type Shot } from "./film";
 import { choose, inTheWay } from "./leaves";
 import { scanMaterial, scans } from "./render/gun";
@@ -30,8 +31,8 @@ export class KillCam {
   /** Plays a clip that `shows`. */
   play(clip: KillClip, done: () => void, cut: Cut = CLASSIC): void {
     this.view.clearPeople(); this.clip = clip; this.t = 0; this.fired.clear(); this.struck = false; this.done = done; this.lastAct = -1;
-    const w = clip.weapon.id, q = this.view.quality.pbr; if (w === WP.bow && !this.arrow) { this.arrow = new THREE.Mesh(worldArrow().rotateY(Math.PI).translate(0, 0, -0.6), kitMaterial(q)); this.bullet.add(this.arrow); } if (w === WP.tomahawk && !this.axe) { this.axe = new THREE.Mesh(scans.axe.geo.clone().translate(0, -0.12, 0).rotateY(Math.PI), scanMaterial(scans.axe.sheet, q, 1)); this.bullet.add(this.axe); }
-    this.slug.visible = w !== WP.bow && w !== WP.tomahawk; this.slug.scale.setScalar(clip.weapon.mega ? 3.4 : w === WP.minigun ? 0.6 : w === WP.shotgun ? 0.5 : w === WP.launcher ? 4 : 1); if (this.arrow) this.arrow.visible = w === WP.bow; if (this.axe) this.axe.visible = w === WP.tomahawk;
+    const w = clip.weapon.id, q = this.view.quality.pbr; const shaft = w === WP.bow || w === WP.crossbow; if (shaft && !this.arrow) { this.arrow = new THREE.Mesh(worldArrow().rotateY(Math.PI).translate(0, 0, -0.6), kitMaterial(q)); this.bullet.add(this.arrow); } if (w === WP.tomahawk && !this.axe) { this.axe = new THREE.Mesh(scans.axe.geo.clone().translate(0, -0.12, 0).rotateY(Math.PI), scanMaterial(scans.axe.sheet, q, 1)); this.bullet.add(this.axe); }
+    this.slug.visible = !shaft && w !== WP.tomahawk; this.slug.scale.setScalar(clip.weapon.mega ? 3.4 : w === WP.minigun ? 0.6 : w === WP.shotgun || w === WP.double ? 0.5 : w === WP.launcher ? 4 : 1); if (this.arrow) this.arrow.visible = shaft; if (this.axe) this.axe.visible = w === WP.tomahawk;
     const s = fatalShot(clip)!, o = new THREE.Vector3(...s.o), e = new THREE.Vector3(...s.e), dir = e.clone().sub(o).normalize();
     this.line = { o, e, dir, side: new THREE.Vector3(-dir.z, 0, dir.x).normalize() };
     this.cut = cut === CLASSIC ? cut : this.unblocked(clip, cut);
@@ -44,7 +45,7 @@ export class KillCam {
     const c = this.clip!, f = clamp((tick - c.start) / c.step, 0, c.frames.length - 1), i = Math.floor(f), k = f - i;
     const a = c.frames[i]!.find((e) => e.id === id), b = c.frames[Math.min(i + 1, c.frames.length - 1)]!.find((e) => e.id === id);
     if (!a || !b) return b ?? a ?? null;
-    return { id, flags: a.flags, x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), z: lerp(a.z, b.z, k), yaw: lerpAngle(a.yaw, b.yaw, k), pitch: lerp(a.pitch, b.pitch, k), eye: lerp(a.eye, b.eye, k), size: lerp(a.size, b.size, k), weapon: a.weapon };
+    return { id, flags: a.flags, x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), z: lerp(a.z, b.z, k), yaw: lerpAngle(a.yaw, b.yaw, k), pitch: lerp(a.pitch, b.pitch, k), eye: lerp(a.eye, b.eye, k), size: lerp(a.size, b.size, k), weapon: a.weapon, fit: a.fit };
   }
   /** Keeps a camera position on this side of any wall between it and its subject. */
   private clearView(from: THREE.Vector3, to: THREE.Vector3) {
@@ -89,7 +90,7 @@ export class KillCam {
     for (const { id } of c.frames.at(-1)!) {
       const e = this.frame(tick, id); if (!e || (id === c.victim && this.struck)) continue;
       const s = this.view.actor(id, e.weapon).soldier, inside = act === 2 ? this.cut.hit === "eyes" && id === c.victim : act === 1 && this.cut.ride === "pov" && id === c.killer;
-      s.root.visible = !inside; s.update(e, dt);
+      s.root.visible = !inside; s.update(e, dt, null, this.phys);
     }
   }
   /** Fires the killer's gun again. The pellets of one shell are one shot. */
@@ -99,7 +100,7 @@ export class KillCam {
       if (s.tick > tick + 0.01 || this.fired.has(s.tick) || (s.tick >= c.tick && act === 0)) continue;
       this.fired.add(s.tick); if (s.tick < c.tick - back || !killer) continue;
       const m = killer.muzzle, d = new THREE.Vector3(...s.e).sub(m).normalize(); killer.fire();
-      if (!WEAPONS[w]?.flight && w !== WP.knife) this.view.effects.muzzle(m, d.x, d.y, d.z, false); this.audio.ownShot(w, c.weapon.mega);
+      if (spitsFire(w) && !WEAPONS[w]?.flight) this.view.effects.muzzle(m, d.x, d.y, d.z, false, flashSize(w, c.weapon.fit), flashColor(w)); this.audio.ownShot(w, c.weapon.mega, c.weapon.fit);
     }
   }
   /** Moves the bullet and says where to film from. */

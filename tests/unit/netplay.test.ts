@@ -38,6 +38,15 @@ describe("prediction over a real network", () => {
   it("a 100 ms freeze every five seconds is absorbed", () => { const r = play(60, 40, 10, 6, 6); expect(r.worst).toBeLessThan(0.6); });
 });
 
+describe("a browser slower than the server's snapshots", () => {
+  it("does not repair what already agrees when a second snapshot answers the same command", () => {
+    const m = new Match({ isPrivate: true, seed: 4 }, world, { send: () => {} }), p = new Predictor(world); m.join(1, "A"); m.join(2, "B");
+    const answer = (): void => { p.reconcile(readSnapshot(m.snapshot(1)), 0); m.flushed(); };
+    m.tick(); answer(); for (let i = 0; i < 30; i++) { m.command(1, readCommand(p.step({ buttons: 0, mx: 0, my: 1 }, 0, 0, 0, 0))!); m.tick(); answer(); answer(); }
+    expect(p.corrections).toBe(0);
+  });
+});
+
 describe("the fall from a plane over a real network", () => {
   /** Jumps at once and falls. `stall` ticks out of every 60 the browser draws nothing. Gives back how often the landing was felt, and every correction on the way. */
   function drop(delay: number, stall: number, seed: number): { felt: number; speed: number; corrections: number } {

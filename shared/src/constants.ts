@@ -1,3 +1,5 @@
+import { LATER_WEAPONS } from "./armoury";
+
 /** Every number that defines how Winkit plays. Client and server import the same values. */
 
 export const TICK_RATE = 60;
@@ -64,13 +66,18 @@ export const MOVE = {
   slideTime: 1.2, slideCooldown: 0.45,
   /** Ledges between step height and mantleMax can be climbed; low thin ones are vaulted. */
   mantleMin: 0.45, vaultMax: 1.3, mantleMax: 2.15, mantleReach: 0.75,
+  /** Metres to one side by which a window beside the line of approach still counts. */
+  mantleAside: 0.6,
+  /** On a ladder: how fast the climb picks up, sliding down it with crouch, and how far below its top one starts to climb over the edge. */
+  climbAccel: 32, ladderSlide: 8, ladderSlideAccel: 70, ladderOver: 1.05,
   jumpBuffer: 0.12, coyote: 0.09,
 } as const;
 
 // ---- Weapons
 
 export type WeaponId = "rifle" | "sniper" | "bow" | "tomahawk" | "minigun" | "knife" | "pistol"
-  | "shotgun" | "smg" | "marksman" | "revolver" | "launcher";
+  | "shotgun" | "smg" | "marksman" | "revolver" | "launcher"
+  | "lmg" | "burst" | "double" | "crossbow" | "carbine" | "lever" | "machine" | "rail";
 export interface WeaponDef {
   id: WeaponId; name: string; summary: string;
   /** What finished someone, for the kill feed. */
@@ -103,6 +110,14 @@ export interface WeaponDef {
   pellets?: { count: number; cone: number };
   /** Set for things that go off where they land: damage at the centre, falling to nothing at the radius. */
   blast?: { radius: number; damage: number };
+  /** Set for guns that fire a few rounds per pull: how many, and the wait after the last. With `aimed`, only down the sights. */
+  salvo?: { count: number; wait: number; aimed: boolean };
+  /** Spins up afresh for every shot, instead of staying ready. */
+  charges?: boolean;
+  /** Set for guns fed one round at a time, which can stop and fire half full: seconds spent before the first and after the last, together. */
+  oneByOne?: number;
+  /** How many times its damage it does to what people build. */
+  breach?: number;
 }
 const RIFLE_RECOIL: WeaponDef["recoil"] = [
   [0.0075, 0], [0.0085, 0.0008], [0.0092, -0.0012], [0.0092, 0.0016], [0.0088, 0.0024], [0.008, 0.0032],
@@ -173,7 +188,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     range: 60, falloffStart: 7, falloffEnd: 24, falloffMin: 0.25, damage: { head: 15, chest: 11, stomach: 10, arms: 8, legs: 8 },
     recoil: [[0.03, 0.004], [0.03, -0.005]], recoilHip: 1.15, recoilCrouch: 0.8, recoilRecover: 8,
     hipSpreadFirst: 0.006, hipSpreadStep: 0, hipSpreadMax: 0.006, moveSpread: 0.008, airSpread: 0.02, adsSpread: 0, sway: 0.0012,
-    speed: 1.02, spin: 0, flight: null, sound: 170, pellets: { count: 10, cone: 0.05 },
+    speed: 1.02, spin: 0, flight: null, sound: 170, pellets: { count: 10, cone: 0.05 }, oneByOne: 0.55,
   },
   {
     id: "smg", name: "Submachine Gun", verb: "sprayed", summary: "Fires on the move without drifting much. Rules a room, loses a field.",
@@ -205,12 +220,16 @@ export const WEAPONS: readonly WeaponDef[] = [
     range: 160, falloffStart: 159, falloffEnd: 160, falloffMin: 1, damage: { head: 40, chest: 40, stomach: 40, arms: 30, legs: 30 },
     recoil: [[0.024, 0.003], [0.024, -0.003]], recoilHip: 1.1, recoilCrouch: 0.8, recoilRecover: 7,
     hipSpreadFirst: 0.008, hipSpreadStep: 0, hipSpreadMax: 0.008, moveSpread: 0.008, airSpread: 0.015, adsSpread: 0.001, sway: 0.0012,
-    speed: 0.95, spin: 0, flight: { speed: 40, gravity: 14, radius: 0.12 }, sound: 90, blast: { radius: 5.5, damage: 78 },
+    speed: 0.95, spin: 0, flight: { speed: 40, gravity: 14, radius: 0.12 }, sound: 90, blast: { radius: 5.5, damage: 78 }, oneByOne: 0.75,
   },
+  ...LATER_WEAPONS,
 ];
-export const WP = { rifle: 0, sniper: 1, bow: 2, tomahawk: 3, minigun: 4, knife: 5, pistol: 6, shotgun: 7, smg: 8, marksman: 9, revolver: 10, launcher: 11 } as const satisfies Record<WeaponId, number>;
+export const WP = { rifle: 0, sniper: 1, bow: 2, tomahawk: 3, minigun: 4, knife: 5, pistol: 6, shotgun: 7, smg: 8, marksman: 9, revolver: 10, launcher: 11,
+  lmg: 12, burst: 13, double: 14, crossbow: 15, carbine: 16, lever: 17, machine: 18, rail: 19 } as const satisfies Record<WeaponId, number>;
 /** Kills that no weapon made. Sent where a weapon index would be. */
-export const CAUSE = { blast: 101, bolt: 102, dog: 103, roadkill: 104, fuel: 105 } as const;
+export const CAUSE = { blast: 101, bolt: 102, dog: 103, roadkill: 104, fuel: 105, sentry: 106, drone: 107, gunship: 108 } as const;
+/** Metres. A gun heard less far than this does not mark whoever fires it on anybody's map. */
+export const QUIET = 60;
 export const RECOIL_DELAY = 0.11;
 export const clampWeapon = (a: unknown) => (Number.isInteger(a) && (a as number) >= 0 && (a as number) < WEAPONS.length ? (a as number) : 0);
 
@@ -244,6 +263,8 @@ export const ITEMS: Record<ItemKind, { name: string; respawn: number }> = {
   rifle: { name: "Assault Rifle", respawn: 180 }, sniper: { name: "Bolt-Action Sniper", respawn: 180 }, bow: { name: "Hunting Bow", respawn: 180 },
   tomahawk: { name: "Tomahawks", respawn: 180 }, minigun: { name: "Pocket Minigun", respawn: 180 }, knife: { name: "Knife", respawn: 180 }, pistol: { name: "Pistol", respawn: 180 },
   shotgun: { name: "Pump Shotgun", respawn: 180 }, smg: { name: "Submachine Gun", respawn: 180 }, marksman: { name: "Marksman Rifle", respawn: 180 }, revolver: { name: "Hand Cannon", respawn: 180 }, launcher: { name: "Grenade Launcher", respawn: 180 },
+  lmg: { name: "Light Machine Gun", respawn: 180 }, burst: { name: "Burst Rifle", respawn: 180 }, double: { name: "Double Barrel", respawn: 180 }, crossbow: { name: "Crossbow", respawn: 180 },
+  carbine: { name: "Silenced Carbine", respawn: 180 }, lever: { name: "Lever-Action", respawn: 180 }, machine: { name: "Machine Pistol", respawn: 180 }, rail: { name: "Charge Rifle", respawn: 180 },
 };
 export const ITEM_REACH = 1.7, ARMOR_MAX = 175;
 export const isWeaponItem = (k: ItemKind): k is WeaponId => k in WP;

@@ -39,7 +39,7 @@ export class Rewards {
     const out: Medal[] = [], add = (name: string, xp: number, tier: number) => out.push({ name, xp, tier });
     if (this.chain > 1) add(MULTI[Math.min(this.chain, 5)]!, 50 * (Math.min(this.chain, 5) - 1), Math.min(3, this.chain - 1));
     const st = STREAKS[this.streak]; if (st) add(st[0], st[1], this.streak >= 8 ? 3 : 2);
-    if (m.weapon === CAUSE.bolt) add("Thunderstruck", 50, 2); else if (m.weapon === CAUSE.dog) add("Good dog", 50, 1); else if (m.weapon === CAUSE.roadkill) add("Roadkill", 50, 2); else if (m.weapon === CAUSE.fuel) add("Barrel of laughs", 50, 2); else if (m.region === 0) add("Headshot", 25, 1);
+    if (m.weapon === CAUSE.bolt) add("Thunderstruck", 50, 2); else if (m.weapon === CAUSE.dog) add("Good dog", 50, 1); else if (m.weapon === CAUSE.roadkill) add("Roadkill", 50, 2); else if (m.weapon === CAUSE.fuel) add("Barrel of laughs", 50, 2); else if (m.weapon === CAUSE.sentry) add("On guard", 50, 1); else if (m.weapon === CAUSE.drone) add("Air mail", 75, 2); else if (m.weapon === CAUSE.gunship) add("Death from above", 50, 2); else if (m.region === 0) add("Headshot", 25, 1);
     if (m.weapon === WP.tomahawk && m.distance >= 15) add("Lumberjack", 75, 2); if (m.weapon === WP.bow && m.distance >= 40) add("Robin Hood", 75, 2);
     if (m.weapon === WP.shotgun && m.distance <= 4) add("Point blank", 25, 1); if (m.weapon === WP.revolver && m.region === 0) add("High noon", 75, 2); if (m.weapon === WP.launcher && m.distance >= 25) add("Special delivery", 75, 2);
     if (m.distance >= 35) add("Long shot", 50, 1);
