@@ -58,6 +58,8 @@ function groundMaterial(world: World, s: Surfaces, wear: THREE.DataTexture, wear
     name: "ground", uniforms: { fwTex: { value: s.color }, fwNr: { value: s.nr }, holeLo: { value: lo }, holeHi: { value: hi }, wear: { value: wear }, wearAt: w }, defines: { HOLES: holes.length },
     vertexPars: `attribute vec4 kind; varying vec4 vKind; varying vec3 vObjN;`, vertex: `vKind = kind; vObjN = normal;`,
     pars: `varying vec4 vKind; varying vec3 vObjN; uniform vec3 holeLo[HOLES], holeHi[HOLES]; uniform sampler2D wear; uniform vec2 wearAt; ${TEX_GLSL} vec3 gNorm; float gRough;
+/** How the wind left the snow: long drifts, and the ridges it cut across them. */
+float snowH(vec2 p) { float a = dot(p, vec2(.82, .57)), b = dot(p, vec2(-.57, .82)); return fwNoise(p * .16) * .75 + fwNoise(vec2(a * .34, b * 1.15) + 9.) * .13 + fwNoise(vec2(a * 1.05 + fwNoise(p * .6) * 1.5, b * 4.6)) * .026 + fwNoise(p * 9.) * .004; }
 struct Lay { vec3 c; vec3 n; float h; };
 Lay lay(vec2 u, float l, float m) { Lay a; a.c = fwAlb2(u, l, m); a.n = fwNrm2(u, l, m); a.h = dot(a.c, vec3(.33)); return a; }
 void over(inout Lay a, Lay b, float w) { float k = clamp((w * 2. - 1.) + (b.h - a.h) * 1.1 + (w - .5) * .6, 0., 1.); k = mix(w, smoothstep(.0, 1., k), .75) * step(.001, w); a.c = mix(a.c, b.c, k); a.n = mix(a.n, b.n, k); a.h = mix(a.h, b.h, k); }`,
@@ -80,7 +82,10 @@ void over(inout Lay a, Lay b, float w) { float k = clamp((w * 2. - 1.) + (b.h - 
     float dark = max(1. - smoothstep(.0, .028, abs(lie - .5)), (1. - smoothstep(.0, .02, abs(split - .52))) * .8); rc *= 1. - .62 * dark * near; rn += vec3(0., (lie - .5) * 3.2, 0.) * near; rc *= vec3(.7, .7, .69);
     vec3 wide = fwAlb(P.xz * .012 + P.y * .009, 4.); rc = mix(rc, rc * (.55 + wide * 2.1), 1. - near * .6); float moss = smoothstep(.5, .75, mid * .7 + N.y * .5 - dry * .6 - smoothstep(240., 300., P.y)); rc = mix(rc, fwAlb(P.xz / 1.3, 6.) * vec3(.42, .44, .29), moss * .7);
     c = mix(c, rc, rk); n = normalize(mix(n, normalize(N + rn * 1.35), rk)); r = mix(r, rr, rk); }
-  c = mix(c, vec3(.8, .84, .9) * (.9 + .1 * sm), snow); r = mix(r, .55, snow); n = normalize(mix(n, N, snow * .8));
+  if (snow > .002) { // It fills the low places first, and stones stand out of it
+    float lum = dot(c, vec3(.33)), lie2 = snow * (1. - worn * .55) + (.3 - clamp(lum * 2.4, 0., 1.)) * .55 * near + (fwNoise(P.xz * 2.3) - .5) * .34 * (1. - snow * .5); snow = smoothstep(.3, .62, lie2); float e = .09, fine = 1. - smoothstep(25., 160., dist), h0 = snowH(P.xz); vec2 sl = vec2(snowH(P.xz + vec2(e, 0.)) - h0, snowH(P.xz + vec2(0., e)) - h0) / e; vec3 sN = normalize(N + vec3(-sl.x, 0., -sl.y) * mix(.4, 2.1, fine));
+    float crust = smoothstep(.42, .7, fwNoise(P.xz * .33 + 4.)); vec3 sc2 = mix(vec3(.6, .635, .69), vec3(.47, .515, .585), crust * .7) * (.93 + .07 * sm); vec2 gl = floor(P.xz * 70.); float gr = fract(sin(dot(gl, vec2(12.99, 78.23))) * 43758.5), spark = step(.986, gr) * (1. - smoothstep(4., 15., dist)); sN = normalize(sN + vec3(fract(gr * 977.) - .5, 0., fract(gr * 613.) - .5) * spark * 1.6);
+    c = mix(c, sc2, snow); r = mix(r, mix(mix(.72, .42, crust), .12, spark), snow); n = normalize(mix(n, sN, snow)); }
   float far = smoothstep(120., 900., dist) * (1. - snow) * (1. - rk); c = mix(c, mix(vec3(.028, .038, .026), vec3(.075, .07, .045), dry) * (.75 + .7 * mid), far * .75); // Woods, seen from far away
   float damp = fwWet * (1. - snow) * (1. - dry * .7); float pud = smoothstep(.6, .68, fwFbm(P.xz * .42 + 2.) + worn * .1 + damp * .05 - steep * 2.5 - (a.h - .15) * .25) * smoothstep(.25, .7, damp) * (1. - rk) * smoothstep(.2, .7, worn + vKind.y * .5); c *= 1. - .42 * damp; r = mix(r, r * .68, damp * .8); c = mix(c, c * .55, pud); r = mix(r, .04, pud); n = normalize(mix(n, vec3(0., 1., 0.), pud * .96)); float water = smoothstep(.9, 1., vKind.y); c *= 1. - .35 * water; r *= 1. - .45 * water;
   gNorm = n; gRough = clamp(r, .04, 1.); diffuseColor.rgb = c; }`,

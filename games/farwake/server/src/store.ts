@@ -1,10 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Drop, Record0 } from "../../shared/src/protocol.ts";
 import type { Pack } from "../../shared/src/items.ts";
 import type { Part } from "../../shared/src/stitch.ts";
 
+/** Raise it when something is saved that an older server cannot read, such as a new kind of part. The first start after that keeps a copy from before. */
+export const FORMAT = 2, KEEP = 7;
 /** Steps from an older file to the present one, in order. Never change one that has shipped; add another. */
 const MIGRATIONS = [
   `CREATE TABLE players(key TEXT PRIMARY KEY, serial TEXT UNIQUE NOT NULL, name TEXT NOT NULL, doc TEXT NOT NULL, seen INTEGER NOT NULL);
@@ -58,5 +60,11 @@ export class Store {
   report(at: number, by: string, who: string, what: string): void { this.db.prepare("INSERT INTO reports(at,by,who,what) VALUES(?,?,?,?)").run(at, by, who, what); }
   /** A whole copy that can be opened on its own. */
   backup(to: string): void { this.db.prepare("VACUUM INTO ?").run(to); }
+  /** Copies beside the save: one from before each change of format, which stays, and one a day, of which the last seven stay. Says what it wrote. */
+  copies(file: string, now: number): string | null {
+    const dir = join(dirname(file), "copies"), was = Number(this.meta("format") ?? 1), fresh = !this.db.prepare("SELECT 1 FROM players LIMIT 1").get(); if (fresh) { this.setMeta("format", String(FORMAT)); return null; } mkdirSync(dir, { recursive: true });
+    if (was < FORMAT) { const to = join(dir, `before-format-${FORMAT}.sqlite`); if (!existsSync(to)) this.backup(to); this.setMeta("format", String(FORMAT)); return to; }
+    const to = join(dir, `day-${new Date(now).toISOString().slice(0, 10)}.sqlite`); if (existsSync(to)) return null; this.backup(to); for (const f of readdirSync(dir).filter((q) => q.startsWith("day-")).sort().slice(0, -KEEP)) rmSync(join(dir, f)); return to;
+  }
   close(): void { this.db.close(); }
 }
