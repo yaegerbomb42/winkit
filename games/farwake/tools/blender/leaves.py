@@ -5,7 +5,7 @@ import numpy as np
 from mathutils import Vector, Matrix
 from PIL import Image
 from scipy.ndimage import uniform_filter
-out = sys.argv[1]; R = random.Random(11); C = 512
+out = sys.argv[1]; R = random.Random(11); C = 1024
 class Bag:
     def __init__(s): s.v = []; s.f = []; s.c = []; s.t = []
     def quad(s, p, d, w, up, col, thru, bend=0.0, taper=0.15, seg=2, fold=0.0):
@@ -42,13 +42,13 @@ def bough(b, col):
         t = i / (n - 1)
         for s in ((-1, 1) if i < n - 1 else (0,)):
             a = math.radians(R.uniform(34, 58)) * s; k = (.12 + .17 * (1 - t) ** .7) * R.uniform(.75, 1.15); o = R.choice(one); m = Matrix.Translation(base + Vector((.06 + .74 * t, 0, R.uniform(-.02, .02)))) @ Matrix.Rotation(a, 4, "Z") @ Matrix.Rotation(R.uniform(-.5, .5), 4, "X") @ Matrix.Scale(k, 4) @ Matrix.Translation((.47, 0, 0)); j = len(b.v); b.v += [m @ v for v in o.v]; b.c += [tuple(x * R.uniform(.8, 1.2) for x in c) for c in o.c]; b.t += o.t; b.f += [tuple(q + j for q in f) for f in o.f]
-def leafy(b, col, n=46, lw=.075, L=.9):
+def leafy(b, col, n=46, lw=.05, L=.9):
     bark = (.09, .07, .055); base = Vector((-.47, 0, 0)); d = Vector((L, 0, 0)); prev = base
     for i in range(1, 9): q = base + d * (i / 8) + Vector((0, math.sin(i * 1.1) * .012, 0)); b.rod(prev, q, .008 * (1 - i / 10), .008 * (1 - (i + 1) / 10), bark); prev = q
-    for i in range(13):
-        t = .1 + .85 * i / 13; s = 1 if i % 2 else -1; l = .36 * (1 - t * .7) * R.uniform(.75, 1.1); a = s * math.radians(R.uniform(35, 58)); q = base + d * t; v = Vector((math.cos(a), math.sin(a), 0)) * l; b.rod(q, q + v, .004, .0015, bark)
-        for k in range(9):
-            tt = (k + .6) / 9; s2 = 1 if k % 2 else -1; a2 = a + s2 * math.radians(R.uniform(30, 75)); p = q + v * tt; ll = lw * R.uniform(.7, 1.15); o = Vector((math.cos(a2), math.sin(a2), R.uniform(-.35, .35))).normalized(); b.quad(p + o * .012, o * ll, ll * .72, (UP + Vector((R.uniform(-.5, .5), R.uniform(-.5, .5), 0))).normalized(), hue(col, .22), .6, .18, .02, 4, .06)
+    for i in range(19):
+        t = .1 + .85 * i / 19; s = 1 if i % 2 else -1; l = .36 * (1 - t * .7) * R.uniform(.75, 1.1); a = s * math.radians(R.uniform(35, 58)); q = base + d * t; v = Vector((math.cos(a), math.sin(a), 0)) * l; b.rod(q, q + v, .004, .0015, bark)
+        for k in range(13):
+            tt = (k + .6) / 13; s2 = 1 if k % 2 else -1; a2 = a + s2 * math.radians(R.uniform(30, 75)); p = q + v * tt; ll = lw * R.uniform(.7, 1.15); o = Vector((math.cos(a2), math.sin(a2), R.uniform(-.35, .35))).normalized(); b.quad(p + o * .012, o * ll, ll * .72, (UP + Vector((R.uniform(-.5, .5), R.uniform(-.5, .5), 0))).normalized(), hue(col, .22), .6, .18, .02, 4, .06)
 def fern(b, col):
     base = Vector((-.48, 0, 0)); L = .95; prev = base
     for i in range(1, 17): t = i / 16; q = base + Vector((L * t, 0, 0)); b.rod(prev, q, .006 * (1 - t * .85), .006 * (1 - t * .85), (.12, .12, .05)); prev = q
@@ -70,7 +70,7 @@ def blades(b, col, tip):
         m = R.random() ** 1.6; c = tuple(p * (1 - m) + q * m for p, q in zip(col, tip)); w = R.uniform(.006, .0115); z = R.uniform(0, .05)
         for k in range(n):
             t0, t1 = k / n, (k + 1) / n; s = (pts[k + 1] - pts[k]).cross(UP).normalized(); j = len(b.v); w0, w1 = w * (1 - t0 ** 2 * .95), w * (1 - t1 ** 2 * .95); h = Vector((0, 0, z)); b.v += [pts[k] - s * w0 + h, pts[k] + s * w0 + h, pts[k + 1] + s * w1 + h, pts[k + 1] - s * w1 + h]; b.c += [tuple(x_ * (.5 + .75 * t) for x_ in hue(c, .05)) for t in (t0, t0, t1, t1)]; b.t += [.5] * 4; b.f.append((j, j + 1, j + 2, j + 3))
-G = (.035, .062, .026); jobs = [lambda b: spruce(b, G), lambda b: bough(b, (.038, .064, .026)), lambda b: leafy(b, (.085, .125, .03)), lambda b: leafy(b, (.16, .13, .03), lw=.062), lambda b: fern(b, (.075, .115, .028)), lambda b: fern(b, (.15, .085, .034)), lambda b: heath(b, (.06, .075, .035), (.2, .07, .13)), lambda b: blades(b, (.075, .105, .03), (.32, .25, .12))]
+G = (.035, .062, .026); jobs = [lambda b: spruce(b, G), lambda b: bough(b, (.038, .064, .026)), lambda b: leafy(b, (.085, .125, .03)), lambda b: leafy(b, (.16, .13, .03), lw=.044), lambda b: fern(b, (.075, .115, .028)), lambda b: fern(b, (.15, .085, .034)), lambda b: heath(b, (.06, .075, .035), (.2, .07, .13)), lambda b: blades(b, (.075, .105, .03), (.32, .25, .12))]
 def shoot(bag, kind):
     bpy.ops.wm.read_factory_settings(use_empty=True); s = bpy.context.scene; s.render.engine = "CYCLES"; s.cycles.samples = 12; s.cycles.use_denoising = False; s.render.resolution_x = s.render.resolution_y = C; s.render.film_transparent = True; s.view_settings.view_transform = "Raw"; s.render.image_settings.file_format = "OPEN_EXR"; s.render.image_settings.color_mode = "RGBA"
     me = bpy.data.meshes.new("m"); me.from_pydata([tuple(v) for v in bag.v], [], bag.f); a = me.color_attributes.new("c", "FLOAT_COLOR", "POINT"); a.data.foreach_set("color", [x for c, t in zip(bag.c, bag.t) for x in ((*c, 1) if kind == "c" else (t, t, t, 1))]); o = bpy.data.objects.new("o", me); s.collection.objects.link(o); m = bpy.data.materials.new("m"); m.use_nodes = True; nt = m.node_tree; nt.nodes.clear(); e = nt.nodes.new("ShaderNodeEmission"); q = nt.nodes.new("ShaderNodeOutputMaterial"); nt.links.new(e.outputs[0], q.inputs[0])
@@ -83,9 +83,9 @@ for i, j in enumerate(jobs):
     b = Bag(); j(b); c = shoot(b, "c"); n = shoot(b, "n"); t = shoot(b, "t"); a = shoot(b, "a"); y, x = (i // 4) * C, (i % 4) * C; al = c[..., 3:4]; rgb = np.where(al > .02, c[..., :3] / np.maximum(al, .02), 0); full = rgb.copy(); m = (al > .3).astype(np.float32)
     # Colour runs on past the edges, so that small sizes do not turn dark
     acc = rgb * m; w = m.copy()
-    for r in (2, 4, 8, 16, 32, 64): 
+    for r in (2, 4, 8, 16, 32, 64, 128): 
         bl = lambda q: uniform_filter(q, (2 * r + 1, 2 * r + 1, 1), mode="constant")
         A, W = bl(acc), bl(w); full = np.where((w < .5) & (W > 1e-4), A / np.maximum(W, 1e-4), np.where(w < .5, full, rgb)); acc = np.where(w > .5, acc, np.where(W > 1e-4, full, 0)); w = np.where(W > 1e-4, 1, w)
     nn = n[..., :3] / np.maximum(n[..., 3:4], .02); nn = np.where(nn[..., 2:3] < .5, 1 - nn, nn); nn = np.where(al > .1, nn, .5); sheet[y:y + C, x:x + C] = np.dstack([np.clip(full, 0, 1) ** (1 / 2.2), al]); nt_[y:y + C, x:x + C] = np.dstack([nn[..., 0], nn[..., 1], np.where(al[..., 0] > .1, t[..., 0], .4), np.where(al[..., 0] > .1, a[..., 0] / np.maximum(a[..., 3], .02), 1)]); print("leaf", i, "faces", len(b.f), "cover", round(float((al > .5).mean()), 2), flush=True)
-Image.fromarray((np.clip(sheet, 0, 1) * 255).astype(np.uint8)).save(f"{out}_color.webp", quality=88, alpha_quality=92, exact=True); Image.fromarray((np.clip(nt_, 0, 1) * 255).astype(np.uint8)).save(f"{out}_nt.webp", quality=88, exact=True)
+Image.fromarray((np.clip(sheet, 0, 1) * 255).astype(np.uint8)).save(f"{out}_color.webp", quality=84, alpha_quality=90, exact=True); Image.fromarray((np.clip(nt_, 0, 1) * 255).astype(np.uint8)).save(f"{out}_nt.webp", quality=80, exact=True)
 bg = Image.new("RGB", (C * 4, C * 2), (120, 130, 140)); im = Image.open(f"{out}_color.webp"); bg.paste(im, (0, 0), im); bg.resize((1400, 700)).save("/home/claude/shots/leaves.jpg")
