@@ -34,14 +34,22 @@ export class Kit {
     return this;
   }
   box(sx: number, sy: number, sz: number, p: V, r?: V) { return this.add(new THREE.BoxGeometry(sx, sy, sz), p, r); }
-  round(sx: number, sy: number, sz: number, rad: number, p: V, r?: V, seg = this.corner) { return this.add(new RoundedBoxGeometry(sx, sy, sz, seg, Math.min(rad, sx / 2.01, sy / 2.01, sz / 2.01)), p, r); }
+  /** Rounded boxes come out square and capsules short of points, for what is only seen from a distance. */
+  plain = false;
+  round(sx: number, sy: number, sz: number, rad: number, p: V, r?: V, seg = this.corner) { if (this.plain) return this.box(sx, sy, sz, p, r); return this.add(new RoundedBoxGeometry(sx, sy, sz, seg, Math.min(rad, sx / 2.01, sy / 2.01, sz / 2.01)), p, r); }
   cyl(r0: number, r1: number, h: number, p: V, r?: V, seg = 12, open = false) { return this.add(new THREE.CylinderGeometry(r0, r1, h, seg, 1, open), p, r); }
   ball(rad: number, p: V, s: V = [1, 1, 1], r?: V, seg = 12) { return this.add(new THREE.SphereGeometry(rad, seg, Math.ceil(seg * 0.7)), p, r, s); }
-  capsule(rad: number, len: number, p: V, r?: V, seg = 9, s?: V) { return this.add(new THREE.CapsuleGeometry(rad, len, 3, seg), p, r, s); }
+  capsule(rad: number, len: number, p: V, r?: V, seg = 9, s?: V) { return this.add(new THREE.CapsuleGeometry(rad, len, this.plain ? 1 : 3, this.plain ? Math.min(seg, 6) : seg), p, r, s); }
   /** A turned shape: radius at each height, top to bottom. `s` flattens it. */
   turned(profile: [number, number][], p: V, seg = 12, s: V = [1, 1, 1], r?: V) { return this.add(new THREE.LatheGeometry(profile.map(([y, q]) => new THREE.Vector2(q, y)).reverse(), seg), p, r, s); }
   /** A tapered rod between two points. */
   rod(a: V, b: V, ra: number, rb: number, seg = 8) { const d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]), l = d.length(), e = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, d.divideScalar(l))); return this.cyl(rb, ra, l, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], [e.x, e.y, e.z], seg); }
+  /** Shapes that are drawn on their own but reshaped along with the rest: scans. */
+  beside: THREE.BufferGeometry[] = [];
+  /** How many parts there are so far, to `reshape` only what comes after. */
+  get count(): number { return this.parts.length; }
+  /** Moves the corners of every part added since `from`: a barrel drawn out, a magazine made deeper. For stretching along an axis; the normals stay. */
+  reshape(from: number, move: (p: THREE.Vector3) => void) { const p = new THREE.Vector3(); for (const g of [...this.parts.slice(from), ...this.beside]) { const a = g.attributes.position!; for (let i = 0; i < a.count; i++) { move(p.fromBufferAttribute(a, i)); a.setXYZ(i, p.x, p.y, p.z); } a.needsUpdate = true; } return this; }
   build() { const g = mergeGeometries(this.parts); this.parts = []; return g; }
 }
 

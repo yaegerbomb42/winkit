@@ -59,20 +59,23 @@ export function addPistolMagazine(k: Kit, detail: boolean): void {
 export function addPistol(k: Kit, detail: boolean): void { addPistolFrame(k, detail); addPistolSlide(k, detail); addPistolMagazine(k, detail); }
 
 /** Held like a hammer: the handle runs down through the fist and the blade stands out of the top of it, edge forward. */
-export function addKnife(k: Kit, detail: boolean): void {
+export interface Blade { /** Length next to the usual one, and what it is finished in. */ long?: number; black?: boolean; hooked?: boolean; cord?: boolean; weight?: boolean; stone?: boolean; /** A loop to pull it out by. */ ring?: boolean }
+export function addKnife(k: Kit, detail: boolean, how: Blade = {}): void {
   const was = k.base.clone(); k.base.multiply(new THREE.Matrix4().makeTranslation(0.002, -0.046, 0.03)).multiply(new THREE.Matrix4().makeRotationX(-RAKE));
-  const L = 0.185, B = 0.058; // Blade length, and where it starts above the middle of the handle
+  const L = 0.185 * (how.long ?? 1), B = 0.058, tip = how.hooked ? -0.012 : 0; // Blade length, and where it starts above the middle of the handle
   // Flat stock with a clip point, then two ground bevels meeting at the edge. Points are [z, y]; -z is the edge side
-  k.paint(0x3a3e41, 0.5, 0.75); cut(k, [[-0.004, B], [0.014, B], [0.014, B + L * 0.62], [0.009, B + L * 0.74], [-0.0035, B + L * 0.985], [-0.0055, B + L * 0.9], [-0.004, B + L * 0.7]], 0.0046, 0.0006, 0, undefined, detail);
-  const edge: [Pt, Pt][] = [[[-0.004, B + 0.012], [-0.0165, B + 0.016]], [[-0.004, B + L * 0.35], [-0.0175, B + L * 0.35]], [[-0.004, B + L * 0.7], [-0.0165, B + L * 0.68]], [[-0.0052, B + L * 0.88], [-0.0115, B + L * 0.86]], [[-0.004, B + L * 0.985], [-0.0045, B + L]]];
+  k.paint(how.black ? 0x141617 : 0x3a3e41, 0.5, how.black ? 0.3 : 0.75); cut(k, [[-0.004, B], [0.014, B], [0.014, B + L * 0.62], [0.009, B + L * 0.74], [-0.0035 + tip, B + L * 0.985], [-0.0055, B + L * 0.9], [-0.004, B + L * 0.7]], 0.0046, 0.0006, 0, undefined, detail);
+  const edge: [Pt, Pt][] = [[[-0.004, B + 0.012], [-0.0165, B + 0.016]], [[-0.004, B + L * 0.35], [-0.0175, B + L * 0.35]], [[-0.004, B + L * 0.7], [-0.0165, B + L * 0.68]], [[-0.0052, B + L * 0.88], [-0.0115, B + L * 0.86]], [[-0.004 + tip, B + L * 0.985], [-0.0045 + tip * 1.4, B + L]]];
   const p: number[] = [], tri = (...v: number[][]): void => { for (const q of v) p.push(...q); }; for (const s of [1, -1]) for (let i = 0; i < edge.length - 1; i++) {
     const [a, b] = edge[i]!, [c, d] = edge[i + 1]!, x = s * 0.0023, A = [x, a[1], a[0]], E = [0, b[1], b[0]], C = [i === edge.length - 2 ? 0 : x, c[1], c[0]], D = [0, d[1], d[0]]; if (s > 0) { tri(A, C, E); tri(E, C, D); } else { tri(A, E, C); tri(E, D, C); }
   }
-  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(p, 3)); g.computeVertexNormals(); k.paint(0xd3d8db, 0.16, 0.95).add(g, [0, 0, 0]);
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(p, 3)); g.computeVertexNormals(); k.paint(how.black ? 0x2a2d30 : 0xd3d8db, how.black ? 0.4 : 0.16, how.black ? 0.6 : 0.95).add(g, [0, 0, 0]);
   if (detail) { k.paint(0x24272a, 0.6, 0.6).box(0.0049, L * 0.46, 0.0036, [0, B + L * 0.3, 0.006]); k.paint(0x4b5054, 0.4, 0.8); for (let i = 0; i < 9; i++) k.box(0.0052, 0.0022, 0.004, [0, B + 0.012 + i * 0.0046, 0.0135], [0.5, 0, 0]); } // Fuller, thumb jimping
   // Guard, leather washers, pommel
   k.paint(0x24272a, 0.42, 0.8).round(0.0125, 0.0055, 0.05, 0.0025, [0, B - 0.002, -0.001]).ball(0.0042, [0, B - 0.0015, -0.0265]).ball(0.0042, [0, B - 0.0015, 0.0245]);
-  const n = detail ? 15 : 3; for (let i = 0; i < n; i++) { const t = (i + 0.5) / n, y = B - 0.005 - t * 0.108, r = 0.0128 + Math.sin(t * Math.PI) * 0.0022; k.paint(i % 5 === 2 ? 0x2a1a10 : i % 2 ? 0x6a4126 : 0x5a3620, 0.72).cyl(r, r, 0.108 / n - (detail ? 0.0007 : 0), [0, y, 0], undefined, detail ? 20 : 8); if (detail) k.paint(0x20130b, 0.85).cyl(r - 0.0009, r - 0.0009, 0.0012, [0, y - 0.054 / n, 0], undefined, 16); }
+  const n = detail ? 15 : 3, dyed = [0x7c7a3f, 0x5f5e30, 0x8d8b52]; for (let i = 0; i < n; i++) { const t = (i + 0.5) / n, y = B - 0.005 - t * 0.108, r = 0.0128 + Math.sin(t * Math.PI) * 0.0022; k.paint(how.cord ? dyed[i % 3]! : i % 5 === 2 ? 0x2a1a10 : i % 2 ? 0x6a4126 : 0x5a3620, 0.72).cyl(r, r, 0.108 / n - (detail ? 0.0007 : 0), [0, y, 0], undefined, detail ? 20 : 8); if (detail) k.paint(0x20130b, 0.85).cyl(r - 0.0009, r - 0.0009, 0.0012, [0, y - 0.054 / n, 0], undefined, 16); }
   k.paint(0x2b2f32, 0.4, 0.8).turned([[0.006, 0.012], [0.004, 0.0165], [-0.007, 0.0165], [-0.011, 0.012], [-0.0115, 0.0001]], [0, B - 0.118, 0], detail ? 20 : 8).paint(BRIGHT, 0.3, 0.85).cyl(0.004, 0.004, 0.002, [0, B - 0.13, 0], undefined, 10);
+  if (how.ring) k.paint(0xc8642a, 0.6, 0.1).add(new THREE.TorusGeometry(0.013, 0.0028, detail ? 9 : 5, detail ? 26 : 9), [0, B - 0.143, 0], [0, H, 0]);
+  if (how.weight) k.paint(0xa88442, 0.3, 0.85).ball(0.021, [0, B - 0.136, 0], [1, 0.8, 1], undefined, detail ? 20 : 7); if (how.stone) k.paint(0x3a2a1c, 0.85).rod([0, B - 0.128, 0], [0.012, B - 0.16, 0.014], 0.0016, 0.0016, 6).paint(0x8a8f8c, 0.95).round(0.011, 0.05, 0.016, 0.003, [0.014, B - 0.186, 0.016], [0.1, 0, 0.1]);
   k.base.copy(was);
 }

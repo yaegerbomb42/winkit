@@ -68,6 +68,7 @@ export class Game {
     this.view = new View(canvas); this.lobby = new LobbyStage(this.view.scene, this.view.quality); this.input = new Input(canvas); this.predict = new Predictor(this.phys); this.killcam = new KillCam(this.view, this.phys, this.audio); this.audio.volume = settings.volume;
     this.input.onGesture = () => this.audio.unlock(); this.input.onLook = (dx, dy) => this.view.vm?.look(dx, dy);
     this.drop = new DropShow(this.view, this.audio); this.streaks = new StreakBoard(this.view, this.audio, ui); this.input.onStreak = () => { if (this.alive && this.streaks.list.length) this.net.send("streak", {}); };
+    this.input.onInspect = () => this.view.vm?.inspect();
     this.input.onBuild = (act, i) => this.onBuild(act, i);
     this.input.onWatch = (dir) => this.cycleWatch(dir);
     this.net = new Net(this.handlers());

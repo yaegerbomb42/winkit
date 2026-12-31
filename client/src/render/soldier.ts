@@ -7,14 +7,17 @@ import { Kit, kitMaterial, setSkin } from "./kit";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { HOLDS, addWorldWeapon } from "./weapons";
 
-const HEAVY = 100, FAR = 1000; let plates: THREE.BufferGeometry | null = null;
+const HEAVY = 100, FAR = 1000, FITS = 10000, /** Joined bodies kept for guns with parts on. */ MOST_FITTED = 96; let plates: THREE.BufferGeometry | null = null;
 const v = () => new THREE.Vector3();
 const t1 = v(), t2 = v(), t3 = v(), qa = new THREE.Quaternion(), ma = new THREE.Matrix4();
 
 let near: THREE.BufferGeometry | null = null, far: THREE.BufferGeometry, arms: THREE.BufferGeometry[] = []; const joined = new Map<number, THREE.BufferGeometry>();
 /** Bodies are built once and shared; joined with what a soldier carries, each is a single draw call. */
-export function warmSoldiers(pbr: boolean): void { if (near) return; far = buildBody(false); near = pbr ? buildBody(true) : far; arms = WEAPONS.map((_, i) => { const k = new Kit(); k.bone = B.gun; addWorldWeapon(k, i); return k.build(); }); }
-function outfit(weapon: number, heavy: boolean, plain: boolean): THREE.BufferGeometry { const key = weapon + (heavy ? HEAVY : 0) + (plain ? FAR : 0); let g = joined.get(key); if (!g) joined.set(key, (g = mergeGeometries([plain ? far : near!, arms[weapon] ?? arms[0]!, ...(heavy ? [(plates ??= buildPlates())] : [])]))); return g; }
+export function warmSoldiers(pbr: boolean): void { if (near) return; far = buildBody(false); near = pbr ? buildBody(true) : far; arms = WEAPONS.map((_, i) => arm(i, 0)); }
+function arm(weapon: number, fit: number): THREE.BufferGeometry { const k = new Kit(); k.bone = B.gun; addWorldWeapon(k, weapon, fit); return k.build(); }
+/** Lets go of the oldest body with a fitted gun. Should somebody still wear it, three.js just uploads it again. */
+function forget(): void { const old = [...joined.keys()].filter((k) => k >= FITS); if (old.length > MOST_FITTED) { joined.get(old[0]!)!.dispose(); joined.delete(old[0]!); } }
+function outfit(weapon: number, heavy: boolean, plain: boolean, fit = 0): THREE.BufferGeometry { const key = weapon + (heavy ? HEAVY : 0) + (plain ? FAR : 0) + fit * FITS; let g = joined.get(key); if (!g) { joined.set(key, (g = mergeGeometries([plain ? far : near!, fit ? arm(weapon, fit) : arms[weapon] ?? arms[0]!, ...(heavy ? [(plates ??= buildPlates())] : [])]))); if (fit) forget(); } return g; }
 /** Metres at which the plain body takes over, and at which the detailed one comes back: apart, so that nobody flickers between them. */
 const PLAIN_AT = 34, SHARP_AT = 28;
 /** Middle and reach of a body, standing. Only for sorting; without it three.js walks through every point of the body on the very frame somebody appears. */
@@ -48,9 +51,10 @@ export class Soldier {
     this.glow = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.7, 1.9, 16, 1, true), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
     this.glow.position.y = 0.95; this.root.add(this.glow);
   }
-  setWeapon(weapon: number, heavy = false): void { if (weapon === this.weapon && heavy === this.heavy) return; this.weapon = weapon; this.heavy = heavy; this.dress(); }
+  private fit = 0;
+  setWeapon(weapon: number, heavy = false, fit = 0): void { if (weapon === this.weapon && heavy === this.heavy && fit === this.fit) return; this.weapon = weapon; this.fit = fit; this.heavy = heavy; this.dress(); }
   private plain = false;
-  private dress(): void { this.mesh.geometry = outfit(this.weapon, this.heavy, this.plain); }
+  private dress(): void { this.mesh.geometry = outfit(this.weapon, this.heavy, this.plain, this.fit); }
   /** `metres` as they look through the scope: somebody zoomed in on is near. */
   setDistance(metres: number): void { const plain = metres > (this.plain ? SHARP_AT : PLAIN_AT); if (plain !== this.plain) { this.plain = plain; this.dress(); } }
   /** Gold on the head of whoever won the last match. */
@@ -115,7 +119,7 @@ export class Soldier {
 
   /** `carried` is the speed of the floor they stand on, which their legs have no part in. `ground` is what they can hold on to and step on. */
   update(e: EntitySample, dt: number, carried: { x: number; z: number } | null = null, ground: WorldPhysics | null = null) {
-    this.setWeapon(e.weapon, (e.flags & FL.juggernaut) !== 0); const H = HOLDS[e.weapon] ?? HOLDS[0]!, big = e.size, f = e.flags, sinY = Math.sin(e.yaw), cosY = Math.cos(e.yaw);
+    this.setWeapon(e.weapon, (e.flags & FL.juggernaut) !== 0, e.fit ?? 0); const H = HOLDS[e.weapon] ?? HOLDS[0]!, big = e.size, f = e.flags, sinY = Math.sin(e.yaw), cosY = Math.cos(e.yaw);
     const seat = f & FL.car ? 2 : f & FL.atv ? 1 : 0, glow = f & FL.shield ? POWER_HEX[3]! : f & FL.mega ? POWER_HEX[2]! : f & FL.flash ? POWER_HEX[1]! : 0;
     const gm = this.glow.material as THREE.MeshBasicMaterial; gm.color.setHex(glow || 0xffffff); gm.opacity = glow ? 0.28 : 0; this.glow.scale.setScalar(e.size); this.glow.position.y = 0.95 * e.size;
     if (Number.isNaN(this.lx)) { this.lx = e.x; this.lz = e.z; this.speed = 0; }
