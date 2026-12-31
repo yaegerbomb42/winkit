@@ -11,6 +11,8 @@ import { arm, idOf, matchOf, place, player, revive, server, sleep, until } from 
 
 const OUT = process.env.OUT ?? "portal", RAW = process.env.RAW ?? `${OUT}/raw`, FPS = 60, COVER_SECONDS = 0.5;
 const SHAPES = { landscape: { w: 1920, h: 1080, cover: "cover-1920x1080.png" }, portrait: { w: 1080, h: 1620, cover: "cover-800x1200.png" } };
+/** Firing ends the protection, so whoever is filmed also has to outlive any one hit. Still 100 in the lowest byte. */
+const TOUGH = 100 + 256 * 100;
 /** The street east towards the bridge. */
 const ROAD = { z: 50, from: -88 }, CLEAR_SKY = 0;
 const wanted = process.argv[2], shapes = Object.entries(SHAPES).filter(([k]) => !wanted || k === wanted);
@@ -36,8 +38,8 @@ async function film(name, { w, h, cover }) {
   const p = await player("Rae", { preset: "high", w, h, args: ["--enable-gpu", "--use-angle=metal"], extra: { lens: false } }), clips = [];
   await p.click(".play"); const code = await until(() => p.g((g) => g.me && g.state?.code), "match"), room = matchMaker.getLocalRoomById(code), m = matchOf(code), id = await idOf(p), me = () => m.players.get(id);
   await until(() => m.phaseEnd, "clock"); m.phaseEnd = m.tickNo + 30; await until(() => m.phase === "countdown", "countdown"); bots(m).forEach((q, i) => { q.look = packLook({ skin: 1 + (i % 6), crater: i % 4, trail: i % 4, pose: 0 }); }); m.sky = CLEAR_SKY; room.sync();
-  await until(() => m.phase === "live", "live", 20000); m.zone.start = m.tickNo + 1e7; await p.enter(); const guard = setInterval(() => { const q = me(); if (q?.alive) { q.health = 100; q.protectedUntil = Infinity; } m.crates.next = Infinity; }, 30);
-  const clip = async (what, act) => { await start(p); const t = Date.now(); await act(); const s = (Date.now() - t) / 1000; clips.push({ file: await stop(p, `${RAW}/${name}-${what}.webm`), what, s }); console.log(name, what, s.toFixed(1)); };
+  await until(() => m.phase === "live", "live", 20000); m.zone.start = m.tickNo + 1e7; await p.enter(); const guard = setInterval(() => { const q = me(); if (q?.alive) { q.health = TOUGH; q.protectedUntil = Infinity; } m.crates.next = Infinity; }, 30);
+  const clip = async (what, act) => { await start(p); const t = Date.now(); await act(); if (!me()?.alive) throw new Error(`${name} ${what}: died while filming`); const s = (Date.now() - t) / 1000; clips.push({ file: await stop(p, `${RAW}/${name}-${what}.webm`), what, s }); console.log(name, what, s.toFixed(1)); };
   await clip("drop", async () => { await sleep(2500); await p.page.keyboard.press("Space", { delay: 60 }); await sleep(900); await follow(p, [ROAD.from + 20, 1, ROAD.z]); await until(() => me().sim.y < 1.5 && me().sim.grounded, "down", 60000); await sleep(1300); });
   const ready = async (weapon) => { away(m); arm(m, id, weapon); place(m, id, ROAD.from, ROAD.z); await follow(p, [ROAD.from + 30, 1.5, ROAD.z]); await sleep(1500); };
   const earn = (what) => { me().earned = [what]; m.sink.send(id, "earned", { list: [what], streak: 0 }); };
