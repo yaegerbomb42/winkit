@@ -47,7 +47,7 @@ export class Minimap {
       if (!full) { const dx = z.x - x0, dz = z.z - z0, d = Math.hypot(dx, dz), r = (w / 2) / scale; if (d > r) { c.fillStyle = "#8fe0c8"; c.beginPath(); c.arc(x0 + (dx / d) * (r - 7 * u), z0 + (dz / d) * (r - 7 * u), 4 * u, 0, 7); c.fill(); } }
     }
     for (const q of g.view.crates.list()) { // Everybody sees these, however far: they sit on the rim until they are in range
-      const dx = q.x - x0, dz = q.z - z0, d = Math.hypot(dx, dz), r = (w / 2) / scale - 9 * u, far = !full && d > r, x = far ? x0 + (dx / d) * r : q.x, y = far ? z0 + (dz / d) * r : q.z, hot = POWER_COLOR[q.power] ?? "#fff", s = (far ? 4.2 : 5.4) * u, beat = 1 + 0.18 * Math.sin(performance.now() / 180);
+      const dx = q.x - x0, dz = q.z - z0, d = Math.hypot(dx, dz), r = (w / 2) / scale - 9 * u, far = !full && d > r, x = far ? x0 + (dx / d) * r : q.x, y = far ? z0 + (dz / d) * r : q.z, hot = q.team ? "#3ed598" : POWER_COLOR[q.power] ?? "#fff", s = (far ? 4.2 : 5.4) * u, beat = 1 + 0.18 * Math.sin(performance.now() / 180);
       c.save(); c.translate(x, y); c.rotate(-yaw); if (!far) { c.strokeStyle = hot; c.lineWidth = 1.6 * u; c.beginPath(); c.arc(0, 0, s * 1.9 * beat, 0, 7); c.stroke(); }
       c.fillStyle = hot; c.strokeStyle = "rgba(0,0,0,.8)"; c.lineWidth = 1.4 * u; c.beginPath(); c.moveTo(0, -s * 1.2); c.lineTo(s * 1.2, 0); c.lineTo(0, s * 1.2); c.lineTo(-s * 1.2, 0); c.closePath(); c.fill(); c.stroke(); c.restore();
     }

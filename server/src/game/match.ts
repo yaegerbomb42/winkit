@@ -1,7 +1,7 @@
 import {
   ARMOR_MAX, CAUSE, DIVE, DT, FILM, FUEL, MODE, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, QUIET, POWER, PW,
   REGION, REPLAY, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, TEAM, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim, gunOf, packClip,
-  allied, cleanWish, createFlight, createStepOut, placeAmongPeople, sidesOf, createZone, aloft, board, flightTime, defaultBuildRules, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName, tuningOf,
+  BUYBACK, MODE_DIVE, allied, cleanWish, createFlight, createStepOut, placeAmongPeople, sidesOf, createZone, aloft, board, flightTime, defaultBuildRules, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName, tuningOf,
   stepPlayer, swapHands, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type MateRow, type Mode, type TeamJoin, type EntitySample, type Flight, type Flyer, type KillClip, type MatchFacts, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type BuildRules, type StepOut, type Taker, type WorldPhysics, type Zone,
@@ -9,6 +9,7 @@ import {
 import { awardsOf, emptyTally } from "./awards";
 import { Building } from "./building";
 import { Classes } from "./classes";
+import { Buyback } from "./buyback";
 import { Crates } from "./crates";
 import { Gadgets } from "./gadgets";
 import { Noises } from "./noises";
@@ -84,6 +85,8 @@ export class Match {
   readonly crates: Crates;
   /** The classes people set up, and the crates that bring them. */
   readonly classes = new Classes(this);
+  /** What teams earn, and the respawn kits they spend it on. */
+  readonly buyback = new Buyback(this);
   /** Sticky cameras, smoke and poison. */
   readonly gadgets = new Gadgets(this);
   /** Drums of fuel and the church bell. */
@@ -228,7 +231,7 @@ export class Match {
     this.phase = "live"; this.phaseEnd = this.tickNo + secs(this.settings.timeLimit);
     this.zone = createZone(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.settings.timeLimit, this.tickNo);
     this.sink.send(null, "zone", this.zone); this.crates.begin(); if (this.opts.drop) { this.takeOff(); this.streaks.strew(this.rnd); }
-    this.classes.begin();
+    this.classes.begin(); this.buyback.begin();
   }
   /** Everybody into the planes, ten to each when it is full. */
   private takeOff() {
@@ -293,6 +296,13 @@ export class Match {
     this.sink.send(p.id, "spawn", { x: s.x, y: s.y, z: s.z, yaw: s.yaw }); this.classes.spawned(p);
   }
 
+  /** Out, and back again: in the air over `at`, a pistol in hand, and safe until the feet touch the ground. */
+  bringBack(p: Player, at: { x: number; y: number; z: number }, seat: number): void {
+    this.spawn(p); const s = p.sim, a = seat * 1.7, d = seat ? BUYBACK.apart : 0; Object.assign(s, { x: at.x + Math.cos(a) * d, y: at.y + BUYBACK.height, z: at.z + Math.sin(a) * d, vx: 0, vy: 0, vz: 0, grounded: 0, mode: MODE_DIVE, modeT: 0, pitch: -0.9 });
+    Object.assign(p.gait, { x: s.x, z: s.z, walked: 0, grounded: false }); p.protectedUntil = Infinity; p.clearHistory(); p.record(this.tickNo); this.sink.send(p.id, "spawn", { x: s.x, y: s.y, z: s.z, yaw: s.yaw });
+    const all = this.squads!.members(p.team), out = all.some((q) => !q.bot && !q.alive); for (const q of all) q.guide = out && q.bot; // Lent eyes are given back
+  }
+
   // ---- Input
 
   command(id: number, c: Command) {
@@ -328,6 +338,7 @@ export class Match {
     this.tryPickups();
     if (this.flight && this.tickNo > this.flight.start + secs(Math.max(...this.flight.courses.map(flightTime)))) this.flight = null;
     if (this.tickNo % 6 === 0) { this.stepItems(); this.crates.step(); this.stepZone(); }
+    this.buyback.step();
     this.sight.look(this.players.values(), this.tickNo); if (this.squads && this.tickNo % SQUAD_EVERY === 0) this.tellSquads();
     if (this.deaths.length && this.deaths[0]!.tick < this.tickNo - secs(6)) this.deaths.shift();
   }
@@ -540,7 +551,7 @@ export class Match {
   /** One of a team is out. With the last of them it is over for all, and they share a place. */
   private teamFell(to: Player): void {
     if (this.mates(to).length) { this.lendEyes(to); return; }
-    const all = this.squads!.members(to.team).filter((p) => !p.late), place = this.sides + 1; for (const p of all) p.place = place; if (place > 1) for (const p of all) this.conclude(p, false);
+    const all = this.squads!.members(to.team).filter((p) => !p.late), place = this.sides + 1; for (const p of all) p.place = place; this.buyback.fell(to.team); if (place > 1) for (const p of all) this.conclude(p, false);
   }
   /** Out while the team fights on: they see what their teammates see, bots included. */
   private lendEyes(p: Player): void { if (!p.bot) for (const q of this.mates(p)) if (q.bot) q.guide = true; }
@@ -555,7 +566,7 @@ export class Match {
     this.sink.send(null, "kill", { killer: from.id, victim: to.id, region, distance: Math.round(distance), weapon, left: this.left, sides: this.sides });
     this.streaks.earn(from);
     if (this.phase !== "live") return; // Warm-up kills do not count.
-    from.kills++; if (from.alive) { from.body = Math.max(from.body, Math.min(HEALTH, from.body + tuningOf(from.sim.perks).rally)); this.classes.tell(from); }
+    from.kills++; this.buyback.earn(from, BUYBACK.kill); if (from.alive) { from.body = Math.max(from.body, Math.min(HEALTH, from.body + tuningOf(from.sim.perks).rally)); this.classes.tell(from); }
     if (weapon < CAUSE.blast) from.tally.longest = Math.max(from.tally.longest, distance); if (region === 0) from.headshots++; if (weapon === WP.knife || weapon === WP.tomahawk || weapon === WP.stars) from.tally.blade++; if (weapon === CAUSE.roadkill) from.tally.road++;
     from.killTicks = from.killTicks.filter((k) => t - k < secs(4)); from.killTicks.push(t);
     const won = this.sides <= 1;
@@ -610,8 +621,8 @@ export class Match {
   /** Reused: players pressing E this tick in joining order, which decides who wins a tie, and the one being judged. */
   private users: Player[] = []; private who: Taker | null = null;
   private taker(p: Player): Taker {
-    const w = this.who ??= { id: 0, health: 0, sim: p.sim };
-    w.id = p.id; w.health = p.body; w.sim = p.sim; return w;
+    const w = this.who ??= { id: 0, team: 0, health: 0, sim: p.sim };
+    w.id = p.id; w.team = p.team; w.health = p.body; w.sim = p.sim; return w;
   }
   private tryAxes() {
     for (let i = this.axes.length - 1; i >= 0; i--) {

@@ -2,6 +2,7 @@ import { isRude } from "./names";
 import type { BuildRules, PieceRow, Place, Refusal } from "./building";
 import type { MatchSettings } from "./constants";
 import type { KitState } from "./classes";
+import type { Purse } from "./buyback";
 import type { Crate } from "./crates";
 import type { ChatLine } from "./chat";
 import type { CameraRow, LethalAct } from "./lethals";
@@ -88,6 +89,10 @@ export interface ServerMessages {
   rtc: { from: number; data: unknown };
   /** To a team: how each of them is doing. */
   squad: MateRow[];
+  /** To a team: its money, and what a respawn kit costs. */
+  purse: Purse;
+  /** A respawn kit was opened: these are in the match again. */
+  back: { team: number; by: number; ids: number[] };
   end: { winner: number; /** The team that won; 0 where everybody is on their own. */ team: number; reason: "time" | "last"; clip: KillClip | null; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
   /** What the match brought you, as soon as your place is known. */
   progress: Progress;
@@ -116,6 +121,8 @@ export interface ClientMessages {
   /** Another class was chosen or changed, and: send it down to me. */
   class: ClassSetup;
   callClass: Record<string, never>;
+  /** Teams: spend the team's money on a respawn kit near me. */
+  buyBack: Record<string, never>;
   /** Private matches only, while waiting: over to this team. */
   team: { team: number };
   /** Practice rooms only: a weapon or reward by its number, health and powers, a crate from the sky, or somebody to shoot at. */

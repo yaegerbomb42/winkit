@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { CRATE, POWER_HEX, crateHeight, type Crate } from "@winkit/shared";
+import { CRATE, KIT_HEX, POWER_HEX, crateHeight, type Crate } from "@winkit/shared";
 import type { Quality } from "../settings";
 import { Kit, kitMaterial } from "./kit";
 
@@ -39,7 +39,7 @@ export class SkyCrates {
       this.q.setFromEuler(this.e.set(tilt, c.id * 1.7, Math.cos(t * 1.1 + c.id) * 0.09 * sway)); this.p.set(c.x, y, c.z);
       this.boxes.setMatrixAt(n, this.m.compose(this.p, this.q, this.s.setScalar(1)));
       if (fold < 1) this.chutes.setMatrixAt(k++, this.m.compose(this.p, this.q, this.s.set(1 + fold * 0.5, Math.max(0.02, (1 - fold) ** 2), 1 + fold * 0.5)));
-      this.beams.setMatrixAt(n, this.m.compose(this.p, this.q.setFromAxisAngle(UP, 0), this.s.setScalar(1))); this.beams.setColorAt(n, this.c.setHex(POWER_HEX[c.power] ?? 0xffffff)); n++;
+      this.beams.setMatrixAt(n, this.m.compose(this.p, this.q.setFromAxisAngle(UP, 0), this.s.setScalar(1))); this.beams.setColorAt(n, this.c.setHex(c.team ? KIT_HEX : POWER_HEX[c.power] ?? 0xffffff)); n++;
     }
     this.boxes.count = this.beams.count = n; this.chutes.count = k;
     for (const i of [this.boxes, this.beams, this.chutes]) { i.visible = i.count > 0; i.instanceMatrix.needsUpdate = true; }

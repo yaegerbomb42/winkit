@@ -18,15 +18,17 @@ export const CRATE = {
 } as const;
 
 /** A crate on its way down or waiting: which power is inside, where it lands, and the tick it was let go. */
-export interface Crate { id: number; power: number; x: number; y: number; z: number; at: number; /** Somebody's class, which only they can open. `power` is NO_POWER then. */ owner?: number }
+export interface Crate { id: number; power: number; x: number; y: number; z: number; at: number; /** Somebody's class, which only they can open. `power` is NO_POWER then. */ owner?: number; /** A respawn kit, for this team alone. The same goes for `power`. */ team?: number }
 export const NO_POWER = 255;
+/** The colour of a respawn kit's beam. */
+export const KIT_HEX = 0x3ed598;
 
 /** Metres it still hangs above the ground; 0 once it is down. */
 export const crateHeight = (c: Crate, tick: number): number => Math.max(0, CRATE.height - Math.max(0, tick - c.at) * DT * CRATE.fall);
 export const crateLanded = (c: Crate, tick: number): boolean => crateHeight(c, tick) <= 0;
 export function canOpenCrate(p: Taker, c: Crate, tick: number): boolean {
   const s = p.sim;
-  return (!c.owner || c.owner === p.id) && !s.ride && crateLanded(c, tick) && Math.hypot(c.x - s.x, c.z - s.z) <= CRATE.reach * Math.max(1, s.size * 0.6) && Math.abs(c.y - s.y) < 2;
+  return (!c.owner || c.owner === p.id) && (!c.team || c.team === p.team) && !s.ride && crateLanded(c, tick) && Math.hypot(c.x - s.x, c.z - s.z) <= CRATE.reach * Math.max(1, s.size * 0.6) && Math.abs(c.y - s.y) < 2;
 }
 /** What the prompt and the feed call it. */
-export const crateName = (c: Crate): string => (c.owner ? "your class" : POWERS[c.power]?.name ?? "Power");
+export const crateName = (c: Crate): string => (c.owner ? "your class" : c.team ? "respawn kit" : POWERS[c.power]?.name ?? "Power");
