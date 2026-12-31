@@ -37,6 +37,15 @@ const opened = new AsyncLocalStorage();
 /** Runs a scenario and closes every browser it opened, also when it fails: leftovers would slow down everything after it. */
 export function tidily(fn) { const mine = []; return opened.run(mine, async () => { try { await fn(); } finally { await Promise.all(mine.filter((b) => b.isConnected()).map(shut)); } }); }
 
+let turn = Promise.resolve();
+/** One at a time, for scenarios in a public match: two players who press Play at once are matched together, and each would move the other's vehicles and bots. */
+export function inTurn(fn) {
+  const mine = turn.then(async () => { try { await fn(); } finally { await closePublic(); } });
+  turn = mine.catch(() => {}); return mine;
+}
+/** A match whose players have left keeps their seats for a while, and the next one must not land in it. */
+async function closePublic() { const rooms = (await matchMaker.query({ name: "match" })).map((r) => matchMaker.getLocalRoomById(r.roomId)).filter((r) => r?.crew); await Promise.all(rooms.map((r) => r.disconnect())); }
+
 /**
  * Captures the mouse inside the page only. The real thing makes an installed Chrome, also a hidden one, drag the pointer
  * of whoever sits at this computer to the middle of its window. Runs in the page before the game does.

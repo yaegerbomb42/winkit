@@ -6,7 +6,7 @@
  */
 import { A, ASIDE_TOO, B, FAR, FIELD, HIDDEN, NORTH, SANDBAGS, START, WALL } from "./spots.ts";
 import { FL, NET, PUBLIC_SIZE, RIDE, ST, WEAPONS, WP, meridian, zoneMargin } from "@winkit/shared";
-import { arm, arrived, bystander, check, goLive, idOf, matchOf, open, place, player, privateMatch, revive, server, sleep, tidily, until } from "./lib.mjs";
+import { arm, arrived, bystander, check, goLive, idOf, inTurn, matchOf, open, place, player, privateMatch, revive, server, sleep, tidily, until } from "./lib.mjs";
 
 const MAP = meridian();
 const done = [], pass = (s, t) => { done.push(t); console.log(`  ok  [${s}] ${t}`); };
@@ -368,8 +368,10 @@ const scenarios = {
   },
 };
 
+/** Scenarios that press Play and so share the public matches. */
+const PUBLIC = new Set(["matchmaking", "bots", "plane", "drive", "pileup", "season", "standings"]);
 const pick = process.argv.slice(2), names = pick.length ? pick : Object.keys(scenarios), srv = await server(), t0 = Date.now(), failed = [];
 const queue = [...names];
-await Promise.all(Array.from({ length: Math.min(Number(process.env.E2E_PARALLEL) || 2, names.length) }, async () => { for (let n; (n = queue.shift()); ) try { await tidily(() => scenarios[n]((t) => pass(n, t))); } catch (e) { failed.push(n); console.log(`FAIL  [${n}] ${e.stack.split("\n").slice(0, 4).join("\n")}`); } }));
+await Promise.all(Array.from({ length: Math.min(Number(process.env.E2E_PARALLEL) || 2, names.length) }, async () => { for (let n; (n = queue.shift()); ) try { const go = () => tidily(() => scenarios[n]((t) => pass(n, t))); await (PUBLIC.has(n) ? inTurn(go) : go()); } catch (e) { failed.push(n); console.log(`FAIL  [${n}] ${e.stack.split("\n").slice(0, 4).join("\n")}`); } }));
 console.log(`${done.length} checks passed, ${failed.length} scenarios failed${failed.length ? `: ${failed}` : ""} in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 void srv; process.exit(failed.length ? 1 : 0);
