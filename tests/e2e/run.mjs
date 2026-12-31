@@ -296,6 +296,13 @@ const scenarios = {
     clean(a, b); await close(a, b);
   },
 
+  async pilottouch(ok) { // A phone: called in, flown and set off with the buttons on the glass
+    const t = await player("Wes", { touch: true, w: 780, h: 360 }); await t.page.tap(".practice"); const code = await until(() => t.g((g) => g.me && g.state?.code), "practice room"), m = matchOf(code), me = m.players.get(1); await t.page.tap(".resume"); await until(() => t.g((g) => g.input.captured && g.alive && g.predict.active), "playing", 12000);
+    const cdp = await t.page.context().newCDPSession(t.page), press = async (sel, on) => { const q = await t.page.locator(sel).boundingBox(); await cdp.send("Input.dispatchTouchEvent", { type: on ? "touchStart" : "touchEnd", touchPoints: on ? [{ x: q.x + q.width / 2, y: q.y + q.height / 2 }] : [] }); }, drone = () => m.streaks.rigs.list.find((r) => r.kind === 2);
+    place(m, 1, ...A); await arrived(t, m, 1); me.earned = [ST.drone]; m.sink.send(1, "earned", { list: [ST.drone], streak: 0 }); await t.page.waitForSelector("#touch [data-s]:not([hidden])", { timeout: 9000 }); await t.page.tap("#touch [data-s]"); await until(() => t.g((g) => g.calls.pilot.id > 0), "flying", 9000); const y = drone().y;
+    await press(`#touch [data-b="4"]`, true); await until(() => drone().y > y + 2, "JUMP climbs", 9000); await press(`#touch [data-b="4"]`, false); await sleep(600); await t.shot("drone-touch"); await press(`#touch [data-b="1"]`, true); await until(() => !drone(), "FIRE sets it off", 9000); await press(`#touch [data-b="1"]`, false); await until(() => me.sim.droneT === 0, "hands free", 9000); ok("Strike Drone on a phone: called, flown and set off by touch"); clean(t); await close(t);
+  },
+
   async royale(ok) {
     const [a, b, c] = await Promise.all(["Xan", "Yul", "Zoe"].map((n) => player(n, { w: 320, h: 180 }))), { m } = await privateMatch(a, [b, c]); for (const p of [a, b, c]) await until(() => p.g((g) => g.lobby.count === 3), "everyone in the lobby", 60000); ok("three players share the lobby");
     await goLive(a, [a, b, c], m, { fallout: true }); const [ia, ib, ic] = await Promise.all([a, b, c].map(idOf)), z = m.zone, first = z.blasts.reduce((p, q) => (p.at < q.at ? p : q)); check((await a.g((g) => g.zone.blasts.length)) === z.blasts.length, "same warheads in the browser");
