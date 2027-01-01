@@ -4,13 +4,9 @@ import { PUBLIC_SIZE } from "./constants";
  * Teams of up to four, beside the game everybody plays alone. A team has a number from 1; 0 is somebody on their own.
  * Friends come together as a party: they gather in a room of their own before a match and go in side by side.
  */
-export type Mode = "solo" | "teams" | "farwake";
-/** Every kind of public match. Farwake is everybody for themselves on a map of its own. */
-export const ALL_MODES: readonly Mode[] = ["solo", "teams", "farwake"];
-export const FARWAKE_MATCH = {
-  /** People and bots in one while bots play: its valley is smaller. */ size: 24,
-  /** With this many people nobody needs bots any more. */ crowd: 4,
-} as const;
+export type Mode = "solo" | "teams";
+/** Every kind of public match. */
+export const ALL_MODES: readonly Mode[] = ["solo", "teams"];
 export const TEAM = {
   /** People in one team, and so in a party. */ most: 4,
   /** Everybody in a public teams match: twelve full teams. */ size: 48,
@@ -24,8 +20,8 @@ export interface TeamJoin {
 /** The same, checked. */
 export interface Wish { party: string; size: number; fill: boolean }
 export const cleanMode = (v: unknown): Mode => ALL_MODES.find((m) => m === v) ?? "solo";
-/** How many people and bots together start a public match of this kind in which so many people wait. */
-export const headcount = (mode: Mode, people: number): number => (mode === "teams" ? TEAM.size : mode === "solo" ? PUBLIC_SIZE : people >= FARWAKE_MATCH.crowd ? people : FARWAKE_MATCH.size);
+/** How many people and bots together start a public match of this kind. */
+export const headcount = (mode: Mode): number => (mode === "teams" ? TEAM.size : PUBLIC_SIZE);
 const PARTY = new RegExp(`^[A-Z2-9]{${TEAM.code}}$`), MATCH = /^[A-Z2-9]{6}$/;
 export const isPartyCode = (v: unknown): boolean => typeof v === "string" && PARTY.test(v);
 export const isMatchCode = (v: unknown): v is string => typeof v === "string" && MATCH.test(v);

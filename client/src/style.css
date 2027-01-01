@@ -126,7 +126,6 @@ a.small { font-size: 14px; color: var(--dim); }
 .crown { display: inline-block; width: 15px; height: 11px; margin-right: 6px; background: #f0c040; clip-path: polygon(0 100%, 0 15%, 27% 55%, 50% 0, 73% 55%, 100% 15%, 100% 100%); }
 
 /* Bots carry a small mark over the head */
-.mark.bot::after { content: "BOT"; position: absolute; left: 0; top: -2px; transform: translate(-50%, -100%); padding: 1px 5px 2px; border-radius: 3px; background: rgb(24 34 40 / .82); border: 1px solid rgb(127 205 235 / .75); color: #a8e4f7; font: 700 11px/1.1 var(--cond); letter-spacing: .09em; text-shadow: none; } .mark.bot.friend::after { top: 20px; }
 /* Overdrive, dares and the level bar */
 #hud > .drive { inset: 0; opacity: var(--h, 0); overflow: hidden; background: radial-gradient(ellipse at center, transparent 62%, rgb(255 110 30 / .34)); } .drive.l3 { background: radial-gradient(ellipse at center, transparent 56%, rgb(255 80 20 / .5)); }
 .drive s { position: absolute; bottom: -8px; width: 4px; height: 4px; border-radius: 50%; background: #ffc46a; box-shadow: 0 0 8px 2px rgb(255 120 30 / .8); opacity: 0; } .drive.l2 s:nth-child(2n), .drive.l3 s { animation: ember 2s linear infinite; }
@@ -182,3 +181,4 @@ a.small { font-size: 14px; color: var(--dim); }
 @media (max-width: 860px) { .cls { grid-template-columns: repeat(2, minmax(0, 1fr)); } .slots { grid-template-columns: repeat(2, minmax(0, 1fr)); } .guns, .classes .locker { grid-template-columns: repeat(2, minmax(0, 1fr)); } .clsdo label, .clsdo input { width: 100%; } .guns img { height: 42px; } }
 @media (max-width: 900px) and (min-width: 600px) and (max-height: 500px) { .cls { grid-template-columns: repeat(4, minmax(0, 1fr)); } .slots { grid-template-columns: repeat(4, minmax(0, 1fr)); } .guns, .classes .locker { grid-template-columns: repeat(4, minmax(0, 1fr)); } .clsdo label { width: auto; } .clsdo input { width: 190px; } }
 @media (pointer: coarse) { .clscall { right: auto; left: 18px; bottom: 116px; } }
+#holdover { position: fixed; left: 50%; top: 50%; z-index: 9; pointer-events: none; } #holdover i { position: absolute; left: 0; top: 0; height: 1.5px; background: rgb(0 0 0 / .85); font: 600 10px/1 "Barlow", sans-serif; color: rgb(0 0 0 / .8); text-indent: calc(100% + 5px); line-height: 2px; white-space: nowrap; }

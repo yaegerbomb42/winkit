@@ -1,5 +1,6 @@
+import { driving } from "./render/vehicles";
 import * as THREE from "three";
-import { REGION_NAMES, WEAPONS, WP, clamp, fatalShot, lerp, lerpAngle, type EntitySample, type KillClip, type Prop, type WorldPhysics } from "@winkit/shared";
+import { REGION_NAMES, WEAPONS, FL, WP, castOf, clamp, fatalShot, lerp, lerpAngle, rideOf, type EntitySample, type KillClip, type Prop, type WorldPhysics } from "@winkit/shared";
 import type { AudioSystem } from "./audio";
 import { flashColor, flashSize, spitsFire } from "./gunfire";
 import { BorrowedEyes, STRIDE, boreMesh, type Hands } from "./eyes";
@@ -24,6 +25,7 @@ const WIDEN = 1.55;
 /** Rebuilds a recorded kill in the live scene from its event data. */
 export class KillCam {
   private t = 0; private clip: KillClip | null = null; private bullet: THREE.Object3D; private slug: THREE.Mesh; private arrow: THREE.Mesh | null = null; private axe: THREE.Mesh | null = null; private trail: THREE.Mesh; private fired = new Set<number>(); private struck = false; private done: () => void = () => {};
+  /** Everybody in the clip, with the last frame they are in, and who of them has fallen. */ private cast = new Map<number, number>(); private fell = new Set<number>();
   private look = new THREE.Vector3(); private pos = new THREE.Vector3(); private line: Line = { o: new THREE.Vector3(), e: new THREE.Vector3(), dir: new THREE.Vector3(), side: new THREE.Vector3() }; private fov = 60; private cut: Cut = CLASSIC;
   private eyes = new BorrowedEyes(); private bore = boreMesh(BORE_WIDE, BORE_LONG); private small = new Map<number, THREE.Mesh>();
   /** The gun to draw in front of the camera while it looks through the killer's eyes. */
@@ -42,7 +44,7 @@ export class KillCam {
   get seconds(): number { return this.t; }
   /** Plays a clip that `shows`. */
   play(clip: KillClip, done: () => void, cut: Cut = CLASSIC): void {
-    this.view.clearPeople(); this.clip = clip; this.t = 0; this.bullet.scale.setScalar(1); this.fired.clear(); this.struck = false; this.done = done; this.lastAct = -1; this.eyes.reset(); this.hands = null;
+    this.view.clearPeople(); this.view.chutes.clear(); this.clip = clip; this.cast = castOf(clip); this.fell.clear(); this.t = 0; this.bullet.scale.setScalar(1); this.fired.clear(); this.struck = false; this.done = done; this.lastAct = -1; this.eyes.reset(); this.hands = null;
     const w = clip.weapon.id, q = this.view.quality.pbr; const shaft = w === WP.bow || w === WP.crossbow || w === WP.quarrel; if (shaft && !this.arrow) { this.arrow = new THREE.Mesh(worldArrow().rotateY(Math.PI).translate(0, 0, -0.6), kitMaterial(q)); this.bullet.add(this.arrow); } if (w === WP.tomahawk && !this.axe) { this.axe = new THREE.Mesh(scans.axe.geo.clone().translate(0, -0.12, 0).rotateY(Math.PI), scanMaterial(scans.axe.sheet, q, 1)); this.bullet.add(this.axe); }
     const make = THROWN[w]; if (make && !this.small.has(w)) { const m = new THREE.Mesh(make().rotateY(Math.PI), kitMaterial(q)); this.small.set(w, m); this.bullet.add(m); } for (const [id, m] of this.small) m.visible = id === w;
     this.slug.visible = !shaft && !make && w !== WP.tomahawk; this.slug.scale.setScalar(clip.weapon.mega ? 3.4 : w === WP.minigun ? 0.6 : w === WP.shotgun || w === WP.double ? 0.5 : w === WP.launcher ? 4 : 1); if (this.arrow) this.arrow.visible = shaft; if (this.axe) this.axe.visible = w === WP.tomahawk;
@@ -52,7 +54,7 @@ export class KillCam {
     this.caption = `${WEAPONS[w]?.name ?? ""} · ${clip.distance} m · ${REGION_NAMES[clip.region]}`;
     this.pos.copy(o); this.look.copy(e);
   }
-  stop() { if (!this.clip) return; this.clip = null; this.hands = null; this.bullet.visible = this.trail.visible = this.bore.visible = false; this.view.clearPeople(); this.done(); }
+  stop() { if (!this.clip) return; this.clip = null; this.hands = null; this.bullet.visible = this.trail.visible = this.bore.visible = false; this.view.clearPeople(); this.view.chutes.clear(); this.done(); }
 
   private frame(tick: number, id: number): EntitySample | null {
     const c = this.clip!, f = clamp((tick - c.start) / c.step, 0, c.frames.length - 1), i = Math.floor(f), k = f - i;
@@ -97,11 +99,16 @@ export class KillCam {
   }
   /** Puts everybody where they were. Nobody blocks the camera that looks through their eyes. */
   private pose(c: KillClip, tick: number, act: number, dt: number): void {
-    for (const { id } of c.frames.at(-1)!) {
-      const e = this.frame(tick, id); if (!e || (id === c.victim && this.struck)) continue;
+    for (const [id, last] of this.cast) {
+      if (this.fell.has(id) || (id === c.victim && this.struck)) continue;
+      if (last < c.frames.length - 1 && tick >= c.start + last * c.step) { this.fell.add(id); const at = c.frames[last]!.find((q) => q.id === id)!; this.view.kill(id, at, Math.sin(at.yaw), Math.cos(at.yaw)); continue; } // Somebody else got them meanwhile
+      const e = this.frame(tick, id); if (!e) continue;
       const s = this.view.actor(id, e.weapon).soldier, inside = act === 2 ? this.cut.hit === "eyes" && id === c.victim : id === c.killer && (act === 0 ? this.cut.open === "eyes" : act === 1 && this.cut.ride === "pov");
-      s.root.visible = !inside; s.update(e, dt, null, this.phys);
+      const kind = rideOf(e.flags); s.root.visible = !inside; s.update(kind ? driving(e, kind, this.view.machines.headingOf(id) ?? e.head ?? e.yaw) : e, dt, null, this.phys); if (inside) continue;
+      if (kind) { this.view.machines.ride(id, kind, e.x, e.y, e.z, e.yaw, dt, e.head ?? null, { turbo: (e.flags & FL.sprint) !== 0, grounded: (e.flags & FL.grounded) !== 0 }); this.view.machines.carry(id, s.root); }
+      if (e.flags & FL.chute) this.view.chutes.carry(id, e);
     }
+    this.view.chutes.update(dt);
   }
   /** Fires the killer's gun again. The pellets of one shell are one shot. */
   private shoot(c: KillClip, tick: number, act: number, back: number): void {

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-  ARMOR_MAX, BTN, CAUSE, FL, HEALTH, MODE, MOVE, NET, POWER, PW, REGION, WEAPONS, WP, SURFACE_BODY, WorldPhysics, bodyJoints, rayBody, readCommand,
+  ARMOR_MAX, BTN, CAUSE, FL, HEALTH, MODE, MOVE, NET, POWER, PW, REGION, WEAPONS, WP, SURFACE_BODY, WorldPhysics, bodyJoints, rayBody, unpackClip, readCommand,
   readSnapshot, weaponDamage, writeCommand, Writer, quantizeCommand, type Command, type ServerMessages,
 } from "@winkit/shared";
 import type { Player } from "../../server/src/game/player";
@@ -225,7 +225,7 @@ describe("match flow", () => {
   it("the kill that leaves one standing wins, and is replayable", () => {
     const g = duel(); fight(g, g.a, g.c); expect(g.m.phase).toBe("live"); fight(g, g.a, g.b);
     expect(g.m.phase).toBe("ended"); const end = g.of("end")[0] as ServerMessages["end"]; expect(end).toMatchObject({ winner: 1, reason: "last" });
-    const clip = end.clip!; expect(clip).not.toBeNull(); expect(clip.killer).toBe(1); expect(clip.victim).toBe(2);
+    const clip = unpackClip(end.clip!); expect(clip).not.toBeNull(); expect(clip.killer).toBe(1); expect(clip.victim).toBe(2);
     // The recorded bullet really does pass through the recorded victim.
     const last = clip.shots.at(-1)!; expect(last.tick).toBe(clip.tick); expect(last.hit).toBe(2);
     const v = clip.frames.at(-1)!.find((e) => e.id === 2)!, d = last.e.map((n, i) => n - last.o[i]!), l = Math.hypot(...d);

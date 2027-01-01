@@ -1,7 +1,7 @@
 import { bindingPanel, boundKey, labelFor } from "./controls";
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css"; import "./lobby.css"; import "./controls.css"; import "./victory.css"; import "./menu.css";
-import { BTN, CAUSE, FARWAKE_MATCH, HEALTH, cleanMode, LADDER, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, isPartyCode, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone, gunOf, perkGun } from "@winkit/shared";
+import { BTN, CAUSE, HEALTH, cleanMode, LADDER, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, isPartyCode, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone, gunOf, perkGun } from "@winkit/shared";
 import { BuildBar } from "./build-bar";
 import type { Game } from "./game";
 import { leaderboard } from "./leaderboard";
@@ -39,8 +39,7 @@ const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fi
 const MOST_ROWS = 14, END_ROWS = 7, END_TEAMS = 4;
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** The way into the other game, a page of its own under /farwake/. Only in builds that carry it. */
-const FARWAKE = import.meta.env.VITE_FARWAKE === "1" ? `<a class="farwake" href="${import.meta.env.BASE_URL}farwake/">Farwake survival</a>` : "";
+
 export class UI {
   /** The friends I play with, over any number of matches. */
   readonly party = new Party();
@@ -110,7 +109,7 @@ export class UI {
   showMenu(error = "") {
     this.hudEl.hidden = true; $("#touch").hidden = true; this.endTitle = ""; this.letterbox(null); this.lobbyOpen = false; this.game.menuGun = activeClass(loadClasses()).primary.weapon;
     const invite = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
-    const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1>${FARWAKE}<p class="lede"></p>${this.careerLine()}
+    const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1><p class="lede"></p>${this.careerLine()}
       <label class="field"><span>Name</span><input type="text" maxlength="${NAME_LENGTH}" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
       <div class="seg modes" role="group" aria-label="Kind of match">${MODES.map((m) => `<button type="button" data-mode="${m.mode}">${m.name}<small>${m.about}</small></button>`).join("")}</div>
       <div class="stack">${choice("play", "Play", "", "go")}<div class="row">${choice("create", "Private match")}${choice("joinb", "Join match")}</div>${choice("practice", "Practice", "Try every weapon, streak and car")}
@@ -130,7 +129,7 @@ export class UI {
     const card = teamCard({ party, name: () => settings.name, fill: () => settings.teamFill, setFill: (on) => { settings.teamFill = on; saveSettings(); draw(); }, link: (c) => portal.invite(c) ?? `${location.origin}${location.pathname}#${c}`, error: tell, sound: () => { this.game.audio.unlock(); this.game.audio.play("ui", 0.5); } }); $(".modes", n).after(card.root);
     const draw = (): void => {
       const teams = settings.mode === "teams", h = teams ? party.hurdle : { kind: "none" as const }; for (const b of n.querySelectorAll<HTMLElement>("[data-mode]")) b.setAttribute("aria-pressed", String(b.dataset.mode === settings.mode)); card.root.hidden = !teams; if (teams) card.draw();
-      $(".lede", n).textContent = settings.mode === "farwake" ? `A frozen dam, a hamlet and the woods between. Bots play until ${FARWAKE_MATCH.crowd} people are in.` : `${WEAPONS.length} weapons. Last ${teams ? "team" : "one"} standing wins.`; if (this.game.net.connected) return;
+      $(".lede", n).textContent = `${WEAPONS.length} weapons. Last ${teams ? "team" : "one"} standing wins.`; if (this.game.net.connected) return;
       this.set(words, h.kind === "follow" ? (h.ready ? "Ready<small>Waiting for your leader. Press to take it back</small>" : "I am ready<small>Your leader starts for everybody</small>") : h.kind === "wait" ? `Play<small>Waiting for ${esc(h.names.join(" and "))}</small>` : teams && party.size > 1 ? `Play<small>${party.size === 2 ? "Both" : `All ${party.size}`} of you go in together</small>` : "Play", true); play.disabled = h.kind === "wait"; $(".create", n).hidden = h.kind === "follow"; play.classList.toggle("set-off", h.kind === "follow" && h.ready);
     };
     for (const b of n.querySelectorAll<HTMLElement>("[data-mode]")) b.onclick = () => { settings.mode = cleanMode(b.dataset.mode); saveSettings(); this.game.audio.unlock(); this.game.audio.play("ui", 0.5); draw(); };
@@ -239,7 +238,7 @@ export class UI {
   settings(back: () => void) {
     const n = el(`<div class="screen dimmed"><div class="panel"><h2>Settings</h2><p class="sub">Changes apply right away unless noted</p><div class="opts"></div><div class="keys">${CONTROLS.map(([k, v]) => `<span><b>${k}</b> ${v}</span>`).join("")}</div><button class="btn go">Done</button></div></div>`), o = $(".opts", n);
     const range = (label: string, k: "sensitivity" | "adsSensitivity" | "fov" | "volume" | "voiceVolume" | "motion", min: number, max: number, step: number, f: (v: number) => string) => { const r = el(`<label class="opt"><span>${label}</span><input type="range" min="${min}" max="${max}" step="${step}" value="${settings[k]}"><output>${f(settings[k])}</output></label>`); const i = $<HTMLInputElement>("input", r); i.oninput = () => { settings[k] = Number(i.value); $("output", r).textContent = f(settings[k]); if (k === "volume") this.game.audio.setVolume(settings.volume); saveSettings(); }; o.append(r); };
-    const check = (label: string, k: "invertY" | "toggleAds" | "toggleCrouch" | "adaptive" | "showFps" | "radio" | "announcer" | "botTags" | "energy" | "lens" | "chat" | "soundCues" | "leftHanded") => { const r = el(`<label class="opt"><span>${label}</span><input type="checkbox" ${settings[k] ? "checked" : ""}><output></output></label>`); $<HTMLInputElement>("input", r).onchange = (e) => { settings[k] = (e.target as HTMLInputElement).checked; saveSettings(); if (k === "chat") this.game.chat.redraw(); if (k === "leftHanded") $("#touch").classList.toggle("left-hand", settings.leftHanded); }; o.append(r); };
+    const check = (label: string, k: "invertY" | "toggleAds" | "toggleCrouch" | "adaptive" | "showFps" | "radio" | "announcer" | "energy" | "lens" | "chat" | "soundCues" | "leftHanded") => { const r = el(`<label class="opt"><span>${label}</span><input type="checkbox" ${settings[k] ? "checked" : ""}><output></output></label>`); $<HTMLInputElement>("input", r).onchange = (e) => { settings[k] = (e.target as HTMLInputElement).checked; saveSettings(); if (k === "chat") this.game.chat.redraw(); if (k === "leftHanded") $("#touch").classList.toggle("left-hand", settings.leftHanded); }; o.append(r); };
     range("Look sensitivity", "sensitivity", 0.1, 4, 0.05, (v) => v.toFixed(2)); range("Aiming sensitivity", "adsSensitivity", 0.2, 2, 0.05, (v) => v.toFixed(2)); range("Field of view", "fov", 70, 110, 1, (v) => `${v}°`); range("Camera motion", "motion", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`); range("Volume", "volume", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`); if (portal.voice) range("Voice volume", "voiceVolume", 0, 1.5, 0.05, (v) => `${Math.round(v * 100)}%`); if (portal.voice) o.prepend(this.voiceSwitch());
     const q = el(`<label class="opt"><span>Graphics (reloads the page)</span><select>${["auto", "low", "medium", "high"].map((p) => `<option value="${p}" ${settings.preset === p ? "selected" : ""}>${p === "auto" ? `Automatic (${this.game.view.quality.preset})` : p[0]!.toUpperCase() + p.slice(1)}</option>`).join("")}</select><output></output></label>`); $<HTMLSelectElement>("select", q).onchange = (e) => { settings.preset = (e.target as HTMLSelectElement).value as Settings["preset"]; saveSettings(); location.reload(); }; o.append(q);
     check("Show directional footsteps and gunshots", "soundCues");
@@ -252,7 +251,7 @@ export class UI {
     };
     refresh();
     o.append(bindingPanel(() => settings.bindings, keys => { settings.bindings = keys; saveSettings(); refresh(); }));
-    check("Lower resolution to keep frame rate", "adaptive"); check("Invert vertical look", "invertY"); check("Toggle aim instead of hold", "toggleAds"); check("Toggle crouch instead of hold", "toggleCrouch"); check("Radio chatter in the background", "radio"); check("Announcer", "announcer"); check("Mark bots above their heads", "botTags"); check("Overdrive, dares and flying XP", "energy"); check("Camera effects: glare, adapting eyes, darker edges", "lens"); check("Text chat", "chat"); check("Show performance figures", "showFps");
+    check("Lower resolution to keep frame rate", "adaptive"); check("Invert vertical look", "invertY"); check("Toggle aim instead of hold", "toggleAds"); check("Toggle crouch instead of hold", "toggleCrouch"); check("Radio chatter in the background", "radio"); check("Announcer", "announcer"); check("Overdrive, dares and flying XP", "energy"); check("Camera effects: glare, adapting eyes, darker edges", "lens"); check("Text chat", "chat"); check("Show performance figures", "showFps");
     $(".btn", n).onclick = back; this.show(n);
   }
 
@@ -359,7 +358,7 @@ export class UI {
     const d = settings.showFps ? g.debug() : null; this.set(h.stats!, d ? `${d.fps} fps  ${d.rtt} ms  press ${d.answered} ms\n${d.draws} draws  ${Math.round(d.tris / 1000)}k tris\n${d.preset} ${Math.round(d.scale * 100)}%  ${d.corrections} fixes` : "");
     const watched = film || !g.input.captured ? "" : g.watching; h.watching!.hidden = !watched; if (watched) { this.set($("b", h.watching), `Watching ${watched}`); this.set($("span", h.watching), isTouch ? "" : g.input.usingPad ? "LB previous, RB next" : "Right click or ← previous, left click or → next"); }
     if (isTouch) { $("#touch").classList.toggle("watch", g.input.watching); $("#touch").classList.toggle("filming", film); }
-    const seen = new Set<number>(); if (!film) for (const m of g.markers()) { seen.add(m.id); let e = this.marks.get(m.id); if (!e) { e = el(`<div class="mark"><span></span></div>`); this.marks.set(m.id, e); h.mk!.append(e); } const named = m.tag !== "bot"; e.className = `mark${named ? " friend" : ""}${m.tag !== "name" ? " bot" : ""}${m.talking ? " talk" : ""}`; e.style.transform = `translate(${m.x.toFixed(1)}px,${m.y.toFixed(1)}px)`; if (e.dataset.c !== m.color) { e.dataset.c = m.color; e.style.color = m.color; } this.set(e.firstElementChild as HTMLElement, named && (m.dist < 30 || m.talking || m.color || g.watchingOthers) ? (m.color && m.dist >= 30 ? `${m.name} ${Math.round(m.dist)} m` : m.name) : ""); }
+    const seen = new Set<number>(); if (!film) for (const m of g.markers()) { seen.add(m.id); let e = this.marks.get(m.id); if (!e) { e = el(`<div class="mark"><span></span></div>`); this.marks.set(m.id, e); h.mk!.append(e); } e.className = `mark friend${m.talking ? " talk" : ""}`; e.style.transform = `translate(${m.x.toFixed(1)}px,${m.y.toFixed(1)}px)`; if (e.dataset.c !== m.color) { e.dataset.c = m.color; e.style.color = m.color; } this.set(e.firstElementChild as HTMLElement, (m.dist < 30 || m.talking || m.color || g.watchingOthers) ? (m.color && m.dist >= 30 ? `${m.name} ${Math.round(m.dist)} m` : m.name) : ""); }
     const left = g.rewards.chained > 0 ? g.rewards.chainLeft(performance.now()) / Rewards.window : 0; h.chain!.hidden = !on || film || left <= 0; if (left > 0) (h.chain!.firstElementChild as HTMLElement).style.transform = `scaleX(${left.toFixed(3)})`;
     if (!h.mini!.hidden) this.map.draw(g, g.input.map); const now = performance.now(), who = [...s.players.values()].filter((p) => p.voice && g.voice.speaking(p.id, now)).map((p) => `<span>${esc(p.name)}</span>`).join(""); if (who !== this.talkers) { this.talkers = who; h.talkers!.innerHTML = who; }
     for (const [id, e] of this.marks) if (!seen.has(id)) { e.remove(); this.marks.delete(id); }

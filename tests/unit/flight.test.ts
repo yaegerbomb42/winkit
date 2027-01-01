@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, CABIN, CANYON, DIVE, EV, FL, MODE, PLANES, RULES, WorldPhysics, aloft, board, createFlight, createSim, flightTime, initPhysics, meridian, planeAt, readEntity, Reader, Writer, viaBridge, writeEntity, type ServerMessages } from "@winkit/shared";
+import { BODY, BTN, CABIN, CANYON, CHUTE, DIVE, EV, FL, MODE, PLANES, RULES, WorldPhysics, aloft, board, createFlight, createSim, flightTime, initPhysics, meridian, planeAt, readEntity, Reader, Writer, viaBridge, writeEntity, type ServerMessages } from "@winkit/shared";
 import { Crew } from "../../server/src/game/crew";
 import { Match } from "../../server/src/game/match";
 import { Nav } from "../../server/src/game/nav";
@@ -30,19 +30,30 @@ describe("the fall", () => {
   it("ends on the ground, on one's feet and unhurt, however and wherever one falls", () => {
     for (let k = 0; k < 60; k++) {
       const { s, c } = aboard(k, k % 10); run(s, w, 30 + ((k * 37) % 400), {}); leave(s, c); let crash = 0, time = 0;
-      run(s, w, 60 * 14, { my: k % 3 ? 1 : 0, yaw: k, pitch: -((k % 4) * 0.4) }, (o, i) => { if (o.ev & EV.crash && !crash) { crash = o.landSpeed; time = i; } }); run(s, w, 60, {});
+      run(s, w, 60 * 30, { my: k % 3 ? 1 : 0, yaw: k, pitch: -((k % 4) * 0.4) }, (o, i) => { if (o.ev & EV.crash && !crash) { crash = o.landSpeed; time = i; } }); run(s, w, 60, {});
       expect(crash, `jump ${k}`).toBeGreaterThan(DIVE.crash); expect(time / 60).toBeGreaterThan(2.5); expect(aloft(s)).toBe(false); expect(s.grounded, `jump ${k} at ${s.x},${s.y},${s.z}`).toBe(1); expect(s.y).toBeGreaterThan(CANYON.floor - 0.2); expect(w.fits(s.x, s.y + 0.02, s.z, BODY.standHeight, BODY.radius - 0.02)).toBe(true);
     }
   });
   it("never ends on top of the cliffs around the map", () => {
     for (let k = 0; k < 12; k++) {
-      const { s, c } = aboard(k); let at = { x: Infinity, z: Infinity }; run(s, w, Math.ceil(flightTime(c) * 60) + 60 * 12, { my: 1, yaw: c.yaw, pitch: -(k % 3) * 0.5 }, (o) => { if (o.ev & EV.crash) at = { x: s.x, z: s.z }; });
+      const { s, c } = aboard(k); let at = { x: Infinity, z: Infinity }; run(s, w, Math.ceil(flightTime(c) * 60) + 60 * 30, { my: 1, yaw: c.yaw, pitch: -(k % 3) * 0.5 }, (o) => { if (o.ev & EV.crash) at = { x: s.x, z: s.z }; });
       expect(Math.abs(at.x), `course ${k}`).toBeLessThan(map.bounds.x - 4); expect(Math.abs(at.z), `course ${k}`).toBeLessThan(map.bounds.z - 4);
     }
   });
   it("is faster head first, and carries further flat", () => {
     const fall = (pitch: number) => { const { s, c } = aboard(5); run(s, w, 200, {}); leave(s, c); s.vx = s.vz = 0; const { x, z } = s; let t = 0; while (aloft(s) && t < 2000) { run(s, w, 1, { my: 1, yaw: c.yaw, pitch }); t++; } return { t, d: Math.hypot(s.x - x, s.z - z) }; };
-    const flat = fall(0), head = fall(-1.4); expect(head.t).toBeLessThan(flat.t * 0.75); expect(flat.d).toBeGreaterThan(head.d * 1.5); expect(flat.d).toBeGreaterThan(80);
+    const flat = fall(0), head = fall(-1.4); expect(head.t).toBeLessThan(flat.t * 0.75); expect(flat.d).toBeGreaterThan(head.d * 1.5); expect(flat.d).toBeGreaterThan(190);
+  });
+  it("is still a fall for whoever hops off the ramp, however often they press Jump", () => {
+    for (let k = 0; k < 40; k++) {
+      const { s, c } = aboard(k, k % 10); for (let i = 0; i < 400 && s.mode === MODE.seat; i++) run(s, w, 1, { my: 1, yaw: c.yaw + Math.PI, buttons: Math.floor(i / (3 + (k % 7))) % 2 ? BTN.jump : 0 });
+      run(s, w, 30, {}); expect(s.mode, `hop ${k}`).toBe(MODE.dive); expect(s.vy).toBeLessThan(-5);
+    }
+  });
+  it("opens the parachute by itself in good time, and sooner for whoever presses Jump", () => {
+    const fall = (buttons: number) => { const { s, c } = aboard(5); run(s, w, 200, {}); leave(s, c); const { x, z } = s; let t = 0, high = 0, speed = 99; while (aloft(s) && t < 4000) { run(s, w, 1, { my: 1, yaw: c.yaw, buttons: t === 50 ? buttons : 0 }, (o) => { if (o.ev & EV.chute) high = s.y; if (o.ev & EV.crash) speed = o.landSpeed; }); t++; } return { high, speed, d: Math.hypot(s.x - x, s.z - z) }; };
+    const late = fall(0), soon = fall(BTN.jump); expect(late.high).toBeGreaterThan(CHUTE.open - 2); expect(late.high).toBeLessThan(CHUTE.open + 25); expect(soon.high).toBeGreaterThan(late.high + 60);
+    for (const r of [late, soon]) expect(r.speed).toBeLessThan(CHUTE.fall + 0.5); expect(soon.d).toBeGreaterThan(late.d);
   });
   it("shows on the wire", () => { const e = { id: 9, flags: FL.dive | FL.ads, x: 234, y: 190, z: -140, yaw: 1, pitch: 0, eye: 1.6, weapon: 0, size: 1 }, b = new Writer(); writeEntity(b, e); const r = readEntity(new Reader(b.bytes())); expect(r.flags).toBe(e.flags); expect(r.x).toBeCloseTo(234, 1); expect(r.y).toBeCloseTo(190, 1); });
 });
@@ -54,7 +65,7 @@ describe("a match that opens with the jump", () => {
   };
   it("puts all of them aboard, and they cannot be hurt before they land", () => {
     const { m, sent } = start(50); expect(sent.filter((s) => s.type === "flight").length).toBe(1); expect([...m.players.values()].every((p) => p.sim.mode === MODE.seat && p.protectedUntil === Infinity)).toBe(true); expect(m.flight!.seats.every((l) => l.length === 10)).toBe(true);
-    let seq = 1; const me = m.players.get(1)!, yaw = me.sim.yaw + Math.PI; for (let i = 0; i < 300 && me.sim.mode === MODE.seat; i++) { m.command(1, cmd({ seq: seq++, my: 1, yaw })); m.tick(); } for (let i = 0; i < 60 * 12; i++) { m.command(1, cmd({ seq: seq++ })); m.tick(); }
+    let seq = 1; const me = m.players.get(1)!, yaw = me.sim.yaw + Math.PI; for (let i = 0; i < 300 && me.sim.mode === MODE.seat; i++) { m.command(1, cmd({ seq: seq++, my: 1, yaw })); m.tick(); } for (let i = 0; i < 60 * 30; i++) { m.command(1, cmd({ seq: seq++ })); m.tick(); }
     expect(aloft(me.sim)).toBe(false); expect(me.protectedUntil).toBeLessThan(Infinity); expect(sent.some((s) => s.type === "crater" && s.msg.id === 1)).toBe(true);
   });
   it("brings a silent player down too, and clears the planes away", () => { const { m } = start(4); for (let i = 0; i < 60 * 45; i++) m.tick(); expect(m.flight).toBeNull(); expect([...m.players.values()].some((p) => aloft(p.sim))).toBe(false); expect([...m.players.values()].every((p) => p.protectedUntil < Infinity)).toBe(true); });
