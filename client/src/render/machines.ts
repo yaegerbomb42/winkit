@@ -1,79 +1,28 @@
 import * as THREE from "three";
-import { RIDE, lerpAngle, type DogRow, type Parked, type RollRow, type Vec3 } from "@winkit/shared";
+import { RIDE, VEHICLES, lerpAngle, type DogRow, type Parked, type RollRow, type Vec3 } from "@winkit/shared";
 import { Kit, kitMaterial } from "./kit";
-import { chassisOf, hotrodBody, monsterBody, type Chassis } from "./motors";
+import { MODELS, chassisOf, tyre, type Model, type Tyre } from "./vehicles";
 
 const H = Math.PI / 2;
-/** A vehicle: one body, and wheels that turn. */
-interface Rig { root: THREE.Group; wheels: { spin: THREE.Object3D; steer: THREE.Object3D | null; radius: number }[]; bars: THREE.Object3D | null; flame: THREE.Object3D }
+/** A vehicle: wheels that turn and stay on the ground, and on springs above them the body with everything that is fixed to it. */
+interface Rig { root: THREE.Group; body: THREE.Group; wheels: { spin: THREE.Object3D; steer: THREE.Object3D | null; radius: number }[]; bars: THREE.Object3D | null; brakes: THREE.Object3D }
 interface Ridden { rig: Rig; kind: number; x: number; y: number; z: number; yaw: number; seen: boolean; /** Speed up and along, to tell a landing and a kick in the back. */ vy: number; v: number; /** How far the springs are pressed in, and how fast they move. */ squash: number; bounce: number }
-/** Springs and body roll, drawn far beyond what is sensible. */
-const BODY = { stiff: 170, damp: 9, hit: 0.32, most: 0.34, roll: 0.0085, lift: 0.021, wheelie: 0.3, dip: 0.75 } as const;
+/** Springs: how stiff they are, how fast they come to rest, how much of a landing they take and how far they give. How far the nose dips and lifts with the speed, on the wheels and in the air; and the change of speed that is braking. */
+const BODY = { stiff: 190, damp: 15, hit: 0.11, most: 0.13, lift: 0.0042, tilt: 0.085, dip: 0.5, lean: 0.62, braking: -5 } as const;
+/** How a bike leans on its stand. */
+const STAND = 0.17;
 const UP = new THREE.Vector3(0, 1, 0);
 /** Parked further away than this they are not drawn. */
 const PARKED_SEEN = 170;
 interface DogView { root: THREE.Group; legs: THREE.Object3D[]; head: THREE.Object3D; tail: THREE.Object3D; to: THREE.Vector3; yaw: number; phase: number; owner: number }
 /** A vehicle nobody drives: where it is said to be, and how far it has turned over in the air. */
-interface Still { rig: Rig; at: THREE.Vector3; to: THREE.Vector3; yaw: number; air: boolean; tumble: number; /** Still on its way there. */ moving: boolean }
+interface Still { rig: Rig; at: THREE.Vector3; to: THREE.Vector3; yaw: number; air: boolean; tumble: number; /** Still on its way there. */ moving: boolean; /** How it leans when it stands. */ stand: number }
 /** How fast one turns over for each m/s, how fast it comes back onto its wheels, and the height it turns about. */
 const TUMBLE = { rate: 0.55, most: 9, settle: 7, mid: 0.65, jump: 9 } as const;
 interface Flash { mesh: THREE.Mesh; t: number }
 
 // ---- Models. Metres, -Z is forward, the origin is on the ground.
 
-function wheel(radius: number, width: number, knobs: number): THREE.BufferGeometry {
-  const k = new Kit(), side: [number, number, number] = [0, 0, H];
-  k.paint(0x17181a, 0.95).cyl(radius, radius, width * 0.86, [0, 0, 0], side, 24).cyl(radius * 0.94, radius * 0.94, width, [0, 0, 0], side, 24);
-  for (let i = 0; i < knobs; i++) { const a = (i / knobs) * Math.PI * 2; k.box(width * 0.92, 0.026, radius * 0.16, [0, Math.cos(a) * radius, Math.sin(a) * radius], [a, 0, 0]); }
-  k.paint(0x54585a, 0.45, 0.7).cyl(radius * 0.56, radius * 0.56, width * 1.02, [0, 0, 0], side, 18).paint(0x222426, 0.7, 0.4).cyl(radius * 0.4, radius * 0.4, width * 1.05, [0, 0, 0], side, 18).paint(0x8d9294, 0.35, 0.8).cyl(radius * 0.15, radius * 0.15, width * 1.1, [0, 0, 0], side, 10);
-  for (let i = 0; i < 5; i++) { const a = (i / 5) * Math.PI * 2; k.cyl(0.012, 0.012, width * 1.09, [0, Math.cos(a) * radius * 0.28, Math.sin(a) * radius * 0.28], side, 6); }
-  return k.build();
-}
-function atvBody(): THREE.BufferGeometry {
-  const k = new Kit(), paint = 0x5b6238, black = 0x1b1d1f, steel = 0x5b6063;
-  k.paint(black, 0.6, 0.5); for (const x of [-0.17, 0.17]) k.rod([x, 0.36, -0.62], [x, 0.38, 0.6], 0.022, 0.022).rod([x, 0.38, -0.5], [x, 0.7, -0.3], 0.02, 0.02).rod([x, 0.38, 0.5], [x, 0.7, 0.34], 0.02, 0.02);
-  k.paint(steel, 0.45, 0.7).round(0.3, 0.3, 0.42, 0.04, [0, 0.5, 0.02]).cyl(0.09, 0.09, 0.34, [0, 0.62, -0.08], [0, 0, H], 14); for (let i = 0; i < 5; i++) k.box(0.32, 0.01, 0.36, [0, 0.44 + i * 0.045, 0.02]);
-  k.paint(0x8a8f92, 0.35, 0.85).rod([0.17, 0.52, 0.05], [0.2, 0.56, 0.72], 0.028, 0.045, 12); // Exhaust
-  // Bodywork: nose, tank, mudguards over each wheel, saddle
-  k.paint(paint, 0.4, 0.15).round(0.4, 0.2, 0.44, 0.08, [0, 0.8, -0.42], [0.2, 0, 0], 3).round(0.3, 0.16, 0.34, 0.07, [0, 0.86, -0.08], [-0.1, 0, 0], 3);
-  for (const x of [-0.42, 0.42]) for (const [z, r] of [[-0.56, 0.12], [0.55, -0.1]] as const) k.round(0.34, 0.045, 0.56, 0.02, [x, 0.72, z], [r, 0, x > 0 ? -0.08 : 0.08], 3).round(0.32, 0.04, 0.2, 0.018, [x, 0.65, z + (z < 0 ? -0.33 : 0.33)], [z < 0 ? -0.75 : 0.75, 0, 0]);
-  k.paint(black, 0.88).round(0.3, 0.12, 0.66, 0.05, [0, 0.86, 0.34], [0.06, 0, 0], 3); for (let i = 0; i < 6; i++) k.box(0.302, 0.004, 0.008, [0, 0.922, 0.12 + i * 0.09]);
-  k.paint(black, 0.5, 0.6); for (const z of [-0.76, -0.62, -0.48, -0.34]) k.cyl(0.011, 0.011, 0.62, [0, 0.92, z], [0, 0, H], 8); for (const x of [-0.3, 0.3]) k.cyl(0.013, 0.013, 0.5, [x, 0.92, -0.55], [H, 0, 0], 8).rod([x, 0.92, -0.42], [x * 0.75, 0.72, -0.42], 0.011, 0.011).rod([x, 0.92, -0.72], [x * 0.75, 0.7, -0.62], 0.011, 0.011).rod([x, 0.92, 0.66], [x * 0.7, 0.72, 0.52], 0.011, 0.011).rod([x, 0.92, 0.88], [x * 0.7, 0.72, 0.66], 0.011, 0.011);
-  for (const z of [0.66, 0.78, 0.9]) k.cyl(0.011, 0.011, 0.66, [0, 0.92, z], [0, 0, H], 8); for (const x of [-0.32, 0.32]) k.cyl(0.013, 0.013, 0.34, [x, 0.92, 0.76], [H, 0, 0], 8);
-  k.cyl(0.02, 0.02, 0.6, [0, 0.52, -0.92], [0, 0, H], 10); for (const x of [-0.26, 0.26]) k.rod([x, 0.52, -0.92], [x * 0.6, 0.78, -0.72], 0.016, 0.016); // Bull bar
-  k.paint(0x26282a, 0.8); for (const x of [-0.36, 0.36]) k.box(0.2, 0.025, 0.4, [x, 0.32, 0.0]);
-  k.paint(steel, 0.4, 0.7); for (const z of [-0.56, 0.55]) for (const x of [-0.36, 0.36]) k.rod([x * 0.4, 0.4, z], [x, 0.3, z], 0.018, 0.018).rod([x * 0.5, 0.72, z * 0.86], [x * 0.9, 0.34, z], 0.024, 0.02);
-  k.paint(0xf6f0d8, 0.15).round(0.1, 0.06, 0.02, 0.01, [-0.13, 0.8, -0.65]).round(0.1, 0.06, 0.02, 0.01, [0.13, 0.8, -0.65]).paint(0x9c1f18, 0.3).round(0.2, 0.035, 0.02, 0.01, [0, 0.78, 0.83]);
-  return k.build();
-}
-function atvBars(): THREE.BufferGeometry {
-  const k = new Kit(); k.paint(0x1b1d1f, 0.45, 0.6).rod([0, -0.2, -0.08], [0, 0.05, 0], 0.02, 0.02).rod([-0.12, 0.05, 0], [0.12, 0.05, 0], 0.014, 0.014); for (const s of [-1, 1]) k.rod([s * 0.12, 0.05, 0], [s * 0.36, 0.1, 0.1], 0.013, 0.013);
-  k.paint(0x111213, 0.95); for (const s of [-1, 1]) k.rod([s * 0.26, 0.079, 0.058], [s * 0.38, 0.104, 0.108], 0.019, 0.019); k.paint(0x25282a, 0.4).round(0.12, 0.05, 0.08, 0.02, [0, 0.08, 0]); return k.build();
-}
-/** An open-topped scout car: slab bonnet, folded windscreen frame, roll cage, spare on the back. */
-function carBody(): THREE.BufferGeometry {
-  const k = new Kit(), paint = 0x6d6848, dark = 0x23262a, black = 0x17191b, steel = 0x6d7275;
-  k.paint(black, 0.7, 0.4); for (const x of [-0.42, 0.42]) k.box(0.09, 0.11, 3.2, [x, 0.42, 0]); for (const z of [-1.1, 1.08]) k.cyl(0.05, 0.05, 1.4, [0, 0.4, z], [0, 0, H], 10).ball(0.11, [0.12, 0.4, z]);
-  k.paint(paint, 0.55, 0.1, 0).round(1.5, 0.12, 2.0, 0.03, [0, 0.54, 0.45]);
-  // Bonnet, grille and wings
-  k.round(1.04, 0.42, 1.08, 0.06, [0, 0.82, -1.08], [0.035, 0, 0], 3).round(1.0, 0.03, 0.98, 0.012, [0, 1.04, -1.06], [0.035, 0, 0]); for (const x of [-0.7, 0.7]) k.round(0.4, 0.07, 1.12, 0.03, [x, 0.9, -1.1], [0.02, 0, 0], 3).round(0.38, 0.07, 0.34, 0.03, [x, 0.8, -0.44], [-0.75, 0, 0]).round(0.36, 0.08, 1.02, 0.03, [x, 0.9, 1.08], undefined, 3);
-  k.paint(dark, 0.7); for (let i = 0; i < 7; i++) k.box(0.05, 0.28, 0.02, [-0.27 + i * 0.09, 0.8, -1.63]); for (const x of [-0.2, 0.2]) k.box(0.16, 0.012, 0.42, [x, 1.063, -1.05], [0.035, 0, 0]);
-  // Tub: door sills, tail, bulkhead
-  k.paint(paint, 0.55, 0.1); for (const x of [-0.76, 0.76]) k.round(0.07, 0.44, 0.94, 0.025, [x, 0.8, -0.02]).round(0.07, 0.56, 1.06, 0.025, [x, 0.86, 1.06]); k.round(1.5, 0.54, 0.07, 0.025, [0, 0.86, 1.58]).round(1.44, 0.48, 0.08, 0.025, [0, 0.86, -0.52]).round(1.42, 0.12, 0.26, 0.04, [0, 1.06, -0.4]);
-  k.paint(dark, 0.6, 0.3); for (const x of [-0.76, 0.76]) k.cyl(0.03, 0.03, 0.9, [x, 1.04, -0.02], [H, 0, 0], 10).box(0.085, 0.03, 0.14, [x, 0.9, 0.3]);
-  // Windscreen frame and cage
-  k.paint(black, 0.5, 0.6); for (const x of [-0.7, 0.7]) k.rod([x, 1.06, -0.5], [x * 0.96, 1.52, -0.32], 0.024, 0.024).rod([x, 0.96, 0.68], [x * 0.94, 1.78, 0.62], 0.032, 0.032, 12).rod([x * 0.94, 1.78, 0.62], [x, 1.08, 1.5], 0.028, 0.028, 12); k.rod([-0.672, 1.52, -0.32], [0.672, 1.52, -0.32], 0.024, 0.024).rod([-0.658, 1.78, 0.62], [0.658, 1.78, 0.62], 0.032, 0.032, 12).rod([-0.66, 1.3, 0.65], [0.66, 1.3, 0.65], 0.02, 0.02);
-  // Seats, dash, wheel in front of the driver
-  k.paint(0x3a372c, 0.95, 0, 1); for (const x of [0, -0.5, 0.5]) k.round(0.42, 0.12, 0.44, 0.05, [x, 0.7, 0.2], undefined, 3).round(0.42, 0.5, 0.11, 0.05, [x, 0.96, 0.46], [-0.14, 0, 0], 3);
-  k.paint(black, 0.8).add(new THREE.TorusGeometry(0.17, 0.015, 8, 28), [0, 1.04, -0.14], [-0.5, 0, 0]).rod([0, 1.04, -0.14], [0, 0.94, -0.36], 0.016, 0.02); for (let i = 0; i < 3; i++) { const a = i * 2.094 + 0.5; k.rod([0, 1.04, -0.14], [Math.cos(a) * 0.165, 1.04 + Math.sin(a) * 0.145, -0.14 - Math.sin(a) * 0.079], 0.009, 0.009, 6); }
-  for (const x of [-0.12, 0.12]) k.paint(0xd8d4c2, 0.4).cyl(0.042, 0.042, 0.01, [x, 1.1, -0.262], [H, 0, 0], 16);
-  // Bumpers, lamps, tow hooks, jerrycan, spare
-  k.paint(dark, 0.6, 0.4).round(1.6, 0.17, 0.12, 0.03, [0, 0.52, -1.7]).round(1.5, 0.15, 0.1, 0.03, [0, 0.52, 1.68]); for (const x of [-0.44, 0.44]) k.paint(steel, 0.35, 0.8).add(new THREE.TorusGeometry(0.05, 0.014, 8, 16), [x, 0.52, -1.79], [0, H, 0]).paint(dark, 0.5, 0.4).cyl(0.105, 0.09, 0.09, [x, 0.84, -1.64], [H, 0, 0], 20).paint(0xf8f2dc, 0.12).cyl(0.088, 0.088, 0.02, [x, 0.84, -1.688], [H, 0, 0], 20).paint(0x9c1f18, 0.3).round(0.1, 0.07, 0.03, 0.01, [x * 1.4, 0.76, 1.63]);
-  k.paint(0x4b5233, 0.6, 0.2).round(0.32, 0.42, 0.15, 0.03, [-0.5, 0.84, 1.72]).box(0.02, 0.36, 0.152, [-0.5, 0.84, 1.722], [0, 0, 0.7]).box(0.02, 0.36, 0.152, [-0.5, 0.84, 1.722], [0, 0, -0.7]);
-  k.paint(0x17181a, 0.95).add(new THREE.TorusGeometry(0.28, 0.1, 12, 26), [0.28, 0.9, 1.76]).paint(0x54585a, 0.45, 0.7).cyl(0.19, 0.19, 0.1, [0.28, 0.9, 1.75], [H, 0, 0], 18);
-  k.paint(0xd9d4c6, 0.7); for (const x of [-0.8, 0.8]) for (let i = 0; i < 5; i++) { const a = i * (Math.PI * 2 / 5) + H; k.box(0.004, 0.028, 0.12, [x, 0.86 + Math.sin(a) * 0.055, 1.06 + Math.cos(a) * 0.055], [a, 0, 0]); }
-  k.paint(black, 0.6).rod([0.68, 1.1, 1.5], [0.72, 2.3, 1.6], 0.006, 0.002, 5); return k.build();
-}
 /** A shepherd in a working harness. Trunk, head, tail and four legs, apart so they can move. */
 function dogParts() {
   const tan = 0x8a6238, dark = 0x2a221c, vest = 0x3f4333, make = (fn: (k: Kit) => void) => { const k = new Kit(); fn(k); return k.build(); };
@@ -115,28 +64,31 @@ function boltShape(): THREE.BufferGeometry {
 
 /** Vehicles, dogs and lightning. What stands or flies by itself is in rigs.ts. */
 export class Machines {
-  private mat: THREE.Material; private bodies: Readonly<Record<number, THREE.BufferGeometry>>; private tyres: Readonly<Record<Chassis["wheels"][number]["shape"], THREE.BufferGeometry>>; private bars = atvBars(); private dog = dogParts(); private legs = [this.dog.leg(true), this.dog.leg(false)];
+  private mat: THREE.Material; private models = new Map<number, Model>(); private tyres = new Map<Tyre, THREE.BufferGeometry>(); private dog = dogParts(); private legs = [this.dog.leg(true), this.dog.leg(false)];
   private parked = new Map<number, Still>(); private ridden = new Map<number, Ridden>(); private dogs = new Map<number, DogView>(); private flashes: Flash[] = [];
   private t = 0; private glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 6, 9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
-  private fire = new THREE.ConeGeometry(0.13, 0.9, 10, 1, true).rotateX(H).translate(0, 0, 0.45); private burn = Machines.flameOf(1.5, 0.32, 0.03, 0.75); private hot = Machines.flameOf(1.6, 1.1, 0.35, 0.8);
+  private glass: THREE.Material; private red = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.16, 0.08) });
   constructor(private scene: THREE.Scene, pbr: boolean, private shadows: boolean) {
-    this.mat = kitMaterial(pbr, 0.6); this.bodies = { [RIDE.atv]: atvBody(), [RIDE.car]: carBody(), [RIDE.hotrod]: hotrodBody(), [RIDE.monster]: monsterBody() };
-    this.tyres = { atv: wheel(0.3, 0.24, 18), car: wheel(0.4, 0.26, 22), slick: wheel(0.48, 0.42, 0), giant: wheel(0.74, 0.56, 26) };
+    this.mat = kitMaterial(pbr, 0.6); const clear = { color: 0x1c262b, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide }; this.glass = pbr ? new THREE.MeshStandardMaterial({ ...clear, roughness: 0.06, metalness: 0, envMapIntensity: 1.4 }) : new THREE.MeshLambertMaterial(clear);
   }
-  private static flameOf(r: number, g: number, b: number, opacity: number): THREE.MeshBasicMaterial { return new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }); }
+  /** Built when the first of its kind is needed. */
+  private model(kind: number): Model { let m = this.models.get(kind); if (!m) this.models.set(kind, (m = (MODELS[kind] ?? MODELS[RIDE.car]!)())); return m; }
+  private tread(shape: Tyre): THREE.BufferGeometry { let g = this.tyres.get(shape); if (!g) this.tyres.set(shape, (g = tyre(shape))); return g; }
   private mesh(g: THREE.BufferGeometry): THREE.Mesh { const m = new THREE.Mesh(g, this.mat); m.castShadow = this.shadows; m.receiveShadow = true; return m; }
   private build(kind: number): Rig {
-    const root = new THREE.Group(), c = chassisOf(kind), wheels: Rig["wheels"] = []; root.rotation.order = "YXZ"; root.add(this.mesh(this.bodies[kind] ?? this.bodies[RIDE.car]!));
-    for (const w of c.wheels) { const steer = new THREE.Group(), spin = this.mesh(this.tyres[w.shape]); steer.position.set(w.x, w.radius, w.z); steer.add(spin); root.add(steer); wheels.push({ spin, steer: w.steers ? steer : null, radius: w.radius }); }
-    let bars: THREE.Object3D | null = null; if (kind === RIDE.atv) { bars = this.mesh(this.bars); bars.position.set(0, 1.02, -0.3); root.add(bars); }
-    const flame = new THREE.Group(); flame.position.set(0, c.flame.y, c.flame.z); for (const x of c.flame.x) { const out = new THREE.Mesh(this.fire, this.burn), core = new THREE.Mesh(this.fire, this.hot); out.position.x = core.position.x = x; core.scale.set(0.5, 0.5, 0.6); flame.add(out, core); }
-    flame.visible = false; root.add(flame); this.scene.add(root); return { root, wheels, bars, flame };
+    const root = new THREE.Group(), body = new THREE.Group(), c = chassisOf(kind), m = this.model(kind), wheels: Rig["wheels"] = []; root.rotation.order = body.rotation.order = "YXZ"; body.add(this.mesh(m.body)); root.add(body);
+    for (const w of c.wheels) { const steer = new THREE.Group(), spin = this.mesh(this.tread(w.shape)); steer.position.set(w.x, w.radius, w.z); steer.add(spin); root.add(steer); wheels.push({ spin, steer: w.steers ? steer : null, radius: w.radius }); }
+    if (m.glass) { const g = new THREE.Mesh(m.glass, this.glass); g.renderOrder = 2; body.add(g); } let bars: THREE.Object3D | null = null; if (m.bars) { bars = this.mesh(m.bars.g); bars.position.set(...m.bars.at); body.add(bars); }
+    const brakes = new THREE.Group(); for (const at of c.brakes.at) { const b = new THREE.Mesh(this.plate, this.red); b.position.set(...at); b.scale.set(c.brakes.w, c.brakes.h, 0.012); brakes.add(b); } brakes.visible = false; body.add(brakes);
+    this.scene.add(root); return { root, body, wheels, bars, brakes };
   }
+  private plate = new THREE.BoxGeometry(1, 1, 1);
 
   // ---- What the server says
 
   setParked(list: Parked[]): void { this.clear(); for (const v of list) this.park(v); }
-  park(v: Parked): void { this.board(v.id); const rig = this.build(v.kind); rig.root.position.set(v.x, v.y, v.z); rig.root.rotation.y = v.yaw; this.parked.set(v.id, { rig, at: rig.root.position.clone(), to: rig.root.position.clone(), yaw: v.yaw, air: false, tumble: 0, moving: false }); }
+  park(v: Parked): void { this.board(v.id); const rig = this.build(v.kind); rig.root.position.set(v.x, v.y, v.z); rig.root.rotation.set(0, v.yaw, this.stands(v.kind), "YXZ"); this.parked.set(v.id, { rig, at: rig.root.position.clone(), to: rig.root.position.clone(), yaw: v.yaw, air: false, tumble: 0, moving: false, stand: this.stands(v.kind) }); }
+  private stands(kind: number): number { return kind === RIDE.bike ? STAND : 0; }
   /** Knocked about: it goes there over the next frames. */
   roll([id, x, y, z, yaw, air]: RollRow): void { const p = this.parked.get(id); if (p) { p.to.set(x, y, z); p.yaw = yaw; p.air = air > 0; p.moving = true; } }
   board(id: number): void { const r = this.parked.get(id); if (r) { this.scene.remove(r.rig.root); this.parked.delete(id); } }
@@ -162,23 +114,25 @@ export class Machines {
     const dx = x - r.x, dz = z - r.z, climb = y - r.y, moved = Math.hypot(dx, dz), before = r.yaw; r.x = x; r.y = y; r.z = z; r.seen = true;
     if (heading !== null) r.yaw = heading; else if (moved > 0.01 * Math.max(1, dt * 60)) { const way = Math.atan2(-dx, -dz), back = Math.cos(way - r.yaw) < 0; r.yaw = lerpAngle(r.yaw, back ? way + Math.PI : way, 1 - Math.exp(-12 * dt)); }
     const root = r.rig.root, along = -(dx * Math.sin(r.yaw) + dz * Math.cos(r.yaw)), turn = Math.atan2(Math.sin(r.yaw - before), Math.cos(r.yaw - before)) / Math.max(dt, 1e-3), steer = Math.max(-0.5, Math.min(0.5, turn * 0.22)) * (along < 0 ? -1 : 1), speed = moved / Math.max(dt, 1e-3);
-    const soft = 1 - Math.exp(-8 * dt), step = Math.max(dt, 1e-3), vy = climb / step, v = along / step; // Nose up a slope or under power, leaning out of a turn
-    if (vy - r.vy > 3) r.bounce += (vy - r.vy) * BODY.hit; const jerk = Math.max(-30, Math.min(30, (v - r.v) / step)); r.vy = vy; r.v += (v - r.v) * soft;
+    const soft = 1 - Math.exp(-8 * dt), step = Math.max(dt, 1e-3), vy = climb / step, v = along / step, c = chassisOf(kind), { body } = r.rig;
+    if (vy - r.vy > 3) r.bounce += (vy - r.vy) * BODY.hit; const jerk = Math.max(-30, Math.min(30, (v - r.v) / step)), slowing = (Math.abs(v) - Math.abs(r.v)) * 8; r.vy = vy; r.v += (v - r.v) * soft;
     for (let left = Math.min(dt, 0.1); left > 0; left -= 1 / 120) { const h = Math.min(left, 1 / 120); r.bounce += (-BODY.stiff * r.squash - BODY.damp * r.bounce) * h; r.squash = Math.max(-BODY.most, Math.min(BODY.most, r.squash + r.bounce * h)); }
-    root.position.set(x, y + Math.sin(this.t * 31) * 0.004, z); root.scale.set(1 + r.squash * 0.4, 1 - r.squash, 1 + r.squash * 0.25); r.rig.flame.visible = how.turbo; r.rig.flame.scale.set(1, 1, 0.7 + Math.random() * 0.7);
-    const slope = moved > 0.005 ? Math.max(-0.45, Math.min(0.45, Math.atan2(climb, along))) : 0;
-    const nose = how.grounded ? jerk * BODY.lift * 0.4 + (how.turbo ? BODY.wheelie : 0) + slope : Math.max(-BODY.dip, Math.min(BODY.dip, vy * 0.06));
-    root.rotation.set(root.rotation.x + (nose - root.rotation.x) * soft, r.yaw, root.rotation.z + (-turn * Math.max(-0.5 / BODY.roll / Math.max(1, Math.abs(turn)), Math.min(speed, 24)) * BODY.roll - root.rotation.z) * soft, "YXZ");
-    if (how.grounded) root.position.y += Math.sin(Math.min(1, Math.abs(root.rotation.x - slope))) * chassisOf(kind).rise; // Up on one pair of wheels, not through the road
+    root.position.set(x, y, z); const rough = Math.min(1, speed / 25) * (how.grounded ? 0.007 : 0); body.position.y = -r.squash + Math.sin(this.t * 31 + id) * 0.0025 + Math.sin(this.t * 23 + id) * rough; r.rig.brakes.visible = slowing < BODY.braking && speed > 1;
+    // The wheels follow the road; the body above them dips, lifts and leans on its springs
+    const slope = moved > 0.005 ? Math.max(-0.45, Math.min(0.45, Math.atan2(climb, along))) : how.grounded ? root.rotation.x * 0.98 : 0, g = -turn * Math.min(speed, 26), lean = Math.max(-BODY.lean, Math.min(BODY.lean, g * c.roll)), bike = c.roll < 0;
+    root.rotation.set(root.rotation.x + ((how.grounded ? slope : Math.max(-BODY.dip, Math.min(BODY.dip, vy * 0.045))) - root.rotation.x) * soft, r.yaw, root.rotation.z + ((bike ? lean : 0) - root.rotation.z) * soft, "YXZ");
+    body.rotation.set(body.rotation.x + (Math.max(-BODY.tilt, Math.min(BODY.tilt, jerk * BODY.lift * (bike ? 1.8 : 1))) - body.rotation.x) * soft, 0, body.rotation.z + ((bike ? 0 : Math.max(-BODY.tilt, Math.min(BODY.tilt, lean))) - body.rotation.z) * soft, "YXZ");
     for (const w of r.rig.wheels) { w.spin.rotation.x -= along / w.radius; if (w.steer) w.steer.rotation.y += (steer - w.steer.rotation.y) * (1 - Math.exp(-14 * dt)); } if (r.rig.bars) r.rig.bars.rotation.y = r.rig.wheels[0]!.steer!.rotation.y;
     return speed;
   }
   private lean = new THREE.Quaternion(); private level = new THREE.Quaternion();
   /** Tilts whoever drives along with the vehicle. Call it once both are placed. */
   carry(id: number, driver: THREE.Object3D): void {
-    const r = this.ridden.get(id); if (!r) return; const { root } = r.rig; this.level.setFromAxisAngle(UP, r.yaw).invert(); this.lean.copy(root.quaternion).multiply(this.level);
-    driver.quaternion.premultiply(this.lean); driver.position.copy(root.position).add(this.off.set(0, chassisOf(r.kind).lift, 0).applyQuaternion(this.lean));
+    const r = this.ridden.get(id); if (!r) return; const { root, body } = r.rig; this.level.setFromAxisAngle(UP, r.yaw).invert(); this.lean.copy(root.quaternion).multiply(body.quaternion).multiply(this.level);
+    driver.quaternion.premultiply(this.lean); driver.position.set(0, chassisOf(r.kind).seat.lift + body.position.y, -(VEHICLES[r.kind]?.sit ?? 0)).applyQuaternion(root.quaternion).add(root.position);
   }
+  /** Which way the vehicle under somebody points. */
+  headingOf(id: number): number | null { return this.ridden.get(id)?.yaw ?? null; }
   update(dt: number, eye: Vec3): void {
     for (const p of this.parked.values()) if (p.moving) this.glide(p, dt);
     for (const { rig: { root } } of this.parked.values()) root.visible = Math.hypot(root.position.x - eye.x, root.position.z - eye.z) < PARKED_SEEN;
@@ -194,7 +148,7 @@ export class Machines {
     const dx = at.x - bx, dz = at.z - bz, yaw = lerpAngle(root.rotation.y, p.yaw, k), along = -(dx * Math.sin(yaw) + dz * Math.cos(yaw)), speed = Math.hypot(dx, dz) / Math.max(dt, 1e-3);
     const flat = Math.round(p.tumble / (Math.PI * 2)) * Math.PI * 2; p.tumble = p.air ? p.tumble - Math.sign(along || 1) * Math.min(TUMBLE.most, speed * TUMBLE.rate) * dt : flat + (p.tumble - flat) * Math.exp(-TUMBLE.settle * dt);
     for (const w of wheels) w.spin.rotation.x -= along / w.radius; if (!p.air && at.distanceTo(p.to) < 0.01 && Math.abs(p.tumble - flat) < 0.01 && Math.abs(yaw - p.yaw) < 0.01) { p.tumble = 0; p.moving = false; }
-    root.rotation.set(p.tumble, yaw, 0, "YXZ"); root.position.copy(at).add(this.pivot(p.tumble, yaw));
+    root.rotation.set(p.tumble, yaw, p.stand, "YXZ"); root.position.copy(at).add(this.pivot(p.tumble, yaw));
   }
   private off = new THREE.Vector3();
   /** Turning about the middle and not about the ground moves the foot of a vehicle this far. */

@@ -40,7 +40,7 @@ describe("no weapon is best everywhere", () => {
   it("the rivet gun opens walls and stops drivers faster than any rifle, and loses to one on foot", () => {
     const g = WEAPONS[WP.rivet]!, rifle = WEAPONS[WP.rifle]!, wall = defaultBuildRules().health, down = (w: WeaponDef): number => (Math.ceil(wall / (w.damage.chest * (w.breach ?? 1))) - 1) * w.interval;
     expect(down(g)).toBeLessThan(down(rifle) / 2); expect(toKill("rivet", 8)).toBeGreaterThan(toKill("smg", 8) * 1.3); expect(toKill("rivet", 30)).toBeGreaterThan(toKill("rifle", 30) * 1.8);
-    const driver = (w: WeaponDef): number => (Math.ceil(HEALTH / Math.round(w.damage.chest * (w.pierces ? 1 : 1 - VEHICLES[RIDE.monster]!.armor))) - 1) * w.interval; expect(driver(g)).toBeLessThan(driver(rifle)); expect(WEAPONS.filter((w) => w.pierces).map((w) => w.id)).toEqual(["rivet"]);
+    const driver = (w: WeaponDef): number => (Math.ceil(HEALTH / Math.round(w.damage.chest * (w.pierces ? 1 : 1 - VEHICLES[RIDE.truck]!.armor))) - 1) * w.interval; expect(driver(g)).toBeLessThan(driver(rifle)); expect(WEAPONS.filter((w) => w.pierces).map((w) => w.id)).toEqual(["rivet"]);
   });
   it("each of the later weapons is the best of its kind at one thing and worse than its nearest neighbour at another", () => {
     const w = (id: WeaponId) => WEAPONS[WP[id]]!;

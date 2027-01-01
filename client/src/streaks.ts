@@ -1,4 +1,4 @@
-import { chassisOf } from "./render/motors";
+import { chassisOf } from "./render/vehicles";
 import { CAUSE, DOG, ST, STREAK, STREAKS, VEHICLES, canBoard, type Bolt, type DogRow, type Parked, type RollRow, type ServerMessages, type SimState, type Vec3 } from "@winkit/shared";
 import type { AudioSystem } from "./audio";
 import type { View } from "./render/view";
@@ -43,7 +43,7 @@ export class StreakBoard {
   /** What E would do about vehicles, if anything. */
   hint(s: SimState, key: string, now: number): string {
     if (!s.ride) this.boarded = 0; else if (!this.boarded) this.boarded = now;
-    if (s.ride) return now - this.boarded > LESSON ? "" : `[${key}] Get out   [Shift] Turbo   [Space] Hop and slide   [C] Horn`;
+    if (s.ride) return now - this.boarded > LESSON ? "" : `[${key}] Get out   [Shift] Boost   [Space] Handbrake   [C] Horn`;
     for (const v of this.parked.values()) if (canBoard(s, v)) return `[${key}] Drive ${VEHICLES[v.kind]?.name ?? "vehicle"}`;
     return "";
   }

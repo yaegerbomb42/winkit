@@ -10,7 +10,7 @@ import { DIVE, MODE_DIVE, MODE_SEAT, aloft } from "./planes";
 import { climbLadder, ladderAt, pullOver, tryMantle } from "./climbing";
 import { kickOff, slideSlope } from "./footwork";
 import { STREAK, VEHICLES, scrape, steer, type VehicleDef } from "./streaks";
-import { boing, hop, tuned, turbo } from "./stunts";
+import { boing, ends, hop, tuned, turbo } from "./stunts";
 
 /*
  * The player simulation. The server runs it with authority; the client runs the same code to
@@ -160,6 +160,7 @@ function plummet(s: SimState, btn: number, pressed: number, mx: number, my: numb
 function drive(s: SimState, v: VehicleDef, btn: number, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut) {
   if (hop(s, pressed, v.hop)) out.ev |= EV.jump; steer(s, v, mx, my, (btn & BTN.jump) !== 0 || slipping(s)); swing(s, DT); const vx = s.vx, vz = s.vz; integrate(s, w, out, v.height, v.radius);
   if (boing(s, out.ev & EV.land ? out.landSpeed : 0, vx, vz, w.wallX, w.wallZ, v.springs)) { out.ev |= EV.thud; out.landSpeed = horizSpeed(s); } else if (w.wallX || w.wallZ) scrape(s, w.wallX, w.wallZ);
+  if (ends(s, s.ride, v, w)) { out.ev |= EV.thud; out.landSpeed = horizSpeed(s); }
 }
 /** What a driver can still do with their hands. Jump hops and then is the handbrake, crouch is the horn, and sprint the turbo. */
 const DRIVER_BUTTONS = BTN.sprint | BTN.crouch | BTN.fire | BTN.ads | BTN.reload | BTN.mega | BTN.use | BTN.swap | BTN.jump;

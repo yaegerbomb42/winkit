@@ -2,6 +2,7 @@ import { SIM_FIELDS, type Command, type SimState } from "./sim";
 import { clamp, wrapAngle } from "./math";
 import type { Pose } from "./hitboxes";
 import { NOISE_CELL, type Noise } from "./noise";
+import { VEHICLES } from "./streaks";
 
 /** Message ids for the binary channel. Everything low-rate goes through Colyseus state or JSON messages. */
 export const MSG = { command: 1, snapshot: 2 } as const;
@@ -150,3 +151,5 @@ export function writeSnapshotHead(w: Writer, tick: number, ack: number, health: 
   w.reset(); w.u32(tick); w.u32(ack); w.u16(Math.ceil(health)); w.u8(clamp(Math.ceil(shield), 0, 255)); w.u8((alive ? 1 : 0) | (self ? 2 : 0)); w.u8(clamp(Math.round(protectedT * 100), 0, 255));
   if (self) writeSim(w, self);
 }
+/** Moves a pose from the middle of a vehicle to where its driver sits: in a truck that is well in front. */
+export function seated(e: EntitySample): EntitySample { const sit = VEHICLES[rideOf(e.flags)]?.sit ?? 0, head = e.head ?? 0; if (sit) { e.x -= Math.sin(head) * sit; e.z -= Math.cos(head) * sit; } return e; }

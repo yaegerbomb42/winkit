@@ -1,5 +1,5 @@
 import {
-  BODY, CAUSE, DOG, DT, HEALTH, MOVE, RIDE, ST, STREAK, STUNT, STREAKS, TICK_RATE, VEHICLES, canBoard, clamp, EMP, RIG, UAV, eyePosition, mulberry, streakAt, viewDir,
+  BODY, CAUSE, CRASH, DOG, DT, HEALTH, MOVE, RIDE, ST, STREAK, STUNT, STREAKS, TICK_RATE, VEHICLES, canBoard, clamp, EMP, RIG, UAV, eyePosition, mulberry, streakAt, viewDir,
   type Bolt, type DogRow, type Parked, type Phase, type SimState, type WorldPhysics,
 } from "@winkit/shared";
 import { Drones } from "./drone";
@@ -33,13 +33,15 @@ const TRAIL = 16, DOG_SEND_EVERY = 4, THINK_EVERY = 8, SKY = 120, FOLLOW = 4, PR
 /** Vehicles at the start of a match: how many, how far apart, and how many of eight directions must be clear for how far. */
 const LOT = { count: 26, apart: 22, room: 9, ways: 5 } as const;
 /** What stands on them, over and over. */
-const LINE_UP: readonly number[] = [RIDE.hotrod, RIDE.car, RIDE.monster, RIDE.atv, RIDE.car, RIDE.hotrod];
+const LINE_UP: readonly number[] = [RIDE.suv, RIDE.car, RIDE.truck, RIDE.bike, RIDE.atv, RIDE.suv, RIDE.car, RIDE.bike];
 /** Dogs closer together than this nudge each other this far every tick. */
 const APART = 1.1, SHOVE = 0.02;
 /** The middle of a dog above the ground, and how near one is when its prey hears of it. */
 const DOG_MID = 0.45, WARNED = 45;
 /** Seconds after getting out in which no vehicle hurts them, and the share of its speed they jump out with. */
 const SPARED = 1.2, BAIL = 0.6;
+/** Room between the side of a vehicle and whoever steps out of it. */
+const DOOR_GAP = 0.45;
 interface Moving { x: number; y: number; z: number; vx: number; vz: number }
 const DETOURS = [0, 0.6, 1.2, 1.9, 2.6] as const;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -168,16 +170,16 @@ export class Streaks {
   /** Thrown out: what they drove rolls on, and spares them for a moment. */
   abandon(p: Player, by: number): void { this.leaveVehicle(p, by); this.rammed.set(p.id, this.m.tickNo + secs(SPARED)); }
   /** Beside the vehicle, on whichever side has room: left, right, behind, then in front. */
-  private stepDown(s: SimState, yaw: number, gap: number) {
+  private stepDown(s: SimState, yaw: number, beside: number, half: number) {
     for (const turn of [Math.PI / 2, -Math.PI / 2, Math.PI, 0]) {
-      const x = s.x - Math.sin(yaw + turn) * gap, z = s.z - Math.cos(yaw + turn) * gap;
+      const gap = Math.sin(turn) ** 2 > 0.5 ? beside : beside + half, x = s.x - Math.sin(yaw + turn) * gap, z = s.z - Math.cos(yaw + turn) * gap;
       if (this.m.phys.fits(x, s.y, z, BODY.standHeight, BODY.radius) && this.m.phys.clear(s.x, s.y + 0.8, s.z, x, s.y + 0.8, z)) { s.x = x; s.z = z; return; }
     }
   }
   /** E gets in and out. Returns whether this press did. */
   useVehicle(p: Player): boolean {
     const s = p.sim;
-    if (s.ride) { const v = VEHICLES[s.ride]!, yaw = s.rideYaw; this.abandon(p, p.id); s.vx *= BAIL; s.vz *= BAIL; this.stepDown(s, yaw, v.bumper + BODY.radius); return true; }
+    if (s.ride) { const kind = s.ride, v = VEHICLES[kind]!, yaw = s.rideYaw; this.abandon(p, p.id); s.vx *= BAIL; s.vz *= BAIL; this.stepDown(s, yaw, v.radius + BODY.radius + DOOR_GAP, CRASH.hull[kind]!.half); return true; }
     const v = this.parked.find((q) => canBoard(s, q) && !this.traffic.busy(q.id)); if (!v) return false;
     const x = s.x, y = s.y, z = s.z; s.x = v.x; s.y = v.y; s.z = v.z;
     if (!this.mount(p, v.kind, v.yaw)) { s.x = x; s.y = y; s.z = z; return false; }
@@ -206,8 +208,13 @@ export class Streaks {
     for (const { p } of all) {
       if (at.length === LOT.count) return; const kind = LINE_UP[at.length % LINE_UP.length]!, v = VEHICLES[kind]!, y = p.y + 0.05;
       if (at.some((o) => flat(o, p) < LOT.apart) || !this.m.phys.fits(p.x, y, p.z, v.height, v.radius) || !this.roomy(p)) continue;
-      const parked = { id: this.nextId++, kind, x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r2(p.yaw) }; at.push(p); this.parked.push(parked); this.m.sink.send(null, "park", parked);
+      const yaw = this.lengthways(p, kind); if (yaw === null) continue; const parked = { id: this.nextId++, kind, x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r2(yaw) }; at.push(p); this.parked.push(parked); this.m.sink.send(null, "park", parked);
     }
+  }
+  /** A direction in which neither end stands in a wall, or null. */
+  private lengthways(p: { x: number; y: number; z: number; yaw: number }, kind: number): number | null {
+    const { half, radius } = CRASH.hull[kind]!, free = (yaw: number): boolean => this.m.phys.rayDistance(p.x, p.y + 0.7, p.z, -Math.sin(yaw), 0, -Math.cos(yaw), half + radius + 1) < 0;
+    for (let i = 0; i < 8; i++) { const yaw = p.yaw + (i * Math.PI) / 4; if (free(yaw) && free(yaw + Math.PI)) return Math.atan2(Math.sin(yaw), Math.cos(yaw)); } return null;
   }
   /** Open sky above, and a way to drive off in most directions. */
   private roomy(p: { x: number; y: number; z: number }): boolean {
