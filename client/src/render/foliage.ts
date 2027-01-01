@@ -103,10 +103,12 @@ export class Turf {
     return new Float32Array(out);
   }
   update(c: THREE.Vector3) {
-    const i = Math.floor(c.x / CELL), j = Math.floor(c.z / CELL); if (i === this.cx && j === this.cz) return; this.cx = i; this.cz = j; let n = 0; const seen = new Set<number>(), max = this.mesh.instanceMatrix.count;
+    if (!(this.mesh.visible = c.y < BLADES)) return; const i = Math.floor(c.x / CELL), j = Math.floor(c.z / CELL); if (i === this.cx && j === this.cz) return; this.cx = i; this.cz = j; let n = 0; const seen = new Set<number>(), max = this.mesh.instanceMatrix.count;
     for (let a = -REACH; a <= REACH; a++) for (let b = -REACH; b <= REACH; b++) { if (a * a + b * b > REACH * REACH) continue; const key = (i + a + 500) * 1000 + j + b + 500; seen.add(key); let l = this.cells.get(key); if (!l) this.cells.set(key, (l = this.plant(i + a, j + b)));
       const edge = Math.min(1, (REACH + 0.6 - Math.hypot(a, b)) / 3); for (let k = 0; k < l.length && n < max; k += 5) { this.q.setFromAxisAngle(UP, l[k + 4]!); const s = l[k + 3]! * edge; this.mesh.setMatrixAt(n++, this.m.compose(this.p.set(l[k]!, l[k + 1]!, l[k + 2]!), this.q, this.s.set(s * 1.3, s, s * 1.3))); } }
     for (const k of this.cells.keys()) if (!seen.has(k)) this.cells.delete(k); this.mesh.count = n; this.mesh.instanceMatrix.needsUpdate = true;
   }
 }
+/** From higher up than this no blade of grass can be told from the next. */
+const BLADES = 34;
 const UP = new THREE.Vector3(0, 1, 0), DIRT = 3, GRASS = 9;

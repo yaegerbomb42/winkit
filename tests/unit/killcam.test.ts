@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import * as THREE from "three";
-import { BTN, NET, REPLAY, TICK_RATE, WP, fatalShot, packClip, unpackClip, type KillClip, type PackedClip } from "@winkit/shared";
+import { BTN, NET, REPLAY, TICK_RATE, WP, castOf, fatalShot, packClip, unpackClip, type KillClip, type PackedClip } from "@winkit/shared";
 import { SLOW, cutFor, leadTick, rideShot, type Line } from "../../client/src/film";
 import { duel, loadWorlds, setup } from "./harness";
 
@@ -24,7 +24,13 @@ describe("the ten seconds before a death", () => {
   });
   it("stay small enough to send", () => {
     const g = setup(20); g.live(); const [a, b] = g.p; g.p.forEach((p, i) => g.place(p, -30 + (i % 5) * 4, -30.5 + Math.floor(i / 5) * 4)); g.arm(a!, WP.rifle); g.ticks(TEN + 60); g.m.harm(a!, b!, WP.rifle, 500);
-    const sent = g.of("replay")[0] as unknown as PackedClip; expect(JSON.stringify(sent).length).toBeLessThan(45_000); for (const row of unpackClip(sent).frames) expect(row.length).toBeLessThanOrEqual(REPLAY.people);
+    const sent = g.of("replay")[0] as unknown as PackedClip; expect(JSON.stringify(sent).length).toBeLessThan(110_000); for (const row of unpackClip(sent).frames) expect(row.length).toBeLessThanOrEqual(REPLAY.people);
+  });
+  it("show everybody who was around, also those who fell or walked off before the end, and nobody from the far side of the map", () => {
+    const g = setup(8); g.live(); const [a, b, near, fell, left, far, zoned] = g.p; g.p.forEach((p, i) => g.place(p, -30 + i * 3, -30.5)); g.place(far!, 200, 120); g.arm(a!, WP.rifle); for (const p of g.p) p.protectedUntil = Infinity; g.ticks(180);
+    fell!.protectedUntil = 0; g.m.harm(zoned!, fell!, WP.rifle, 500); expect(fell!.alive).toBe(false); g.ticks(60); Object.assign(left!.sim, { x: 190, z: -120 }); g.ticks(120);
+    b!.protectedUntil = 0; g.m.harm(a!, b!, WP.rifle, 500); const clip = unpackClip(g.of("replay").at(-1) as unknown as PackedClip), cast = castOf(clip), last = clip.frames.length - 1;
+    for (const p of [a!, b!, near!, left!, zoned!]) expect(cast.get(p.id), p.name).toBe(last); expect(cast.has(far!.id)).toBe(false); expect(cast.get(fell!.id)).toBeLessThan(last - 30); expect(cast.get(fell!.id)).toBeGreaterThan(last - 55);
   });
   it("end on the dart when its poison did the rest", () => {
     const g = duel(WP.blowdart); g.ticks(30); const shotAt = g.m.tickNo; g.a.shots = [{ tick: shotAt, o: [0, 1.6, 0], e: [1, 1.4, 0], hit: g.b.id }]; g.ticks(120); g.m.harm(g.a, g.b, WP.blowdart, 500);

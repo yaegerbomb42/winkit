@@ -36,7 +36,7 @@ export class Minimap {
   private c: CanvasRenderingContext2D; private n = 0;
   constructor(readonly canvas: HTMLCanvasElement) { this.c = canvas.getContext("2d")!; }
   draw(g: Game, full: boolean) {
-    this.canvas.classList.toggle("full", full); if (this.n++ % 3) return; // 20 times a second is plenty
+    if (this.canvas.classList.contains("full") !== full) { this.canvas.classList.toggle("full", full); this.n = 0; } if (this.n++ % 3) return; // 20 times a second is plenty
     const dpr = Math.min(devicePixelRatio, 2), w = Math.round(this.canvas.clientWidth * dpr), h = Math.round(this.canvas.clientHeight * dpr), c = this.c; if (!w || !h) return; if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
     const m = g.map, p = plan(m), eye = g.view.camera.position, yaw = full ? 0 : g.view.camera.rotation.y, scale = full ? Math.min(w / (m.bounds.x * 2), h / (m.bounds.z * 2)) : (w / 2) / 62, x0 = full ? 0 : eye.x, z0 = full ? 0 : eye.z, u = dpr / scale;
     c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, w, h); c.save(); c.fillStyle = "#23271f"; c.fillRect(0, 0, w, h);

@@ -14,7 +14,7 @@ export class SquadHud {
     const mine = s?.players.get(String(me)), all = visible && s && mine && s.phase !== "ended" ? sideOf(s.players.values(), mine.team) : [], rows = all.filter((p) => p.id !== me); if (this.root.hidden === rows.length > 0) this.root.hidden = !rows.length; if (!rows.length) { if (this.touch) this.touch.hidden = true; return; }
     const people = rows.map((p) => {
       const h = health.get(p.id), now = p.alive ? Math.max(1, h?.health ?? HEALTH) : 0, full = Math.min(100, Math.round(now));
-      return `<div class="${p.alive ? "" : "out"}${now > 0 && now <= 35 ? " low" : ""}" style="--mate:${mateColor(all, p)}"><b>${esc(p.name)}${p.bot ? ` <small>bot</small>` : ""}</b>${p.alive ? `${platesHtml(now)}<span class="hb"><i style="width:${full}%"></i></span>` : `<em>${p.connected ? "Out" : "Left"}</em>`}</div>`;
+      return `<div class="${p.alive ? "" : "out"}${now > 0 && now <= 35 ? " low" : ""}" style="--mate:${mateColor(all, p)}"><b>${esc(p.name)}</b>${p.alive ? `${platesHtml(now)}<span class="hb"><i style="width:${full}%"></i></span>` : `<em>${p.connected ? "Out" : "Left"}</em>`}</div>`;
     }).join("");
     const line = s!.phase === "live" && !mine!.place ? purseLine(purse, rows.filter((p) => !p.alive && p.connected).map((p) => p.name), !mine!.alive, tick) : { text: "", ready: false };
     const html = people + (line.text ? `<p class="${line.ready ? "ready" : ""}">${line.ready && !isTouch ? `<kbd>${pad ? "D-pad right" : labelFor(boundKey(settings.bindings, "KeyJ"))}</kbd>` : ""}${esc(line.text)}</p>` : ""); if (this.touch) this.touch.hidden = !line.ready;

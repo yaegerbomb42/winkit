@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BODY, WP, WorldPhysics, farwake, initPhysics, meridian } from "@winkit/shared";
+import { BODY, WP, WorldPhysics, initPhysics, meridian } from "@winkit/shared";
 import { Crew } from "../../server/src/game/crew";
 import { Match } from "../../server/src/game/match";
 import { WARMUP, joinsIn, mayAsk, musterOf } from "../../server/src/game/warmup";
@@ -12,7 +12,7 @@ const open = () => { const m = new Match({ isPrivate: false, seed: 4, drop: true
 
 describe("warm-up", () => {
   it("has room for everybody in one place, on every map", () => {
-    for (const map of [meridian(), farwake()]) {
+    for (const map of [meridian()]) {
       const phys = new WorldPhysics(map), q = musterOf(map, phys); expect(q.spawns.length, map.id).toBeGreaterThan(40);
       for (const s of q.spawns) { expect(Math.hypot(s.x - q.x, s.z - q.z)).toBeLessThanOrEqual(WARMUP.radius); expect(phys.fits(s.x, s.y + 0.01, s.z, BODY.standHeight, BODY.radius)).toBe(true); }
     }

@@ -3,7 +3,7 @@ import { randomInt } from "node:crypto";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
 import {
-  MAP_IDS, MAX_PLAYERS, cleanMode, headcount, mapById, mapIdOf, mayOpen, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isPass, packLook, readCommand, PingGate, readPing,
+  MAP_IDS, MAX_PLAYERS, cleanMode, headcount, mapById, MATCH_MAP, mayOpen, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isPass, packLook, readCommand, PingGate, readPing,
   type ClientMessages, type JoinOptions, type LobbyInfo, type MapId, type MatchFacts, type Mode, type ServerMessages,
 } from "@winkit/shared";
 import { logFault } from "./faults";
@@ -54,7 +54,7 @@ const newCode = () => Array.from({ length: CODE_LENGTH }, () => CODE_CHARS[rando
 const SPECTATOR_SLOTS = 4;
 const limit = (value: string | undefined, otherwise: number): number => { const n = Number(value); return value && Number.isInteger(n) && n >= 0 ? n : otherwise; };
 /** Four big public matches, with a place kept for every kind that has none, and a few small private or practice ones that never take their place. Refuse more rather than slow down the running ones. */
-export const LOBBIES = limit(process.env.LOBBIES, 4), PRIVATE_ROOMS = limit(process.env.PRIVATE_ROOMS, 2);
+export const LOBBIES = limit(process.env.LOBBIES, 3), PRIVATE_ROOMS = limit(process.env.PRIVATE_ROOMS, 2);
 /** One of several processes only counts its own; whoever stands in front of them looks after the kinds. */
 const freeFor = (mode: Mode): boolean => (process.env.WORKER === "1" ? lobbies.size < LOBBIES : mayOpen(mode, [...lobbies].map((r) => r.mode), LOBBIES));
 const RULES_OF_BUILDING = buildRules(process.env);
@@ -75,7 +75,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
 
   async onCreate(o: JoinOptions) {
     if (draining() && !o?.private && !o?.practice) throw new ServerError(4110, "Updating between matches");
-    const practising = o?.practice === true, isPrivate = practising || o?.private === true; this.mode = practising && o?.mode === "teams" ? "solo" : cleanMode(o?.mode); const map = mapIdOf(this.mode), place = placeOf(map);
+    const practising = o?.practice === true, isPrivate = practising || o?.private === true; this.mode = practising && o?.mode === "teams" ? "solo" : cleanMode(o?.mode); const map = MATCH_MAP, place = placeOf(map);
     if (isPrivate ? sideRooms.size >= PRIVATE_ROOMS : !freeFor(this.mode)) throw new ServerError(4110, "The server is busy");
     this.maxClients = isPrivate ? MAX_PLAYERS + SPECTATOR_SLOTS : MAX_PLAYERS;
     this.maxMessagesPerSecond = 300;
@@ -166,17 +166,17 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   private forget(id: number): void {
     const k = this.known.get(id); if (!k) return; this.known.delete(id); attempt("Time played was not counted", () => saved().stay(k.key, (Date.now() - k.since) / 1000));
   }
-  /** Bots for every place nobody took; in Farwake none at all once enough people are here. */
-  private staff(): void { this.crew?.warm(0); this.crew?.staff(headcount(this.mode, this.match.people.length)); }
+  /** Bots for every place nobody took. */
+  private staff(): void { this.crew?.warm(0); this.crew?.staff(headcount(this.mode)); }
   /** Somebody came or went after the bots were called in, but before the fight. */
-  private restaff(): void { if (this.match.phase === "countdown" && this.match.people.length) this.crew?.staff(headcount(this.mode, this.match.people.length)); this.warm(); }
+  private restaff(): void { if (this.match.phase === "countdown" && this.match.people.length) this.crew?.staff(headcount(this.mode)); this.warm(); }
   /** People who wait have somebody to shoot at. Those bots leave when the match begins, and the ones who play it come in. */
   private warm(): void { const { phase, people } = this.match; if (phase !== "waiting") return; const places = people.length ? MAX_PLAYERS - people.length : 0; this.crew?.warm(Math.min(WARMUP.bots, places)); this.company?.warm(Math.min(WARMUP.privateBots, places)); }
   /** The id for somebody new, or 0 when there is no place. People come first: in a full match a bot gives up its place. */
   private seat(): number {
     const m = this.match;
     if (m.people.length >= MAX_PLAYERS) return 0;
-    if (this.crew && this.mode !== "teams" && !this.running && m.players.size >= headcount(this.mode, m.people.length)) return this.crew.dismiss();
+    if (this.crew && this.mode !== "teams" && !this.running && m.players.size >= headcount(this.mode)) return this.crew.dismiss();
     if (this.company && m.players.size >= MAX_PLAYERS) return this.company.dismiss();
     let id = 1; while (m.players.has(id)) id++;
     return id;

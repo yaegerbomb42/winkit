@@ -67,7 +67,7 @@ export function readCommand(b: Uint8Array): Command | null {
 export const FL = {
   grounded: 1, slide: 2, mantle: 4, climb: 8, ads: 16, reload: 32, sprint: 64, limp: 128,
   flash: 256, mega: 512, protected: 1024, shield: 2048, crouch: 4096, atv: 8192, car: 16384, juggernaut: 32768,
-  /** Falling from a plane. */ dive: 65536, /** Leaning on it. */ horn: 131072, /** Steps that carry less far. */ quiet: 1 << 22,
+  /** Falling from a plane, and doing so under a parachute. */ dive: 65536, chute: 1 << 19, /** Leaning on it. */ horn: 131072, /** Steps that carry less far. */ quiet: 1 << 22,
   /** Third part of the vehicle's number, see rideFlags. */ truck: 1 << 18,
 } as const;
 export interface EntitySample extends Pose { id: number; flags: number; weapon: number; /** What is on that weapon, packed. */ fit?: number; /** Which way their vehicle points, when they are in one. */ head?: number }

@@ -1,4 +1,4 @@
-import { MODE, TICK_RATE, allied, sameCabin, viewDir, type Solid, type WorldPhysics } from "@winkit/shared";
+import { MODE, TICK_RATE, allied, aloft, sameCabin, viewDir, type Solid, type WorldPhysics } from "@winkit/shared";
 import type { Player } from "./player";
 
 /*
@@ -55,7 +55,7 @@ export class Sight {
 
   /** Whether `me` is told where `q` is. */
   knows(me: Player, q: Player, t: number): boolean {
-    if (q.sim.mode === MODE.seat) return me.sim.mode === MODE.seat && sameCabin(me.sim, q.sim); if (q.sim.mode === MODE.dive) return true; // Behind the hull, unless both are; and then against the open sky
+    if (q.sim.mode === MODE.seat) return me.sim.mode === MODE.seat && sameCabin(me.sim, q.sim); if (aloft(q.sim)) return true; // Behind the hull, unless both are; and then against the open sky
     return allied(me, q) || me.sim.uavT > 0 || this.watched(me, q) || this.given(q, t) || (me.visible.get(q.id)?.until ?? -1) >= t || (q.sim.ride > 0 && away(me, q) < ENGINE);
   }
   /** Seen by the camera they are looking through. */

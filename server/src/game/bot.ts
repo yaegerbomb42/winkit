@@ -1,5 +1,5 @@
 import {
-  BTN, HEALTH, RIG, allied, RIG_BODY, ST, aloft, crossesGap, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE, gunOf,
+  BTN, HEALTH, RIG, sag, allied, RIG_BODY, ST, aloft, crossesGap, WEAPONS, WP, clamp, eyePosition, horizSpeed, isWeaponItem, lerp, mulberry, usefulItem, weaponOfItem, wrapAngle, zoneMargin, TICK_RATE, gunOf,
   type Command, type Drop, type ItemKind, type Vec3, type WeaponDef,
 } from "@winkit/shared";
 import { Breach, inTheWay, type Answer, type Obstacle } from "./breach";
@@ -325,7 +325,7 @@ export class Bot {
     const at = this.seenAt, d = flat(at, s), flight = g.flight ? d / g.flight.speed : 0;
     const lead = flight + (m.tickNo - this.lastSeen) / TICK_RATE;
     const x = at.x + this.observed.vx * lead, z = at.z + this.observed.vz * lead;
-    const y = at.y + this.observed.height * 0.76 + (g.flight ? 0.5 * g.flight.gravity * flight * flight : 0);
+    const y = at.y + this.observed.height * 0.76 + (g.flight ? 0.5 * g.flight.gravity * flight * flight : sag(g, d));
     const yaw = Math.atan2(-(x - eye.x), -(z - eye.z)) + this.missYaw, pitch = Math.atan2(y - eye.y, Math.hypot(x - eye.x, z - eye.z)) + this.missPitch;
     this.turn(yaw, pitch, lerp(0.05, 0.12, this.skill));
     let b = 0;

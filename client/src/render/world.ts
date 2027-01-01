@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { CANYON, DETAIL_RANGE, FARWAKE, MATERIALS, buildMapMeshes, clamp, lerp, mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
+import { CANYON, DETAIL_RANGE, MATERIALS, buildMapMeshes, clamp, lerp, mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
 import type { Quality } from "../settings";
 import { BEYOND as CANYON_BEYOND, addCanyon } from "./canyon";
 import { Turf, addFoliage } from "./foliage";
@@ -58,7 +58,7 @@ function patch(mat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial, macr
 }
 
 /** One map, built and ready to be shown. */
-interface Place { map: GameMap; group: THREE.Group; details: { mesh: THREE.Mesh; x: number; z: number; range: number }[]; turf: Turf | null }
+interface Place { map: GameMap; group: THREE.Group; details: { mesh: THREE.Mesh; x: number; z: number; range: number; /** Small decoration, not furniture. */ trim: boolean }[]; turf: Turf | null }
 
 export class World {
   readonly sun: THREE.DirectionalLight;
@@ -111,17 +111,16 @@ export class World {
       g.setIndex(m.index); g.computeBoundingSphere();
       const mesh = new THREE.Mesh(g, this.mats[m.material]), name = MATERIALS[m.material];
       mesh.castShadow = name !== "lamp" && name !== "asphalt" && !m.detail; mesh.receiveShadow = true; mesh.matrixAutoUpdate = false;
-      group.add(mesh); if (m.detail) { const s = g.boundingSphere!; details.push({ mesh, x: s.center.x, z: s.center.z, range: s.radius + Math.min(DETAIL_RANGE[m.detail], this.q.pbr ? Infinity : PLAIN_RANGE) }); }
+      group.add(mesh); if (m.detail) { const s = g.boundingSphere!; details.push({ mesh, trim: m.detail === 1 && this.q.pbr, x: s.center.x, z: s.center.z, range: s.radius + Math.min(DETAIL_RANGE[m.detail], this.q.pbr ? Infinity : PLAIN_RANGE) }); }
     }
     let turf: Turf | null = null; const d = this.q.scenery;
     await breathe(); await addFoliage(group, map, this.q.pbr, this.aniso); if (d) turf = new Turf(group, map, phys, d, this.grass);
-    addSigns(group, map, phys, this.aniso); addCanyon(group, map, await loadTexture("rock_512", true, this.aniso), this.q.pbr); group.add(makeHorizon(map.canyon ? map.bounds.z : 0, map.id === FARWAKE.id)); await this.painted; return { map, group, details, turf };
+    addSigns(group, map, phys, this.aniso); addCanyon(group, map, await loadTexture("rock_512", true, this.aniso), this.q.pbr); group.add(makeHorizon(map.canyon ? map.bounds.z : 0)); await this.painted; return { map, group, details, turf };
   }
   /** Sets the light and the camera up for the map just loaded. */
   show(cam: THREE.PerspectiveCamera): void {
-    const c = this.sun.shadow.camera; c.left = c.bottom = -SPAN; c.right = c.top = SPAN; c.near = 1; c.far = 320; c.updateProjectionMatrix();
     this.lit.set(NaN, 0, 0); this.renderer.shadowMap.needsUpdate = true;
-    cam.near = 0.09; cam.far = 1100; cam.updateProjectionMatrix(); this.sky.scale.setScalar(2);
+    cam.far = 1100; cam.updateProjectionMatrix(); this.sky.scale.setScalar(2);
   }
   private lit = new THREE.Vector3(NaN, 0, 0);
   /** Another match, another day. Costs one shadow map and nothing after that. */
@@ -132,11 +131,27 @@ export class World {
   /** Haze at street level. */ private mist: number = SKY_LOOKS[0]!.fog;
   follow(cam: THREE.Vector3) {
     (this.scene.fog as THREE.FogExp2).density = this.mist * lerp(1, THIN, clamp((cam.y - 30) / 110, 0, 1)); // The air is clearer from above
-    this.sky.position.copy(cam); const p = this.place; if (!p) return; p.turf?.update(cam);
-    for (const d of p.details) d.mesh.visible = Math.hypot(d.x - cam.x, d.z - cam.z) < d.range;
-    if (!(Math.hypot(cam.x - this.lit.x, cam.z - this.lit.z) < 9)) { this.lit.set(Math.round(cam.x / 6) * 6, 0, Math.round(cam.z / 6) * 6); this.sun.target.position.copy(this.lit); this.sun.position.copy(SUN).multiplyScalar(150).add(this.lit); this.sun.target.updateMatrixWorld(); this.renderer.shadowMap.needsUpdate = true; }
+    this.sky.position.copy(cam); const p = this.place, up = Math.max(0, cam.y - 8); if (!p) return; p.turf?.update(cam);
+    for (const d of p.details) d.mesh.visible = d.trim ? Math.hypot(d.x - cam.x, d.z - cam.z) < d.range + up * SEEN_FROM_ABOVE : Math.hypot(d.x - cam.x, d.z - cam.z, up) < d.range;
+    const whole = this.whole ? cam.y > WHOLE.down : cam.y > WHOLE.up; if (whole !== this.whole) { this.whole = whole; this.lit.set(NaN, 0, 0); }
+    if (whole ? Number.isNaN(this.lit.x) : !(Math.hypot(cam.x - this.lit.x, cam.z - this.lit.z) < 9)) this.shade(p.map, cam);
+  }
+  /** From high up everything lies in one shadow map that never moves, or the edge of the small one would be seen wandering over the ground. */
+  get still(): boolean { return this.whole; }
+  private whole = false; private across = new THREE.Vector3(); private along = new THREE.Vector3();
+  private shade(map: GameMap, cam: THREE.Vector3): void {
+    const s = this.sun.shadow, c = s.camera, reach = this.whole ? Math.hypot(map.bounds.x, map.bounds.z) : SPAN, back = this.whole ? reach + 60 : 150;
+    c.left = c.bottom = -reach; c.right = c.top = reach; c.near = 1; c.far = this.whole ? back * 2 : 320; c.updateProjectionMatrix(); s.normalBias = this.whole ? 0.25 : 0.05;
+    if (this.whole) this.lit.set(0, 0, 0); else this.lit.set(cam.x, 0, cam.z);
+    // Moved by whole points of the shadow map only, so that no edge of a shadow crawls
+    const at = this.sun.target.position.copy(this.lit), step = (reach * 2) / s.mapSize.x, across = this.across.set(0, 1, 0).cross(SUN).normalize(), along = this.along.copy(SUN).cross(across).normalize(), x = across.dot(at), y = along.dot(at); at.addScaledVector(across, Math.round(x / step) * step - x).addScaledVector(along, Math.round(y / step) * step - y);
+    this.sun.position.copy(SUN).multiplyScalar(back).add(at); this.sun.target.updateMatrixWorld(); this.renderer.shadowMap.needsUpdate = true;
   }
 }
+/** Heights, in metres, over which the whole map is in one shadow map, and under which it no longer is. */
+const WHOLE = { up: 52, down: 40 } as const;
+/** Metres further that trim is shown for each metre of height, so that it does not come and go under somebody falling. */
+const SEEN_FROM_ABOVE = 2.5;
 /** What is left of the haze at the height the planes fly at. */
 const THIN = 0.3;
 /** Half the width of the travelling shadow, in metres. */
@@ -171,8 +186,8 @@ function makeSky() {
   const s = new THREE.Mesh(new THREE.SphereGeometry(400, 32, 16), m); s.frustumCulled = false; s.renderOrder = -10;
   return s;
 }
-/** Open country beyond the wall: scrubland, a treeline and two ranges of hills, all hazed into the sky. `alpine` makes them mountains with snow on top. */
-function makeHorizon(cut: number, alpine = false) {
+/** Open country beyond the wall: scrubland, a treeline and two ranges of hills, all hazed into the sky. */
+function makeHorizon(cut: number) {
   const g = new THREE.Group(), noise = `float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
     float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
     float fbm(vec2 p){ return n(p)*.5 + n(p*2.1+3.)*.27 + n(p*4.3+7.)*.15 + n(p*9.1)*.08; }`;
@@ -197,10 +212,8 @@ function makeHorizon(cut: number, alpine = false) {
     g.add(new THREE.Mesh(q, mat(`vec2 p = vec2(vU.x, w.y); float side = .62 + .38 * dot(normalize(vec3(-w.x, 0., -w.z)), sun);
       ${trees ? "float t = fbm(p * .55), l = fbm(p * 1.9 + 5.); c = base * (.35 + 1.0 * t * l * 2.4) * (.7 + .5 * vU.y) * (.8 + .5 * side);"
         : "float e = fbm(p * vec2(.035, .05)), e2 = fbm((p + vec2(9., 0.)) * vec2(.035, .05)); c = base * (.72 + .5 * side) * (.86 + 3.2 * (e - e2)) * (.85 + .3 * fbm(p * .16));"}
-      ${alpine && !trees ? `float ridge = fbm(vec2(p.x * .05, p.y * .018)); c = mix(c, vec3(.78, .84, .92) * (.55 + .6 * side), smoothstep(-.06, .1, w.y / ${(h * 0.95).toFixed(1)} + ridge * .7 - .78));` : ""}
       c = mix(c * land, haze, ${fade.toFixed(2)} + .22 * (1. - smoothstep(0., ${(h * 0.8 + 3).toFixed(1)}, w.y)));`, color)));
   };
-  if (alpine) { ring(700, 300, 1.7, false, 0x6c757c, 0.42); ring(520, 150, 5.3, false, 0x626a66, 0.3); ring(300, 26, 2.6, true, 0x3f5140, 0.22); return g; }
   ring(660, 108, 1.7, false, 0x6d7c80, 0.6); ring(460, 55, 4.1, false, 0x6d7452, 0.36); ring(268, 9, 2.6, true, 0x5b6638, 0.3);
   return g;
 }

@@ -30,7 +30,7 @@ export function nextStart(all: readonly LobbyInfo[]): number | null {
   return open.length ? Math.min(...open) : null;
 }
 export function describeLobby(l: LobbyInfo): { state: string; who: string } {
-  return { state: `${MODES.find((m) => m.mode === l.mode)!.name}, ${STATES[l.phase].toLowerCase()}`, who: `${people(l.people)}, ${l.phase === "waiting" && l.people < headcount(l.mode, l.people) && !l.bots ? "bots join at the start" : l.bots ? bots(l.bots) : "no bots"}` };
+  return { state: `${MODES.find((m) => m.mode === l.mode)!.name}, ${STATES[l.phase].toLowerCase()}`, who: `${people(l.people)}, ${l.phase === "waiting" && l.people < headcount(l.mode) && !l.bots ? "bots join at the start" : l.bots ? bots(l.bots) : "no bots"}` };
 }
 
 /** Keeps `box` up to date for as long as it is on the page. Stays hidden while the server cannot be asked. */

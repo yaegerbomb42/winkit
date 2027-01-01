@@ -16,11 +16,11 @@ Everything to upload is made. What is left needs you: an account, agreeing to th
 
 **Title:** Winkit
 
-**Short description:** Jump out of a plane, crash into the ground and be the last of 50 standing. No parachute.
+**Short description:** Jump out of a plane, steer your parachute and be the last of 50 standing.
 
 **Description:**
 
-> Fifty players jump out of five planes. Nobody packed a parachute. Hit the ground, climb out of your crater, grab whatever gun is lying around and be the last one standing.
+> Fifty players jump out of five planes. Pick where to come down, glide there under your parachute, grab whatever gun is lying around and be the last one standing.
 >
 > Winkit is a battle royale that starts in seconds. Fight through a pagoda, a cinema, a lighthouse and a canyon with a bridge you can climb. Call in drones, attack dogs, cars and lightning when you stay alive. Watch out for the warheads: their fallout closes in on one last circle.
 >

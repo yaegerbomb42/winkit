@@ -34,7 +34,7 @@ export function teamsHtml(s: Pick<MatchState, "players">, { me, phase, most = In
 }
 
 /** What the kinds of match are called, and what they are in a line. */
-export const MODES: readonly { mode: Mode; name: string; about: string }[] = [{ mode: "solo", name: "Solo", about: "Everyone for themselves" }, { mode: "teams", name: "Teams", about: "Up to four on a side" }, { mode: "farwake", name: "Farwake", about: "Solo in the dam valley" }];
+export const MODES: readonly { mode: Mode; name: string; about: string }[] = [{ mode: "solo", name: "Solo", about: "Everyone for themselves" }, { mode: "teams", name: "Teams", about: "Up to four on a side" }];
 /** What the team's money can do right now, in a few words. `names` are those who are out, `me` whether I am one of them. */
 export function purseLine(p: Purse, names: readonly string[], me: boolean, tick: number): { text: string; ready: boolean } {
   const who = names.length > 1 ? `${names.length} teammates` : names[0] ?? "", s = buyState(p, names.length + (me ? 1 : 0), tick), plain = (text: string) => ({ text, ready: false });
