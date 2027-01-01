@@ -23,6 +23,7 @@ describe("no weapon is best everywhere", () => {
   it("a shotgun ends it with one good hit across a room, and not across a street", () => { expect(toKill("shotgun", 5)).toBe(0); expect(toKill("shotgun", 14)).toBeGreaterThan(0.8); expect(toKill("shotgun", 24)).toBeGreaterThan(2); });
   it("a grenade has to touch somebody to kill, and flies slowly enough to dodge", () => { const g = WEAPONS[WP.launcher]!; expect(g.blast!.damage).toBeLessThan(HEALTH); expect(toKill("launcher", 30)).toBeGreaterThan(0.7); });
   it("the submachine gun beats the rifle in a room and loses to it across a field", () => { expect(toKill("smg", 8)).toBeLessThan(toKill("rifle", 8) * 1.1); expect(toKill("smg", 50)).toBeGreaterThan(toKill("rifle", 50) * 1.3); });
+  it("the marksman rifle loses a room to the assault rifle and wins a field from it", () => { expect(toKill("marksman", 20)).toBeGreaterThan(toKill("rifle", 20)); expect(toKill("marksman", 80)).toBeLessThan(toKill("rifle", 80) * 0.9); });
   it("the pistol is worse than the rifle, but not hopeless up close", () => {
     for (const d of [5, 30, 60]) expect(toKill("pistol", d)).toBeGreaterThan(toKill("rifle", d)); expect(toKill("pistol", 10)).toBeLessThan(toKill("rifle", 10) * 1.7);
   });

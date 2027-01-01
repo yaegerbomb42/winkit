@@ -207,7 +207,7 @@ export const WEAPONS: readonly WeaponDef[] = [
   },
   {
     id: "marksman", name: "Marksman Rifle", verb: "picked off", summary: "A short scope and heavy rounds, one after another. Two to the head or three to the body.",
-    magazine: 12, interval: 0.27, reload: 2, reloadEmpty: 2.4, adsTime: 0.2, sprintOut: 0.14, zoom: 0.42,
+    magazine: 12, interval: 0.2, reload: 2, reloadEmpty: 2.4, adsTime: 0.2, sprintOut: 0.14, zoom: 0.42,
     range: 450, falloffStart: 130, falloffEnd: 260, falloffMin: 0.8, damage: { head: 96, chest: 42, stomach: 39, arms: 31, legs: 28 },
     recoil: [[0.017, 0.002], [0.018, -0.0026], [0.017, 0.003], [0.016, -0.002]], recoilHip: 1.4, recoilCrouch: 0.75, recoilRecover: 8,
     hipSpreadFirst: 0.026, hipSpreadStep: 0.008, hipSpreadMax: 0.05, moveSpread: 0.02, airSpread: 0.045, adsSpread: 0.0004, sway: 0.0015,
