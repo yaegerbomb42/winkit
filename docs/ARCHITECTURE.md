@@ -4,7 +4,7 @@
 
 **What the server decides.** Position, ammunition, fire rate, hits, damage, powers, pickups, kill streaks, places. The browser sends only buttons, stick and view angles. A player earns one command per server tick and can bank at most 12, so sending faster gains nothing.
 
-**Shooting.** A shot leaves the camera exactly along the crosshair plus a fixed recoil pattern. The server rewinds everyone else to what the shooter saw, never more than 250 ms, and tests five body regions. Hit markers and damage wait for the server; muzzle flash, tracer and impact do not.
+**Shooting.** A shot leaves the camera exactly along the crosshair plus a fixed recoil pattern. The server rewinds everyone else to what the shooter saw, never more than 250 ms, and tests five body regions. Hit markers and damage wait for the server; muzzle flash, tracer and impact do not. Sniper rounds strike at once too, but along the curve of a falling bullet (`ballistics.ts`), and the scope has marks for it (`holdover.ts`).
 
 **Snapshots.** 30 a second, binary, 16 bytes per visible person. Only people you could notice are in it, see Hidden players. The scoreboard uses Colyseus state, which sends only changes. Other players are drawn 83 ms in the past so their movement is smooth.
 

@@ -6,7 +6,7 @@ import { flung } from "./render/fling";
 import * as THREE from "three";
 import {
   BELL, BTN, CAUSE, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, cleanMapId, mapById, type MapId, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
-  unpackClip, type MateRow, type Solid, type Crate, type EntitySample, type KillClip, type Purse, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
+  unpackClip, STRETCH, bend, loose, stretch, type MateRow, type Solid, type Crate, type EntitySample, type KillClip, type Purse, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { whyNot } from "./build-bar";
 import { BuildMode } from "./build-mode";
@@ -26,6 +26,7 @@ import { KillCam } from "./killcam";
 import { quip } from "./quips";
 import { ordinal } from "./text";
 import { Lens } from "./lens";
+import { Holdover } from "./holdover";
 import { named } from "./nametag";
 import { isMate, mateColor } from "./team-look";
 import { Net, type Handlers, type MatchState, type PlayerRow } from "./net";
@@ -425,12 +426,13 @@ export class Game {
   /** One bullet, or one pellet, out of the barrel at `m`: what it draws and where it lands. */
   private ownRay(m: Vec3, dx: number, dy: number, dz: number, mega: boolean, heard: boolean): void {
     const s = this.predict.cur, g = gunOf(s.weapon, s.fit), fx = this.view.effects; let { ox, oy, oz } = this.predict.out, gone = 0, from: Vec3 = m;
-    for (let leg = 0; ; leg++) {
-      const w = this.phys.castShot(ox, oy, oz, dx, dy, dz, g.range - gone), wall = w ? { ...w } : null; let dist = wall?.distance ?? g.range - gone, body = false;
+    const way = { dx, dy, dz }, turn = (by: typeof bend | typeof loose): void => { Object.assign(way, { dx, dy, dz }); by(g, way, STRETCH); ({ dx, dy, dz } = way); }; turn(loose);
+    for (let leg = 0; ; ) {
+      const ahead = stretch(g, g.range - gone), w = this.phys.castShot(ox, oy, oz, dx, dy, dz, ahead), wall = w ? { ...w } : null; let dist = wall?.distance ?? ahead, body = false;
       for (const [id, t] of this.remote.tracks) { if (!t.shown || this.friend(id)) continue; const h = rayBody(t.out, ox, oy, oz, dx, dy, dz, dist, mega ? POWER.megaRadius : 0); if (h) { dist = h.distance; body = true; } }
-      const end = { x: ox + dx * dist, y: oy + dy * dist, z: oz + dz * dist }; if (s.weapon !== WP.knife) fx.tracer(from, end, mega, s.weapon === WP.rail || s.weapon === WP.coil); fx.impact(end, wall?.nx ?? 0, wall?.ny ?? 0, wall?.nz ?? 0, body ? SURFACE_BODY : wall ? wall.material : SURFACE_NONE, dist < 25, mega);
+      const end = { x: ox + dx * dist, y: oy + dy * dist, z: oz + dz * dist }; if (!wall && !body && gone + dist < g.range - 1e-6) { gone += dist; ox = end.x; oy = end.y; oz = end.z; turn(bend); continue; } if (s.weapon !== WP.knife) fx.tracer(from, end, mega, s.weapon === WP.rail || s.weapon === WP.coil); fx.impact(end, wall?.nx ?? 0, wall?.ny ?? 0, wall?.nz ?? 0, body ? SURFACE_BODY : wall ? wall.material : SURFACE_NONE, dist < 25, mega);
       if (!heard) { /* Its neighbours speak for it */ } else if (body) this.audio.at("flesh", end, 0.7, 60); else if (wall) { this.audio.at(impactSound(wall.material), end, s.weapon === WP.minigun ? 0.4 : 0.7, 34); if (mega) this.audio.at("ricochet", end, 0.6, 60, 0.8); }
-      if (body || !wall || !mega || leg >= POWER.bounces) return;
+      if (body || !wall || !mega || leg++ >= POWER.bounces) return;
       gone += dist; const k = 2 * (dx * wall.nx + dy * wall.ny + dz * wall.nz); dx -= k * wall.nx; dy -= k * wall.ny; dz -= k * wall.nz; ox = end.x + wall.nx * 0.02; oy = end.y + wall.ny * 0.02; oz = end.z + wall.nz * 0.02; from = end;
     }
   }
@@ -494,7 +496,7 @@ export class Game {
     const s = this.predict.cur, show = this.alive && this.predict.active, ads = show ? lerp(this.predict.prev.ads, s.ads, b) : 0;
     this.lens.update(dt, show && !this.away(s) ? this.view.lightHere() : null); this.view.gain = this.lens.gain;
     this.view.render(dt, this.phys, show && !this.away(s) && !this.input.building ? s : null, ads * ads * (3 - 2 * ads), 0);
-    this.ui.overlay(Math.max(this.flashK, this.streaks.flash), this.fallout, show ? s : null); this.ui.scope(show && SCOPED.has(s.weapon) && ads > 0.8); this.ui.prompt(hint); this.energy.update(now, dt, this.alive && this.phase === "live"); this.ui.hud(this, ads);
+    this.ui.overlay(Math.max(this.flashK, this.streaks.flash), this.fallout, show ? s : null); const glass = show && SCOPED.has(s.weapon) && ads > 0.8; this.ui.scope(glass); this.holdover.show(glass ? gunOf(s.weapon, s.fit) : null, this.view.camera.fov); this.ui.prompt(hint); this.energy.update(now, dt, this.alive && this.phase === "live"); this.ui.hud(this, ads);
     this.beep();
   }
   private beep(): void { if (this.phase !== "countdown") return; const c = Math.ceil(this.clock); if (c !== this.countdownBeep && c <= 3 && c > 0) this.audio.play("beep", 0.8); this.countdownBeep = c; }
@@ -575,6 +577,7 @@ export class Game {
   static readonly voiceRange = VOICE.maxDistance;
 
   private eyeA = new THREE.Vector3(); private eyeB = new THREE.Vector3();
+  private holdover = new Holdover();
   /** Where the vehicle pointed in the last frame. */ private heading: number | null = null;
   private camera(dt: number, a: number, b: number, now: number) {
     const cam = this.view.camera, s = this.predict.cur, p = this.predict.prev;

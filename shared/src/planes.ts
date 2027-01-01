@@ -11,7 +11,7 @@ export const PLANES = { count: 5, seats: 10, speed: 18, low: 168, step: 7, /** H
 /** Falling, in metres and seconds: flat on the air, and head first. */
 export const DIVE = { pull: 15, flat: 25, head: 46, glide: 17, rush: 9, steer: 26, /** Where the eyes are right after the impact; they come up on their own. */ crouch: 0.45, /** Seconds before the hands are free again. */ dazed: 0.55, /** Slower than this it was a hop, not a landing. */ crash: 3 } as const;
 /** Under the parachute, in metres and seconds: looking ahead one glides far, looking down one comes down sooner. */
-export const CHUTE = { /** It opens by itself this high over whatever is below. */ open: 60, /** Seconds of falling before one can open it by hand. */ early: 0.7, fall: 5.5, sink: 13, glide: 15.5, rush: 10, steer: 17, /** How hard the canopy bites. */ brake: 46 } as const;
+export const CHUTE = { /** It opens by itself this high over whatever is below. */ open: 60, /** Seconds of falling before one can open it by hand. */ early: 0.7, fall: 6, sink: 13, glide: 15.5, rush: 10, steer: 17, /** How hard the canopy bites. */ brake: 46 } as const;
 
 export interface Course { x: number; y: number; z: number; /** Unit vector along it. */ dx: number; dz: number; yaw: number; length: number }
 /** The planes of one match: when they set off, their courses, and who stands where. */

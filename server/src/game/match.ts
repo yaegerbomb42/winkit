@@ -1,5 +1,5 @@
 import {
-  ARMOR_MAX, BODY, CAUSE, FL, DIVE, DT, FILM, FUEL, MODE, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, QUIET, POWER, PW,
+  ARMOR_MAX, BODY, STRETCH, bend, loose, stretch, CAUSE, FL, DIVE, DT, FILM, FUEL, MODE, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, QUIET, POWER, PW,
   REGION, REPLAY, RESPAWN_TIME, SCENE, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, TEAM, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim, gunOf, packClip,
   BUYBACK, MODE_DIVE, allied, cleanWish, createFlight, createStepOut, placeAmongPeople, sidesOf, createZone, aloft, board, flightTime, defaultBuildRules, defaultSettings, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName, tuningOf,
   stepPlayer, swapHands, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
@@ -474,15 +474,17 @@ export class Match {
 
   /** Server-side hitscan against where everyone was on the shooter's screen. Heavy Rounds carry on off a wall. */
   private hitscan(p: Player, range: number, seen: number, mega: boolean, hits: Hits | null = null) {
-    let { ox, oy, oz, dx, dy, dz } = this.out, gone = 0; const t = this.tickNo, { weapon, fit } = p.sim, breach = gunOf(weapon, fit).breach ?? 1, hurts = (region: number, far: number): number => weaponDamage(weapon, region, far, fit) * (mega ? POWER.megaDamage : 1);
-    for (let leg = 0; ; leg++) {
-      const wall = this.phys.castShot(ox, oy, oz, dx, dy, dz, range - gone), piece = wall?.piece ?? 0, door = wall?.door ?? false, max = wall ? wall.distance : range - gone;
+    let { ox, oy, oz, dx, dy, dz } = this.out, gone = 0; const t = this.tickNo, { weapon, fit } = p.sim, g = gunOf(weapon, fit), breach = g.breach ?? 1, hurts = (region: number, far: number): number => weaponDamage(weapon, region, far, fit) * (mega ? POWER.megaDamage : 1);
+    let sx = ox, sy = oy, sz = oz; const way = { dx, dy, dz }, turn = (by: typeof bend | typeof loose, metres = STRETCH): void => { Object.assign(way, { dx, dy, dz }); by(g, way, metres); ({ dx, dy, dz } = way); }; turn(loose);
+    for (let leg = 0; ; ) {
+      const ahead = stretch(g, range - gone), wall = this.phys.castShot(ox, oy, oz, dx, dy, dz, ahead), piece = wall?.piece ?? 0, door = wall?.door ?? false, max = wall ? wall.distance : ahead;
       const ev: ShotEvent = { id: p.id, chain: leg > 0, x: 0, y: 0, z: 0, nx: wall?.nx ?? 0, ny: wall?.ny ?? 0, nz: wall?.nz ?? 0, surface: wall?.material ?? SURFACE_NONE };
       const fat = mega ? POWER.megaRadius : 0, hit = this.firstBody(p, seen, ox, oy, oz, dx, dy, dz, max, fat), reach = hit ? hit.distance : max;
       const bark = this.streaks.shoot(p, t - seen, ox, oy, oz, dx, dy, dz, reach, fat, hurts(REGION.chest, gone + reach)), d = bark < 0 ? reach : bark;
       ev.x = ox + dx * d; ev.y = oy + dy * d; ev.z = oz + dz * d; if (hit || bark >= 0) ev.surface = SURFACE_BODY;
-      this.shots.push(ev); this.gadgets.shot(ox, oy, oz, dx, dy, dz, d);
-      this.trace(p, [ox, oy, oz], [ev.x, ev.y, ev.z], hit && bark < 0 ? hit.who.id : 0);
+      this.gadgets.shot(ox, oy, oz, dx, dy, dz, d);
+      if (!wall && !hit && bark < 0 && gone + d < range - 1e-6) { gone += d; ox = ev.x; oy = ev.y; oz = ev.z; turn(bend); continue; } // A bullet that falls: on to the next stretch of its curve
+      this.shots.push(ev); this.trace(p, [sx, sy, sz], [ev.x, ev.y, ev.z], hit && bark < 0 ? hit.who.id : 0);
       if (bark >= 0) return;
       if (hit && hits) {
         const more = hurts(hit.region, gone + d), was = hits.get(hit.who);
@@ -493,8 +495,8 @@ export class Match {
       if (wall?.thing) this.things.struck(wall.thing, ev.x, ev.y, ev.z, { dx, dy, dz }, hurts(REGION.chest, gone + d));
       else if (piece) this.building.hurt([[piece, hurts(REGION.chest, gone + d) * breach]]);
       else if (wall) this.scenery.struck(p, ev.x, ev.y, ev.z);
-      if (!wall || !mega || leg >= POWER.bounces) return;
-      gone += d; const k = 2 * (dx * ev.nx + dy * ev.ny + dz * ev.nz); dx -= k * ev.nx; dy -= k * ev.ny; dz -= k * ev.nz; ox = ev.x + ev.nx * 0.02; oy = ev.y + ev.ny * 0.02; oz = ev.z + ev.nz * 0.02;
+      if (!wall || !mega || leg++ >= POWER.bounces) return;
+      gone += d; const k = 2 * (dx * ev.nx + dy * ev.ny + dz * ev.nz); dx -= k * ev.nx; dy -= k * ev.ny; dz -= k * ev.nz; ox = ev.x + ev.nx * 0.02; oy = ev.y + ev.ny * 0.02; oz = ev.z + ev.nz * 0.02; sx = ox; sy = oy; sz = oz;
     }
   }
   private firstBody(p: Player, seen: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number, fat: number) {

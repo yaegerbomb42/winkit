@@ -108,6 +108,8 @@ export interface WeaponDef {
   spin: number;
   /** Set for things that fly instead of hitting at once: metres per second, and pull in m/s². */
   flight: { speed: number; gravity: number; radius: number } | null;
+  /** Set for rounds that hit at once but fall on the way, as a sniper's do: metres per second, and pull in m/s². See ballistics.ts. */
+  bullet?: { speed: number; gravity: number };
   /** How far it is heard, in metres. */
   sound: number;
   /** Set for guns that throw a handful of shot: how many, and the cone they fill in radians. Damage is per pellet. */
@@ -139,18 +141,18 @@ export const WEAPONS: readonly WeaponDef[] = [
   {
     id: "rifle", name: "Assault Rifle", verb: "shot", summary: "Steady when held. Good at most distances, best at none.",
     magazine: 30, interval: 60 / 640, reload: 1.8, reloadEmpty: 2.2, adsTime: 0.17, sprintOut: 0.11, zoom: 0.78,
-    range: 300, falloffStart: 40, falloffEnd: 95, falloffMin: 0.7, damage: { head: 48, chest: 24, stomach: 23, arms: 19, legs: 17 },
+    range: 300, falloffStart: 34, falloffEnd: 85, falloffMin: 0.62, damage: { head: 48, chest: 24, stomach: 23, arms: 19, legs: 17 },
     recoil: RIFLE_RECOIL, recoilHip: 1.25, recoilCrouch: 0.82, recoilRecover: 9,
     hipSpreadFirst: 0.004, hipSpreadStep: 0.0032, hipSpreadMax: 0.022, moveSpread: 0.012, airSpread: 0.03, adsSpread: 0.0012, sway: 0.0013,
     speed: 1, spin: 0, flight: null, sound: 180,
   },
   {
-    id: "sniper", name: "Bolt-Action Sniper", verb: "sniped", summary: "One round to the chest or head is enough. Hopeless from the hip.",
-    magazine: 5, interval: 1.25, reload: 2.4, reloadEmpty: 2.9, adsTime: 0.24, sprintOut: 0.18, zoom: 0.24,
+    id: "sniper", name: "Bolt-Action Sniper", verb: "sniped", summary: "One round to the chest or head is enough, if you allow for the drop. Hopeless from the hip.",
+    magazine: 5, interval: 1.25, reload: 2.4, reloadEmpty: 2.9, adsTime: 0.34, sprintOut: 0.22, zoom: 0.24,
     range: 600, falloffStart: 400, falloffEnd: 600, falloffMin: 0.9, damage: { head: 250, chest: 120, stomach: 90, arms: 70, legs: 60 },
     recoil: [[0.034, 0.004], [0.034, -0.004]], recoilHip: 1.3, recoilCrouch: 0.8, recoilRecover: 7,
     hipSpreadFirst: 0.055, hipSpreadStep: 0, hipSpreadMax: 0.055, moveSpread: 0.03, airSpread: 0.05, adsSpread: 0, sway: 0.0016,
-    speed: 0.95, spin: 0, flight: null, sound: 260,
+    speed: 0.95, spin: 0, flight: null, bullet: { speed: 380, gravity: 12 }, sound: 260,
   },
   {
     id: "bow", name: "Hunting Bow", verb: "shot an arrow through", summary: "Arrows leave at 150 m/s, nearly silent. Two to the body, or one to the head.",
@@ -171,10 +173,10 @@ export const WEAPONS: readonly WeaponDef[] = [
   {
     id: "minigun", name: "Pocket Minigun", verb: "shredded", summary: "Absurdly small. 1,500 rounds a minute after a short spin-up. Get close.",
     magazine: 150, interval: 60 / 1500, reload: 3, reloadEmpty: 3.2, adsTime: 0.2, sprintOut: 0.14, zoom: 0.88,
-    range: 160, falloffStart: 16, falloffEnd: 45, falloffMin: 0.45, damage: { head: 21, chest: 15, stomach: 14, arms: 12, legs: 10 },
+    range: 160, falloffStart: 16, falloffEnd: 45, falloffMin: 0.45, damage: { head: 20, chest: 14, stomach: 13, arms: 11, legs: 10 },
     recoil: [[0.0016, 0.0006], [0.0016, -0.0007], [0.0014, 0.0009], [0.0014, -0.0008]], recoilHip: 1.1, recoilCrouch: 0.7, recoilRecover: 10,
     hipSpreadFirst: 0.02, hipSpreadStep: 0.0004, hipSpreadMax: 0.03, moveSpread: 0.006, airSpread: 0.015, adsSpread: 0.011, sway: 0.001,
-    speed: 0.93, spin: 0.25, flight: null, sound: 160,
+    speed: 0.89, spin: 0.25, flight: null, sound: 160,
   },
   {
     id: "knife", name: "Knife", verb: "stabbed", summary: "Close work. Fast, quiet, and useless past a couple of metres.",
@@ -194,11 +196,11 @@ export const WEAPONS: readonly WeaponDef[] = [
   },
   {
     id: "shotgun", name: "Pump Shotgun", verb: "blew away", summary: "Ten pellets at once. One good hit up close ends it; past a dozen metres it only stings.",
-    magazine: 6, interval: 0.86, reload: 2.4, reloadEmpty: 2.8, adsTime: 0.16, sprintOut: 0.1, zoom: 0.86,
+    magazine: 6, interval: 0.82, reload: 2.4, reloadEmpty: 2.8, adsTime: 0.16, sprintOut: 0.1, zoom: 0.86,
     range: 60, falloffStart: 7, falloffEnd: 24, falloffMin: 0.25, damage: { head: 15, chest: 11, stomach: 10, arms: 8, legs: 8 },
     recoil: [[0.03, 0.004], [0.03, -0.005]], recoilHip: 1.15, recoilCrouch: 0.8, recoilRecover: 8,
     hipSpreadFirst: 0.006, hipSpreadStep: 0, hipSpreadMax: 0.006, moveSpread: 0.008, airSpread: 0.02, adsSpread: 0, sway: 0.0012,
-    speed: 1.02, spin: 0, flight: null, sound: 170, pellets: { count: 10, cone: 0.05 }, oneByOne: 0.55,
+    speed: 1.02, spin: 0, flight: null, sound: 170, pellets: { count: 10, cone: 0.044 }, oneByOne: 0.55,
   },
   {
     id: "smg", name: "Submachine Gun", verb: "sprayed", summary: "Fires on the move without drifting much. Rules a room, loses a field.",
@@ -210,10 +212,10 @@ export const WEAPONS: readonly WeaponDef[] = [
   },
   {
     id: "marksman", name: "Marksman Rifle", verb: "picked off", summary: "A short scope and heavy rounds, one after another. Two to the head or three to the body.",
-    magazine: 12, interval: 0.2, reload: 2, reloadEmpty: 2.4, adsTime: 0.2, sprintOut: 0.14, zoom: 0.42,
+    magazine: 12, interval: 0.23, reload: 2, reloadEmpty: 2.4, adsTime: 0.2, sprintOut: 0.14, zoom: 0.42,
     range: 450, falloffStart: 130, falloffEnd: 260, falloffMin: 0.8, damage: { head: 96, chest: 42, stomach: 39, arms: 31, legs: 28 },
     recoil: [[0.017, 0.002], [0.018, -0.0026], [0.017, 0.003], [0.016, -0.002]], recoilHip: 1.4, recoilCrouch: 0.75, recoilRecover: 8,
-    hipSpreadFirst: 0.026, hipSpreadStep: 0.008, hipSpreadMax: 0.05, moveSpread: 0.02, airSpread: 0.045, adsSpread: 0.0004, sway: 0.0015,
+    hipSpreadFirst: 0.034, hipSpreadStep: 0.008, hipSpreadMax: 0.056, moveSpread: 0.02, airSpread: 0.045, adsSpread: 0.0004, sway: 0.0015,
     speed: 0.97, spin: 0, flight: null, sound: 220,
   },
   {

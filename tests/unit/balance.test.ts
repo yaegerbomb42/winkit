@@ -27,6 +27,10 @@ describe("no weapon is best everywhere", () => {
   it("the pistol is worse than the rifle, but not hopeless up close", () => {
     for (const d of [5, 30, 60]) expect(toKill("pistol", d)).toBeGreaterThan(toKill("rifle", d)); expect(toKill("pistol", 10)).toBeLessThan(toKill("rifle", 10) * 1.7);
   });
+  it("a quiet gun pays for it in the open, a burst for its group, and a sniper for its one shot", () => {
+    for (const d of [5, 20, 45]) expect(toKill("carbine", d), `${d} m`).toBeGreaterThan(toKill("rifle", d)); expect(toKill("burst", 10)).toBeGreaterThan(toKill("rifle", 10) * 1.1);
+    expect(WEAPONS[WP.sniper]!.adsTime).toBeGreaterThan(WEAPONS[WP.rifle]!.adsTime * 1.8); for (const id of ["skyglass", "sixfoot"] as const) expect(WEAPONS[WP[id]]!.adsTime).toBeGreaterThan(WEAPONS[WP.sniper]!.adsTime);
+  });
   it("the minigun rules up close and fades, the rifle takes over further out", () => {
     const run = (d: number) => toKill("minigun", d) - WEAPONS[WP.minigun]!.spin; expect(run(8)).toBeLessThan(toKill("rifle", 8)); expect(toKill("minigun", 45)).toBeGreaterThan(toKill("rifle", 45) * 1.3);
   });
