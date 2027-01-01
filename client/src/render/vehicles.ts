@@ -112,13 +112,13 @@ const suvCabin = (y: number): number => SUV.w - 0.045 - 0.185 * (Math.max(0, y -
 /** The openings of the side windows, front to back. */
 const SUV_WINDOWS: readonly (readonly P2[])[] = [[[-0.62, 1.19], [-0.08, 1.7], [0.3, 1.72], [0.3, 1.19]], [[0.4, 1.19], [0.4, 1.72], [1.12, 1.71], [1.12, 1.19]], [[1.26, 1.19], [1.26, 1.7], [1.82, 1.66], [2.04, 1.24], [2.02, 1.19]]];
 function suv(): THREE.BufferGeometry {
-  const k = small(), paint = 0x2b3034, trim = 0x191b1d, { w, arches, belt, roof, cowl } = SUV, low = (z: number): number => (z < -1.95 ? 0.44 + (-1.95 - z) * 0.35 : z > 1.95 ? 0.44 + (z - 1.95) * 0.35 : 0.4), side: Side = { ring: (z) => suvRing(z, 0.4) };
-  k.paint(paint, 0.3, 0.45).add(shell(sill(-2.36, 2.32, low, arches, [-2.33, -2.28, -2.2, -2.1, -1.98, cowl, cowl + 0.01, 2.1, 2.2, 2.28], 0.24).map(({ z, y }): Cut => ({ z, ring: suvRing(z, y) }))), [0, 0, 0]);
+  const k = small(), paint = 0x3b4247, trim = 0x191b1d, { w, arches, belt, roof, cowl } = SUV, low = (z: number): number => (z < -1.95 ? 0.44 + (-1.95 - z) * 0.35 : z > 1.95 ? 0.44 + (z - 1.95) * 0.35 : 0.4), side: Side = { ring: (z) => suvRing(z, 0.4) };
+  k.paint(paint, 0.32, 0.3).add(shell(sill(-2.36, 2.32, low, arches, [-2.33, -2.28, -2.2, -2.1, -1.98, cowl, cowl + 0.01, 2.1, 2.2, 2.28], 0.24).map(({ z, y }): Cut => ({ z, ring: suvRing(z, y) }))), [0, 0, 0]);
   // The cabin: sides with their windows, roof, screens
   for (const g of flank([[-0.92, belt - 0.01], [-0.14, 1.77], [-0.06, roof - 0.035], [1.86, roof - 0.055], [1.98, 1.72], [2.24, belt - 0.01]], SUV_WINDOWS, 0.06, suvCabin)) k.add(g, [0, 0, 0]);
   const r = (z: number): P2[] => { const e = suvCabin(roof - 0.03), y = roof - 0.02 * Math.max(0, (z - 0.9)) ** 2 - 0.05 * Math.max(0, (0.1 - z) / 0.25) ** 2; return [[e - 0.05, y - 0.05], [e - 0.005, y - 0.035], [e - 0.02, y - 0.01], [e - 0.09, y + 0.012], [e * 0.5, y + 0.035], [0, y + 0.042]]; }; k.add(shell([-0.17, -0.08, 0.1, 0.5, 0.9, 1.4, 1.75, 1.95, 2.0].map((z): Cut => ({ z, ring: r(z) }))), [0, 0, 0]);
   k.paint(GLASS, 0.07, 0.1); for (const i of [1, 2]) for (const g of flank(SUV_WINDOWS[i]!, [], 0, (y) => suvCabin(y) - 0.022)) k.add(g, [0, 0, 0]); k.add(sheet([[2.235, belt + 0.02], [2.0, 1.75]], -0.72, 0.72, 0.03, 0.05), [0, 0, 0]);
-  k.paint(paint, 0.3, 0.45); for (const s of BOTH) bar(k, [s * 0.82, belt - 0.02, 2.19], [s * 0.7, 1.78, 1.94], 0.14, 0.14);
+  k.paint(paint, 0.32, 0.3); for (const s of BOTH) bar(k, [s * 0.82, belt - 0.02, 2.19], [s * 0.7, 1.78, 1.94], 0.14, 0.14);
   // Flat black deck under the windows, dashboard, seats
   k.paint(0x121314, 0.9).round(1.62, 0.05, 3.0, 0.02, [0, belt + 0.002, 0.66]).round(1.56, 0.12, 0.34, 0.05, [0, belt + 0.035, -0.62], undefined, 2); steering(k, 0, 1.2, -0.3); for (const x of [0, -0.5, 0.5]) k.paint(0x2c2d2b, 0.9, 0, WEBBING).round(0.4, 0.46, 0.12, 0.05, [x, 1.28, 0.36], [-0.12, 0, 0], 2).round(0.22, 0.14, 0.09, 0.035, [x, 1.59, 0.41], undefined, 2);
   // Black plastic round the bottom: sills, mudguard lips, both bumpers
