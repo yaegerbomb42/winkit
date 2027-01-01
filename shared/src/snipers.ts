@@ -8,7 +8,7 @@ import type { WeaponDef } from "./constants";
 export const SNIPER_WEAPONS: readonly WeaponDef[] = [
   {
     id: "skyglass", name: "Observatory Glass", verb: "picked out", summary: "A marksman action under glass meant for stars. The zoom is absurd, and so is the wait to settle it.",
-    magazine: 4, interval: 1.32, reload: 2.7, reloadEmpty: 3.2, adsTime: 0.42, sprintOut: 0.26, zoom: 0.07,
+    magazine: 4, interval: 1.32, reload: 2.7, reloadEmpty: 3.2, adsTime: 0.38, sprintOut: 0.26, zoom: 0.07,
     range: 700, falloffStart: 480, falloffEnd: 700, falloffMin: 0.92, damage: { head: 250, chest: 120, stomach: 90, arms: 70, legs: 60 },
     recoil: [[0.038, 0.005], [0.038, -0.005]], recoilHip: 1.35, recoilCrouch: 0.72, recoilRecover: 6,
     hipSpreadFirst: 0.062, hipSpreadStep: 0, hipSpreadMax: 0.062, moveSpread: 0.036, airSpread: 0.055, adsSpread: 0, sway: 0.0024,
@@ -40,7 +40,7 @@ export const SNIPER_WEAPONS: readonly WeaponDef[] = [
   },
   {
     id: "whisper", name: "Whisper Needle", verb: "hushed", summary: "A silenced carbine stretched into a sniper. Heard a short way off, and it never marks the map. The round tires sooner than a bolt gun.",
-    magazine: 6, interval: 0.55, reload: 2.2, reloadEmpty: 2.6, adsTime: 0.21, sprintOut: 0.12, zoom: 0.28,
+    magazine: 6, interval: 0.5, reload: 2.2, reloadEmpty: 2.6, adsTime: 0.21, sprintOut: 0.12, zoom: 0.28,
     range: 340, falloffStart: 90, falloffEnd: 200, falloffMin: 0.68, damage: { head: 108, chest: 54, stomach: 50, arms: 38, legs: 34 },
     recoil: [[0.016, 0.002], [0.017, -0.0024]], recoilHip: 1.15, recoilCrouch: 0.8, recoilRecover: 9,
     hipSpreadFirst: 0.022, hipSpreadStep: 0.004, hipSpreadMax: 0.036, moveSpread: 0.014, airSpread: 0.03, adsSpread: 0.0004, sway: 0.0013,
