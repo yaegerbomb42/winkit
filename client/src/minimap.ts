@@ -64,6 +64,7 @@ export class Minimap {
     const now = performance.now(); for (const r of g.calls.marks(now, g.alive && g.predict.cur.uavT > 0)) { c.fillStyle = r.mine ? "#54e08a" : "#ff5b3a"; c.strokeStyle = "rgba(0,0,0,.8)"; c.lineWidth = u; machineMark(c, r, (full ? 1.5 : 1) * u); }
     for (const p of g.drop.planes) arrow(p.x, p.z, p.yaw, 8 * u, "#ffd08a");
     for (const q of g.contacts()) { c.globalAlpha = q.fade; c.fillStyle = "#ff5b3a"; c.strokeStyle = "rgba(0,0,0,.7)"; c.lineWidth = u; c.beginPath(); c.arc(q.x, q.z, 4 * u, 0, 7); c.fill(); c.stroke(); } c.globalAlpha = 1;
+    for (const q of g.team()) { const dx = q.x - x0, dz = q.z - z0, d = Math.hypot(dx, dz), r = (w / 2) / scale - 7 * u, far = !full && d > r; arrow(far ? x0 + (dx / d) * r : q.x, far ? z0 + (dz / d) * r : q.z, far ? Math.atan2(-dx, -dz) : q.yaw, (far ? 4.2 : 5.4) * u, q.color); } // Out of range they sit on the rim and point outward
     arrow(eye.x, eye.z, g.view.camera.rotation.y, 6 * u, "#fff"); c.restore(); if (g.alive && g.predict.cur.jamT > 0) this.snow(w, h);
   }
   /** Silenced: nothing but noise, and the outline of the map under it. */

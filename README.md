@@ -3,6 +3,7 @@
 A multiplayer first-person shooter that runs in the browser. Thirty-three weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
 
 - Battle Royale, up to 50 players, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
+- Teams, beside the match everybody plays alone: up to four on a side, twelve teams, the last one standing wins. Friends gather on the start menu with a link or a five-letter code and go in together; other people and bots fill the empty places, unless you switch that off. Teammates see each other's name, health and place, talk over any distance, share a UAV and cannot hurt each other. Whoever is out watches their own team, and the whole team shares its place
 - Every match opens on an island: fifty people board five planes, ten in each, which cross the map on random courses. You walk about inside in first person and leave by the ramp whenever you like, or slide out at the edge. A ring on the ground shows where you will land. There are no parachutes: you hit the ground, unhurt, and leave a crater
 - A canyon splits the map in two halves, with a river, trails down its walls and one great suspension bridge across. Its cables and towers can be climbed
 - One large map, Meridian, with furnished houses and ten landmarks to fight through: a museum, a bath house, a pagoda, a cinema, an observatory, a bus terminal, a lodge over the creek, a lighthouse, a windmill and a fire station. Around them: a diner, a glasshouse, a graveyard, a hedge maze and a walkway through the treetops
@@ -10,11 +11,11 @@ A multiplayer first-person shooter that runs in the browser. Thirty-three weapon
 - Red fuel drums that blow up and set each other off, a church bell that rings across the map when shot, crows that give away a gunfight
 - Whoever won the last match wears a crown in the next, and every match ends with awards
 - Kill streaks: drones, dogs, vehicles, lightning and heavy armour for staying alive
-- Two public matches at a time, 50 players each. They start for one person too: bots fill every place nobody took. Bots are marked everywhere, with a tag above the head that Settings can switch off, and give up their place when a person joins. Whoever arrives after the start gets the other match, or watches and plays the next one when both are running. A match starts a minute after the first person joins, and the start menu counts down to it. The start menu shows how many people and bots are in each match
-- Public matchmaking, and private matches without bots with a six-character code or link
+- Three public matches at a time, 50 players each, of which one place is always kept for teams or for solo, whichever is not running. They start for one person too: bots fill every place nobody took. Bots are marked everywhere, with a tag above the head that Settings can switch off, and give up their place when a person joins. Whoever arrives after the start gets the other match, or watches and plays the next one when both are running. A match starts a minute after the first person joins, and the start menu counts down to it. The start menu shows how many people and bots are in each match
+- Public matchmaking, and private matches without bots with a six-character code or link, solo or with sides to pick
 - Seasons: matches earn stars, and stars unlock uniforms, trails, craters and victory poses that change nothing about a fight. No account: a random secret in the browser stands for the player, and the server keeps only a fingerprint of it
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
-- Text chat in every match, in the lobby and during play (Enter), and a sticky camera to throw, look through and blow up
+- Text chat in every match, in the lobby and during play (Enter; in teams, Tab switches between your team and everybody), and a sticky camera to throw, look through and blow up
 - Practice room: any weapon, vehicle or reward at a click, and targets to shoot at
 - Killcam of your own death: ten seconds through the killer's eyes, then slow motion with the bullet from the barrel into you, and of the winning kill, rematch vote, spectating in private matches
 

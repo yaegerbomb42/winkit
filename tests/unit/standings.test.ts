@@ -3,7 +3,7 @@ import type { PlayerRow } from "../../client/src/net";
 import { leaderboard } from "../../client/src/leaderboard";
 import { standings } from "../../client/src/standings";
 
-const row = (id: number, over: Partial<PlayerRow> = {}): PlayerRow => ({ id, name: `P${id}`, weapon: 0, kills: 0, deaths: 0, alive: true, connected: true, vote: false, place: 0, voice: false, bot: false, look: 0, wins: 0, ...over });
+const row = (id: number, over: Partial<PlayerRow> = {}): PlayerRow => ({ id, name: `P${id}`, weapon: 0, kills: 0, deaths: 0, alive: true, connected: true, vote: false, place: 0, voice: false, bot: false, look: 0, wins: 0, team: 0, ...over });
 const out = (id: number, place: number, kills = 0): PlayerRow => row(id, { alive: false, deaths: 1, place, kills });
 const ids = (rows: readonly { id: number }[]): number[] => rows.map((r) => r.id);
 

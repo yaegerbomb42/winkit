@@ -22,12 +22,19 @@ function across(map: GameMap, x: number, z: number, a: number, y: number): Cours
   const back = reach(-1); return { x: x - dx * back, y, z: z - dz * back, dx, dz, yaw: a, length: back + reach(1) };
 }
 /** Five courses that have nothing to do with each other, each at its own height. */
-export function createFlight(map: GameMap, seed: number, start: number, players: readonly number[]): Flight {
+export function createFlight(map: GameMap, seed: number, start: number, players: readonly number[], /** People who go together, as many groups as there are. Without them everybody sits anywhere. */ groups?: readonly (readonly number[])[]): Flight {
   const rnd = mulberry(seed), courses = Array.from({ length: PLANES.count }, (_, i) => {
     for (;;) { const c = across(map, (rnd() * 2 - 1) * map.bounds.x * 0.4, (rnd() * 2 - 1) * map.bounds.z * 0.4, rnd() * Math.PI * 2, PLANES.low + i * PLANES.step); if (c.length >= Math.min(PLANES.least, map.bounds.z * 1.5)) return c; }
   });
+  if (groups) return { start, courses, seats: together(groups, rnd, courses.length) };
   const order = players.map((id) => ({ id, k: rnd() })).sort((a, b) => a.k - b.k), seats = courses.map((_, i) => order.filter((__, n) => n % PLANES.count === i).map((p) => p.id));
   return { start, courses, seats };
+}
+/** Whole groups, the largest first, each into the plane with the most room. */
+function together(groups: readonly (readonly number[])[], rnd: () => number, planes: number): number[][] {
+  const seats: number[][] = Array.from({ length: planes }, () => []);
+  for (const { g } of groups.map((g) => ({ g, k: rnd() })).sort((a, b) => b.g.length - a.g.length || a.k - b.k)) seats.reduce((a, b) => (b.length < a.length ? b : a)).push(...g);
+  return seats;
 }
 /** Seconds a plane needs for its course. */
 export const flightTime = (c: Course): number => c.length / PLANES.speed;

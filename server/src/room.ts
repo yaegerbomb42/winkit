@@ -3,8 +3,8 @@ import { randomInt } from "node:crypto";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
 import {
-  MAX_PLAYERS, PUBLIC_SIZE, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isPass, meridian, packLook, readCommand,
-  type ClientMessages, type JoinOptions, type LobbyInfo, type MatchFacts, type ServerMessages,
+  MAX_PLAYERS, PUBLIC_SIZE, TEAM, cleanMode, mayOpen, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isPass, meridian, packLook, readCommand,
+  type ClientMessages, type JoinOptions, type LobbyInfo, type MatchFacts, type Mode, type ServerMessages,
 } from "@winkit/shared";
 import { logFault } from "./faults";
 import { practice } from "./game/practice";
@@ -18,12 +18,12 @@ import { ticker, traffic } from "./ticker";
 
 export const PlayerInfo = schema({
   id: t.uint8(), name: t.string(), weapon: t.uint8(), kills: t.uint16(), deaths: t.uint16(),
-  alive: t.boolean(), connected: t.boolean(), vote: t.boolean(), place: t.uint8(), voice: t.boolean(), bot: t.boolean(), look: t.uint32(), wins: t.uint16(),
+  alive: t.boolean(), connected: t.boolean(), vote: t.boolean(), place: t.uint8(), voice: t.boolean(), bot: t.boolean(), look: t.uint32(), wins: t.uint16(), /** Whose side they are on; 0 in a match without teams. */ team: t.uint8(),
 }, "PlayerInfo");
 export type PlayerInfo = SchemaType<typeof PlayerInfo>;
 export const RoomState = schema({
   phase: t.string(), phaseEnd: t.uint32(),
-  host: t.uint8(), code: t.string(), isPrivate: t.boolean(), timeLimit: t.uint16(), players: t.map(PlayerInfo), practice: t.boolean(),
+  host: t.uint8(), code: t.string(), isPrivate: t.boolean(), timeLimit: t.uint16(), players: t.map(PlayerInfo), practice: t.boolean(), teams: t.boolean(),
   /** The weather, and who won the match before. */
   sky: t.uint8(), champion: t.uint8(),
 }, "RoomState");
@@ -55,8 +55,10 @@ export const CODE_LENGTH = 6;
 const newCode = () => Array.from({ length: CODE_LENGTH }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("");
 const SPECTATOR_SLOTS = 4;
 const limit = (value: string | undefined, otherwise: number): number => { const n = Number(value); return value && Number.isInteger(n) && n >= 0 ? n : otherwise; };
-/** Two big public matches, and a few small private or practice ones that never take their place. Refuse more rather than slow down the running ones. */
-export const LOBBIES = limit(process.env.LOBBIES, 2), PRIVATE_ROOMS = limit(process.env.PRIVATE_ROOMS, 2);
+/** Three big public matches, of which the last place is kept for the kind that has none, and a few small private or practice ones that never take their place. Refuse more rather than slow down the running ones. */
+export const LOBBIES = limit(process.env.LOBBIES, 3), PRIVATE_ROOMS = limit(process.env.PRIVATE_ROOMS, 2);
+/** One of several processes only counts its own; whoever stands in front of them looks after the kinds. */
+const freeFor = (mode: Mode): boolean => (process.env.WORKER === "1" ? lobbies.size < LOBBIES : mayOpen(mode, [...lobbies].map((r) => r.mode), LOBBIES));
 const RULES_OF_BUILDING = buildRules(process.env);
 /** Private and practice matches running here. */
 const sideRooms = new Set<MatchRoom>();
@@ -64,6 +66,7 @@ const sideRooms = new Set<MatchRoom>();
 /** Thin adapter between Colyseus and {@link Match}: seats, messages and the scoreboard state. */
 export class MatchRoom extends Room<{ state: RoomState }> {
   match!: Match;
+  mode: Mode = "solo";
   /** The bots of a public match; private ones have none. */
   private crew: Crew | null = null;
   private shut = false;
@@ -74,20 +77,21 @@ export class MatchRoom extends Room<{ state: RoomState }> {
 
   async onCreate(o: JoinOptions) {
     if (draining() && !o?.private && !o?.practice) throw new ServerError(4110, "Updating between matches");
-    const practising = o?.practice === true, isPrivate = practising || o?.private === true;
-    if (isPrivate ? sideRooms.size >= PRIVATE_ROOMS : lobbies.size >= LOBBIES) throw new ServerError(4110, "The server is busy");
+    const practising = o?.practice === true, isPrivate = practising || o?.private === true; this.mode = practising ? "solo" : cleanMode(o?.mode);
+    if (isPrivate ? sideRooms.size >= PRIVATE_ROOMS : !freeFor(this.mode)) throw new ServerError(4110, "The server is busy");
     this.maxClients = isPrivate ? MAX_PLAYERS + SPECTATOR_SLOTS : MAX_PLAYERS;
     this.maxMessagesPerSecond = 300;
     this.patchRate = 100;
     this.roomId = newCode(); // The room id is the invite code.
     const turn = opened++ % TURNS;
-    this.match = new Match({ isPrivate, turn, drop: !practising, build: RULES_OF_BUILDING, ...(isPrivate ? {} : { staff: () => this.staff(), settled: (id, facts) => this.settled(id, facts) }) }, world(), {
+    this.match = new Match({ isPrivate, turn, mode: this.mode, drop: !practising, build: RULES_OF_BUILDING, ...(isPrivate ? {} : { staff: () => this.staff(), settled: (id, facts) => this.settled(id, facts) }) }, world(), {
       send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
     });
     if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav().forMatch(this.match.phys)); lobbies.add(this); } else sideRooms.add(this);
     const s = new RoomState();
-    s.code = this.roomId; s.isPrivate = isPrivate; s.practice = practising; s.timeLimit = this.match.settings.timeLimit; s.sky = s.champion = 0; s.players = new MapSchema<PlayerInfo>();
+    s.code = this.roomId; s.isPrivate = isPrivate; s.practice = practising; s.teams = this.mode === "teams"; s.timeLimit = this.match.settings.timeLimit; s.sky = s.champion = 0; s.players = new MapSchema<PlayerInfo>();
     this.state = s;
+    await this.setMetadata({ mode: this.mode }); // What people are matched by, said even where a page did not
     if (isPrivate) await this.setPrivate(true);
 
     this.onMessageBytes(MSG.command, (client: Client, bytes: Uint8Array) => {
@@ -108,10 +112,11 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     if (practising) on<ClientMessages["practice"]>("practice", (id, msg) => { practice(this.match, id, msg); }); else on("start", (id) => this.match.requestStart(id));
     on("build", (id, msg) => { this.match.building.ask(id, msg); });
     on<ClientMessages["lethal"]>("lethal", (id, m) => { this.match.gadgets.act(id, m.act); });
-    on<ClientMessages["chat"]>("chat", (id, m) => { this.say(id, m.text); });
+    on<ClientMessages["chat"]>("chat", (id, m) => { this.say(id, m.text, m.team === true); });
     on("look", (id) => { this.dress(id); });
     on("streak", (id) => { this.match.streaks.callIn(id); });
     on("class", (id, msg) => { this.match.classes.choose(id, msg); }); on("callClass", (id) => { this.match.classes.callIn(id); });
+    on<ClientMessages["team"]>("team", (id, m) => { if (this.match.changeTeam(id, m.team)) this.sync(); });
     on<{ yes: boolean }>("rematch", (id, m) => this.match.vote(id, m.yes === true));
     on<{ on: boolean }>("voice", (id, m) => { const p = this.match.players.get(id); if (p) { p.voice = m.on === true; this.sync(); } });
     // Browsers agree on a direct voice link through here. The server carries the envelope to one person in the same room and never hears the audio.
@@ -131,7 +136,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     const id = this.seat();
     if (!id) throw new ServerError(4100, "This match is full");
     this.ids.set(client.sessionId, id); this.byId.set(id, client);
-    this.match.join(id, this.uniqueName(cleanName(o?.name))); this.match.classes.choose(id, o?.class);
+    this.match.join(id, this.uniqueName(cleanName(o?.name)), false, o); this.match.classes.choose(id, o?.class);
     this.recognise(id, o?.pass); this.restaff(); this.sync();
   }
   /** Whose progress a player here adds to, and since when they have been here. The same browser counts once in a match. */
@@ -141,9 +146,9 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.known.set(id, { key, since: Date.now() }); attempt("A visit was not counted", () => saved().join(key)); this.dress(id);
   }
   /** Everybody in the room reads it, the dead and those who only watch as well. */
-  private say(id: number, text: unknown): void {
-    const p = this.match.players.get(id); if (!p) return; const line = this.chat.say(id, p.name, text, Date.now() / 1000);
-    if (line === "slow") this.byId.get(id)?.send("notice", { text: "Slow down a little" } satisfies ServerMessages["notice"]); else if (line) this.broadcast("chat", line);
+  private say(id: number, text: unknown, team = false): void {
+    const p = this.match.players.get(id); if (!p) return; const own = team && p.team > 0, line = this.chat.say(id, p.name, text, Date.now() / 1000, own);
+    if (line === "slow") this.byId.get(id)?.send("notice", { text: "Slow down a little" } satisfies ServerMessages["notice"]); else if (line && own) for (const q of this.match.squads!.members(p.team)) this.byId.get(q.id)?.send("chat", line); else if (line) this.broadcast("chat", line);
   }
   private dress(id: number): void {
     const k = this.known.get(id), p = this.match.players.get(id); if (!k || !p) return;
@@ -157,18 +162,18 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     const k = this.known.get(id); if (!k) return; this.known.delete(id); attempt("Time played was not counted", () => saved().stay(k.key, (Date.now() - k.since) / 1000));
   }
   /** Bots for every place nobody took. */
-  private staff(): void { this.crew?.staff(PUBLIC_SIZE); }
+  private staff(): void { this.crew?.staff(this.mode === "teams" ? TEAM.size : PUBLIC_SIZE); }
   /** Somebody came or went after the bots were called in, but before the fight. */
   private restaff(): void { if (this.match.phase === "countdown" && this.match.people.length) this.staff(); }
   /** The id for somebody new, or 0 when there is no place. People come first: in a full match a bot gives up its place. */
   private seat(): number {
     const m = this.match;
     if (m.people.length >= MAX_PLAYERS) return 0;
-    if (this.crew && !this.running && m.players.size >= PUBLIC_SIZE) return this.crew.dismiss();
+    if (this.crew && this.mode === "solo" && !this.running && m.players.size >= PUBLIC_SIZE) return this.crew.dismiss();
     let id = 1; while (m.players.has(id)) id++;
     return id;
   }
-  info(): LobbyInfo { const people = this.match.people.length; return { phase: this.match.phase, people, bots: this.match.players.size - people, startsIn: this.match.startsIn }; }
+  info(): LobbyInfo { const people = this.match.people.length; return { mode: this.mode, phase: this.match.phase, people, bots: this.match.players.size - people, startsIn: this.match.startsIn }; }
   private uniqueName(name: string) {
     const taken = new Set([...this.match.players.values()].map((p) => p.name));
     for (let i = 2, base = name; taken.has(name); i++) name = `${base.slice(0, 13)} ${i}`;
@@ -220,7 +225,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   private get running(): boolean { return this.match.phase === "live" || this.match.phase === "ended"; }
   /** People are matched into a public match only until it starts, as long as they can go elsewhere. With every lobby busy they come in, watch, and play the next one. */
   private door() {
-    const elsewhere = lobbies.size < LOBBIES || [...lobbies].some((r) => !r.running), shut = this.crew !== null && ((this.running && elsewhere) || (this.shut && this.hasReachedMaxClients())); if (shut === this.shut) return;
+    const elsewhere = freeFor(this.mode) || [...lobbies].some((r) => r.mode === this.mode && !r.running), shut = this.crew !== null && ((this.running && elsewhere) || (this.shut && this.hasReachedMaxClients())); if (shut === this.shut) return;
     this.shut = shut; void (shut ? this.lock() : this.unlock());
   }
   /** Mirrors scoreboard facts into Colyseus state, which only transmits what changed. */
@@ -232,7 +237,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
       const key = String(p.id);
       let i = s.players.get(key);
       if (!i || i.name !== p.name || i.bot !== p.bot) { i = new PlayerInfo(); i.id = p.id; i.name = p.name; i.bot = p.bot; s.players.set(key, i); }
-      i.weapon = p.weapon; i.place = p.place; i.voice = p.voice; i.kills = p.kills; i.deaths = p.deaths; i.alive = p.alive; i.connected = p.connected; i.vote = p.vote; i.look = p.look; i.wins = p.wins;
+      i.weapon = p.weapon; i.place = p.place; i.voice = p.voice; i.kills = p.kills; i.deaths = p.deaths; i.alive = p.alive; i.connected = p.connected; i.vote = p.vote; i.look = p.look; i.wins = p.wins; i.team = p.team;
     }
     for (const key of [...s.players.keys()]) if (!m.players.has(Number(key))) s.players.delete(key);
   }

@@ -1,9 +1,9 @@
 import {
   ARMOR_MAX, CAUSE, DIVE, DT, FILM, FUEL, MODE, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, QUIET, POWER, PW,
-  REGION, REPLAY, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim, gunOf, packClip,
-  createFlight, createStepOut, createZone, aloft, board, flightTime, defaultBuildRules, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName, tuningOf,
+  REGION, REPLAY, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, TEAM, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim, gunOf, packClip,
+  allied, cleanWish, createFlight, createStepOut, placeAmongPeople, sidesOf, createZone, aloft, board, flightTime, defaultBuildRules, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName, tuningOf,
   stepPlayer, swapHands, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
-  type Command, type Drop, type EntitySample, type Flight, type Flyer, type KillClip, type MatchFacts, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
+  type Command, type Drop, type MateRow, type Mode, type TeamJoin, type EntitySample, type Flight, type Flyer, type KillClip, type MatchFacts, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
   type BuildRules, type StepOut, type Taker, type WorldPhysics, type Zone,
 } from "@winkit/shared";
 import { awardsOf, emptyTally } from "./awards";
@@ -16,6 +16,7 @@ import { Player } from "./player";
 import { Scenery } from "./scenery";
 import { MUFFLED_SHOWS, POWER_SHOWS, SHOT_SHOWS, Sight } from "./sight";
 import { pickSpawn } from "./spawns";
+import { Squads } from "./squads";
 import { Streaks } from "./streaks";
 
 export interface MatchSink {
@@ -24,6 +25,8 @@ export interface MatchSink {
 }
 export interface MatchOptions {
   isPrivate: boolean; seed?: number;
+  /** Everybody on their own, or teams of up to four. */
+  mode?: Mode;
   /** Where this match starts counting ticks. Matches with different ones send and tidy up at different moments. */
   turn?: number;
   /** Called right before every match starts, to take in or send away bots. With it, one person is enough to start. */
@@ -46,6 +49,8 @@ type Point = [number, number, number];
 const centimetres = ([x, y, z]: Point): Point => { const r = (n: number): number => Math.round(n * 100) / 100; return [r(x), r(y), r(z)]; };
 /** What one shot did, by victim. */
 type Hits = Map<Player, { amount: number; region: number; distance: number }>;
+/** Ticks between two words to a team about its own. */
+const SQUAD_EVERY = 12;
 /** Lower than anything there is to stand on. */
 const THE_VOID = -32;
 /** A gun falls from knee height, at most this many metres. */
@@ -85,6 +90,8 @@ export class Match {
   readonly scenery = new Scenery(this);
   /** What people have put up. */
   readonly building: Building;
+  /** Who belongs together, in a teams match. */
+  readonly squads: Squads | null;
   /** What the weather is, and who won last time; 0 is nobody. */
   sky = 0; champion = 0;
   private nextDrop = 1;
@@ -107,16 +114,16 @@ export class Match {
   readonly phys: WorldPhysics;
 
   constructor(readonly opts: MatchOptions, world: WorldPhysics, readonly sink: MatchSink) {
-    this.phys = world.fork(); this.tickNo = opts.turn ?? 0; this.sight = new Sight(this.phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0); this.crates = new Crates(this, () => this.rnd()); this.building = new Building(this, opts.build ?? defaultBuildRules());
+    this.phys = world.fork(); this.tickNo = opts.turn ?? 0; this.sight = new Sight(this.phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0); this.crates = new Crates(this, () => this.rnd()); this.building = new Building(this, opts.build ?? defaultBuildRules()); this.squads = opts.mode === "teams" ? new Squads(this.players, opts.isPrivate) : null;
   }
 
   // ---- People
 
-  join(id: number, name: string, bot = false): Player {
+  join(id: number, name: string, bot = false, how?: TeamJoin): Player {
     const p = new Player(id, name, undefined, bot);
-    this.players.set(id, p);
+    this.squads?.place(p, cleanWish(how), this.tickNo); this.players.set(id, p);
     if (!this.hostId && !bot) this.hostId = id;
-    if (this.phase === "live") { p.place = this.players.size; p.late = true; } // Too late for this one: watch, then play the next
+    if (this.phase === "live") { p.place = this.players.size; p.late = true; this.lendEyes(p); } // Too late for this one: watch, then play the next
     else if (this.phase === "countdown" || (this.phase === "waiting" && !bot)) this.spawn(p); // Bots have no use for a warm-up
     if (!bot && this.phase === "waiting" && this.phaseEnd) this.phaseEnd = Math.max(this.phaseEnd, this.tickNo + secs(LATE_JOIN_WAIT));
     return p;
@@ -148,7 +155,7 @@ export class Match {
   /** The host of a private room starts the match. */
   requestStart(id: number): boolean {
     if (this.phase !== "waiting" || !this.opts.isPrivate || id !== this.hostId) return false;
-    if (!this.canStart()) { this.sink.send(id, "notice", { text: "You need at least two players" }); return false; }
+    if (!this.canStart()) { this.sink.send(id, "notice", { text: this.squads ? "You need people in at least two teams" : "You need at least two players" }); return false; }
     this.beginCountdown();
     return true;
   }
@@ -163,9 +170,15 @@ export class Match {
     const here = this.people.filter((q) => q.connected), n = here.filter((q) => q.vote).length;
     if (n * 2 > here.length && this.canStart()) this.beginCountdown();
   }
+  /** Over to another team, before a private match. */
+  changeTeam(id: number, team: unknown): boolean { const p = this.players.get(id); return !!p && this.opts.isPrivate && this.phase === "waiting" && !!this.squads?.move(p, team); }
+  /** Yourself, or somebody on your side: whatever hurts, hunts or gives away passes them by. */
+  friendly(a: number, b: number): boolean { if (a === b) return true; const p = this.players.get(a), q = this.players.get(b); return !!p && !!q && allied(p, q); }
+  /** Everybody still up on somebody's side, without them. */
+  mates(p: Player): Player[] { return p.team ? [...this.players.values()].filter((q) => q.alive && allied(p, q)) : []; }
   /** Everybody who is not a bot, in the order they came. Only they host, vote and keep a match going. */
   get people(): Player[] { return [...this.players.values()].filter((p) => !p.bot); }
-  private canStart(): boolean { return this.opts.staff ? this.people.length > 0 : this.players.size >= RULES.minPlayers; }
+  private canStart(): boolean { return this.opts.staff ? this.people.length > 0 : sidesOf(this.players.values()) >= RULES.minPlayers; }
 
   /** Whole seconds until people can fight for real; 0 when nobody is counting. */
   get startsIn(): number {
@@ -184,7 +197,7 @@ export class Match {
     for (let i = this.axes.length - 1; i >= 0; i--) if (!owner || this.axes[i]!.owner === owner) { this.sink.send(null, "axe", { id: this.axes[i]!.id, by: 0 }); this.axes.splice(i, 1); }
   }
   private beginCountdown() {
-    this.opts.staff?.();
+    this.waited = 0; this.squads?.merge(); this.opts.staff?.();
     this.phase = "countdown"; this.phaseEnd = this.tickNo + secs(RULES.countdown);
     this.bestClip = this.winningClip = null; this.reset(); this.sky = (this.sky + 1 + Math.floor(this.rnd() * (SKIES - 1))) % SKIES; // Never the same twice running
     for (const p of this.players.values()) {
@@ -200,15 +213,17 @@ export class Match {
       else if (t >= this.phaseEnd) this.beginCountdown();
     } else if (this.phase === "countdown") {
       if (!this.canStart()) { this.phase = "waiting"; this.phaseEnd = 0; }
-      else if (t >= this.phaseEnd) this.goLive();
+      else if (t >= this.phaseEnd) { if (this.squads?.awaiting(t) && this.waited < TEAM.hold) { this.waited++; this.phaseEnd = t + secs(1); } else this.goLive(); }
     } else if (this.phase === "live") {
       if (t >= this.phaseEnd) this.finish("time");
-      else if (this.left <= 1) this.finish("last");
+      else if (this.sides <= 1) this.finish("last");
     } else if (t >= this.phaseEnd) {
       if (!this.opts.isPrivate && this.canStart()) this.beginCountdown();
       else { this.phase = "waiting"; this.phaseEnd = 0; for (const p of this.players.values()) { p.vote = false; p.place = 0; this.spawn(p); } this.reset(); }
     }
   }
+  /** Seconds this start has been put off for friends on the way. */
+  private waited = 0;
   private goLive() {
     this.phase = "live"; this.phaseEnd = this.tickNo + secs(this.settings.timeLimit);
     this.zone = createZone(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.settings.timeLimit, this.tickNo);
@@ -217,7 +232,7 @@ export class Match {
   }
   /** Everybody into the planes, ten to each when it is full. */
   private takeOff() {
-    const up = [...this.players.values()].filter((p) => p.alive), f = createFlight(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.tickNo, up.map((p) => p.id)); this.flight = f;
+    const up = [...this.players.values()].filter((p) => p.alive), f = createFlight(this.phys.map, Math.floor(this.rnd() * 2 ** 31), this.tickNo, up.map((p) => p.id), this.squads ? [...new Set(up.map((p) => p.team))].map((t) => up.filter((p) => p.team === t).map((p) => p.id)) : undefined); this.flight = f;
     f.seats.forEach((ids, i) => ids.forEach((id, seat) => {
       const p = this.players.get(id)!; this.streaks.forget(p); board(p.sim, f.courses[i]!, seat); Object.assign(p.gait, { x: p.sim.x, z: p.sim.z, walked: 0, grounded: false });
       p.health = HEALTH; p.legHits = 0; p.shield = 0; p.spawnTick = this.tickNo; p.protectedUntil = Infinity; p.queue.length = 0; p.clearUse(); p.clearHistory(); p.record(this.tickNo);
@@ -231,17 +246,32 @@ export class Match {
   private get over() { return this.phase === "ended"; }
   /** Players still standing. */
   get left() { let n = 0; for (const p of this.players.values()) if (p.alive) n++; return n; }
+  /** Sides still standing: teams, or people where everybody is on their own. */
+  get sides(): number { return sidesOf([...this.players.values()].filter((p) => p.alive)); }
   /** Any kill, clock or departure may call this, but a match ends only once. */
   private finish(reason: ServerMessages["end"]["reason"]) {
-    if (this.over) return;
+    if (this.over) return; if (this.squads) { this.finishTeams(reason); return; }
     const last = [...this.players.values()].filter((p) => p.alive).sort((p, q) => q.health - p.health || q.kills - p.kills);
     last.forEach((p, i) => { p.place = i + 1; });
     const winner = last[0]?.id ?? this.lastOut, w = this.players.get(winner);
     if (w) w.place = 1; this.champion = winner;
     for (const p of new Set([...last, ...(w ? [w] : [])])) this.conclude(p, p === w);
+    this.close(reason, winner, 0);
+  }
+  /** The same for teams: whoever has the most people up wins on time, then the most health, then the most kills. All of a team share its place, the fallen too. */
+  private finishTeams(reason: ServerMessages["end"]["reason"]): void {
+    const all = [...this.players.values()].filter((p) => !p.late), sum = (ps: readonly Player[], f: (p: Player) => number): number => ps.reduce((n, p) => n + f(p), 0);
+    const standing = [...new Set(all.filter((p) => p.alive).map((p) => p.team))].map((n) => ({ n, all: all.filter((p) => p.team === n) })).map((q) => ({ ...q, up: q.all.filter((p) => p.alive) }))
+      .sort((a, b) => b.up.length - a.up.length || sum(b.up, (p) => p.health) - sum(a.up, (p) => p.health) || sum(b.all, (p) => p.kills) - sum(a.all, (p) => p.kills));
+    const team = standing[0]?.n ?? this.players.get(this.lastOut)?.team ?? 0, ours = team ? all.filter((p) => p.team === team) : [], best = [...ours].sort((p, q) => Number(q.alive) - Number(p.alive) || q.kills - p.kills)[0];
+    standing.forEach((q, i) => { for (const p of q.all) p.place = i + 1; }); for (const p of ours) p.place = 1; this.champion = best?.id ?? 0;
+    for (const p of new Set([...ours, ...standing.flatMap((q) => q.all)])) this.conclude(p, p.team === team);
+    this.close(reason, best?.id ?? 0, team);
+  }
+  private close(reason: ServerMessages["end"]["reason"], winner: number, team: number): void {
     this.phase = "ended"; this.phaseEnd = this.tickNo + secs(ENDED_TIMEOUT);
     this.flyers = [];
-    this.sink.send(null, "end", { winner, reason, clip: selectClip(reason === "last" ? this.winningClip : null, this.bestClip), awards: awardsOf([...this.players.values()].filter((p) => p.place > 0 && !p.late)) });
+    this.sink.send(null, "end", { winner, team, reason, clip: selectClip(reason === "last" ? this.winningClip : null, this.bestClip), awards: awardsOf([...this.players.values()].filter((p) => p.place > 0 && !p.late)) });
   }
 
   // ---- Spawning
@@ -256,7 +286,7 @@ export class Match {
     copySim(createSim(WP.pistol), p.sim); this.clearAxes(p.id);
     p.sim.holster = WP.knife; p.sim.holsterAmmo = WEAPONS[WP.knife]!.magazine; p.weapon = WP.pistol;
     p.sim.x = s.x; p.sim.y = s.y; p.sim.z = s.z; p.sim.yaw = s.yaw; p.sim.grounded = 1;
-    p.health = HEALTH; p.alive = true; p.legHits = 0; p.shield = 0; p.builtFull = 0;
+    p.health = HEALTH; p.alive = true; p.legHits = 0; p.shield = 0; p.builtFull = 0; p.guide = false;
     p.spawnTick = this.tickNo; p.protectedUntil = this.tickNo + secs(SPAWN_PROTECTION);
     p.loudUntil = -1; Object.assign(p.gait, { x: s.x, z: s.z, walked: 0, grounded: true });
     p.queue.length = 0; p.clearUse(); p.clearHistory(); p.record(this.tickNo);
@@ -298,8 +328,13 @@ export class Match {
     this.tryPickups();
     if (this.flight && this.tickNo > this.flight.start + secs(Math.max(...this.flight.courses.map(flightTime)))) this.flight = null;
     if (this.tickNo % 6 === 0) { this.stepItems(); this.crates.step(); this.stepZone(); }
-    this.sight.look(this.players.values(), this.tickNo);
+    this.sight.look(this.players.values(), this.tickNo); if (this.squads && this.tickNo % SQUAD_EVERY === 0) this.tellSquads();
     if (this.deaths.length && this.deaths[0]!.tick < this.tickNo - secs(6)) this.deaths.shift();
+  }
+  /** Every team hears how its own are doing. */
+  private tellSquads(): void {
+    const rows = new Map<number, MateRow[]>(); for (const p of this.players.values()) if (!p.late) { const r = { id: p.id, health: p.alive ? Math.ceil(p.health) : 0, shield: p.alive ? Math.ceil(p.shield) : 0 }; rows.set(p.team, [...(rows.get(p.team) ?? []), r]); }
+    for (const p of this.people) this.sink.send(p.id, "squad", rows.get(p.team) ?? []);
   }
   private drain(p: Player) { const c = p.queue.at(-1); if (c) { p.lastSeq = c.seq; p.queue.length = 0; } }
 
@@ -386,7 +421,7 @@ export class Match {
   private shockwave(from: Player, x: number, y: number, z: number, b: { radius: number; damage: number; weapon: number; fit: number; lag: number; origin: [number, number, number] }, direct: { who: Player; region: number } | null) {
     const hits: Hits = new Map(), o = b.origin; this.streaks.blast(from.id, x, y, z, b.radius, b.damage);
     for (const q of this.players.values()) {
-      if (!q.alive) continue; const s = q.sim, mid = s.y + 0.9 * s.size, d = Math.max(0, Math.hypot(s.x - x, mid - y, s.z - z) - 0.4); if (d >= b.radius) continue;
+      if (!q.alive || (q !== from && allied(q, from))) continue; const s = q.sim, mid = s.y + 0.9 * s.size, d = Math.max(0, Math.hypot(s.x - x, mid - y, s.z - z) - 0.4); if (d >= b.radius) continue;
       if (q !== direct?.who && !this.phys.clear(x, y, z, s.x, mid, s.z) && !this.phys.clear(x, y, z, s.x, s.y + s.eye * s.size, s.z)) continue;
       const k = 1 - d / b.radius, amount = b.damage * k * tuningOf(s.perks).blast;
       if (q === from) { this.singe(q, amount * SELF_BLAST); if (!s.ride) { const l = Math.hypot(s.x - x, s.z - z) || 1; s.vx += (s.x - x) / l * BLAST_PUSH * k; s.vz += (s.z - z) / l * BLAST_PUSH * k; s.vy = Math.max(s.vy, 0) + BLAST_PUSH * k; s.grounded = 0; } continue; }
@@ -430,10 +465,10 @@ export class Match {
       gone += d; const k = 2 * (dx * ev.nx + dy * ev.ny + dz * ev.nz); dx -= k * ev.nx; dy -= k * ev.ny; dz -= k * ev.nz; ox = ev.x + ev.nx * 0.02; oy = ev.y + ev.ny * 0.02; oz = ev.z + ev.nz * 0.02;
     }
   }
-  private firstBody(p: { id: number }, seen: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number, fat: number) {
+  private firstBody(p: Player, seen: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number, fat: number) {
     let who: Player | null = null, distance = max, region = 0;
     for (const q of this.players.values()) {
-      if (q.id === p.id || !q.alive) continue;
+      if (q.id === p.id || !q.alive || allied(q, p)) continue; // Shots pass through whoever is on your side
       const pose = q.poseAt(seen, this.pose), h = pose && rayBody(pose, ox, oy, oz, dx, dy, dz, distance, fat);
       if (h) { distance = h.distance; region = h.region; who = q; }
     }
@@ -481,6 +516,7 @@ export class Match {
   }
 
   private damage(from: Player, to: Player, region: number, distance: number, lag: number, weapon: number, amount: number) {
+    if (allied(from, to)) return; // The one place all harm goes through
     const base = weapon >= CAUSE.blast ? amount : amount * (1 - (VEHICLES[to.sim.ride]?.armor ?? 0)), dmg = Math.min(to.health, Math.round(base));
     to.hurt(dmg); from.tally.dealt += dmg; to.tally.taken += dmg;
     if (isLeg(region) && weapon < 100) woundLeg(to.sim, ++to.legHits);
@@ -497,25 +533,32 @@ export class Match {
   private fall(to: Player) {
     const t = this.tickNo; to.alive = false; to.respawnTick = t + secs(RESPAWN_TIME); to.deaths++; this.lastOut = to.id;
     this.streaks.forget(to); this.classes.forget(to); this.gadgets.forget(to);
-    if (this.phase === "live") { to.place = this.left + 1; this.leaveGun(to); if (this.left) this.conclude(to, false); }
+    if (this.phase === "live") { this.leaveGun(to); if (to.team) this.teamFell(to); else { to.place = this.left + 1; if (this.left) this.conclude(to, false); } }
     this.deaths.push({ x: to.sim.x, z: to.sim.z, tick: t });
   }
   private lastOut = 0;
+  /** One of a team is out. With the last of them it is over for all, and they share a place. */
+  private teamFell(to: Player): void {
+    if (this.mates(to).length) { this.lendEyes(to); return; }
+    const all = this.squads!.members(to.team).filter((p) => !p.late), place = this.sides + 1; for (const p of all) p.place = place; if (place > 1) for (const p of all) this.conclude(p, false);
+  }
+  /** Out while the team fights on: they see what their teammates see, bots included. */
+  private lendEyes(p: Player): void { if (!p.bot) for (const q of this.mates(p)) if (q.bot) q.guide = true; }
   /** Somebody's match is decided. */
   private conclude(p: Player, won: boolean): void {
-    if (p.bot || p.late) return; const { kills, headshots, place } = p;
+    if (p.bot || p.late) return; const { kills, headshots } = p, place = p.team ? placeAmongPeople(p.place) : p.place;
     this.opts.settled?.(p.id, { kills, headshots, place, won, ...p.tally });
   }
   private kill(from: Player, to: Player, region: number, distance: number, lag: number, weapon: number) {
     if (!to.alive) return;
     const t = this.tickNo, dir = this.out.dy; this.fall(to);
-    this.sink.send(null, "kill", { killer: from.id, victim: to.id, region, distance: Math.round(distance), weapon, left: this.left });
+    this.sink.send(null, "kill", { killer: from.id, victim: to.id, region, distance: Math.round(distance), weapon, left: this.left, sides: this.sides });
     this.streaks.earn(from);
     if (this.phase !== "live") return; // Warm-up kills do not count.
     from.kills++; if (from.alive) { from.body = Math.max(from.body, Math.min(HEALTH, from.body + tuningOf(from.sim.perks).rally)); this.classes.tell(from); }
     if (weapon < CAUSE.blast) from.tally.longest = Math.max(from.tally.longest, distance); if (region === 0) from.headshots++; if (weapon === WP.knife || weapon === WP.tomahawk || weapon === WP.stars) from.tally.blade++; if (weapon === CAUSE.roadkill) from.tally.road++;
     from.killTicks = from.killTicks.filter((k) => t - k < secs(4)); from.killTicks.push(t);
-    const won = this.left <= 1;
+    const won = this.sides <= 1;
     const score = scoreKill({
       distance, region, victimSpeed: horizSpeed(to.sim), killerSpeed: horizSpeed(from.sim), chain: from.killTicks.length,
       burst: from.burstShots, elevation: Math.asin(clamp(dir, -1, 1)), airborne: !from.sim.grounded,
@@ -661,8 +704,8 @@ export class Match {
       if (!p.alive || aloft(p.sim)) continue; const lost = p.sim.y < THE_VOID; if (!lost && zoneMargin(z, t, p.sim.x, p.sim.z) >= 0) continue;
       const dmg = full * tuningOf(p.sim.perks).fallout; p.hurt(lost ? p.health : dmg); if (this.tickNo % 60 < 6) this.sink.send(p.id, "hurt", { from: 0, x: p.sim.x, z: p.sim.z, damage: Math.round(dmg * 10), region: REGION.chest });
       if (p.health > 0) continue;
-      p.health = 0; this.fall(p); this.sink.send(null, "kill", { killer: 0, victim: p.id, region: REGION.chest, distance: 0, weapon: CAUSE.blast, left: this.left });
-      if (this.left <= 1) { this.finish("last"); return; }
+      p.health = 0; this.fall(p); this.sink.send(null, "kill", { killer: 0, victim: p.id, region: REGION.chest, distance: 0, weapon: CAUSE.blast, left: this.left, sides: this.sides });
+      if (this.sides <= 1) { this.finish("last"); return; }
     }
   }
 
@@ -675,11 +718,12 @@ export class Match {
     const me = this.players.get(id), w = this.writer, t = this.tickNo;
     const alive = !!me && me.alive;
     writeSnapshotHead(w, t, me?.lastSeq ?? 0, me?.health ?? 0, me?.shield ?? 0, alive, me ? Math.max(0, me.protectedUntil - t) / TICK_RATE : 0, alive ? me!.sim : null);
-    const at = w.n, told = this.told; let n = 0; told.clear();
+    const at = w.n, told = this.told, eyes = me && !alive && this.phase === "live" ? this.mates(me) : []; let n = 0; told.clear();
     w.u8(0);
     for (const q of this.players.values()) {
       if (q === me || !q.alive || (q.sim.mode === MODE.seat && !(alive && me!.sim.mode === MODE.seat))) continue;
       if (alive && !this.sight.knows(me!, q, t)) continue;
+      if (eyes.length && !allied(q, me!) && !eyes.some((e) => this.sight.knows(e, q, t))) continue; // Nobody plays scout for their team from the grave
       told.add(q.id);
       const s = q.sim, e = this.pose;
       e.id = q.id; e.flags = q.flags(t);
