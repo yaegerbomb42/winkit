@@ -1,4 +1,0 @@
-// npm run site    builds Winkit with its Farwake tab and puts Farwake beside it, in client/dist/farwake. Publishes nothing.
-import { cpSync, rmSync } from "node:fs"; import { spawnSync } from "node:child_process"; import { fileURLToPath } from "node:url";
-const root = fileURLToPath(new URL("../../../", import.meta.url)), run = (cwd, env = {}) => { const r = spawnSync("npm", ["run", "build"], { cwd, stdio: "inherit", env: { ...process.env, ...env }, shell: process.platform === "win32" }); if (r.status) process.exit(r.status ?? 1); };
-run(root, { VITE_FARWAKE: "1" }); run(`${root}games/farwake`, { FARWAKE_BASE: `${process.env.BASE_PATH ?? "/"}farwake/` }); rmSync(`${root}client/dist/farwake`, { recursive: true, force: true }); cpSync(`${root}games/farwake/dist/site/farwake`, `${root}client/dist/farwake`, { recursive: true }); console.log("Both games are in client/dist");

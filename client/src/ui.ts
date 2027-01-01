@@ -1,7 +1,7 @@
 import { bindingPanel, boundKey, labelFor } from "./controls";
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
 import "./style.css"; import "./lobby.css"; import "./controls.css"; import "./victory.css"; import "./menu.css";
-import { BTN, CAUSE, FARWAKE_MATCH, HEALTH, cleanMode, LADDER, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, isPartyCode, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone, gunOf, perkGun } from "@winkit/shared";
+import { BTN, CAUSE, HEALTH, cleanMode, LADDER, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, isPartyCode, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone, gunOf, perkGun } from "@winkit/shared";
 import { BuildBar } from "./build-bar";
 import type { Game } from "./game";
 import { leaderboard } from "./leaderboard";
@@ -39,8 +39,7 @@ const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fi
 const MOST_ROWS = 14, END_ROWS = 7, END_TEAMS = 4;
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** The way into the other game, a page of its own under /farwake/. Only in builds that carry it. */
-const FARWAKE = import.meta.env.VITE_FARWAKE === "1" ? `<a class="farwake" href="${import.meta.env.BASE_URL}farwake/">Farwake survival</a>` : "";
+
 export class UI {
   /** The friends I play with, over any number of matches. */
   readonly party = new Party();
@@ -110,7 +109,7 @@ export class UI {
   showMenu(error = "") {
     this.hudEl.hidden = true; $("#touch").hidden = true; this.endTitle = ""; this.letterbox(null); this.lobbyOpen = false; this.game.menuGun = activeClass(loadClasses()).primary.weapon;
     const invite = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
-    const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1>${FARWAKE}<p class="lede"></p>${this.careerLine()}
+    const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1><p class="lede"></p>${this.careerLine()}
       <label class="field"><span>Name</span><input type="text" maxlength="${NAME_LENGTH}" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
       <div class="seg modes" role="group" aria-label="Kind of match">${MODES.map((m) => `<button type="button" data-mode="${m.mode}">${m.name}<small>${m.about}</small></button>`).join("")}</div>
       <div class="stack">${choice("play", "Play", "", "go")}<div class="row">${choice("create", "Private match")}${choice("joinb", "Join match")}</div>${choice("practice", "Practice", "Try every weapon, streak and car")}
@@ -130,7 +129,7 @@ export class UI {
     const card = teamCard({ party, name: () => settings.name, fill: () => settings.teamFill, setFill: (on) => { settings.teamFill = on; saveSettings(); draw(); }, link: (c) => portal.invite(c) ?? `${location.origin}${location.pathname}#${c}`, error: tell, sound: () => { this.game.audio.unlock(); this.game.audio.play("ui", 0.5); } }); $(".modes", n).after(card.root);
     const draw = (): void => {
       const teams = settings.mode === "teams", h = teams ? party.hurdle : { kind: "none" as const }; for (const b of n.querySelectorAll<HTMLElement>("[data-mode]")) b.setAttribute("aria-pressed", String(b.dataset.mode === settings.mode)); card.root.hidden = !teams; if (teams) card.draw();
-      $(".lede", n).textContent = settings.mode === "farwake" ? `A frozen dam, a hamlet and the woods between. Bots play until ${FARWAKE_MATCH.crowd} people are in.` : `${WEAPONS.length} weapons. Last ${teams ? "team" : "one"} standing wins.`; if (this.game.net.connected) return;
+      $(".lede", n).textContent = `${WEAPONS.length} weapons. Last ${teams ? "team" : "one"} standing wins.`; if (this.game.net.connected) return;
       this.set(words, h.kind === "follow" ? (h.ready ? "Ready<small>Waiting for your leader. Press to take it back</small>" : "I am ready<small>Your leader starts for everybody</small>") : h.kind === "wait" ? `Play<small>Waiting for ${esc(h.names.join(" and "))}</small>` : teams && party.size > 1 ? `Play<small>${party.size === 2 ? "Both" : `All ${party.size}`} of you go in together</small>` : "Play", true); play.disabled = h.kind === "wait"; $(".create", n).hidden = h.kind === "follow"; play.classList.toggle("set-off", h.kind === "follow" && h.ready);
     };
     for (const b of n.querySelectorAll<HTMLElement>("[data-mode]")) b.onclick = () => { settings.mode = cleanMode(b.dataset.mode); saveSettings(); this.game.audio.unlock(); this.game.audio.play("ui", 0.5); draw(); };

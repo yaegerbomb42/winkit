@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { CANYON, DETAIL_RANGE, FARWAKE, MATERIALS, buildMapMeshes, clamp, lerp, mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
+import { CANYON, DETAIL_RANGE, MATERIALS, buildMapMeshes, clamp, lerp, mulberry, type GameMap, type WorldPhysics } from "@winkit/shared";
 import type { Quality } from "../settings";
 import { BEYOND as CANYON_BEYOND, addCanyon } from "./canyon";
 import { Turf, addFoliage } from "./foliage";
@@ -115,7 +115,7 @@ export class World {
     }
     let turf: Turf | null = null; const d = this.q.scenery;
     await breathe(); await addFoliage(group, map, this.q.pbr, this.aniso); if (d) turf = new Turf(group, map, phys, d, this.grass);
-    addSigns(group, map, phys, this.aniso); addCanyon(group, map, await loadTexture("rock_512", true, this.aniso), this.q.pbr); group.add(makeHorizon(map.canyon ? map.bounds.z : 0, map.id === FARWAKE.id)); await this.painted; return { map, group, details, turf };
+    addSigns(group, map, phys, this.aniso); addCanyon(group, map, await loadTexture("rock_512", true, this.aniso), this.q.pbr); group.add(makeHorizon(map.canyon ? map.bounds.z : 0)); await this.painted; return { map, group, details, turf };
   }
   /** Sets the light and the camera up for the map just loaded. */
   show(cam: THREE.PerspectiveCamera): void {
@@ -171,8 +171,8 @@ function makeSky() {
   const s = new THREE.Mesh(new THREE.SphereGeometry(400, 32, 16), m); s.frustumCulled = false; s.renderOrder = -10;
   return s;
 }
-/** Open country beyond the wall: scrubland, a treeline and two ranges of hills, all hazed into the sky. `alpine` makes them mountains with snow on top. */
-function makeHorizon(cut: number, alpine = false) {
+/** Open country beyond the wall: scrubland, a treeline and two ranges of hills, all hazed into the sky. */
+function makeHorizon(cut: number) {
   const g = new THREE.Group(), noise = `float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
     float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
     float fbm(vec2 p){ return n(p)*.5 + n(p*2.1+3.)*.27 + n(p*4.3+7.)*.15 + n(p*9.1)*.08; }`;
@@ -197,10 +197,8 @@ function makeHorizon(cut: number, alpine = false) {
     g.add(new THREE.Mesh(q, mat(`vec2 p = vec2(vU.x, w.y); float side = .62 + .38 * dot(normalize(vec3(-w.x, 0., -w.z)), sun);
       ${trees ? "float t = fbm(p * .55), l = fbm(p * 1.9 + 5.); c = base * (.35 + 1.0 * t * l * 2.4) * (.7 + .5 * vU.y) * (.8 + .5 * side);"
         : "float e = fbm(p * vec2(.035, .05)), e2 = fbm((p + vec2(9., 0.)) * vec2(.035, .05)); c = base * (.72 + .5 * side) * (.86 + 3.2 * (e - e2)) * (.85 + .3 * fbm(p * .16));"}
-      ${alpine && !trees ? `float ridge = fbm(vec2(p.x * .05, p.y * .018)); c = mix(c, vec3(.78, .84, .92) * (.55 + .6 * side), smoothstep(-.06, .1, w.y / ${(h * 0.95).toFixed(1)} + ridge * .7 - .78));` : ""}
       c = mix(c * land, haze, ${fade.toFixed(2)} + .22 * (1. - smoothstep(0., ${(h * 0.8 + 3).toFixed(1)}, w.y)));`, color)));
   };
-  if (alpine) { ring(700, 300, 1.7, false, 0x6c757c, 0.42); ring(520, 150, 5.3, false, 0x626a66, 0.3); ring(300, 26, 2.6, true, 0x3f5140, 0.22); return g; }
   ring(660, 108, 1.7, false, 0x6d7c80, 0.6); ring(460, 55, 4.1, false, 0x6d7452, 0.36); ring(268, 9, 2.6, true, 0x5b6638, 0.3);
   return g;
 }
