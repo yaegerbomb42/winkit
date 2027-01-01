@@ -9,7 +9,7 @@ import type { ChatLine } from "./chat";
 import type { CameraRow, LethalAct } from "./lethals";
 import type { ClassSetup } from "./loadout";
 import type { EntitySample } from "./codec";
-import type { KillClip, PackedClip } from "./killcam";
+import type { PackedClip } from "./killcam";
 import type { Flight } from "./planes";
 import type { Flyer, Resting } from "./projectile";
 import type { Danger, RigRow, Shell, Wreck } from "./callins";
@@ -97,7 +97,7 @@ export interface ServerMessages {
   purse: Purse;
   /** A respawn kit was opened: these are in the match again. */
   back: { team: number; by: number; ids: number[] };
-  end: { winner: number; /** The team that won; 0 where everybody is on their own. */ team: number; reason: "time" | "last"; clip: KillClip | null; /** The winner where they stood at the end, then up to three of their team who were still up. */ stage: EntitySample[]; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
+  end: { winner: number; /** The team that won; 0 where everybody is on their own. */ team: number; reason: "time" | "last"; clip: PackedClip | null; /** The winner where they stood at the end, then up to three of their team who were still up. */ stage: EntitySample[]; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
   /** What the match brought you, as soon as your place is known. */
   progress: Progress;
   notice: { text: string };

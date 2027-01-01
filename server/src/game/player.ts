@@ -98,6 +98,7 @@ export class Player {
     if (this.newest !== tick - 1 && this.newest !== tick) this.oldest = tick;
     this.newest = tick; this.oldest = Math.max(this.oldest, tick - NET.historyTicks + 1);
   }
+  /** The last tick there is a pose of. */ get last(): number { return this.newest; }
   /** Forget poses from before a teleport so nothing can be rewound across it. */
   clearHistory() { this.newest = -1; }
   /** Pose at a fractional tick, clamped to what is on record. */

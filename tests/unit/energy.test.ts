@@ -2,19 +2,14 @@ import { describe, expect, it } from "vitest";
 import { CAUSE, WP } from "@winkit/shared";
 import { Dares, DARE_XP } from "../../client/src/dares";
 import { HEAT, Overdrive } from "../../client/src/overdrive";
-import { tagFor } from "../../client/src/nametag";
+import { named } from "../../client/src/nametag";
 
 const kill = (o: Partial<Parameters<Dares["kill"]>[0]> = {}) => ({ killer: 1, victim: 2, region: 1, distance: 12, weapon: WP.pistol, left: 9, sides: 9, ...o });
 
-describe("bot tag", () => {
-  const seen = { bot: true, inSight: true, talking: false, watching: false };
-  it("sits above every bot in sight, and nowhere else", () => {
-    expect(tagFor(seen, true)).toBe("bot"); expect(tagFor({ ...seen, inSight: false }, true)).toBeNull(); expect(tagFor({ ...seen, bot: false }, true)).toBeNull();
-  });
-  it("goes away with the setting, and leaves names alone", () => {
-    expect(tagFor(seen, false)).toBeNull(); expect(tagFor({ ...seen, watching: true }, false)).toBe("name"); expect(tagFor({ ...seen, bot: false, talking: true, inSight: false }, true)).toBe("name");
-  });
-  it("still marks a bot as one while you watch others", () => { expect(tagFor({ ...seen, watching: true }, true)).toBe("both"); });
+describe("names over heads", () => {
+  const other = { talking: false, watching: false };
+  it("give nobody's place away in a match, a bot's no more than a person's", () => expect(named(other)).toBe(false));
+  it("are there for teammates, for whoever talks, and for whoever only watches", () => { expect(named({ ...other, mate: true })).toBe(true); expect(named({ ...other, talking: true })).toBe(true); expect(named({ ...other, watching: true })).toBe(true); });
 });
 
 describe("overdrive", () => {

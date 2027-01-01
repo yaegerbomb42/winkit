@@ -26,7 +26,7 @@ import { KillCam } from "./killcam";
 import { quip } from "./quips";
 import { ordinal } from "./text";
 import { Lens } from "./lens";
-import { tagFor, type Tag } from "./nametag";
+import { named } from "./nametag";
 import { isMate, mateColor } from "./team-look";
 import { Net, type Handlers, type MatchState, type PlayerRow } from "./net";
 import { portal } from "./portal";
@@ -370,7 +370,7 @@ export class Game {
     const title = m.team && won ? "Your team wins" : m.winner ? `${this.nameOf(m.winner, "Unknown")}${m.team ? "'s team" : ""} wins` : "Draw";
     this.input.unlock(); this.ui.banner(this.spectating ? "" : won ? "Victory" : m.winner ? "Defeat" : "Time", m.reason === "last" && !won && place ? `${title}. ${m.team ? "Your team" : "You"} came ${ordinal(place)}` : title, 2.4); if (!this.spectating) { this.rewards.bank(won, { place, final: m.reason === "last" && m.clip?.killer === this.me }); this.audio.play(won ? "victory" : "defeat", 0.9); this.audio.say(won ? "win" : "lose", 0.5); if (won) { this.ui.confetti(); portal.won(); } }
     const board = () => { if (this.ended) this.ui.showEnd(title, m.awards); };
-    const clip = m.clip, walk = (): void => this.walkOut(m, won, board);
+    const clip = m.clip && unpackClip(m.clip), walk = (): void => this.walkOut(m, won, board);
     if (!clip || !KillCam.shows(clip)) { setTimeout(() => { if (this.ended) walk(); }, 2400); return; }
     this.queued = () => { this.ui.close(); this.killcam.play(clip, () => { this.ui.letterbox(null); if (this.ended) walk(); }); this.ui.letterbox({ title: clip.reason === "winning" ? "Winning kill" : "Best kill", killer: clip.killerName, victim: clip.victimName, detail: this.killcam.caption }); };
     setTimeout(() => { const q = this.queued; this.queued = null; if (this.ended) q?.(); }, 2300);
@@ -645,12 +645,12 @@ export class Game {
     this.view.loose.update(dt, performance.now(), cam.position, this.phys, () => false);
   }
   /** Markers over people: bots in sight, whoever is talking, and everyone when watching. */
-  *markers(): Generator<{ id: number; x: number; y: number; name: string; dist: number; talking: boolean; /** The colour of a teammate. */ color: string; tag: Exclude<Tag, null> }> {
+  *markers(): Generator<{ id: number; x: number; y: number; name: string; dist: number; talking: boolean; /** The colour of a teammate. */ color: string }> {
     const c = this.view.camera.position, now = performance.now(), fog = this.view.smoke.rows;
     for (const [id, t] of this.remote.tracks) {
-      if (!t.shown || seated(t.out, FL.dive)) continue; const e = t.out, mate = this.friend(id); if (!mate && fog.length && smokeBetween(fog, c.x, c.y, c.z, e.x, e.y + e.eye * e.size, e.z)) continue; const talking = this.voice.speaking(id, now), tag = tagFor({ bot: !!this.rowOf(id)?.bot, inSight: !!this.view.actors.get(id)?.soldier.root.visible, talking, watching: this.watchingOthers, mate }, settings.botTags); if (!tag) continue;
+      if (!t.shown || seated(t.out, FL.dive)) continue; const e = t.out, mate = this.friend(id); if (!mate && fog.length && smokeBetween(fog, c.x, c.y, c.z, e.x, e.y + e.eye * e.size, e.z)) continue; const talking = this.voice.speaking(id, now); if (!named({ talking, watching: this.watchingOthers, mate })) continue;
       const p = this.view.project(e.x, e.y + (e.eye + 0.42) * e.size, e.z); if (!p) continue;
-      yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking, color: mate ? this.colorOf(id) : "", tag };
+      yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking, color: mate ? this.colorOf(id) : "" };
     }
   }
   /** The team's money. */ purse: Purse = EMPTY_PURSE;
