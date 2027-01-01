@@ -3,8 +3,8 @@ import { ClassCall } from "./class-call";
 import { flung } from "./render/fling";
 import * as THREE from "three";
 import {
-  BELL, BTN, CAUSE, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
-  unpackClip, type MateRow, type Solid, type Crate, type EntitySample, type KillClip, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
+  BELL, BTN, CAUSE, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
+  unpackClip, type MateRow, type Solid, type Crate, type EntitySample, type KillClip, type Purse, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { whyNot } from "./build-bar";
 import { BuildMode } from "./build-mode";
@@ -76,7 +76,7 @@ export class Game {
     this.input.onGesture = () => this.audio.unlock(); this.input.onLook = (dx, dy) => this.view.vm?.look(dx, dy);
     this.drop = new DropShow(this.view, this.audio); this.streaks = new StreakBoard(this.view, this.audio, ui); this.input.onStreak = () => { if (this.alive && this.streaks.list.length) this.net.send("streak", {}); };
     this.calls = new CallIns({ view: this.view, audio: this.audio, phys: () => this.phys, me: () => this.me, friend: (id) => this.friend(id), look: () => this.input, body: () => this.predict.cur, explosion: (p, r) => this.explosion(p, r), alert: (t, near) => ui.alert(t, near), notice: (t) => ui.notice(t) });
-    this.classCall = new ClassCall(() => { this.ui.streakReady("Your class", "class"); this.audio.play("streakReady", 0.6); }); this.input.onClass = () => { if (this.alive) this.net.send("callClass", {}); };
+    this.classCall = new ClassCall(() => { this.ui.streakReady("Your class", "class"); this.audio.play("streakReady", 0.6); }); this.input.onBuy = () => { if (this.alive && this.state?.teams) this.net.send("buyBack", {}); }; this.input.onClass = () => { if (!this.alive) return; if (this.input.usingPad && !this.classCall.ready) this.input.onBuy(); else this.net.send("callClass", {}); };
     this.gadgets = new Gadgets({ scene: this.view.scene, pbr: this.view.quality.pbr, audio: this.audio, phys: () => this.phys, me: () => this.me, ask: (act) => this.net.send("lethal", { act }), look: this.input, explosion: (p, r) => this.explosion(p, r), notice: (t) => ui.notice(t) });
     this.chat = new ChatBox({ send: (text, team) => this.net.send("chat", { text, team }), team: () => !!this.state?.teams, me: () => this.me, muted: (id) => this.voice.muted.has(id), typing: () => this.input.letGo(), on: () => settings.chat }, document.body);
     this.input.onChat = () => { if (this.net.connected) this.chat.open(); }; this.input.onLethal = (act) => this.lethal(act);
@@ -127,6 +127,7 @@ export class Game {
       snapshot: (b) => this.onSnapshot(readSnapshot(b)),
       state: (s) => { this.state = s; this.onState(s); this.ui.roster(); },
       welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : portal.outdated); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = this.drop.me = m.id; this.drop.set(m.flight, m.id); void this.voice.apply(); this.built.set(m.pieces); this.building.welcome(m.rules, m.full); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.gadgets.reset(m.cams); this.view.smoke.set(m.smoke); this.chat.start(m.chat); this.ui.roster(); },
+      purse: (m) => { this.purse = m; }, back: (m) => this.cameBack(m),
       squad: (m) => { this.mates.clear(); for (const r of m) this.mates.set(r.id, r); },
       spawn: (m) => { this.gadgets.leave(false); this.predict.reset(); this.building.reset(); this.input.yaw = m.yaw; this.input.pitch = 0; this.input.reset(); this.view.vm.spawned(); this.climb = LEVEL; this.killer = 0; this.skipReplay(); },
       hit: (m) => { if (this.phase === "live") this.energy.hit(m, performance.now()); this.ui.hitmarker(m.region === 0, m.kill); this.audio.play(m.region === 0 ? "markHead" : "mark", m.region === 0 ? 0.75 : 0.6, 0.98 + Math.random() * 0.04 + Math.min(0.25, m.damage / 500)); this.view.actors.get(m.victim)?.soldier.hit(); const t = this.remote.tracks.get(m.victim)?.out, p = t && this.view.project(t.x, t.y + t.eye * t.size * (m.region === 0 ? 1.05 : 0.8), t.z); if (p) this.ui.damage(m.victim, p.x, p.y, m.damage, m.region === 0, m.kill); },
@@ -249,13 +250,20 @@ export class Game {
   private crateDropped(c: Crate): void {
     this.view.crates.add(c); if (this.phase !== "live") return; const p = this.view.camera.position;
     if (c.owner && c.owner !== this.me) return; // Somebody else's class: the beam and the map show it
-    this.audio.play("streakReady", 0.4); this.ui.alert(`${c.owner ? "Your class" : `${crateName(c)} crate`} falling, ${compass(c.x - p.x, c.z - p.z)}, ${Math.round(Math.hypot(c.x - p.x, c.z - p.z))} m`, false);
+    const ours = !!c.team && c.team === this.row?.team;
+    this.audio.play("streakReady", 0.4); this.ui.alert(`${c.owner ? "Your class" : c.team ? (ours ? "Your team's respawn kit" : "An enemy respawn kit") : `${crateName(c)} crate`} falling, ${compass(c.x - p.x, c.z - p.z)}, ${Math.round(Math.hypot(c.x - p.x, c.z - p.z))} m`, false);
   }
   private crateOpened(id: number, by: number): void {
-    const c = this.view.crates.remove(id); if (!c || !by) return; const color = POWER_HEX[c.power] ?? 0xffffff; this.view.effects.burst(c, color);
+    const c = this.view.crates.remove(id); if (!c || !by) return; const color = c.team ? KIT_HEX : POWER_HEX[c.power] ?? 0xffffff; this.view.effects.burst(c, color);
     if (by !== this.me) { this.audio.at("crate", c, 0.8, 45); this.pings.set(by, performance.now() + 2500); return; }
+    if (c.team) { this.audio.play("crate", 0.8); this.punch = 1; return; } // Who is back is told on its own
     if (c.owner) { this.audio.play("crate", 0.8); this.ui.pickup("Your class", "crate"); this.punch = 1; return; }
     this.audio.play("crate", 0.8); if (this.phase === "live") this.energy.crate(); this.ui.pickup(`${crateName(c)}, press ${POWERS[c.power]?.key ?? ""}`, "crate"); this.punch = 1;
+  }
+  /** A respawn kit was opened. */
+  private cameBack(m: ServerMessages["back"]): void {
+    const names = m.ids.map((id) => this.nameOf(id, "Somebody")), mine = this.row?.team === m.team; this.ui.backFeed(names, mine); if (!mine) return;
+    this.audio.play("streakReady", 0.8, 1.25); if (m.ids.includes(this.me)) this.ui.banner(`${this.nameOf(m.by, "Your team")} brought you back`, "You are back in", 2.6); else this.ui.banner("Your team is stronger again", `${names.join(" and ")} ${names.length > 1 ? "are" : "is"} back`, 2.2);
   }
   /** Crows get up when something bangs near them. */
   private startle(p: Vec3, reach?: number): void { for (const f of this.view.birds.scare(p.x, p.z, performance.now(), reach)) this.audio.at("wings", f, 0.5, 45); }
@@ -588,6 +596,8 @@ export class Game {
       yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking, color: mate ? this.colorOf(id) : "", tag };
     }
   }
+  /** The team's money. */ purse: Purse = EMPTY_PURSE;
+  get serverTick(): number { return this.remote.serverTick(performance.now()); }
   colorOf(id: number): string { const p = this.rowOf(id); return p ? mateColor(this.state!.players.values(), p) : "#fff"; }
   /** Teammates, for the map: they are on it wherever they are. */
   *team(): Generator<{ x: number; z: number; yaw: number; color: string }> { if (this.state?.teams) for (const [id, t] of this.remote.tracks) if (t.shown && this.friend(id)) yield { x: t.out.x, z: t.out.z, yaw: t.out.yaw, color: this.colorOf(id) }; }
@@ -604,8 +614,8 @@ export class Game {
   useHint(): string {
     if (!this.alive || !this.predict.active) return "";
     const aloftHint = this.drop.hint(this.predict.cur, this.predict.cur.mode === MODE.dive ? this.heightAbove(this.predict.cur) : 0); if (aloftHint) return aloftHint;
-    const me: Taker = { id: this.me, health: this.health - this.shield, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : "E", drive = this.streaks.hint(this.predict.cur, key, performance.now()); if (drive) return drive;
-    const tick = this.remote.serverTick(performance.now()); for (const c of this.view.crates.list()) if (canOpenCrate(me, c, tick)) return c.owner ? `[${key}] Take your class` : `[${key}] Open crate: ${crateName(c)}`;
+    const me: Taker = { id: this.me, team: this.row?.team ?? 0, health: this.health - this.shield, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : "E", drive = this.streaks.hint(this.predict.cur, key, performance.now()); if (drive) return drive;
+    const tick = this.remote.serverTick(performance.now()); for (const c of this.view.crates.list()) if (canOpenCrate(me, c, tick)) return c.owner ? `[${key}] Take your class` : c.team ? `[${key}] Bring your team back` : `[${key}] Open crate: ${crateName(c)}`;
     for (const r of this.view.loose.mine()) if (canTakeAxe(me, r)) return `[${key}] Pick up Tomahawk`;
     const items = this.map.items;
     for (let i = 0; i < items.length; i++) {

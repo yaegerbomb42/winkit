@@ -1,10 +1,10 @@
-import { CRATE, POWERS, TICK_RATE, canOpenCrate, grantPower, zoneMargin, type Crate, type GameMap, type Phase, type ServerMessages, type Taker, type WorldPhysics, type Zone } from "@winkit/shared";
+import { BUYBACK, CRATE, POWERS, TICK_RATE, canOpenCrate, grantPower, zoneMargin, type Crate, type GameMap, type Phase, type ServerMessages, type Taker, type WorldPhysics, type Zone } from "@winkit/shared";
 import type { Player } from "./player";
 
 /** What the crates need from the match they fall into. */
 export interface CrateHost {
   readonly tickNo: number; readonly phase: Phase; readonly zone: Zone | null; readonly phys: WorldPhysics & { readonly map: GameMap };
-  readonly classes: { open(p: Player): void };
+  readonly classes: { open(p: Player): void }; readonly buyback: { open(p: Player, c: Crate): void; earn(p: Player, amount: number): void };
   readonly sink: { send<K extends keyof ServerMessages>(to: number | null, type: K, msg: ServerMessages[K]): void };
 }
 
@@ -30,19 +30,21 @@ export class Crates {
     if (this.m.phase !== "live" || !this.next || this.m.tickNo < this.next) return;
     this.next = this.m.tickNo + secs(CRATE.every + (this.rnd() * 2 - 1) * CRATE.jitter);
     this.list = this.list.filter((c) => this.safe(c.x, c.z, 0) || this.lose(c));
-    const at = this.list.filter((c) => !c.owner).length < CRATE.most ? this.place() : null; if (at) this.drop(Math.floor(this.rnd() * POWERS.length), at);
+    const at = this.list.filter((c) => !c.owner && !c.team).length < CRATE.most ? this.place() : null; if (at) this.drop(Math.floor(this.rnd() * POWERS.length), at);
   }
   /** Lets one go. `lead` is how many seconds of its fall are already behind it. */
-  drop(power: number, at: { x: number; y: number; z: number }, lead = 0, owner = 0): Crate {
-    const c: Crate = { id: this.id++, power, x: r2(at.x), y: r2(at.y), z: r2(at.z), at: this.m.tickNo - secs(lead), ...(owner ? { owner } : {}) };
+  drop(power: number, at: { x: number; y: number; z: number }, lead = 0, owner = 0, team = 0): Crate {
+    const c: Crate = { id: this.id++, power, x: r2(at.x), y: r2(at.y), z: r2(at.z), at: this.m.tickNo - secs(lead), ...(owner ? { owner } : {}), ...(team ? { team } : {}) };
     this.list = [...this.list, c]; this.m.sink.send(null, "crate", c); return c;
   }
   /** Somebody pressing E: opens the crate they stand at. */
   use(p: Player, who: Taker): boolean {
     const c = this.list.find((q) => canOpenCrate(who, q, this.m.tickNo)); if (!c) return false;
     this.list = this.list.filter((q) => q !== c); this.m.sink.send(null, "crateOpen", { id: c.id, by: p.id });
-    if (c.owner) this.m.classes.open(p); else { grantPower(p.sim, c.power); p.tally.crates++; } return true;
+    if (c.owner) this.m.classes.open(p); else if (c.team) this.m.buyback.open(p, c); else { grantPower(p.sim, c.power); p.tally.crates++; this.m.buyback.earn(p, BUYBACK.crate); } return true;
   }
+  /** Whether the fallout has reached one. */
+  swallowed(c: Crate): boolean { return !this.safe(c.x, c.z, 0); }
   /** Takes one away unopened. */
   take(id: number): void { const c = this.list.find((q) => q.id === id); if (c) { this.list = this.list.filter((q) => q !== c); this.lose(c); } }
   /** Open ground close to somebody, ahead of them first, that the fallout leaves alone for a while. */

@@ -15,6 +15,8 @@ export class ClassCall {
   /** Into the page, once the rest of what is on screen during a match has been built. */
   mount(hud: HTMLElement): void { hud.append(this.line); this.touch = document.querySelector<HTMLElement>("#touch [data-k]"); }
   tell(k: KitState): void { this.kit = k; }
+  /** Whether it may be called right now. */
+  get ready(): boolean { return this.was; }
   reset(): void { this.kit = NONE; this.was = false; this.draw(0, false, false); }
   /** Every frame; touches the page only when the text changes. */
   draw(tick: number, on: boolean, pad: boolean): void {
