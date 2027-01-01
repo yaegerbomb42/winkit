@@ -1,7 +1,7 @@
 import { boundKey, labelFor } from "./controls";
 import { EMPTY_PURSE, HEALTH, type MateRow, type Purse } from "@winkit/shared";
 import type { MatchState } from "./net";
-import { isTouch } from "./settings";
+import { isTouch, settings } from "./settings";
 import { mateColor, purseLine, sideOf } from "./team-look";
 import { esc } from "./text";
 
