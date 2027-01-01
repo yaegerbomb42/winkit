@@ -2,10 +2,12 @@ import { createHash, randomBytes, randomInt } from "node:crypto";
 import type { WebSocket } from "ws";
 import { BENCHES, BREAKER, GATE, HALL, HOIST, SPAWN, WORKSHOP } from "../../shared/src/alder.ts";
 import { box, MAT, newHit, type Solid } from "../../shared/src/collide.ts";
-import { falloff, PART, SLOTS, STARTER_FIT, validFit, type Fit } from "../../shared/src/gun.ts";
+import { falloff, PART, PARTS, SLOTS, STARTER_FIT, validFit, type Fit } from "../../shared/src/gun.ts";
 import { BOX_HOLDS, CACHE_BACK, CACHE_GOODS, CARRY, DEEDS, emptyPack, GOODS, makeCost, move, newPack, RESEARCH, roomFor, START_GOODS, weightOf, type Good, type Goods, type Pack } from "../../shared/src/items.ts";
+import { chill, COLD, FIRE_MIN, FIRE_MOST, FIRE_REACH, FIRE_WOOD, rainOf, skyNow, stiff } from "../../shared/src/climate.ts";
+import { Finds } from "../../shared/src/finds.ts";
 import { cleanName, wanderer } from "../../shared/src/places.ts";
-import { CELL, packSelf, packSnap, POSE, PROTOCOL, readCommands, OP_CMD, SEE, STEPS, TICK, type EventState, type Pose, type Record0, type ToPage, type ToServer, type Where } from "../../shared/src/protocol.ts";
+import { CELL, packSelf, packSnap, POSE, PROTOCOL, readCommands, OP_CMD, SEE, STEPS, TICK, type EventState, type Signal, type Pose, type Record0, type ToPage, type ToServer, type Where } from "../../shared/src/protocol.ts";
 import { clamp, hash2 } from "../../shared/src/rng.ts";
 import { BODY_KEYS, BTN, eyePoint, heightOf, newBody, newOut, RADIUS, step, type Body, type StepOut } from "../../shared/src/sim.ts";
 import { Grove } from "../../shared/src/flora.ts";
@@ -18,9 +20,9 @@ import type { DropRow, Place, Store } from "./store.ts";
 interface Bullet { by: Person; x: number; y: number; z: number; vx: number; vy: number; vz: number; far: number; age: number; behind: number; damage: number; from: { x: number; y: number; z: number } }
 const cellOf = (x: number, z: number): string => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
 const REACH = 3.1, BLEED = 35, HELP = 3.2, BODY_STAYS = 25, FIGHTING = 12, DROP_LASTS = 45 * 60_000, WEAR = 2, DAY = 86_400_000;
-const QUIET = 9 * 60, OPEN = 5 * 60;
+const QUIET = 9 * 60, OPEN = 5 * 60, CALL_EVERY = 12 * 60, CALL_LASTS = 18 * 60, CALL_NEAR = 24;
 
-export interface RegionOptions { seed?: number; now?: () => number; most?: number; quiet?: number }
+export interface RegionOptions { seed?: number; now?: () => number; most?: number; quiet?: number; /** Seconds between two sealed crates. */ calls?: number }
 /** One piece of the world and everybody in it. No sockets and no clock of its own, so a test can run it as fast as it likes. */
 export class Region {
   readonly world: World; readonly build: Build; readonly people = new Map<number, Person>(); readonly byKey = new Map<string, Person>(); private nextId = 1; private nextThing: number; tick = 0; readonly boot = randomBytes(6).toString("hex");
@@ -28,15 +30,15 @@ export class Region {
   private bullets: Bullet[] = []; readonly drops = new Map<number, DropRow>(); readonly spent = new Map<number, number>(); readonly boxes = new Map<number, Pack>(); readonly places = new Map<number, Place>(); private wear = new Map<string, { i: number; j: number; n: number }>(); private records: { grp: number; r: Record0 }[] = [];
   private dirtyParts = new Set<number>(); private goneParts = new Set<number>(); private dirtyBoxes = new Set<number>(); private dirtyDrops = new Set<number>(); private goneDrops = new Set<number>(); private dirtySpent = new Set<number>(); private dirtyWear = new Set<string>(); private dirtyPlaces = new Set<number>(); private gonePlaces = new Set<number>();
   readonly event: EventState = { phase: "quiet", hoist: 0, breaker: 0, until: 0, held: 0, need: 60, pattern: false, power: false, shut: true }; private gate: Solid; private gateShut = true; private hit = newHit(); private now: () => number; readonly most: number; private quiet: number; private friends = new Map<string, Set<string>>();
-  private partsIn = new Map<string, Set<number>>(); lastFlush = 0; readonly costs: number[] = [];
+  private partsIn = new Map<string, Set<number>>(); lastFlush = 0; readonly costs: number[] = []; readonly fires = new Set<number>(); signal: Signal | null = null; private nextCall: number; private calls: number;
 
   constructor(readonly store: Store, o: RegionOptions = {}) {
-    this.now = o.now ?? Date.now; this.most = o.most ?? 32; this.quiet = o.quiet ?? QUIET; const seed = Number(store.meta("seed") ?? o.seed ?? WORLD_SEED); store.setMeta("seed", String(seed)); store.setMeta("gen", store.meta("gen") ?? String(GEN_VERSION));
+    this.now = o.now ?? Date.now; this.most = o.most ?? 32; this.quiet = o.quiet ?? QUIET; this.calls = o.calls ?? CALL_EVERY; this.nextCall = this.now() + this.calls * 400; const seed = Number(store.meta("seed") ?? o.seed ?? WORLD_SEED); store.setMeta("seed", String(seed)); store.setMeta("gen", store.meta("gen") ?? String(GEN_VERSION));
     this.world = makeWorld(seed); this.build = new Build(this.world.space); this.grove = new Grove(this.world.space, this.world.terrain); this.nextThing = Number(store.meta("next") ?? 1);
-    { const old = store.parts(); for (const p of old) this.world.finds.wake(p.x, p.z, 40); for (const p of old) { this.build.add(p); this.index(p); } } for (const [id, p] of store.boxes()) this.boxes.set(id, p); for (const d of store.drops()) this.drops.set(d.id, d); for (const [id, back] of store.spent()) this.spent.set(id, back); for (const p of store.places()) this.places.set(p.id, p); for (const [i, j, n] of store.wear()) this.wear.set(`${i},${j}`, { i, j, n });
+    { const old = store.parts().filter((p) => p.kind in SPEC); for (const p of old) this.world.finds.wake(p.x, p.z, 40); for (const p of old) { this.build.add(p); this.index(p); } } for (const [id, p] of store.boxes()) this.boxes.set(id, p); for (const d of store.drops()) this.drops.set(d.id, d); for (const [id, back] of store.spent()) this.spent.set(id, back); for (const p of store.places()) this.places.set(p.id, p); for (const [i, j, n] of store.wear()) this.wear.set(`${i},${j}`, { i, j, n });
     this.gate = this.world.space.add(box(GATE.x, GATE.y, GATE.z, GATE.w, GATE.h, 0.16, MAT.steel)); this.event.until = this.now() + this.quiet * 1000 * 0.25; this.weather();
   }
-  private index(p: Part, on = true): void { const k = cellOf(p.x, p.z), s = this.partsIn.get(k) ?? new Set<number>(); if (on) { s.add(p.id); this.partsIn.set(k, s); } else { s.delete(p.id); if (!s.size) this.partsIn.delete(k); } }
+  private index(p: Part, on = true): void { if (p.kind === "fire") { if (on) this.fires.add(p.id); else this.fires.delete(p.id); } const k = cellOf(p.x, p.z), s = this.partsIn.get(k) ?? new Set<number>(); if (on) { s.add(p.id); this.partsIn.set(k, s); } else { s.delete(p.id); if (!s.size) this.partsIn.delete(k); } }
   /** Time passes for what nobody visits: trails grow over, and works left alone for two weeks slowly weaken to a third. They never vanish by themselves. */
   private weather(): void {
     const t = this.now(), last = Number(this.store.meta("weathered") ?? t), days = (t - last) / DAY; this.store.setMeta("weathered", String(t)); if (days < 0.02) return;
@@ -63,7 +65,7 @@ export class Region {
       this.store.savePlayer(key, doc.gun.serial, name, JSON.stringify(doc), this.now());
     }
     if (m.squad) this.squadJoin(p, m.squad);
-    this.send(p, { t: "welcome", v: PROTOCOL, id: p.id, seed: this.world.terrain.seed, gen: GEN_VERSION, tick: this.tick, me: p.me(), cells: this.crowd(), people: [...this.people.values()].filter((q) => q.ws).length, event: this.event, code: p.squad, alive: p.alive, cot: this.cotOf(p) !== undefined, boot: this.boot });
+    this.send(p, { t: "welcome", v: PROTOCOL, id: p.id, seed: this.world.terrain.seed, gen: GEN_VERSION, tick: this.tick, me: p.me(), cells: this.crowd(), people: [...this.people.values()].filter((q) => q.ws).length, event: this.event, signal: this.signal, code: p.squad, alive: p.alive, cot: this.cotOf(p) !== undefined, boot: this.boot });
     this.send(p, { t: "records", list: this.store.records(null, 40), places: this.named() });
     if (p.alive) this.send(p, { t: "enter", body: BODY_KEYS.map((k) => p.body[k]), hp: p.hp, first: false, tick: this.tick });
     return p;
@@ -87,7 +89,7 @@ export class Region {
     if (where === "frontier") { x += Math.cos(n) * 2.2; z += Math.sin(n) * 2.2; } this.start(p, x, g.at(x, z), z, yaw, first);
   }
   private start(p: Person, x: number, y: number, z: number, yaw: number, first: boolean): void {
-    const h = this.hit; if (this.world.space.support(x, z, y + 1.6, y - 3, h)) y = h.y; p.pack = newPack(START_GOODS); p.pieces = {}; p.fit = { ...STARTER_FIT }; p.setFit(p.fit); p.since = this.now(); p.built = 0; p.last = ""; p.away = 0; p.shelter = false; p.doc.gun.lives++;
+    const h = this.hit; if (this.world.space.support(x, z, y + 1.6, y - 3, h)) y = h.y; p.pack = newPack(START_GOODS); p.pieces = {}; p.fit = { ...STARTER_FIT }; p.setFit(p.fit); p.since = this.now(); p.built = 0; p.last = ""; p.away = 0; p.shelter = false; p.warm = 100; p.wet = 0; p.fire = 0; p.warmSaid = ""; p.doc.gun.lives++;
     const b = newBody(x, y, z, yaw); b.ammo = p.stats.mag; b.reserve = START_GOODS.rounds; this.wake(p, BODY_KEYS.map((k) => b[k])); p.hp = 100; this.send(p, { t: "enter", body: BODY_KEYS.map((k) => p.body[k]), hp: 100, first, tick: this.tick }); this.send(p, { t: "me", me: p.me() });
   }
   private wake(p: Person, body: number[]): void { const b = newBody(0, 0, 0); BODY_KEYS.forEach((k, i) => { if (Number.isFinite(body[i])) b[k] = body[i]!; }); p.body = b; p.alive = true; p.downed = 0; p.combat = 0; p.past.length = 0; p.queue.length = 0; p.bank = 0; p.dirty = true; }
@@ -147,11 +149,11 @@ export class Region {
     for (const q of this.people.values()) if (q.alive) for (const w of pl.parts) for (const s of solidsOf(w)) if (inside(s, q.body)) { no(q === p ? "You are standing in it" : "Somebody is standing there"); return; }
     for (const k of ["metal", "timber", "aggregate"] as const) g[k] -= pl.cost[k];
     const around = new Set<number>(); for (const f of [m.a.part, m.b.part]) { const q = this.build.parts.get(f); if (q) around.add(q.group); } const ids: number[] = []; let group = [...around][0] ?? 0; const t = this.now(), fresh: Part[] = [];
-    for (const w of pl.parts) { const max = Math.round(SPEC[w.kind].hp * p.stats.bond), q: Part = { ...w, id: this.nextThing++, hp: max, max, owner: p.key, name: p.name, at: t, group: 0, bond: p.stats.bond }; this.build.add(q); fresh.push(q); ids.push(q.id); if (!group) for (const l of this.build.linksOf(q.id)) { const o = this.build.parts.get(l); if (o?.group) { group = o.group; break; } } if (q.kind === "box") { this.boxes.set(q.id, newPack()); this.dirtyBoxes.add(q.id); } }
+    for (const w of pl.parts) { const max = Math.round(SPEC[w.kind].hp * p.stats.bond), q: Part = { ...w, id: this.nextThing++, hp: max, max, owner: p.key, name: p.name, at: t, group: 0, bond: p.stats.bond, ...(w.kind === "fire" ? { open: true, until: t + FIRE_MIN * 60_000 } : {}) }; this.build.add(q); fresh.push(q); ids.push(q.id); if (!group) for (const l of this.build.linksOf(q.id)) { const o = this.build.parts.get(l); if (o?.group) { group = o.group; break; } } if (q.kind === "box") { this.boxes.set(q.id, newPack()); this.dirtyBoxes.add(q.id); } }
     const c = fresh[0]!; if (!group) { group = this.nextThing++; this.places.set(group, { id: group, name: "", by: p.name, since: t, x: c.x, z: c.z, touched: t }); }
     const place = this.places.get(group) ?? { id: group, name: "", by: p.name, since: t, x: c.x, z: c.z, touched: t }; place.touched = t; this.places.set(group, place); this.dirtyPlaces.add(group);
     for (const q of fresh) { q.group = group; this.index(q); this.dirtyParts.add(q.id); this.near(q.x, q.z, { t: "part", p: q, n: m.n, by: p.id }); }
-    p.built += fresh.length; p.doc.gun.built += fresh.length; const names: Record<string, string> = { bridge: "a crossing", ramp: "a ramp", cover: "cover", wall: "a wall", door: "a doorway", floor: "a floor", roof: "a roof", post: "a post", box: "a store", bench: "a workbench", cot: "a shelter" }; p.last = `Put up ${names[pl.shape] ?? "something"}`; this.work(p, `kind:${pl.shape}`); this.write(group, "built", p.name, c.x, c.z, `${p.name} put up ${names[pl.shape] ?? "a part"}`); this.sendMe(p);
+    p.built += fresh.length; p.doc.gun.built += fresh.length; const names: Record<string, string> = { bridge: "a crossing", ramp: "a ramp", cover: "cover", wall: "a wall", door: "a doorway", floor: "a floor", roof: "a roof", post: "a post", box: "a store", bench: "a workbench", cot: "a shelter", fire: "a fire" }; p.last = `Put up ${names[pl.shape] ?? "something"}`; this.work(p, `kind:${pl.shape}`); this.write(group, "built", p.name, c.x, c.z, `${p.name} put up ${names[pl.shape] ?? "a part"}`); this.sendMe(p);
   }
   private work(p: Person, what: string): void { if (!p.doc.works.includes(what)) { p.doc.works.push(what); this.teach(p); } }
   private write(grp: number, kind: string, who: string, x: number, z: number, text: string): void { const l = this.records.at(-1); if (l && l.grp === grp && l.r.text === text && this.now() - l.r.at < 60_000) return; const r = { at: this.now(), kind, who, x: Math.round(x), z: Math.round(z), text }; this.records.push({ grp, r }); }
@@ -176,6 +178,7 @@ export class Region {
   private by(p: Person, x: number, y: number, z: number, r = REACH): boolean { return Math.hypot(p.body.x - x, p.body.z - z) < r && Math.abs(p.body.y + 0.8 - y) < 2.4; }
   private use(p: Person, kind: Extract<ToServer, { t: "use" }>["kind"], id: number): void {
     const t = this.now(), e = this.event, tell = (text: string, k: "note" | "warn" = "warn"): void => this.send(p, { t: "say", kind: k, text });
+    if (kind === "cache" && this.signal?.id === id) kind = "signal";
     if (kind === "cache") { const c = this.cacheOf(id); if (!c || !this.by(p, c.x, c.y, c.z) || this.spent.has(id)) return; const from = newPack({ metal: 0, timber: 0, aggregate: 0, fittings: 0, rounds: 0, dressings: 0, ...CACHE_GOODS[c.kind] }); if (!p.withPack(() => move(from, p.pack))) { tell("You can't carry more"); return; } this.spent.set(id, t + CACHE_BACK * 1000); this.dirtySpent.add(id); this.near(c.x, c.z, { t: "cache", id, full: false }); this.sendMe(p); return; }
     if (kind === "drop") { const d = this.drops.get(id); if (!d || !this.by(p, d.x, d.y, d.z)) return; if (d.what === "pattern") { if (weightOf(p.pack) + 0.4 > CARRY) { tell("You can't carry more"); return; } p.pack.patterns.push(...d.pack.patterns); d.pack.patterns = []; } else if (!p.withPack(() => move(d.pack, p.pack))) { tell("You can't carry more"); return; }
       // Taken by one person, once: the drop is changed here and now, and the next hand finds what is left
@@ -184,6 +187,8 @@ export class Region {
     if (kind === "mend") { const q = this.build.parts.get(id); if (!q || !this.by(p, q.x, q.y, q.z, 5) || q.hp >= q.max) return; if (t < p.mendT) return; if (p.pack.goods.metal < 1) { tell("Mending needs metal"); return; } p.mendT = t + 180; p.pack.goods.metal--; q.hp = Math.min(q.max, q.hp + q.max * 0.2); this.dirtyParts.add(id); const g = this.places.get(q.group); if (g) { g.touched = t; this.dirtyPlaces.add(g.id); } this.near(q.x, q.z, { t: "crack", id, hp: q.hp }); if (q.owner !== p.key) this.work(p, "mended for others"); if (q.hp >= q.max) this.write(q.group, "mended", p.name, q.x, q.z, `${p.name} mended it`); this.sendMe(p); return; }
     if (kind === "salvage") { const q = this.build.parts.get(id); if (!q || !this.by(p, q.x, q.y, q.z, 5)) return; if (!this.mayTouch(p, q)) { tell(`${q.name} built this`); return; } const back = SPEC[q.kind].cost, f = 0.6 * (q.hp / q.max); for (const k of ["metal", "timber", "aggregate"] as const) p.pack.goods[k] += Math.min(roomFor(p.pack, k), Math.floor(back[k] * f)); this.topple([id], "salvage", q, p.name); this.sendMe(p); return; }
     if (kind === "rest") { const q = this.build.parts.get(id); if (!q || q.kind !== "cot" || !this.by(p, q.x, q.y, q.z)) return; if (p.combat > 0) { tell("Not this soon after a fight"); return; } p.shelter = true; p.dirty = true; tell("Safe here. You can leave the world now, and wake up in this place", "note"); return; }
+    if (kind === "feed") { const q = this.build.parts.get(id); if (!q || q.kind !== "fire" || !this.by(p, q.x, q.y, q.z)) return; const left = q.open ? Math.max(0, (q.until ?? 0) - t) : 0; if (left > (FIRE_MOST - FIRE_MIN) * 60_000) { tell("It has all the wood it can take", "note"); return; } if (p.pack.goods.timber < FIRE_WOOD) { tell(`A fire takes ${FIRE_WOOD} timber`); return; } p.pack.goods.timber -= FIRE_WOOD; q.until = t + left + FIRE_MIN * 60_000; this.burn(q, true); const g = this.places.get(q.group); if (g) { g.touched = t; this.dirtyPlaces.add(g.id); } if (q.owner !== p.key) this.work(p, "kept a stranger's fire"); this.sendMe(p); return; }
+    if (kind === "signal") { const s = this.signal; if (!s || s.id !== id || !this.by(p, s.x, s.y, s.z)) return; if (s.phase === "working") { tell("The seal is letting go. Stay close", "note"); return; } s.phase = "working"; s.held = 0; s.need = this.near2(s.x, s.z, 200) < 2 ? 30 : 60; p.combat = Math.max(p.combat, 2); this.everybody({ t: "say", kind: "radio", text: `Somebody is opening the crate at ${s.name}` }); this.tellSignal(); return; }
     if (kind === "hoist" || kind === "breaker") { const at = kind === "hoist" ? HOIST : BREAKER; if (!this.by(p, at.x, at.y, at.z)) return; if (e.phase !== "called") { tell(e.phase === "quiet" ? "Dead. The line may come back" : "Already holding", "note"); return; } e[kind] = t + this.window(); p.last = kind === "hoist" ? "Opened the sluice at Alder Reach" : "Closed the breaker at Alder Reach"; this.work(p, `turbine:${kind}`); this.near(at.x, at.z, { t: "say", kind: "radio", text: kind === "hoist" ? "Sluice open. Water in the penstocks" : "Breaker closed. Waiting for load" }); this.tellEvent(); return; }
     if (kind === "pattern") { if (!e.pattern || !this.by(p, WORKSHOP.x, WORKSHOP.y + 0.6, WORKSHOP.z, 5) || this.gateShut) return; if (weightOf(p.pack) + 0.4 > CARRY) { tell("You can't carry more"); return; } e.pattern = false; p.pack.patterns.push("a_burst"); p.last = "Took the pattern from the workshop"; p.dirty = true; e.power = false; this.everybody({ t: "say", kind: "radio", text: "Alder Reach lost power. Somebody has the pattern" }); this.tellEvent(); this.sendMe(p); }
   }
@@ -222,15 +227,42 @@ export class Region {
   /** The blast door never closes on anybody: it waits until the way is clear. */
   private shut(on: boolean): void { if (on === this.gateShut) return; if (on && [...this.people.values()].some((p) => p.alive && inside(this.gate, p.body))) return; if (on) this.world.space.add(this.gate); else this.world.space.remove(this.gate); this.gateShut = on; this.event.shut = on; }
 
+  // ---- Fires, and a sealed crate somewhere away from the station
+  private burn(q: Part, on: boolean): void { if (q.open !== on) { q.open = on; this.near(q.x, q.z, { t: "door", id: q.id, open: on }); } this.dirtyParts.add(q.id); }
+  private roofed(x: number, y: number, z: number): boolean { return this.world.space.ray(x, y, z, 0, 1, 0, 30, this.hit); }
+  private smoulder(): void { const t = this.now(), rain = rainOf(skyNow(t)); for (const id of this.fires) { const q = this.build.parts.get(id); if (!q?.open) continue; if (rain > 0.4 && !this.roofed(q.x, q.y + 0.5, q.z)) q.until = (q.until ?? 0) - 4500; if ((q.until ?? 0) <= t) this.burn(q, false); } }
+  /** Three times a second: how warm somebody is. The page is told when it changes. */
+  private warmth(p: Person): void {
+    const b = p.body; let near = 0; for (const id of this.fires) { const q = this.build.parts.get(id); if (q?.open) near = Math.max(near, clamp(1.35 - Math.hypot(q.x - b.x, q.y - b.y, q.z - b.z) / FIRE_REACH, 0, 1)); } p.fire = near; chill(p, skyNow(this.now()), { y: b.y, roof: this.roofed(b.x, b.y + 1.9, b.z), swim: !!b.swim, speed: Math.hypot(b.vx, b.vz), fire: near }, 1 / 3); b.cold = Math.round(stiff(p.warm) * 50) / 50;
+    if (p.warm <= 0) { p.hp -= 0.16; if (p.hp <= 0) { p.hurtBy = ""; this.die(p, "the cold"); return; } this.send(p, { t: "hp", hp: p.hp }); } const say = `${Math.ceil(p.warm / 2)},${Math.round(p.wet * 10)},${near > 0}`; if (say !== p.warmSaid) { p.warmSaid = say; this.send(p, { t: "warm", warm: Math.ceil(p.warm), wet: Math.round(p.wet * 100) / 100, fire: near > 0 }); }
+  }
+  private near2(x: number, z: number, r: number): number { let n = 0; for (const p of this.people.values()) if (p.alive && !p.downed && Math.hypot(p.body.x - x, p.body.z - z) < r) n++; return n; }
+  private tellSignal(): void { this.everybody({ t: "signal", s: this.signal }); }
+  /** Half a second at a time. A crate is called where somebody can walk to it, never where nobody is. */
+  private runSignal(): void {
+    const s = this.signal, t = this.now();
+    if (!s) {
+      if (t < this.nextCall) return; const l = [...this.people.values()].filter((p) => p.alive && p.ws); if (!l.length) { this.nextCall = t + 30_000; return; } const p = l[randomInt(l.length)]!, ci = Math.floor(p.body.x / FIND), cj = Math.floor(p.body.z / FIND), may: { f: NonNullable<ReturnType<World["terrain"]["find"]>>; d: number }[] = [];
+      for (let j = cj - 4; j <= cj + 4; j++) for (let i = ci - 4; i <= ci + 4; i++) { const f = this.world.terrain.find(i, j); if (!f) continue; const d = Math.hypot(f.x - p.body.x, f.z - p.body.z); if (d > 180 && d < 1500) may.push({ f, d }); } may.sort((a, b) => a.d - b.d); const one = may[randomInt(Math.max(1, Math.min(4, may.length)))]; if (!one) { this.nextCall = t + 60_000; return; }
+      const list = Finds.build(one.f).caches, c = list.find((q) => q.kind === "field") ?? list.find((q) => q.kind === "parts") ?? list[0]; if (!c) { this.nextCall = t + 60_000; return; } this.signal = { id: c.id, x: c.x, y: c.y, z: c.z, name: one.f.name, phase: "called", held: 0, need: 30, until: t + CALL_LASTS * 1000 };
+      if (this.spent.delete(c.id)) this.dirtySpent.add(c.id); this.near(c.x, c.z, { t: "cache", id: c.id, full: true }); this.everybody({ t: "say", kind: "radio", text: `Smoke over ${one.f.name}. A sealed crate from the works` }); this.tellSignal(); return;
+    }
+    if (s.phase === "called") { if (t > s.until) { this.signal = null; this.nextCall = t + this.calls * 1000; this.everybody({ t: "say", kind: "radio", text: `Nobody came to ${s.name}. The smoke is gone` }); this.tellSignal(); } return; }
+    s.held = Math.max(0, s.held + (this.near2(s.x, s.z, CALL_NEAR) ? 0.5 : -0.5)); if (s.held <= 0) { s.phase = "called"; s.until = Math.max(s.until, t + 60_000); } if (s.held < s.need) { this.tellSignal(); return; }
+    // One loose part that nobody starts with, and the makings of the next
+    const q = PARTS.filter((x) => STARTER_FIT[x.slot] !== x.id)[randomInt(PARTS.length - SLOTS.length)]!, pack = newPack({ metal: 20, timber: 10, aggregate: 0, fittings: 8, rounds: 60, dressings: 2 }); pack.pieces.push({ p: q.id, by: "Alder Works", name: "Alder Works" }); this.signal = null; this.nextCall = t + this.calls * 1000; this.spent.set(s.id, t + CACHE_BACK * 1000); this.dirtySpent.add(s.id); this.near(s.x, s.z, { t: "cache", id: s.id, full: false }); this.drop(s.x, s.y + 0.3, s.z, "pack", "the works", pack);
+    for (const p of this.people.values()) if (p.alive && Math.hypot(p.body.x - s.x, p.body.z - s.z) < CALL_NEAR) { p.last = `Opened the crate at ${s.name}`; this.work(p, "crate"); } this.everybody({ t: "say", kind: "radio", text: `The crate at ${s.name} is open` }); this.write(0, "event", "", s.x, s.z, `A sealed crate was opened at ${s.name}`); this.tellSignal();
+  }
+
   // ---- One tick
   step(): void {
     const t0 = performance.now(); this.tick++;
     for (const p of [...this.people.values()]) {
       p.talk = Math.min(50, p.talk + 22 / TICK); if (p.left > 0 && (p.left -= 1 / TICK) <= 0) { this.remove(p); continue; }
       if (!p.alive) continue; this.grove.wake(p.body.x, p.body.z); if ((this.tick + p.id) % TICK === 0) this.world.finds.wake(p.body.x, p.body.z); if (p.combat > 0) p.combat -= 1 / TICK; this.move(p); if (!p.alive) continue;
-      p.past.push({ tick: this.tick, x: p.body.x, y: p.body.y, z: p.body.z, crouch: p.body.crouch, lean: p.body.lean, yaw: p.body.yaw }); if (p.past.length > 16) p.past.shift(); this.condition(p); if ((this.tick + p.id) % 10 === 0) this.moved(p);
+      p.past.push({ tick: this.tick, x: p.body.x, y: p.body.y, z: p.body.z, crouch: p.body.crouch, lean: p.body.lean, yaw: p.body.yaw }); if (p.past.length > 16) p.past.shift(); this.condition(p); if ((this.tick + p.id) % 10 === 0) { this.moved(p); this.warmth(p); }
     }
-    this.fly(); this.runEvent(); if (this.tick % 90 === 0) this.tidy(); if (this.tick % 15 === 0) for (const p of this.people.values()) if (p.squad) this.squadTell(p);
+    this.fly(); this.runEvent(); if (this.tick % 15 === 0) this.runSignal(); if (this.tick % 90 === 0) { this.tidy(); this.smoulder(); } if (this.tick % 15 === 0) for (const p of this.people.values()) if (p.squad) this.squadTell(p);
     for (const p of this.people.values()) if (p.ws) this.show(p); const ms = performance.now() - t0; this.costs.push(ms); if (this.costs.length > 3000) this.costs.shift();
   }
   private out: StepOut = newOut();
@@ -256,7 +288,7 @@ export class Region {
   private condition(p: Person): void {
     if (p.downed > 0) { p.downed -= 1 / TICK; if (p.downed <= 0 || !p.ws) this.die(p, p.hurtHow); return; }
     const water = this.world.terrain.water(p.body.x, p.body.z); if (p.body.swim && water < 112 && this.tick % 30 === 0) { p.hp -= 0.6; if (p.hp <= 0) { p.hurtBy = ""; this.die(p, "the cold water"); return; } this.send(p, { t: "hp", hp: p.hp }); }
-    if (p.combat <= 0 && p.hp < 60 && this.tick % 30 === 0) { p.hp = Math.min(60, p.hp + 1); this.send(p, { t: "hp", hp: p.hp }); }
+    if (p.combat <= 0 && p.hp < (p.fire > 0 ? 80 : 60) && p.warm > COLD && this.tick % 30 === 0) { p.hp = Math.min(p.fire > 0 ? 80 : 60, p.hp + (p.fire > 0 ? 2 : 1)); this.send(p, { t: "hp", hp: p.hp }); }
     if (p.body.y < this.world.ground.at(p.body.x, p.body.z) - 40) this.die(p, "a fall");
   }
   /** Every third of a second: which cells are near, new ground, and the mark that feet leave. */

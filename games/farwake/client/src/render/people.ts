@@ -53,7 +53,7 @@ export class Figure {
     // The trunk comes back round to the aim, a little in each joint, and bends with it
     this.hurry = e(this.hurry, p.flags & POSE.sprint && !down ? 1 : 0, 8, dt); this.flinch = e(this.flinch, 0, 9, dt); const look = p.pitch * (1 - this.fall), lean = p.lean * 0.3; const turnBack = -this.go - 0.42 * (1 - this.hurry); for (const [n, a] of [["Spine", 0.34], ["Spine1", 0.33], ["Spine2", 0.33]] as const) { const o = R.get(n); R.turn(o, qa.setFromAxisAngle(UP, turnBack * a)); R.turn(o, qa.setFromAxisAngle(right, (look * 0.55 - low * 0.32 - this.hurry * 0.2 - 0.1 * Math.min(1, sp / 5) + this.stance * 0.3 + this.flinch * 0.16) * a)); R.turn(o, qa.setFromAxisAngle(V(0, 0, 1).applyQuaternion(aimQ), -lean * a)); }
     const H = R.get("Head"), N = R.get("Neck"); R.turn(N, qa.setFromAxisAngle(UP, 0.2 * (1 - this.hurry))); R.turn(H, qa.setFromAxisAngle(UP, 0.22 * (1 - this.hurry))); R.turn(H, qa.setFromAxisAngle(right, look * 0.4 + low * 0.25 - p.ads * 0.1)); R.turn(H, qa.setFromAxisAngle(V(0, 0, 1).applyQuaternion(aimQ), -p.ads * 0.16));
-    if (this.fall < 0.6) this.arms(p, aimQ, dt); else if (this.gun) this.gun.group.visible = !gone;
+    if (this.fall < 0.6) this.arms(p, aimQ, dt); else if (this.gun) { const o = this.gun.group, k = 1 - Math.exp(-dt * 9); o.visible = !gone; o.position.lerp(DROPT, k); o.quaternion.slerp(DROPQ, k); } // It slips out of the hand and lies beside them
     // Going down: the knees give, then the whole body tips over and lies
     const q = this.fall, tip = Math.max(0, (q - 0.25) / 0.75); g.rotation.set(tip * tip * (3 - 2 * tip) * 1.5, tip * 0.5 * this.fallSide, tip * 0.12 * this.fallSide); g.position.y = Math.sin(Math.min(1, q) * Math.PI) * -0.1 + tip * 0.13; g.position.z = tip * 0.5;
   }
@@ -81,6 +81,7 @@ export class Remote {
     const f = Math.max(0, Math.min(1, (tick - this.ticks[i]!) / (this.ticks[i + 1]! - this.ticks[i]!))), m = (x: number, y: number): number => x + (y - x) * f; let dy = b.yaw - a.yaw; if (dy > Math.PI) dy -= 2 * Math.PI; if (dy < -Math.PI) dy += 2 * Math.PI; return (this.now = { ...(f < 0.5 ? a : b), x: m(a.x, b.x), y: m(a.y, b.y), z: m(a.z, b.z), yaw: a.yaw + dy * f, pitch: m(a.pitch, b.pitch), vx: m(a.vx, b.vx), vy: m(a.vy, b.vy), vz: m(a.vz, b.vz), crouch: m(a.crouch, b.crouch), lean: m(a.lean, b.lean), ads: m(a.ads, b.ads) });
   }
 }
+const DROPT = new THREE.Vector3(0.62, 0.05, 0.25), DROPQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.7, Math.PI / 2, "YXZ"));
 export class People {
   readonly group = new THREE.Group(); readonly all = new Map<number, Remote>(); readonly down = new Set<number>(); readonly clothes = new Wardrobe(); private fallen: { r: Remote; p: Pose; t: number }[] = []; private n = 0;
   constructor(readonly armoury: Armoury) { this.group.name = "people"; this.group.userData.world = true; }

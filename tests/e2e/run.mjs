@@ -123,6 +123,15 @@ const scenarios = {
     await a.enter(); await a.shot("practice-target"); await a.aim(t.sim.x, t.sim.y + 1.2, t.sim.z); await a.shoot(300); await until(() => t.health < 100 || !t.alive, "target hit"); ok("practice: a chosen weapon and a target, hit within seconds");
     await a.page.evaluate(() => document.exitPointerLock()); await a.click("[data-give=streak][data-i='5']"); await until(() => me().sim.ride > 0, "in the car"); ok("practice: a car on request");
   },
+  async finishes(ok) { // Every way to go looks its own way, and a headshot says so
+    const a = await player("Flo", VIEW); await a.click(".practice"); const m = matchOf(await until(() => a.g((g) => g.me && g.state?.code), "practice room")), me = m.players.get(1); await a.enter(); me.protectedUntil = Infinity; let shown = 0;
+    await a.g((g) => { const e = g.view.effects, go = e.update.bind(e), show = e.finish.bind(e); e.seen = []; e.finish = (p, x, z, f) => { show(p, x, z, f); e.seen.push(f); e.hold = 2; }; e.update = (dt) => { if (e.hold === undefined) go(dt); else if (e.hold-- > 0) go(0.07); }; }); // Stands still for the picture, a seventh of a second in
+    for (const [name, weapon, region, far] of [["rifle", WP.rifle, 1, 12], ["headshot", WP.rifle, 0, 12], ["sniper", WP.sniper, 0, 60], ["shotgun", WP.shotgun, 1, 5], ["lightning", 102, 1, 12]]) {
+      for (const p of [...m.players.values()]) if (p.bot) m.leave(p.id); await a.g((g) => { g.net.send("practice", { give: "target", i: 0 }); }); const t = await until(() => [...m.players.values()].find((p) => p.bot), "target"); place(m, 1, ...A); place(m, t.id, ...B); await arrived(a, m, 1); await a.aim(B[0], 1.2, B[1]); await until(() => seen(a, t.id), "target in sight"); await sleep(250);
+      m.damage(me, t, region, far, 0, weapon, 999); const n = shown++; await until(() => a.g((g, n) => g.view.effects.seen.length > n && g.view.effects.hold < 0, n), "shown", 9000); await a.shot(`finish-${name}`); check((await a.g((g) => g.view.effects.seen.at(-1).crown > 0)) === (region === 0) && (await a.page.$(".elim.head") !== null) === (region === 0), "a headshot looks like one", name); await a.g((g) => { delete g.view.effects.hold; }); await sleep(2100);
+    }
+    check(new Set(await a.g((g) => g.view.effects.seen.map((f) => f.family))).size === 4, "told apart"); ok("four kinds of kill look different, and headshots wear a crown"); clean(a); await close(a);
+  },
   async classes(ok) {
     const says = (p) => p.g(() => document.activeElement?.dataset.do ?? ""), kept = (p) => p.g(() => JSON.parse(localStorage.getItem("winkit.classes") ?? "null")), fits = (p) => p.g(() => { const e = document.querySelector(".panel.classes"); return e.scrollWidth <= e.clientWidth + 1; });
     const [a, b] = await Promise.all([player("Ivy", { w: 1280, h: 800 }), player("Jon", { w: 960, h: 540 })]); await a.shot("classes-menu"); await a.click(".classcard"); await a.shot("classes-primary"); check(await fits(a), "nothing sticks out sideways");

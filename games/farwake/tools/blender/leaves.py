@@ -26,15 +26,22 @@ def twig(b, a, d, r, needles, col, bark, nl=.05, nw=.0065, droop=.0):
     dn = d.normalized(); side = dn.cross(UP).normalized()
     for i in range(n):
         t = (i + R.random()) / n; p = a + d * t + Vector((0, 0, -droop * t * t * L)); s = -1 if i % 2 else 1; out_ = (dn * R.uniform(.45, .95) + side * s * R.uniform(.5, 1) + UP * R.uniform(-.25, .75)).normalized(); l = nl * R.uniform(.7, 1.1) * (1 - t * .3); young = t > .8; c = tuple(x * (1.45 if young else R.uniform(.62, 1.12)) for x in col); b.quad(p, out_ * l, nw, UP.lerp(out_.cross(side), .3).normalized(), hue(c), .35, .12, .25, 2)
+def brush(b, a, d, r, needles, col, bark, nl=.021, nw=.0026, droop=.0):
+    """A shoot with needles all the way round it, the way a spruce has them."""
+    L = d.length; prev = a
+    for i in range(1, 6): t = i / 5; q = a + d * t + Vector((0, 0, -droop * t * t * L)); b.rod(prev, q, r * (1 - (t - .2) * .7), r * (1 - t * .7), hue(bark)); prev = q
+    dn = d.normalized(); side = dn.cross(UP).normalized(); tone = R.uniform(.72, 1.18)
+    for i in range(max(3, int(L * needles))):
+        t = (i + R.random()) / (L * needles); g = R.uniform(0, 2 * math.pi); u = side * math.cos(g) + UP * abs(math.sin(g)) * .8; o = (dn * R.uniform(.55, 1.05) + u).normalized(); p = a + d * min(1, t) + Vector((0, 0, -droop * t * t * L)); l = nl * R.uniform(.75, 1.12) * (1 - .35 * max(0, t - .8) / .2); young = 1.7 if t > .86 else 1; c = tuple(x * tone * young * R.uniform(.7, 1.15) for x in col); b.quad(p, o * l, nw, UP.lerp(o.cross(side), .25).normalized(), hue(c), .35, .1, .3, 2)
 def spruce(b, col, L=.92, thin=1.0):
-    bark = (.075, .052, .036); base = Vector((-.47, 0, 0)); d = Vector((L, 0, 0)); twig(b, base, d, .009, 150 * thin, col, bark, droop=.02); n = 15
+    bark = (.082, .056, .038); base = Vector((-.47, 0, 0)); d = Vector((L, 0, 0)); w = 1 / thin ** .5; brush(b, base, d, .008, 620 * thin, col, bark, nw=.0026 * w, droop=.02); n = 20
     for i in range(n):
-        t = .08 + .86 * i / n
+        t = .06 + .9 * i / n
         for s in (-1, 1):
-            if R.random() < .06: continue
-            l = (.40 * (1 - t) ** .75 + .045) * R.uniform(.72, 1.08); a = math.radians(R.uniform(38, 54)); q = base + d * (t + R.uniform(-.012, .012)); v = Vector((math.cos(a), s * math.sin(a), R.uniform(-.05, .1))) * l; twig(b, q, v, .0042, 235 * thin, col, bark, nl=.046, droop=.04)
-            for k in range(int(l / .085)):
-                tt = .25 + .65 * k / max(1, int(l / .085)); s2 = 1 if k % 2 else -1; a2 = a * s + s2 * math.radians(42); twig(b, q + v * tt, Vector((math.cos(a2), math.sin(a2), 0)) * l * .32 * (1 - tt * .5), .0024, 260 * thin, col, bark, nl=.04)
+            if R.random() < .05: continue
+            l = (.36 * (1 - t) ** .7 + .05) * R.uniform(.7, 1.12); a = math.radians(R.uniform(40, 58)); q = base + d * (t + R.uniform(-.014, .014)); v = Vector((math.cos(a), s * math.sin(a), R.uniform(-.1, .06))) * l; brush(b, q, v, .0036, 900 * thin, col, bark, nw=.0026 * w, droop=.1); m = int(l / .038)
+            for k in range(m):
+                tt = .2 + .72 * k / max(1, m); s2 = 1 if k % 2 else -1; a2 = a * s + s2 * math.radians(R.uniform(34, 50)); brush(b, q + v * tt + Vector((0, 0, -.1 * tt * tt * l)), Vector((math.cos(a2), math.sin(a2), R.uniform(-.25, .05))) * (l * .36 * (1 - tt * .55) + .012), .002, 950 * thin, col, bark, nl=.019, nw=.0026 * w)
 def bough(b, col):
     """A whole old branch, four metres of it, made of thirty sprays."""
     one = [Bag() for _ in range(3)]; [spruce(o, col, thin=.36) for o in one]; bark = (.075, .052, .036); base = Vector((-.48, 0, 0)); b.rod(base, base + Vector((.9, 0, 0)), .008, .002, bark); n = 21
