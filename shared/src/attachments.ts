@@ -111,7 +111,7 @@ const BENCHES: Readonly<Record<WeaponDef["id"], Bench>> = {
   burst: { parts: { optic: [REFLEX, HOLO, TWO, FOUR], barrel: [SUPPRESSOR, BRAKE, LONG, SHORT], magazine: [part(1, "Extended Magazine", "extended", { magazine: 1.34, reload: 1.18, aimTime: 1.05 }), part(2, "Quick Magazine", "quick", { reload: 0.72, magazine: 0.78 }), HOT], grip: [VERTICAL, ANGLED, LASER, BIPOD] } },
   double: { names: { ...ORDINARY, optic: "Rib", barrel: "Barrels", magazine: "Shells" }, parts: {
     optic: [part(6, "Fibre Bead", "pins", { aimTime: 0.82, sway: 1.35 }), REFLEX], barrel: [part(5, "Full Choke", "choke", { cone: 0.68, spread: 1.6, aimTime: 1.1 }), part(3, "Long Barrels", "long", { reach: 1.35, aimTime: 1.2, sprintOut: 1.3 }), part(4, "Sawn-Off", "short", { sprintOut: 0.4, speed: 1.04, cone: 1.35 })],
-    magazine: [part(1, "Spring Ejectors", "quick", { reload: 0.74, recoil: 1.2 }), part(2, "Goose Load", "tip", { reach: 1.4, damage: 1.06, cone: 1.18, reload: 1.1 })], grip: [part(6, "Recoil Pad", "wrap", { recoil: 0.72, sprintOut: 1.4 }), part(7, "Pistol Grip", "stock", { speed: 1.04, sprintOut: 0.6, recoil: 1.25 })],
+    magazine: [part(1, "Spring Ejectors", "quick", { reload: 0.74, recoil: 1.2 }), part(2, "Goose Load", "tip", { reach: 1.12, damage: 1.06, cone: 1.18, reload: 1.1 })], grip: [part(6, "Recoil Pad", "wrap", { recoil: 0.72, sprintOut: 1.4 }), part(7, "Pistol Grip", "stock", { speed: 1.04, sprintOut: 0.6, recoil: 1.25 })],
   } },
   crossbow: { names: { optic: "Sight", barrel: "Prod", magazine: "Bolts", grip: "Foregrip" }, parts: {
     optic: [REFLEX, TWO, FOUR], barrel: [part(1, "Steel Prod", "long", { flightSpeed: 1.22, reload: 1.15 }), part(2, "Short Prod", "short", { reload: 0.84, aimTime: 0.9, flightSpeed: 0.8 })],

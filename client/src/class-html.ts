@@ -1,4 +1,5 @@
-import { CLASS_CALL, CLASS_NAME_LENGTH, FIT_SLOTS, LETHALS, MAX_CLASSES, PERK_GROUPS, WEAPONS, gunOf, gunsFor, packFit, partsFor, perkOf, type ClassSetup, type Fit, type FitSlot, type GunSlot, type Part, type WeaponDef } from "@winkit/shared";
+import { rangeCard } from "./range-card";
+import { CLASS_CALL, CLASS_NAME_LENGTH, FIT_SLOTS, LETHALS, MAX_CLASSES, PERK_GROUPS, WEAPONS, gunOf, gunsFor, packFit, slotName, partsFor, perkOf, type ClassSetup, type Fit, type FitSlot, type GunSlot, type Part, type WeaponDef } from "@winkit/shared";
 import { activeClass, type ClassSet } from "./classes";
 import { changesBetween, statsOf, type Change } from "./gun-stats";
 import { CAMERA_ART } from "./streak-art";
@@ -13,7 +14,7 @@ export const isGunPage = (p: Page): p is GunSlot => p === "primary" || p === "se
 /** What the screen shows: the set, the page of the class, the place on the gun, and pictures of the guns. */
 export interface ClassView { set: ClassSet; page: Page; slot: number; pictures: readonly string[]; sure: boolean; shop: Workshop }
 
-const SLOT_NAMES: Readonly<Record<FitSlot, string>> = { optic: "Optic", barrel: "Barrel", magazine: "Magazine", grip: "Grip" }, PAGES: Readonly<Record<Page, string>> = { primary: "Primary", secondary: "Secondary", lethal: "Lethal", perks: "Perks" };
+const PAGES: Readonly<Record<Page, string>> = { primary: "Primary", secondary: "Secondary", lethal: "Lethal", perks: "Perks" };
 const gunName = (i: number): string => esc(WEAPONS[i]?.name ?? "?");
 export const RULES_TEXT = `Everyone still drops with a pistol. Once per match, after ${CLASS_CALL.after / 60} minutes or ${CLASS_CALL.kills} eliminations, you can call in the class chosen here. It falls in a crate that everybody sees and only you can open. In practice and warm-up you have it at once.`;
 /** Every button carries what it does in `data-do`, which is also how it gets the focus back after a redraw. */
@@ -31,9 +32,9 @@ const withPart = (fit: Fit, slot: number, id: number): Fit => { const [o, b, m, 
 
 function partsHtml(v: ClassView, c: ClassSetup, hand: GunSlot): string {
   const { weapon, fit } = c[hand], all = FIT_SLOTS.map((s) => v.shop.parts(weapon, s)); if (all.every((p) => !p.length)) return `<p class="sub none">No attachments fit the ${gunName(weapon)}.</p>`;
-  const at = all[v.slot]?.length ? v.slot : all.findIndex((p) => p.length > 0), name = SLOT_NAMES[FIT_SLOTS[at]!], bare = v.shop.gun(weapon, packFit(withPart(fit, at, 0)));
-  const tabs = FIT_SLOTS.map((s, i) => button(`slot:${i}`, `<small>${SLOT_NAMES[s]}</small><b>${esc(all[i]!.find((p) => p.id === fit[i])?.name ?? (all[i]!.length ? "Empty" : "Nothing fits"))}</b>`, { on: i === at, off: !all[i]!.length })).join("");
-  const options = [{ id: 0, name: "Nothing", summary: "The gun as it comes" }, ...all[at]!].map((p) => button(`part:${at}:${p.id}`, `<b>${esc(p.name)}</b><small>${esc(p.summary)}</small>${changesBetween(bare, v.shop.gun(weapon, packFit(withPart(fit, at, p.id)))).map(changeHtml).join("")}`, { on: fit[at] === p.id })).join("");
+  const at = all[v.slot]?.length ? v.slot : all.findIndex((p) => p.length > 0), name = slotName(weapon, FIT_SLOTS[at]!), bare = v.shop.gun(weapon, packFit(withPart(fit, at, 0)));
+  const tabs = FIT_SLOTS.map((s, i) => button(`slot:${i}`, `<small>${slotName(weapon, s)}</small><b>${esc(all[i]!.find((p) => p.id === fit[i])?.name ?? (all[i]!.length ? "Empty" : "Nothing fits"))}</b>`, { on: i === at, off: !all[i]!.length })).join("");
+  const options = [{ id: 0, name: "Nothing", summary: "Leave this slot empty" }, ...all[at]!].map((p) => button(`part:${at}:${p.id}`, `<b>${esc(p.name)}</b><small>${esc(p.summary)}</small>${changesBetween(bare, v.shop.gun(weapon, packFit(withPart(fit, at, p.id)))).map(changeHtml).join("")}`, { on: fit[at] === p.id })).join("");
   return `<div class="slots" role="group" aria-label="Places for attachments">${tabs}</div><div class="locker parts" role="group" aria-label="${name}">${options}</div>`;
 }
 /** Every number of the gun as it is now, and beside it what the attachments changed. */
@@ -44,7 +45,8 @@ function statsHtml(v: ClassView, c: ClassSetup, hand: GunSlot): string {
 export function gunHtml(v: ClassView, hand: GunSlot): string {
   const c = activeClass(v.set), { weapon } = c[hand], picture = (i: number): string => (v.pictures[i] ? `<img src="${v.pictures[i]}" alt="">` : "");
   return `<div class="guns" role="group" aria-label="${PAGES[hand]} weapon">${gunsFor(hand).map((i) => button(`gun:${i}`, `${picture(i)}<b>${gunName(i)}</b>`, { on: i === weapon })).join("")}</div>
-    <h3>Attachments</h3>${partsHtml(v, c, hand)}<h3>${gunName(weapon)}</h3>${statsHtml(v, c, hand)}`;
+    <h3>Attachments<small>${c[hand].fit.filter(Boolean).length} / 4</small></h3>
+    ${button("stock", "Remove all parts", { css: "btn fit", off: !c[hand].fit.some(Boolean) })}${partsHtml(v, c, hand)}${rangeCard(weapon, packFit(c[hand].fit))}<h3>${gunName(weapon)}</h3>${statsHtml(v, c, hand)}`;
 }
 export function perksHtml(v: ClassView): string {
   const { perks } = activeClass(v.set);
