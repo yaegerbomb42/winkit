@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { BTN, CAUSE, CRASH, EV, FL, HEALTH, RIDE, STUNT, VEHICLES, WorldPhysics, initPhysics, meridian, rideFlags, seated, simDiffers, type SimState } from "@winkit/shared";
+import { BTN, CAUSE, CRASH, EV, FL, HEALTH, RIDE, STUNT, VEHICLES, WorldPhysics, initPhysics, meridian, rideFlags, inSeat, simDiffers, type SimState } from "@winkit/shared";
 import { Match } from "../../server/src/game/match";
 import { at, flatWorld, run } from "./helpers";
 import { duel, loadWorlds } from "./harness";
@@ -53,4 +53,4 @@ it.each(LONG)("a long vehicle stops with its nose at the wall and not in it, and
   const t = drive(kind, -29.5 + radius + 0.4); t.rideYaw = Math.PI / 2; for (let i = 0; i <= 30; i++) { t.rideYaw = Math.PI / 2 - (i / 30) * (Math.PI / 2); run(t, walled, 2, {}); } run(t, walled, 30, {}); expect(t.z + 29.5).toBeGreaterThan(half + radius - 0.12);
 });
 it("drives past a wall at a shallow angle without getting stuck on it", () => { const s = drive(RIDE.suv, -24); s.x = -30; s.rideYaw = -Math.PI / 2 + 0.25; run(s, walled, 150, { my: 1 }); expect(s.x).toBeGreaterThan(-5); });
-it("who drives the truck is hit in the cabin and not in the middle of the bed", () => { const e = seated({ id: 1, flags: rideFlags(RIDE.truck), x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 2.1, weapon: 0, size: 1, head: 0 }); expect(e.z).toBeCloseTo(-VEHICLES[RIDE.truck]!.sit!, 5); expect(seated({ ...e, z: 0, flags: 0 }).z).toBe(0); });
+it("who drives the truck is hit in the cabin and not in the middle of the bed", () => { const e = inSeat({ id: 1, flags: rideFlags(RIDE.truck), x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 2.1, weapon: 0, size: 1, head: 0 }); expect(e.z).toBeCloseTo(-VEHICLES[RIDE.truck]!.sit!, 5); expect(inSeat({ ...e, z: 0, flags: 0 }).z).toBe(0); });

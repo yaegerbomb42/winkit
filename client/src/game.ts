@@ -6,7 +6,7 @@ import { flung } from "./render/fling";
 import { chassisOf, driving } from "./render/vehicles";
 import * as THREE from "three";
 import {
-  BELL, BTN, CAUSE, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, cleanMapId, mapById, type MapId, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
+  BELL, BTN, CAUSE, inSeat, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, cleanMapId, mapById, type MapId, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
   unpackClip, type MateRow, type Solid, type Crate, type EntitySample, type KillClip, type Purse, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { whyNot } from "./build-bar";
@@ -426,7 +426,7 @@ export class Game {
     const s = this.predict.cur, g = gunOf(s.weapon, s.fit), fx = this.view.effects; let { ox, oy, oz } = this.predict.out, gone = 0, from: Vec3 = m;
     for (let leg = 0; ; leg++) {
       const w = this.phys.castShot(ox, oy, oz, dx, dy, dz, g.range - gone), wall = w ? { ...w } : null; let dist = wall?.distance ?? g.range - gone, body = false;
-      for (const [id, t] of this.remote.tracks) { if (!t.shown || this.friend(id)) continue; const h = rayBody(t.out, ox, oy, oz, dx, dy, dz, dist, mega ? POWER.megaRadius : 0); if (h) { dist = h.distance; body = true; } }
+      for (const [id, t] of this.remote.tracks) { if (!t.shown || this.friend(id)) continue; const h = rayBody(rideOf(t.out.flags) ? inSeat({ ...t.out }) : t.out, ox, oy, oz, dx, dy, dz, dist, mega ? POWER.megaRadius : 0); if (h) { dist = h.distance; body = true; } }
       const end = { x: ox + dx * dist, y: oy + dy * dist, z: oz + dz * dist }; if (s.weapon !== WP.knife) fx.tracer(from, end, mega, s.weapon === WP.rail || s.weapon === WP.coil); fx.impact(end, wall?.nx ?? 0, wall?.ny ?? 0, wall?.nz ?? 0, body ? SURFACE_BODY : wall ? wall.material : SURFACE_NONE, dist < 25, mega);
       if (!heard) { /* Its neighbours speak for it */ } else if (body) this.audio.at("flesh", end, 0.7, 60); else if (wall) { this.audio.at(impactSound(wall.material), end, s.weapon === WP.minigun ? 0.4 : 0.7, 34); if (mega) this.audio.at("ricochet", end, 0.6, 60, 0.8); }
       if (body || !wall || !mega || leg >= POWER.bounces) return;

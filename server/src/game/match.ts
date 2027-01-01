@@ -1,6 +1,6 @@
 import {
   ARMOR_MAX, BODY, CAUSE, FL, DIVE, DT, FILM, FUEL, MODE, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, QUIET, POWER, PW,
-  REGION, REPLAY, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, TEAM, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim, seated, gunOf, packClip,
+  REGION, REPLAY, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, TEAM, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim, inSeat, gunOf, packClip,
   BUYBACK, MODE_DIVE, allied, cleanWish, createFlight, createStepOut, placeAmongPeople, sidesOf, createZone, aloft, board, flightTime, defaultBuildRules, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName, tuningOf,
   stepPlayer, swapHands, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
   type Command, type Drop, type MateRow, type Mode, type TeamJoin, type EntitySample, type Flight, type Flyer, type KillClip, type MatchFacts, type MatchSettings, type Phase, type Resting, type ServerMessages, type ShotEvent,
@@ -501,7 +501,7 @@ export class Match {
     let who: Player | null = null, distance = max, region = 0;
     for (const q of this.players.values()) {
       if (q.id === p.id || !q.alive || allied(q, p)) continue; // Shots pass through whoever is on your side
-      const pose = q.poseAt(seen, this.pose), h = pose && rayBody(seated(pose), ox, oy, oz, dx, dy, dz, distance, fat);
+      const pose = q.poseAt(seen, this.pose), h = pose && rayBody(inSeat(pose), ox, oy, oz, dx, dy, dz, distance, fat);
       if (h) { distance = h.distance; region = h.region; who = q; }
     }
     return who ? { who, distance, region } : null;

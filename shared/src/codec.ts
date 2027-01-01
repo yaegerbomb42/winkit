@@ -152,4 +152,4 @@ export function writeSnapshotHead(w: Writer, tick: number, ack: number, health: 
   if (self) writeSim(w, self);
 }
 /** Moves a pose from the middle of a vehicle to where its driver sits: in a truck that is well in front. */
-export function seated(e: EntitySample): EntitySample { const sit = VEHICLES[rideOf(e.flags)]?.sit ?? 0, head = e.head ?? 0; if (sit) { e.x -= Math.sin(head) * sit; e.z -= Math.cos(head) * sit; } return e; }
+export function inSeat(e: EntitySample): EntitySample { const sit = VEHICLES[rideOf(e.flags)]?.sit ?? 0, head = e.head ?? 0; if (sit) { e.x -= Math.sin(head) * sit; e.z -= Math.cos(head) * sit; } return e; }
