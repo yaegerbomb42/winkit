@@ -14,6 +14,8 @@ export * from "./map/props";
 export * from "./map/canyon";
 export { cableAt, cableLine } from "./map/bridge";
 export * from "./map/meridian";
+export * from "./map/farwake/farwake";
+export * from "./map/atlas";
 export * from "./solid";
 export * from "./building";
 export * from "./structure";

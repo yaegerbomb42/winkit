@@ -1,8 +1,16 @@
+import { PUBLIC_SIZE } from "./constants";
+
 /*
  * Teams of up to four, beside the game everybody plays alone. A team has a number from 1; 0 is somebody on their own.
  * Friends come together as a party: they gather in a room of their own before a match and go in side by side.
  */
-export type Mode = "solo" | "teams";
+export type Mode = "solo" | "teams" | "farwake";
+/** Every kind of public match. Farwake is everybody for themselves on a map of its own. */
+export const ALL_MODES: readonly Mode[] = ["solo", "teams", "farwake"];
+export const FARWAKE_MATCH = {
+  /** People and bots in one while bots play: its valley is smaller. */ size: 24,
+  /** With this many people nobody needs bots any more. */ crowd: 4,
+} as const;
 export const TEAM = {
   /** People in one team, and so in a party. */ most: 4,
   /** Everybody in a public teams match: twelve full teams. */ size: 48,
@@ -15,7 +23,9 @@ export interface TeamJoin {
 }
 /** The same, checked. */
 export interface Wish { party: string; size: number; fill: boolean }
-export const cleanMode = (v: unknown): Mode => (v === "teams" ? "teams" : "solo");
+export const cleanMode = (v: unknown): Mode => ALL_MODES.find((m) => m === v) ?? "solo";
+/** How many people and bots together start a public match of this kind in which so many people wait. */
+export const headcount = (mode: Mode, people: number): number => (mode === "teams" ? TEAM.size : mode === "solo" ? PUBLIC_SIZE : people >= FARWAKE_MATCH.crowd ? people : FARWAKE_MATCH.size);
 const PARTY = new RegExp(`^[A-Z2-9]{${TEAM.code}}$`), MATCH = /^[A-Z2-9]{6}$/;
 export const isPartyCode = (v: unknown): boolean => typeof v === "string" && PARTY.test(v);
 export const isMatchCode = (v: unknown): v is string => typeof v === "string" && MATCH.test(v);
@@ -25,10 +35,10 @@ export function cleanWish(o: TeamJoin | null | undefined): Wish {
 }
 
 /**
- * Whether one more public match of this kind may open, with these running and room for `limit`. The last place is kept
- * for the other kind, so that people who want teams and people who want to play alone never lock each other out.
+ * Whether one more public match of this kind may open, with these running and room for `limit`. A place is kept for
+ * every other kind that has none, so that people who want different games never lock each other out.
  */
-export const mayOpen = (mode: Mode, open: readonly Mode[], limit: number): boolean => open.length < limit && open.filter((m) => m === mode).length < Math.max(1, limit - 1);
+export const mayOpen = (mode: Mode, open: readonly Mode[], limit: number): boolean => open.length < limit && (!open.includes(mode) || limit - open.length > ALL_MODES.filter((m) => m !== mode && !open.includes(m)).length);
 
 interface Member { id: number; team: number }
 /** Two different people on the same side. */

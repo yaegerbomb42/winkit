@@ -28,7 +28,7 @@ To use your own name: `WINKIT_HOST=play.example.com ./deploy/vps.sh`.
 
 ### Farwake, the second game
 
-The same `./deploy/vps.sh` also starts Farwake at `/farwake/` and puts a small Play Farwake button in the menu. It needs no new port, name, certificate or change to your web server: the game server hands everything under `/farwake/` to a second container.
+The same `./deploy/vps.sh` also starts Farwake at `/farwake/` and puts a small Farwake survival button in the menu. It needs no new port, name, certificate or change to your web server: the game server hands everything under `/farwake/` to a second container.
 
 - **It can't take Battle Royale down.** It has its own container with at most 0.8 of a core, 640 MB and 24 players, and comes last when the machine is busy. If it does not build, start or answer, its page says it is resting and nothing else changes.
 - **Its world** is in the Docker volume `winkit_farwake`. A copy: `docker compose --profile farwake exec farwake node --no-warnings -e "new (require('node:sqlite').DatabaseSync)('/data/alder.sqlite').exec(\"VACUUM INTO '/data/copy.sqlite'\")"`, then `docker compose --profile farwake cp farwake:/data/copy.sqlite .`
@@ -61,7 +61,7 @@ WINKIT_HOST=play.example.com docker compose --profile tls up -d --build   # with
 | `PORT` | server | 2567 | |
 | `HOST` | server | 0.0.0.0 | Address to listen on |
 | `STATIC_DIR` | server | none | Folder of the built client to serve |
-| `LOBBIES` | server | 3 | Public matches at once, solo and teams together, up to 50 people each. The last place is kept for the kind that has none. When all are running, whoever comes watches one and plays the next |
+| `LOBBIES` | server | 4 | Public matches at once, solo, teams and Farwake together, up to 50 people each. A place is kept for every kind that has none. When all are running, whoever comes watches one and plays the next |
 | `PRIVATE_ROOMS` | server | 2 | Private and practice matches at once; further ones are refused politely |
 | `WORKERS` | server | 1 | Game processes. Each uses one core and runs its share of the matches; `deploy/vps.sh` picks all cores but one |
 | `BUILD_CHARGES`, `BUILD_RECHARGE` | server | 12, 4 | Building charges somebody holds at most, and the seconds until one comes back |

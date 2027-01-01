@@ -398,6 +398,18 @@ const scenarios = {
     await c.page.waitForSelector(".quit", { timeout: 15000 }); await c.click(".quit"); await c.click(".joinb"); await c.page.fill(".code", "ZZZZZZ"); await c.page.press(".code", "Enter"); await until(async () => /No match/.test(await c.page.textContent(".error")), "wrong code message"); ok("a wrong code is explained"); clean(b); await close(a, b, c);
   },
 
+  async farwake(ok) { // The other map: its own public matches, quick building on it, and back again
+    const a = await player("Fay", { w: 1280, h: 720, preset: process.env.LOOK ?? "low" }), key = (k) => a.page.keyboard.press(k); await a.click('[data-mode="farwake"]'); await a.shot("farwake-menu"); check(/4 people/.test(await a.page.textContent(".lede")), "says when the bots go"); await a.click(".play");
+    await until(() => a.g((g) => g.me && g.state?.code), "in a match", 60000); const m = matchOf(await a.g((g) => g.state.code)), id = await idOf(a); check((await a.g((g) => g.map.id)) === "farwake" && m.phys.map.id === "farwake", "the same map on both sides"); await sleep(900); await a.shot("farwake-lobby"); ok("a public Farwake match opens on its own map");
+    m.phaseEnd = Math.min(m.phaseEnd, m.tickNo + 30); await until(() => m.phase === "countdown", "countdown", 20000); check(m.players.size === 24, "bots fill it up", m.players.size); await until(() => m.phase === "live", "live", 20000); m.zone.start = m.tickNo + 1e7; await a.enter(); await sleep(900); await a.shot("farwake-plane"); ok("one person plays against 23 bots");
+    const foe = m.join(99, "Zed", true); foe.team = 0; foe.alive = true; foe.place = 0; foe.late = false; foe.protectedUntil = Infinity; for (const p of [...m.players.values()]) if (p.bot && p.id !== 99) m.leave(p.id); place(m, 99, 140, 110);
+    for (const [name, x, z, tx, ty, tz] of [["dam", -30, -28, -10, 4, -80], ["hall", 20, 32, 20, 5, -6], ["hamlet", -64, 22, -95, 2, 8], ["mill", -52, 62, -78, 3, 76], ["quarry", 78, 84, 98, 5, 62], ["yard", 82, -14, 102, 3, -32], ["woods", 60, 46, -20, 3, -40], ["map", -34, 22, -10, 3, -80]]) { place(m, id, x, z); await arrived(a, m, id); await a.aim(tx, ty, tz); await sleep(500); if (name === "map") await a.page.keyboard.down("m"); await sleep(250); await a.shot(`farwake-${name}`); if (name === "map") { await a.page.keyboard.up("m"); await key("m"); } }
+    place(m, id, 24, 8); await sleep(900); await a.aim(30, 4, -10); await sleep(500); await a.shot("farwake-inside"); place(m, id, -20, -79.8, 7); await sleep(900); await a.aim(20, 3, 0); await sleep(400); await a.shot("farwake-crest"); ok("its places can be stood in and seen");
+    place(m, id, -34, 22); await arrived(a, m, id); await a.aim(-34, 1.6, 10); await key("q"); await until(() => a.g((g) => g.input.building && g.building.ghost), "a piece in hand"); await until(() => a.g((g) => g.building.ghost.why === null), "room for a wall", 4000); await a.shoot(300); await until(() => a.g((g) => g.phys.pieces === 1), "the wall stands on the page"); check(m.building.rows().length === 1, "and on the server"); await a.shot("farwake-built"); await key("q"); ok("quick building works there in a fight");
+    await a.g((g) => g.leave()); await a.page.waitForSelector(".play"); await a.click('[data-mode="solo"]'); await a.click(".practice"); await until(() => a.g((g) => g.me && g.state?.code), "practice room", 60000); await until(() => a.g((g) => g.alive && g.predict.active), "alive"); check((await a.g((g) => g.map.id)) === "meridian", "back on the first map"); await sleep(600); await a.shot("farwake-back"); ok("the next match may be on the other map again"); clean(a); await close(a);
+    const t = await player("Ida", { touch: true, w: 360, h: 740, extra: { mode: "farwake" } }); await t.shot("farwake-phone"); const out = await t.page.evaluate(() => [...document.querySelectorAll("[data-mode], [data-mode] *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1 || e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent)); check(!out.length, "three kinds fit a phone", out); clean(t); await close(t); ok("the three kinds fit a phone");
+  },
+
   async building(ok) {
     const a = await player("Bob", { w: 1100, h: 700 }); await a.click(".practice"); const code = await until(() => a.g((g) => g.me && g.state?.code), "practice room"), m = matchOf(code), me = () => m.players.get(1); await a.enter(); await until(() => a.g((g) => g.alive && g.predict.active), "alive");
     const pieces = () => m.building.rows(), key = (k) => a.page.keyboard.press(k), turn = async (yaw, pitch) => { await a.g((g, [y, p]) => { g.input.yaw = y; g.input.pitch = p; }, [yaw, pitch]); await sleep(120); };
@@ -478,7 +490,7 @@ const scenarios = {
 };
 
 /** Scenarios that press Play and so share the public matches. */
-const PUBLIC = new Set(["matchmaking", "teams", "bots", "plane", "drive", "pileup", "season", "standings"]);
+const PUBLIC = new Set(["matchmaking", "teams", "farwake", "bots", "plane", "drive", "pileup", "season", "standings"]);
 const pick = process.argv.slice(2), names = pick.length ? pick : Object.keys(scenarios), bank = new FakeStripe(), srv = await openShop(), t0 = Date.now(), failed = [];
 const queue = [...names];
 await Promise.all(Array.from({ length: Math.min(Number(process.env.E2E_PARALLEL) || 2, names.length) }, async () => { for (let n; (n = queue.shift()); ) try { const go = () => tidily(() => scenarios[n]((t) => pass(n, t))); await (PUBLIC.has(n) ? inTurn(go) : go()); } catch (e) { failed.push(n); console.log(`FAIL  [${n}] ${e.stack.split("\n").slice(0, 4).join("\n")}`); } }));

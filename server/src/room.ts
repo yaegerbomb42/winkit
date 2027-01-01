@@ -3,8 +3,8 @@ import { randomInt } from "node:crypto";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
 import {
-  MAX_PLAYERS, PUBLIC_SIZE, TEAM, cleanMode, mayOpen, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isPass, meridian, packLook, readCommand,
-  type ClientMessages, type JoinOptions, type LobbyInfo, type MatchFacts, type Mode, type ServerMessages,
+  MAP_IDS, MAX_PLAYERS, cleanMode, headcount, mapById, mapIdOf, mayOpen, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isPass, packLook, readCommand,
+  type ClientMessages, type JoinOptions, type LobbyInfo, type MapId, type MatchFacts, type Mode, type ServerMessages,
 } from "@winkit/shared";
 import { logFault } from "./faults";
 import { practice } from "./game/practice";
@@ -23,20 +23,17 @@ export const PlayerInfo = schema({
 export type PlayerInfo = SchemaType<typeof PlayerInfo>;
 export const RoomState = schema({
   phase: t.string(), phaseEnd: t.uint32(),
-  host: t.uint8(), code: t.string(), isPrivate: t.boolean(), timeLimit: t.uint16(), players: t.map(PlayerInfo), practice: t.boolean(), teams: t.boolean(),
+  host: t.uint8(), code: t.string(), isPrivate: t.boolean(), timeLimit: t.uint16(), players: t.map(PlayerInfo), practice: t.boolean(), teams: t.boolean(), /** Which map it is on. */ map: t.string(),
   /** The weather, and who won the match before. */
   sky: t.uint8(), champion: t.uint8(),
 }, "RoomState");
 export type RoomState = SchemaType<typeof RoomState>;
 
-/** Static collision is immutable, so one copy serves every room. */
-let shared: WorldPhysics | null = null;
-const world = () => (shared ??= new WorldPhysics(meridian()));
-/** Ways through that world are the same for every room too, and are remembered once found. */
-let ways: Nav | null = null;
-const nav = () => (ways ??= new Nav(world()));
+/** Static collision is immutable, so one copy of each map serves every room on it. */
+const worlds = new Map<MapId, { phys: WorldPhysics; /** Ways through it, remembered once found. */ nav: Nav }>();
+const placeOf = (id: MapId): { phys: WorldPhysics; nav: Nav } => { const had = worlds.get(id); if (had) return had; const phys = new WorldPhysics(mapById(id)), made = { phys, nav: new Nav(phys) }; worlds.set(id, made); return made; };
 /** Gets the slow part over with before anybody plays. Needs the physics engine. */
-export const prepareWorld = (): void => nav().survey();
+export const prepareWorld = (): void => { for (const id of MAP_IDS) placeOf(id).nav.survey(); };
 /** Season progress. In memory until the server says where to keep it. */
 let store: Store | null = null;
 export const useStore = (s: Store): void => { store = s; };
@@ -55,8 +52,8 @@ export const CODE_LENGTH = 6;
 const newCode = () => Array.from({ length: CODE_LENGTH }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("");
 const SPECTATOR_SLOTS = 4;
 const limit = (value: string | undefined, otherwise: number): number => { const n = Number(value); return value && Number.isInteger(n) && n >= 0 ? n : otherwise; };
-/** Three big public matches, of which the last place is kept for the kind that has none, and a few small private or practice ones that never take their place. Refuse more rather than slow down the running ones. */
-export const LOBBIES = limit(process.env.LOBBIES, 3), PRIVATE_ROOMS = limit(process.env.PRIVATE_ROOMS, 2);
+/** Four big public matches, with a place kept for every kind that has none, and a few small private or practice ones that never take their place. Refuse more rather than slow down the running ones. */
+export const LOBBIES = limit(process.env.LOBBIES, 4), PRIVATE_ROOMS = limit(process.env.PRIVATE_ROOMS, 2);
 /** One of several processes only counts its own; whoever stands in front of them looks after the kinds. */
 const freeFor = (mode: Mode): boolean => (process.env.WORKER === "1" ? lobbies.size < LOBBIES : mayOpen(mode, [...lobbies].map((r) => r.mode), LOBBIES));
 const RULES_OF_BUILDING = buildRules(process.env);
@@ -77,19 +74,19 @@ export class MatchRoom extends Room<{ state: RoomState }> {
 
   async onCreate(o: JoinOptions) {
     if (draining() && !o?.private && !o?.practice) throw new ServerError(4110, "Updating between matches");
-    const practising = o?.practice === true, isPrivate = practising || o?.private === true; this.mode = practising ? "solo" : cleanMode(o?.mode);
+    const practising = o?.practice === true, isPrivate = practising || o?.private === true; this.mode = practising && o?.mode === "teams" ? "solo" : cleanMode(o?.mode); const map = mapIdOf(this.mode), place = placeOf(map);
     if (isPrivate ? sideRooms.size >= PRIVATE_ROOMS : !freeFor(this.mode)) throw new ServerError(4110, "The server is busy");
     this.maxClients = isPrivate ? MAX_PLAYERS + SPECTATOR_SLOTS : MAX_PLAYERS;
     this.maxMessagesPerSecond = 300;
     this.patchRate = 100;
     this.roomId = newCode(); // The room id is the invite code.
     const turn = opened++ % TURNS;
-    this.match = new Match({ isPrivate, turn, mode: this.mode, drop: !practising, build: RULES_OF_BUILDING, ...(isPrivate ? {} : { staff: () => this.staff(), settled: (id, facts) => this.settled(id, facts) }) }, world(), {
+    this.match = new Match({ isPrivate, turn, mode: this.mode, drop: !practising, build: RULES_OF_BUILDING, ...(isPrivate ? {} : { staff: () => this.staff(), settled: (id, facts) => this.settled(id, facts) }) }, place.phys, {
       send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
     });
-    if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), nav().forMatch(this.match.phys)); lobbies.add(this); } else sideRooms.add(this);
+    if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), place.nav.forMatch(this.match.phys)); lobbies.add(this); } else sideRooms.add(this);
     const s = new RoomState();
-    s.code = this.roomId; s.isPrivate = isPrivate; s.practice = practising; s.teams = this.mode === "teams"; s.timeLimit = this.match.settings.timeLimit; s.sky = s.champion = 0; s.players = new MapSchema<PlayerInfo>();
+    s.code = this.roomId; s.isPrivate = isPrivate; s.practice = practising; s.teams = this.mode === "teams"; s.map = map; s.timeLimit = this.match.settings.timeLimit; s.sky = s.champion = 0; s.players = new MapSchema<PlayerInfo>();
     this.state = s;
     await this.setMetadata({ mode: this.mode }); // What people are matched by, said even where a page did not
     if (isPrivate) await this.setPrivate(true);
@@ -161,15 +158,15 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   private forget(id: number): void {
     const k = this.known.get(id); if (!k) return; this.known.delete(id); attempt("Time played was not counted", () => saved().stay(k.key, (Date.now() - k.since) / 1000));
   }
-  /** Bots for every place nobody took. */
-  private staff(): void { this.crew?.staff(this.mode === "teams" ? TEAM.size : PUBLIC_SIZE); }
+  /** Bots for every place nobody took; in Farwake none at all once enough people are here. */
+  private staff(): void { this.crew?.staff(headcount(this.mode, this.match.people.length)); }
   /** Somebody came or went after the bots were called in, but before the fight. */
   private restaff(): void { if (this.match.phase === "countdown" && this.match.people.length) this.staff(); }
   /** The id for somebody new, or 0 when there is no place. People come first: in a full match a bot gives up its place. */
   private seat(): number {
     const m = this.match;
     if (m.people.length >= MAX_PLAYERS) return 0;
-    if (this.crew && this.mode === "solo" && !this.running && m.players.size >= PUBLIC_SIZE) return this.crew.dismiss();
+    if (this.crew && this.mode !== "teams" && !this.running && m.players.size >= headcount(this.mode, m.people.length)) return this.crew.dismiss();
     let id = 1; while (m.players.has(id)) id++;
     return id;
   }

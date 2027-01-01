@@ -1,6 +1,6 @@
 import { soar, type Fling } from "./fling";
 import * as THREE from "three";
-import { FL, SCOPED, clamp, gunOf, lerp, type EntitySample, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
+import { FL, SCOPED, clamp, gunOf, lerp, type EntitySample, type GameMap, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
 import type { Light } from "../lens";
 import { QUALITY, pickPreset, settings, type Quality } from "../settings";
 import { AdaptiveScale } from "./adaptive";
@@ -68,6 +68,12 @@ export class View {
     this.renderer.compile(this.scene, this.camera); this.renderer.compile(this.vm.scene, this.vm.camera);
     this.renderer.render(this.scene, this.camera); this.scene.remove(s.root); this.built.warm(false); this.renderer.shadowMap.needsUpdate = true;
   }
+  /** Shows another map, built on the first visit. Nobody is in a match meanwhile. */
+  async travel(map: GameMap, phys: WorldPhysics): Promise<void> {
+    const { group } = await this.world.load(map, phys); if (!this.still.has(group)) { keepStill(group); this.still.add(group); }
+    this.drums.remove(); this.birds.remove(); this.drums = new Drums(this.scene, map.fuel); this.birds = new Birds(this.scene, map); this.world.show(this.camera); this.renderer.compile(this.scene, this.camera);
+  }
+  private still = new WeakSet<THREE.Object3D>();
   /** The weather the server chose for this match; 0 behind the menus. */
   setSky(n: number): void { if (n === this.sky) return; this.sky = n; this.world.setSky(n); this.vm.scene.environmentIntensity = this.scene.environmentIntensity; }
   private sky = 0;

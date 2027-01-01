@@ -3,7 +3,7 @@ import { ClassCall } from "./class-call";
 import { flung } from "./render/fling";
 import * as THREE from "three";
 import {
-  BELL, BTN, CAUSE, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
+  BELL, BTN, CAUSE, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, cleanMapId, mapById, type MapId, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
   unpackClip, type MateRow, type Solid, type Crate, type EntitySample, type KillClip, type Purse, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { whyNot } from "./build-bar";
@@ -58,7 +58,7 @@ const REPLAY_AFTER = 1100, SKIP_AFTER = 0.35;
 
 /** Glues input, prediction, remote players, rendering, sound and HUD into one frame. */
 export class Game {
-  readonly phys = new WorldPhysics(meridian()).fork(); private built = new Built(this.phys);
+  readonly phys = new WorldPhysics(mapById("meridian")).fork(); private built = new Built(this.phys);
   readonly building = new BuildMode(this.phys, this.built, { ask: (p) => this.net.send("build", p), refused: (why) => { this.ui.notice(whyNot(why)); this.audio.play("dry", 0.5); } });
   get map() { return this.phys.map; }
   readonly audio = new AudioSystem(() => this.phys);
@@ -120,11 +120,23 @@ export class Game {
     this.season.latest = null; this.mates.clear(); this.sides = 0;
     this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.calls.reset(); this.classCall.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.chat.stop(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
+  /** The maps as they were built: each is needed again and again. */
+  private worlds = new Map<MapId, WorldPhysics>([["meridian", this.phys.shared]]); private road: Promise<void> = Promise.resolve();
+  /** Goes to the map a match is on, one trip after another. */
+  private travel(to: string): Promise<void> {
+    const id = cleanMapId(to); return (this.road = this.road.catch(() => {}).then(async () => {
+      if (this.map.id === id) return; if (!this.worlds.has(id)) this.ui.notice(`Getting ${mapById(id).name} ready…`); const world = this.worlds.get(id) ?? new WorldPhysics(mapById(id)); this.worlds.set(id, world);
+      await this.view.travel(world.map, world); this.phys.travel(world); this.settle();
+    }));
+  }
+  /** What is laid out after the map. */
+  private settle(): void { this.lobby.stage = this.map.stage; this.view.loose.setMap(this.map, []); this.strides.clear(); }
   leave() { this.net.leave(); this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.showMenu(); }
 
   private handlers(): Handlers {
     const h: Handlers = {
       snapshot: (b) => this.onSnapshot(readSnapshot(b)),
+      arrive: (map) => this.travel(map),
       state: (s) => { this.state = s; this.onState(s); this.ui.roster(); },
       welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : portal.outdated); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = this.drop.me = m.id; this.drop.set(m.flight, m.id); void this.voice.apply(); this.built.set(m.pieces); this.building.welcome(m.rules, m.full); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.gadgets.reset(m.cams); this.view.smoke.set(m.smoke); this.chat.start(m.chat); this.ui.roster(); },
       purse: (m) => { this.purse = m; }, back: (m) => this.cameBack(m),
@@ -414,7 +426,7 @@ export class Game {
 
   // ---- Frame
 
-  start() { this.lobby.stage = this.map.stage; this.view.loose.setMap(this.map, []); this.last = performance.now(); const loop = () => { requestAnimationFrame(loop); this.frame(); }; requestAnimationFrame(loop); }
+  start() { this.settle(); this.last = performance.now(); const loop = () => { requestAnimationFrame(loop); this.frame(); }; requestAnimationFrame(loop); }
 
   /** What a games portal around us wants to know. */
   private tellPortal(): void { const s = this.state; portal.playing(this.phase === "live" && !this.ended && (this.alive || aloft(this.predict.cur)) && this.input.captured); portal.room(s?.code ?? null, !!s && !s.practice && this.phase === "waiting"); }
@@ -581,10 +593,10 @@ export class Game {
   /** Name of the person being watched, if there is one. */
   get watching() { return this.canSwitchWatch && this.canWatch(this.watch) ? this.nameOf(this.watch, "") : ""; }
 
-  /** Slow pass round the canyon and its bridge behind the menus. */
+  /** Slow pass round the middle of the map behind the menus. */
   private menuCamera(dt: number, draw = true) {
     this.menuT += dt; const t = this.menuT * 0.035 + 0.55, cam = this.view.camera;
-    cam.position.set(Math.cos(t) * 66, 27 + Math.sin(t * 1.7) * 3, Math.sin(t) * 74); cam.up.set(0, 1, 0); cam.lookAt(0, 3, 0); cam.updateMatrixWorld(); this.view.setFov(66);
+    cam.position.set(Math.cos(t) * 66, (this.map.canyon ? 27 : 36) + Math.sin(t * 1.7) * 3, Math.sin(t) * 74); cam.up.set(0, 1, 0); cam.lookAt(0, 3, 0); cam.updateMatrixWorld(); this.view.setFov(66);
     this.view.loose.update(dt, performance.now(), cam.position, this.phys, () => false); if (draw) { this.handsFree(); this.view.render(dt, this.phys, null, 0, 0); this.ui.scope(false); }
   }
   /** Markers over people: bots in sight, whoever is talking, and everyone when watching. */

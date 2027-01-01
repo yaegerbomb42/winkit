@@ -33,8 +33,8 @@ const turnOf = ({ yaw, pitch }: MapBox): RAPIER.Rotation => {
  * and, being plain arithmetic on shared code, predicts identically on both ends.
  */
 export class WorldPhysics {
-  readonly rapier: RAPIER.World;
-  readonly ladders: Ladder[];
+  rapier: RAPIER.World;
+  ladders: Ladder[];
   private materials = new Map<number, number>();
   private walls = new Map<number, Solid>();
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
@@ -48,9 +48,9 @@ export class WorldPhysics {
   private own: Pieces | null = null;
   private near: Solid[] = [];
   /** The map as all matches share it, without anything that was put up. */
-  readonly shared: WorldPhysics;
+  shared: WorldPhysics;
 
-  constructor(readonly map: GameMap, base?: WorldPhysics) {
+  constructor(public map: GameMap, base?: WorldPhysics) {
     this.shared = base?.shared ?? this; this.ladders = map.ladders;
     this.rapier = base?.rapier ?? new RAPIER.World({ x: 0, y: 0, z: 0 });
     this.ox = -map.bounds.x - 8; this.oz = -map.bounds.z - 8;
@@ -63,6 +63,11 @@ export class WorldPhysics {
 
   /** The same map for one match, which can put things up in it. Costs next to nothing. */
   fork(): WorldPhysics { return new WorldPhysics(this.map, this); }
+  /** Takes this fork to another map, for whoever holds on to it: a browser goes from match to match with the same one. */
+  travel(to: WorldPhysics): void {
+    if (!this.own) throw new Error("Every match shares this map: only a fork can go to another");
+    const { map, shared, ladders, rapier, materials, walls, grid, looks, gw, gh, ox, oz } = to.shared; Object.assign(this, { map, shared, ladders, rapier, materials, walls, grid, looks, gw, gh, ox, oz, own: new Pieces(), near: [] });
+  }
   /** Puts something up in this match, or replaces what had that number. Numbers start at 1. */
   putPiece(piece: number, boxes: readonly MapBox[]): void {
     if (!this.own) throw new Error("The map is shared by every match: fork it before putting anything up");

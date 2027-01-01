@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client, type Room } from "@colyseus/sdk";
-import { KIND, MAX_PLAYERS, MOVE, MSG, TIME_CHOICES, WEAPONS, Writer, buildMapMeshes, defaultSettings, meridian, readSnapshot, voiceGain, writeCommand, type JoinOptions, type PieceRow, type ServerMessages, type Snapshot } from "@winkit/shared";
+import { KIND, MAX_PLAYERS, MOVE, MSG, TIME_CHOICES, WEAPONS, Writer, buildMapMeshes, defaultSettings, MAP_IDS, mapById, readSnapshot, voiceGain, writeCommand, type JoinOptions, type PieceRow, type ServerMessages, type Snapshot } from "@winkit/shared";
 import { Online, until, type Guest } from "./online";
 
 /* Real server, real sockets, no browser: matchmaking, codes, isolation and hostile input. */
@@ -113,8 +113,8 @@ describe("isolation and hostile input", () => {
 });
 
 describe("shipped data and policies", () => {
-  it("the baked light file matches the map", () => {
-    const map = meridian(), verts = buildMapMeshes(map).reduce((n, m) => n + m.position.length / 3, 0);
+  it.each(MAP_IDS)("the baked light file matches the map %s", (id) => {
+    const map = mapById(id), verts = buildMapMeshes(map).reduce((n, m) => n + m.position.length / 3, 0);
     expect(readFileSync(new URL(`../../client/public/${map.id}.light`, import.meta.url)).length).toBe(verts * 2);
   });
   it("voice policy: nearby yes, far no, dead to living no, blocked no", () => {

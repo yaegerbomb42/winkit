@@ -5,9 +5,10 @@ import { Kit, kitMaterial } from "./kit";
 /** What is left of fuel drums that went off: a black, burst shell over the whole one. One draw, and none while all are whole. */
 export class Drums {
   private gone = new Set<number>(); private mesh: THREE.InstancedMesh;
-  constructor(scene: THREE.Scene, private places: readonly Vec3[]) {
+  constructor(private scene: THREE.Scene, private places: readonly Vec3[]) {
     const mat = kitMaterial(false); mat.side = THREE.DoubleSide; this.mesh = new THREE.InstancedMesh(shell(), mat, Math.max(1, places.length)); this.mesh.count = 0; this.mesh.visible = false; this.mesh.frustumCulled = false; scene.add(this.mesh);
   }
+  remove(): void { this.scene.remove(this.mesh); this.mesh.geometry.dispose(); (this.mesh.material as THREE.Material).dispose(); this.mesh.dispose(); }
   /** Returns where it stands, or null when nothing changed. */
   set(i: number, whole: boolean): Vec3 | null {
     const p = this.places[i]; if (!p || this.gone.has(i) !== whole) return null; if (whole) this.gone.delete(i); else this.gone.add(i); this.draw(); return p;

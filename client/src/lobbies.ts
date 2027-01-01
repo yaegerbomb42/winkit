@@ -1,4 +1,5 @@
-import { PUBLIC_SIZE, RULES, TEAM, cleanMode, type LobbyInfo, type Mode, type Phase } from "@winkit/shared";
+import { RULES, cleanMode, headcount, type LobbyInfo, type Mode, type Phase } from "@winkit/shared";
+import { MODES } from "./team-look";
 
 /* The live count on the start menu: when the next match starts, and how many people and bots are in each public one. */
 const EVERY = 4000, TICK = 250, DRIFT = 1500, TIMEOUT = 3500, MOST_ROWS = 6;
@@ -29,7 +30,7 @@ export function nextStart(all: readonly LobbyInfo[]): number | null {
   return open.length ? Math.min(...open) : null;
 }
 export function describeLobby(l: LobbyInfo): { state: string; who: string } {
-  return { state: `${l.mode === "teams" ? "Teams" : "Solo"}, ${STATES[l.phase].toLowerCase()}`, who: `${people(l.people)}, ${l.phase === "waiting" && l.people < (l.mode === "teams" ? TEAM.size : PUBLIC_SIZE) && !l.bots ? "bots join at the start" : l.bots ? bots(l.bots) : "no bots"}` };
+  return { state: `${MODES.find((m) => m.mode === l.mode)!.name}, ${STATES[l.phase].toLowerCase()}`, who: `${people(l.people)}, ${l.phase === "waiting" && l.people < headcount(l.mode, l.people) && !l.bots ? "bots join at the start" : l.bots ? bots(l.bots) : "no bots"}` };
 }
 
 /** Keeps `box` up to date for as long as it is on the page. Stays hidden while the server cannot be asked. */
