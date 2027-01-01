@@ -2,7 +2,7 @@ import { Client, type Room } from "@colyseus/sdk";
 import { MSG, type ClientMessages, type JoinOptions, type Phase, type ServerMessages } from "@winkit/shared";
 
 export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean; bot: boolean; /** What they wear, packed, and how often they have won. */ look: number; wins: number; /** Whose side they are on; 0 without teams. */ team: number }
-export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; practice: boolean; teams: boolean; timeLimit: number; /** The weather, and who won the match before; 0 is nobody. */ sky: number; champion: number; players: Map<string, PlayerRow> }
+export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; practice: boolean; teams: boolean; /** Which map it is on; a server from before there were two does not say. */ map?: string; timeLimit: number; /** The weather, and who won the match before; 0 is nobody. */ sky: number; champion: number; players: Map<string, PlayerRow> }
 
 const TOKEN = "winkit.session";
 /** Where the match server lives. Pages builds set VITE_SERVER_URL; a self-hosted build uses its own origin. */
@@ -10,6 +10,7 @@ export const SERVER_URL: string = import.meta.env.VITE_SERVER_URL || (import.met
 
 export type Handlers = { [K in keyof ServerMessages]: (m: ServerMessages[K]) => void } & {
   snapshot: (b: Uint8Array) => void; state: (s: MatchState) => void; dropped: () => void; restored: () => void; left: (reason: string) => void;
+  /** Gets the map of a match ready. Nothing of the match is heard before that is done. */ arrive: (map: string) => Promise<void>;
 };
 
 /** Every message the server sends. Written as a record so that leaving one out does not compile. */
@@ -39,14 +40,25 @@ export class Net {
     // Stale inputs are worthless after an outage; never replay a backlog.
     room.reconnection.maxEnqueuedMessages = 0; room.reconnection.maxRetries = 12; room.reconnection.minUptime = 0;
     sessionStorage.setItem(TOKEN, room.reconnectionToken);
-    room.onMessage(MSG.snapshot, (b: Uint8Array) => { if (this.room === room) this.h.snapshot(b); });
+    let here = false; const missed: (() => void)[] = [], hear = (fn: () => void): void => { if (this.room !== room) return; if (here) fn(); else missed.push(fn); };
+    const first = new Promise<MatchState | null>((known) => { if (room.state?.code) known(room.state); room.onStateChange((s) => known(s)); room.onLeave(() => known(null)); });
+    room.onMessage(MSG.snapshot, (b: Uint8Array) => { if (here && this.room === room) this.h.snapshot(b); });
     for (const k of Object.keys(HEARD) as (keyof ServerMessages)[])
-      room.onMessage(k, (m: never) => { if (this.room === room) (this.h[k] as (m: never) => void)(m); });
-    room.onStateChange((s) => { if (this.room === room) this.h.state(s); });
+      room.onMessage(k, (m: never) => hear(() => (this.h[k] as (m: never) => void)(m)));
+    room.onStateChange((s) => { if (here && this.room === room) this.h.state(s); });
     room.onDrop(() => { if (this.room === room) this.h.dropped(); });
-    room.onReconnect(() => { if (this.room !== room) return; sessionStorage.setItem(TOKEN, room.reconnectionToken); this.send("hello", {}); this.h.restored(); });
+    // Colyseus installs the rotated token and acknowledges the join after
+    // onReconnect returns. Read it only then, and only for this session.
+    room.onReconnect(() => queueMicrotask(() => {
+      if (this.room !== room) return;
+      sessionStorage.setItem(TOKEN, room.reconnectionToken);
+      if (here) this.send("hello", {});
+      this.h.restored();
+    }));
     room.onLeave((code: number) => { if (this.room !== room) return; this.room = null; sessionStorage.removeItem(TOKEN); this.h.left(code === 1000 || code === 4000 ? "" : "Connection to the match was lost"); });
-    this.send("hello", {});
+    const state = await first; if (!state || this.room !== room) return;
+    try { await this.h.arrive(state.map ?? ""); } catch { if (this.room === room) this.leave(); throw new Error("The map could not be loaded. Try again in a moment."); }
+    if (this.room !== room) return; here = true; this.h.state(room.state); for (const fn of missed.splice(0)) fn(); this.send("hello", {});
   }
   send<K extends keyof ClientMessages>(type: K, msg: ClientMessages[K]) { if (this.room?.connection.isOpen) this.room.send(type as string, msg); }
   command(b: Uint8Array) { if (this.room?.connection.isOpen) this.room.sendBytes(MSG.command, b); }

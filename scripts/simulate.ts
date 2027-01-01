@@ -3,15 +3,16 @@
  *   npm run simulate            8 matches
  *   npm run simulate -- 30      more, for steadier figures
  *   npm run simulate -- 8 100   other matches: the first one's number
+ *   npm run simulate -- 8 1 farwake   on the other map, with as many bots as it gets
  *   npm run simulate -- 8 1 rewards   hands out kill rewards all the time, to compare what each of them does
  * Ends with an error when somebody falls out of the world or a match does not end.
  */
-import { CAUSE, ST, STREAKS, TICK_RATE, WEAPONS, WorldPhysics, aloft, initPhysics, lowestGround, meridian, type ServerMessages } from "@winkit/shared";
+import { CAUSE, ST, STREAKS, TICK_RATE, WEAPONS, WorldPhysics, aloft, initPhysics, lowestGround, farwake, meridian, type ServerMessages } from "@winkit/shared";
 import { Crew } from "../server/src/game/crew";
 import { Match, type MatchSink } from "../server/src/game/match";
 import { Nav } from "../server/src/game/nav";
 
-const BOTS = 50, HOST = 100, LONGEST = 500 * TICK_RATE, SLACK = 1.5;
+const OPTIONS = process.argv.slice(4), FARWAKE = OPTIONS.includes("farwake"), BOTS = FARWAKE ? 24 : 50, HOST = 100, LONGEST = 500 * TICK_RATE, SLACK = 1.5;
 /** All but the vehicles: bots do not drive. */
 const ON_FOOT = STREAKS.map((_, i) => i).filter((i) => i !== ST.atv && i !== ST.car);
 const CAUSES = new Map<number, string>(Object.entries(CAUSE).map(([k, id]) => [id, k === "blast" ? "Fallout" : `Reward: ${k}`]));
@@ -48,14 +49,14 @@ function report(t: Tally): void {
   const out = [`${"Weapon".padEnd(28)}   Kills    Held`, ...rows.map((k) => `${k.padEnd(28)}${share(t.kills.get(k) ?? 0, kills)}${share(t.held.get(k) ?? 0, held)}`),
     `Rewards called in: ${[...t.called].map(([k, n]) => `${k} ${n}`).join(", ") || "none"}`,
     `Kills by them: ${[...t.kills].filter(([k]) => k.startsWith("Reward")).map(([k, n]) => `${k.slice(8)} ${n}`).join(", ") || "none"}`,
-    `Match length: ${t.lengths.join(", ")} s`, `Server time per update: average ${(ms.reduce((a, b) => a + b, 0) / ms.length).toFixed(3)} ms, slowest 1% above ${ms[Math.floor(ms.length * 0.99)]!.toFixed(2)} ms`,
+    `Match length: ${t.lengths.join(", ")} s`, `Server time per update: average ${(ms.reduce((a, b) => a + b, 0) / ms.length).toFixed(3)} ms, p95 ${ms[Math.floor(ms.length * 0.95)]!.toFixed(3)} ms, slowest 1% above ${ms[Math.floor(ms.length * 0.99)]!.toFixed(2)} ms`,
     `Fell out of the world: ${t.falls.length}`, ...t.falls.map((f) => `  ${f}`), `Matches that never ended: ${t.endless.length ? t.endless.join(", ") : 0}`];
   process.stdout.write(`${out.join("\n")}\n`);
 }
 
 const count = Number(process.argv[2] ?? 8), first = Number(process.argv[3] ?? 1);
-if (!Number.isInteger(count) || count < 1 || !Number.isInteger(first)) { process.stderr.write("Usage: npm run simulate -- [matches] [first number] [rewards]\n"); process.exit(2); }
-await initPhysics(); const phys = new WorldPhysics(meridian()), nav = new Nav(phys); nav.survey();
+if (!Number.isInteger(count) || count < 1 || !Number.isInteger(first)) { process.stderr.write("Usage: npm run simulate -- [matches] [first number] [farwake] [rewards]\n"); process.exit(2); }
+await initPhysics(); const phys = new WorldPhysics(FARWAKE ? farwake() : meridian()), nav = new Nav(phys); nav.survey();
 const tally: Tally = { called: new Map(), kills: new Map(), held: new Map(), lengths: [], ms: [], falls: [], endless: [] };
-for (let i = 0; i < count; i++) play(first + i, phys, nav, tally, process.argv[4] === "rewards");
+for (let i = 0; i < count; i++) play(first + i, phys, nav, tally, OPTIONS.includes("rewards"));
 report(tally); process.exit(tally.falls.length || tally.endless.length ? 1 : 0);

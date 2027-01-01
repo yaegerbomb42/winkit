@@ -126,3 +126,25 @@ describe("watching others", () => {
   });
   it("normal controls return afterwards", () => { input.watching = false; web.fire("mousedown", { button: 0 }); key("ArrowRight", true); expect(input.sample(DT)).toEqual({ buttons: BTN.fire, mx: 1, my: 0 }); expect(went).toEqual([]); });
 });
+
+describe("focus and custom keys", () => {
+  it("unlocks on blur and resumes without old movement, map or fire", () => {
+    key("KeyM", true); key("KeyW", true); web.fire("mousedown", { button: 0 });
+    web.fire("blur");
+    expect(input.captured).toBe(false);
+    expect(input.map).toBe(false);
+    web.lock(canvas);
+    expect(input.sample(DT)).toEqual({ buttons: 0, mx: 0, my: 0 });
+  });
+  it("accepts a physical position even when the typed character changes", async () => {
+    const { settings } = await import("../../client/src/settings");
+    const previous = settings.bindings;
+    try {
+      settings.bindings = { KeyW: "KeyJ" };
+      web.fire("keydown", { code: "KeyJ", key: "j" });
+      expect(input.sample(DT).my).toBe(1);
+      web.fire("keyup", { code: "KeyJ", key: "й" });
+      expect(input.sample(DT).my).toBe(0);
+    } finally { settings.bindings = previous; }
+  });
+});

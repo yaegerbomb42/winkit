@@ -1,9 +1,11 @@
+import { chaseLength } from "./spectator";
+import { boundKey, labelFor } from "./controls";
 import { ChatBox } from "./chat";
 import { ClassCall } from "./class-call";
 import { flung } from "./render/fling";
 import * as THREE from "three";
 import {
-  BELL, BTN, CAUSE, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, meridian, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
+  BELL, BTN, CAUSE, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, cleanMapId, mapById, type MapId, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
   unpackClip, type MateRow, type Solid, type Crate, type EntitySample, type KillClip, type Purse, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { whyNot } from "./build-bar";
@@ -61,7 +63,7 @@ const REPLAY_AFTER = 1100, SKIP_AFTER = 0.35;
 
 /** Glues input, prediction, remote players, rendering, sound and HUD into one frame. */
 export class Game {
-  readonly phys = new WorldPhysics(meridian()).fork(); private built = new Built(this.phys);
+  readonly phys = new WorldPhysics(mapById("meridian")).fork(); private built = new Built(this.phys);
   readonly building = new BuildMode(this.phys, this.built, { ask: (p) => this.net.send("build", p), refused: (why) => { this.ui.notice(whyNot(why)); this.audio.play("dry", 0.5); } });
   get map() { return this.phys.map; }
   readonly audio = new AudioSystem(() => this.phys);
@@ -120,14 +122,27 @@ export class Game {
 
   begin(spectating = false) { this.resetSession(); this.spectating = spectating; this.input.active = true; this.ui.enterMatch(); }
   private resetSession() {
+    this.watch = this.killer = 0; this.spectating = false;
     this.season.latest = null; this.mates.clear(); this.sides = 0;
     this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.calls.reset(); this.classCall.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.chat.stop(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
+  /** The maps as they were built: each is needed again and again. */
+  private worlds = new Map<MapId, WorldPhysics>([["meridian", this.phys.shared]]); private road: Promise<void> = Promise.resolve();
+  /** Goes to the map a match is on, one trip after another. */
+  private travel(to: string): Promise<void> {
+    const id = cleanMapId(to); return (this.road = this.road.catch(() => {}).then(async () => {
+      if (this.map.id === id) return; if (!this.worlds.has(id)) this.ui.notice(`Getting ${mapById(id).name} ready…`); const world = this.worlds.get(id) ?? new WorldPhysics(mapById(id)); this.worlds.set(id, world);
+      await this.view.travel(world.map, world); this.phys.travel(world); this.settle();
+    }));
+  }
+  /** What is laid out after the map. */
+  private settle(): void { this.lobby.stage = this.map.stage; this.view.loose.setMap(this.map, []); this.strides.clear(); }
   leave() { this.net.leave(); this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.showMenu(); }
 
   private handlers(): Handlers {
     const h: Handlers = {
       snapshot: (b) => this.onSnapshot(readSnapshot(b)),
+      arrive: (map) => this.travel(map),
       state: (s) => { this.state = s; this.onState(s); this.ui.roster(); },
       welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : portal.outdated); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = this.drop.me = m.id; this.drop.set(m.flight, m.id); void this.voice.apply(); this.built.set(m.pieces); this.building.welcome(m.rules, m.full); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.gadgets.reset(m.cams); this.view.smoke.set(m.smoke); this.chat.start(m.chat); this.ui.roster(); },
       purse: (m) => { this.purse = m; }, back: (m) => this.cameBack(m),
@@ -417,7 +432,7 @@ export class Game {
 
   // ---- Frame
 
-  start() { this.lobby.stage = this.map.stage; this.view.loose.setMap(this.map, []); this.last = performance.now(); const loop = () => { requestAnimationFrame(loop); this.frame(); }; requestAnimationFrame(loop); }
+  start() { this.settle(); this.last = performance.now(); const loop = () => { requestAnimationFrame(loop); this.frame(); }; requestAnimationFrame(loop); }
 
   /** What a games portal around us wants to know. */
   private tellPortal(): void { const s = this.state; portal.playing(this.phase === "live" && !this.ended && (this.alive || aloft(this.predict.cur)) && this.input.captured); portal.room(s?.code ?? null, !!s && !s.practice && this.phase === "waiting"); }
@@ -562,7 +577,10 @@ export class Game {
     } else {
       const watching = this.watchingOthers, target = watching || this.phase !== "live" && !this.killer ? this.watchTarget() : this.remote.tracks.get(this.killer)?.out ?? null; this.input.zoom = 1;
       if (watching && target) {
-        const d = viewDir(this.input.yaw, this.input.pitch), h = this.eyeA.set(target.x, target.y + target.eye * target.size + 0.15, target.z), far = seated(target, FL.dive) ? CHASE.plane : (target.flags & FL.dive ? 5 : 2.8) * target.size, r = this.phys.rayDistance(h.x, h.y, h.z, -d.x, -d.y, -d.z, far + 0.2), l = r < 0 ? far : Math.max(0.3, r - 0.2);
+        const d = viewDir(this.input.yaw, this.input.pitch), h = this.eyeA.set(target.x, target.y + target.eye * target.size, target.z);
+        const roof = this.phys.rayDistance(h.x, h.y, h.z, 0, 1, 0, 0.2);
+        h.y += roof < 0 ? 0.15 : Math.max(0, roof - 0.05);
+        const far = seated(target, FL.dive) ? CHASE.plane : (target.flags & FL.dive ? 5 : 2.8) * target.size, l = chaseLength(this.phys, h, d, this.input.yaw, cam.near, cam.aspect, far);
         cam.position.set(h.x - d.x * l, h.y - d.y * l, h.z - d.z * l); cam.rotation.set(this.input.pitch, this.input.yaw, 0); this.view.setFov(56);
       } else if (this.deathAt) {
         const t = clamp((now - this.deathAt) / 700, 0, 1), k = t * t * (3 - 2 * t), up = this.phys.rayDistance(this.deathPos.x, this.deathPos.y, this.deathPos.z, 0, 1, 0, 1.4); cam.position.copy(this.deathPos); cam.position.y += (up < 0 ? 0.9 : Math.max(0, up - 0.3)) * k;
@@ -584,10 +602,10 @@ export class Game {
   /** Name of the person being watched, if there is one. */
   get watching() { return this.canSwitchWatch && this.canWatch(this.watch) ? this.nameOf(this.watch, "") : ""; }
 
-  /** Slow pass round the canyon and its bridge behind the menus. */
+  /** Slow pass round the middle of the map behind the menus. */
   private menuCamera(dt: number, draw = true) {
     this.menuT += dt; const t = this.menuT * 0.035 + 0.55, cam = this.view.camera;
-    cam.position.set(Math.cos(t) * 66, 27 + Math.sin(t * 1.7) * 3, Math.sin(t) * 74); cam.up.set(0, 1, 0); cam.lookAt(0, 3, 0); cam.updateMatrixWorld(); this.view.setFov(66);
+    cam.position.set(Math.cos(t) * 66, (this.map.canyon ? 27 : 36) + Math.sin(t * 1.7) * 3, Math.sin(t) * 74); cam.up.set(0, 1, 0); cam.lookAt(0, 3, 0); cam.updateMatrixWorld(); this.view.setFov(66);
     this.view.loose.update(dt, performance.now(), cam.position, this.phys, () => false); if (draw) { this.handsFree(); this.view.render(dt, this.phys, null, 0, 0); this.ui.scope(false); }
   }
   /** Markers over people: bots in sight, whoever is talking, and everyone when watching. */
@@ -617,7 +635,7 @@ export class Game {
   useHint(): string {
     if (!this.alive || !this.predict.active) return "";
     const aloftHint = this.drop.hint(this.predict.cur, this.predict.cur.mode === MODE.dive ? this.heightAbove(this.predict.cur) : 0); if (aloftHint) return aloftHint;
-    const me: Taker = { id: this.me, team: this.row?.team ?? 0, health: this.health - this.shield, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : "E", drive = this.streaks.hint(this.predict.cur, key, performance.now()); if (drive) return drive;
+    const me: Taker = { id: this.me, team: this.row?.team ?? 0, health: this.health - this.shield, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : labelFor(boundKey(settings.bindings, "KeyE")), drive = this.streaks.hint(this.predict.cur, key, performance.now()); if (drive) return drive;
     const tick = this.remote.serverTick(performance.now()); for (const c of this.view.crates.list()) if (canOpenCrate(me, c, tick)) return c.owner ? `[${key}] Take your class` : c.team ? `[${key}] Bring your team back` : `[${key}] Open crate: ${crateName(c)}`;
     for (const r of this.view.loose.mine()) if (canTakeAxe(me, r)) return `[${key}] Pick up Tomahawk`;
     const items = this.map.items;

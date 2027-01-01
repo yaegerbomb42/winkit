@@ -95,3 +95,14 @@ export const LATER_WEAPONS: readonly WeaponDef[] = [
     speed: 1.08, spin: 0, flight: { speed: 88, gravity: 8, radius: 0.05 }, sound: 8, poison: { perSecond: 11, seconds: 5 },
   },
 ];
+/** Tools that found a second job. They follow every other weapon in WEAPONS. */
+export const TOOL_WEAPONS: readonly WeaponDef[] = [
+  {
+    id: "rivet", name: "Rivet Gun", verb: "riveted", summary: "Two rivets open a wall, and car doors might as well be paper. On foot, in the open, bring something else.",
+    magazine: 16, interval: 0.18, reload: 2.3, reloadEmpty: 2.8, adsTime: 0.2, sprintOut: 0.15, zoom: 0.82,
+    range: 70, falloffStart: 14, falloffEnd: 40, falloffMin: 0.5, damage: { head: 38, chest: 22, stomach: 21, arms: 17, legs: 15 },
+    recoil: [[0.011, 0.002], [0.012, -0.002], [0.011, 0.003], [0.01, -0.003]], recoilHip: 1.15, recoilCrouch: 0.82, recoilRecover: 10,
+    hipSpreadFirst: 0.012, hipSpreadStep: 0.003, hipSpreadMax: 0.028, moveSpread: 0.01, airSpread: 0.028, adsSpread: 0.003, sway: 0.0014,
+    speed: 0.96, spin: 0, flight: null, sound: 110, breach: 4, pierces: true,
+  },
+];

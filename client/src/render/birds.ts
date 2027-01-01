@@ -9,6 +9,7 @@ interface Flock { x: number; y: number; z: number; /** When it was scared off, a
 /** Crows that pick at open ground until somebody fires nearby. One draw for all of them, and nothing to work out while they sit. */
 export class Birds {
   private flocks: Flock[]; private mesh: THREE.Mesh; private u = { now: { value: 0 } }; private fled: THREE.InstancedBufferAttribute;
+  remove(): void { this.mesh.removeFromParent(); this.mesh.geometry.dispose(); (this.mesh.material as THREE.Material).dispose(); }
   constructor(scene: THREE.Scene, map: GameMap) {
     const R = mulberry(77), far: Flock[] = []; for (let i = 0; i < 400 && far.length < FLOCKS; i++) { const s = map.spawns[Math.floor(R() * map.spawns.length)]; if (s && far.every((f) => Math.hypot(f.x - s.x, f.z - s.z) > 55)) far.push({ x: s.x, y: s.y, z: s.z, at: -1e4, dir: 0 }); }
     this.flocks = far; const g = new THREE.InstancedBufferGeometry(), home = new Float32Array(ALL * 4); this.fled = new THREE.InstancedBufferAttribute(new Float32Array(ALL * 2).fill(-1e4), 2);

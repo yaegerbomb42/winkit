@@ -1,6 +1,6 @@
 import { soar, type Fling } from "./fling";
 import * as THREE from "three";
-import { FL, SCOPED, clamp, gunOf, lerp, type EntitySample, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
+import { FL, SCOPED, clamp, gunOf, lerp, type EntitySample, type GameMap, type SimState, type WorldPhysics, type Zone } from "@winkit/shared";
 import type { Light } from "../lens";
 import { QUALITY, pickPreset, settings, type Quality } from "../settings";
 import { AdaptiveScale } from "./adaptive";
@@ -66,8 +66,14 @@ export class View {
     // Compile everything now so the first firefight does not stutter.
     const s = new Soldier(q.pbr); this.scene.add(s.root); this.built.warm(true); this.renderer.shadowMap.needsUpdate = true;
     this.renderer.compile(this.scene, this.camera); this.renderer.compile(this.vm.scene, this.vm.camera);
-    this.renderer.render(this.scene, this.camera); this.scene.remove(s.root); this.built.warm(false); this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.render(this.scene, this.camera); s.dispose(); this.built.warm(false); this.renderer.shadowMap.needsUpdate = true;
   }
+  /** Shows another map, built on the first visit. Nobody is in a match meanwhile. */
+  async travel(map: GameMap, phys: WorldPhysics): Promise<void> {
+    const { group } = await this.world.load(map, phys); if (!this.still.has(group)) { keepStill(group); this.still.add(group); }
+    this.drums.remove(); this.birds.remove(); this.drums = new Drums(this.scene, map.fuel); this.birds = new Birds(this.scene, map); this.world.show(this.camera); this.renderer.compile(this.scene, this.camera);
+  }
+  private still = new WeakSet<THREE.Object3D>();
   /** The weather the server chose for this match; 0 behind the menus. */
   setSky(n: number): void { if (n === this.sky) return; this.sky = n; this.world.setSky(n); this.vm.scene.environmentIntensity = this.scene.environmentIntensity; }
   private sky = 0;
@@ -105,7 +111,7 @@ export class View {
     return a;
   }
   removeActor(id: number) { const a = this.actors.get(id); if (a) { this.dispose(a.soldier); this.actors.delete(id); } }
-  private dispose(s: Soldier) { this.scene.remove(s.root); s.mesh.skeleton.dispose(); (s.mesh.material as THREE.Material).dispose(); }
+  private dispose(s: Soldier) { s.dispose(); }
   /** Turns a live body into a falling one that stays on the ground for a while. */
   kill(id: number, pose: EntitySample | null, dx: number, dz: number, fly: Fling | null = null) {
     const a = this.actors.get(id);

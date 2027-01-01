@@ -5,7 +5,7 @@
 #
 # Optional: WINKIT_HOST=play.example.com   use your own name (its DNS must point here)
 #           NTFY_URL=https://ntfy.sh/name bug reports go there; empty keeps them in the log
-#           LOBBIES=3                     public matches at once, up to 50 people each; one place is kept for teams or for solo, whichever has none
+#           LOBBIES=4                     public matches at once, up to 50 people each; one is kept for each of solo, teams and Farwake that has none
 #           PRIVATE_ROOMS=2               private and practice matches at once
 #           WORKERS=3                     game processes; one core each, by default all but one
 #           FARWAKE=1                     the second game at /farwake/; 0 takes it and its button away
@@ -28,7 +28,7 @@ if [ -z "${WINKIT_HOST:-}" ]; then
   IP="$(curl -4fsS --max-time 10 https://api.ipify.org)"
   WINKIT_HOST="${IP//./-}.sslip.io"   # A public name that always resolves to that address.
 fi
-printf 'WINKIT_HOST=%s\nLOBBIES=%s\nPRIVATE_ROOMS=%s\nWORKERS=%s\nMETRICS=%s\nWINKIT_PORT=%s\nNTFY_URL=%s\nFARWAKE=%s\nFARWAKE_URL=%s\n' "$WINKIT_HOST" "${LOBBIES:-3}" "${PRIVATE_ROOMS:-2}" "${WORKERS:-$((CORES > 1 ? CORES - 1 : 1))}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" "${NTFY_URL-https://ntfy.sh/winkit}" "$FARWAKE" "$FARWAKE_URL" > .env
+printf 'WINKIT_HOST=%s\nLOBBIES=%s\nPRIVATE_ROOMS=%s\nWORKERS=%s\nMETRICS=%s\nWINKIT_PORT=%s\nNTFY_URL=%s\nFARWAKE=%s\nFARWAKE_URL=%s\n' "$WINKIT_HOST" "${LOBBIES:-4}" "${PRIVATE_ROOMS:-2}" "${WORKERS:-$((CORES > 1 ? CORES - 1 : 1))}" "${METRICS:-0}" "${WINKIT_PORT:-2567}" "${NTFY_URL-https://ntfy.sh/winkit}" "$FARWAKE" "$FARWAKE_URL" > .env
 env | grep -E "^(BUILD|SHOP|STRIPE)_" >> .env || true # Settings of building and the shop that were given now or before
 chmod 600 .env # It may hold keys
 

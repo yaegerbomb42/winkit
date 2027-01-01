@@ -11,14 +11,19 @@ export function pickSpawn(map: GameMap, phys: WorldPhysics, self: Player, player
   const others = [...players].filter((p) => p !== self && p.alive);
   for (const s of map.spawns) {
     let v = rnd() * 60;
-    for (const d of recentDeaths) if (Math.hypot(d.x - s.x, d.z - s.z) < 10) v -= 6;
+    let recent = false;
+    for (const d of recentDeaths) if (Math.hypot(d.x - s.x, d.z - s.z) < 10) { recent = true; v -= 6; }
     const near = others.filter((o) => {
       const d = Math.hypot(o.sim.x - s.x, o.sim.z - s.z); v -= (d < 1.2 ? 200 : 0) + Math.max(0, SPREAD - d) * 1.6;
       return d < SIGHT;
     });
     for (const o of near) {
       if (v <= score) break; // Only ever goes down, and looking is what costs
-      if (phys.clear(o.sim.x, o.sim.y + 1.6, o.sim.z, s.x, s.y + 1.4, s.z)) v -= 30;
+      if (phys.clear(o.sim.x, o.sim.y + 1.6, o.sim.z, s.x, s.y + 1.4, s.z)) {
+        // One exposed death site must outweigh even the luckiest roll against
+        // an equally distant sheltered spawn. Keep covered sites in contention.
+        v -= recent ? 65 : 30;
+      }
     }
     if (v > score) { score = v; best = s; }
   }

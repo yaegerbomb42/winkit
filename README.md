@@ -1,6 +1,6 @@
 # Winkit
 
-A multiplayer first-person shooter that runs in the browser. Thirty-three weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
+A multiplayer first-person shooter that runs in the browser. Thirty-four weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
 
 - Battle Royale, up to 50 players, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
 - Teams, beside the match everybody plays alone: up to four on a side, twelve teams, the last one standing wins. Friends gather on the start menu with a link or a five-letter code and go in together; other people and bots fill the empty places, unless you switch that off. Teammates see each other's name, health and place, talk over any distance, share a UAV and cannot hurt each other. Whoever is out watches their own team, and the whole team shares its place
@@ -12,7 +12,8 @@ A multiplayer first-person shooter that runs in the browser. Thirty-three weapon
 - Red fuel drums that blow up and set each other off, a church bell that rings across the map when shot, crows that give away a gunfight
 - Whoever won the last match wears a crown in the next, and every match ends with awards
 - Kill streaks: drones, dogs, vehicles, lightning and heavy armour for staying alive
-- Three public matches at a time, 50 players each, of which one place is always kept for teams or for solo, whichever is not running. They start for one person too: bots fill every place nobody took. Bots are marked everywhere, with a tag above the head that Settings can switch off, and give up their place when a person joins. Whoever arrives after the start gets the other match, or watches and plays the next one when both are running. A match starts a minute after the first person joins, and the start menu counts down to it. The start menu shows how many people and bots are in each match
+- Farwake, a second map for everybody alone: a frozen dam with its turbine hall, a hamlet, a sawmill and a quarry in a snowy valley. 24 play, bots among them until four people are in; from then on there are no bots.
+- Four public matches at a time, up to 50 players each, with a place always kept for every kind that is not running: solo, teams and Farwake. They start for one person too: bots fill every place nobody took. Bots are marked everywhere, with a tag above the head that Settings can switch off, and give up their place when a person joins. Whoever arrives after the start gets the other match, or watches and plays the next one when both are running. A match starts a minute after the first person joins, and the start menu counts down to it. The start menu shows how many people and bots are in each match
 - Public matchmaking, and private matches without bots with a six-character code or link, solo or with sides to pick
 - Seasons: matches earn stars, and stars unlock uniforms, trails, craters and victory poses that change nothing about a fight. No account: a random secret in the browser stands for the player, and the server keeps only a fingerprint of it
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match

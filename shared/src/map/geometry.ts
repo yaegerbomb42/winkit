@@ -1,5 +1,6 @@
 import { MATERIALS, type GameMap, type MapBox } from "./builder";
 import { CANYON } from "./canyon";
+import { meadow, canopy } from "./ground";
 import { HiddenFaces } from "./hidden";
 import { clamp, hash01 } from "../math";
 import type { WorldPhysics } from "../physics";
@@ -35,6 +36,7 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
   /** Adds a flat patch as a grid of quads so baked light has vertices to live on. */
   const patch = (mat: number, tint: number, o: number[], u: number[], v: number[], lu: number, lv: number, n: number[],
     uv0: number, uv1: number, cell: number, turn: boolean) => {
+    const field = MATERIALS[mat] === "grass" && n[1]! > 0.9;
     const nu = Math.max(1, Math.ceil(lu / cell)), nv = Math.max(1, Math.ceil(lv / cell));
     const chunkStep = lu > 40 ? 1 : 0; // Split the ground and roads across chunks.
     const r = ((tint >> 16) & 255) / 255, g = ((tint >> 8) & 255) / 255, b = (tint & 255) / 255;
@@ -51,7 +53,10 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
         m.position.push(o[0]! + u[0]! * a + v[0]! * c, o[1]! + u[1]! * a + v[1]! * c, o[2]! + u[2]! * a + v[2]! * c);
         m.normal.push(n[0]!, n[1]!, n[2]!);
         if (turn) m.uv.push(uv1 + c, uv0 + a); else m.uv.push(uv0 + a, uv1 + c);
-        m.color.push(r, g, b);
+        if (field) {
+          const dry = meadow(m.position.at(-3)!, m.position.at(-1)!);
+          m.color.push(r * (0.82 + dry * 0.18), g * (1 - dry * 0.1), b * (1 - dry * 0.23));
+        } else m.color.push(r, g, b);
       }
       for (let j = 0; j < j1 - j0; j++) for (let i = 0; i < i1 - i0; i++) {
         const p = base + j * w + i;
@@ -148,6 +153,7 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
 export function bakeLighting(map: GameMap, meshes: MapMesh[], phys: WorldPhysics, rays = 48): Uint8Array {
   const total = meshes.reduce((s, m) => s + m.position.length / 3, 0);
   const out = new Uint8Array(total * 2);
+  const skyUnderTrees = canopy(map.props);
   const dirs: number[][] = [];
   for (let i = 0; i < rays; i++) { // Fibonacci hemisphere, cosine weighted
     const u = (i + 0.5) / rays, a = i * 2.399963, r = Math.sqrt(u);
@@ -174,6 +180,9 @@ export function bakeLighting(map: GameMap, meshes: MapMesh[], phys: WorldPhysics
       if (cos <= -0.2 && n[1]! > -0.9) continue;
       if (phys.rayDistance(p.x, p.y, p.z, dx / d, dy / d, dz / d, d - 0.05) >= 0) continue;
       lamp += (Math.max(cos, 0) * 3.4 + 0.4) / (1 + d * d * 0.34) * (1 - d / 11);
+    }
+    if (n[1]! > 0.9 && (MATERIALS[m.material] === "grass" || MATERIALS[m.material] === "dirt")) {
+      sky *= skyUnderTrees(p.x, p.y, p.z);
     }
     out[k++] = Math.round(clamp(sky / rays, 0, 1) * 255);
     out[k++] = Math.round(clamp(lamp, 0, 1) * 255);

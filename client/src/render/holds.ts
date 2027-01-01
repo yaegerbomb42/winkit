@@ -50,4 +50,6 @@ export const HOLDS: readonly Hold[] = [
   { muzzle: v(0, 0.04, -0.88), eject: v(0.026, 0.04, 0.1), grip: GRIP_POS, guard: v(0, 0.014, -0.3), mag: v(0, -0.07, 0.1), hip: [0.11, -0.148, -0.35], sight: 0.118, adsZ: -0.16, left: [0, 0, 0], shift: [0, 0, -0.03], kick: 1.2, climb: 1.1 },
   { muzzle: v(0, 0.04, -0.42), eject: v(0, 0, 0), grip: GRIP_POS, guard: v(0, -0.004, -0.24), mag: v(-0.03, 0.02, -0.08), hip: [0.115, -0.15, -0.34], sight: 0.097, adsZ: -0.18, left: [0, 0, 0], shift: [0, 0, 0], kick: 1.3, climb: 1 },
   { muzzle: v(0, 0.036, -0.78), eject: v(0.022, 0.04, -0.08), grip: GRIP_POS, guard: v(0, 0.008, -0.26), mag: v(0, -0.06, -0.1), hip: [0.108, -0.136, -0.34], sight: 0.11, adsZ: -0.16, left: [0, 0, 0], shift: [0, 0, 0.01], kick: 1.1, climb: 1.2 },
+  // Rivet gun
+  { muzzle: v(0, 0.04, -0.43), eject: v(0, 0, 0), grip: GRIP_POS, guard: v(0, 0.0, -0.2), mag: v(0, -0.06, -0.14), hip: [0.112, -0.142, -0.35], sight: 0.1, adsZ: -0.2, left: [0, 0, 0], shift: [0, 0, -0.02], kick: 1.4, climb: 1.2 },
 ];
