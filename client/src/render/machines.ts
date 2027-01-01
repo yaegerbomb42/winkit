@@ -118,9 +118,9 @@ export class Machines {
     if (vy - r.vy > 3) r.bounce += (vy - r.vy) * BODY.hit; const jerk = Math.max(-30, Math.min(30, (v - r.v) / step)), slowing = (Math.abs(v) - Math.abs(r.v)) * 8; r.vy = vy; r.v += (v - r.v) * soft;
     for (let left = Math.min(dt, 0.1); left > 0; left -= 1 / 120) { const h = Math.min(left, 1 / 120); r.bounce += (-BODY.stiff * r.squash - BODY.damp * r.bounce) * h; r.squash = Math.max(-BODY.most, Math.min(BODY.most, r.squash + r.bounce * h)); }
     root.position.set(x, y, z); const rough = Math.min(1, speed / 25) * (how.grounded ? 0.007 : 0); body.position.y = -r.squash + Math.sin(this.t * 31 + id) * 0.0025 + Math.sin(this.t * 23 + id) * rough; r.rig.brakes.visible = slowing < BODY.braking && speed > 1;
-    // The wheels follow the road; the body above them dips, lifts and leans on its springs
-    const slope = moved > 0.005 ? Math.max(-0.45, Math.min(0.45, Math.atan2(climb, along))) : how.grounded ? root.rotation.x * 0.98 : 0, g = -turn * Math.min(speed, 26), lean = Math.max(-BODY.lean, Math.min(BODY.lean, g * c.roll)), bike = c.roll < 0;
-    root.rotation.set(root.rotation.x + ((how.grounded ? slope : Math.max(-BODY.dip, Math.min(BODY.dip, vy * 0.045))) - root.rotation.x) * soft, r.yaw, root.rotation.z + ((bike ? lean : 0) - root.rotation.z) * soft, "YXZ");
+    // The wheels follow the road, whose slope only shows while it moves; the body above them dips, lifts and leans on its springs
+    const pace = Math.min(1, speed / 3) * Number(moved < 4), slope = pace > 0.1 ? Math.max(-0.45, Math.min(0.45, Math.atan2(climb, along))) : 0, g = -turn * Math.min(speed, 26), lean = Math.max(-BODY.lean, Math.min(BODY.lean, g * c.roll)), bike = c.roll < 0;
+    root.rotation.set(root.rotation.x + (how.grounded ? (slope - root.rotation.x) * soft * pace : (Math.max(-BODY.dip, Math.min(BODY.dip, vy * 0.045)) - root.rotation.x) * soft), r.yaw, root.rotation.z + ((bike ? lean : 0) - root.rotation.z) * soft, "YXZ");
     body.rotation.set(body.rotation.x + (Math.max(-BODY.tilt, Math.min(BODY.tilt, jerk * BODY.lift * (bike ? 1.8 : 1))) - body.rotation.x) * soft, 0, body.rotation.z + ((bike ? 0 : Math.max(-BODY.tilt, Math.min(BODY.tilt, lean))) - body.rotation.z) * soft, "YXZ");
     for (const w of r.rig.wheels) { w.spin.rotation.x -= along / w.radius; if (w.steer) w.steer.rotation.y += (steer - w.steer.rotation.y) * (1 - Math.exp(-14 * dt)); } if (r.rig.bars) r.rig.bars.rotation.y = r.rig.wheels[0]!.steer!.rotation.y;
     return speed;
