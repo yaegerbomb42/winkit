@@ -1,8 +1,10 @@
+import { validBindings, type Bindings } from "./controls";
 
 import type { Mode } from "@winkit/shared";
 
 export type Preset = "low" | "medium" | "high";
 export interface Settings {
+  bindings: Bindings; leftHanded: boolean; soundCues: boolean;
   name: string; sensitivity: number; adsSensitivity: number; fov: number; invertY: boolean;
   toggleAds: boolean; toggleCrouch: boolean; preset: Preset | "auto"; adaptive: boolean; volume: number; /** Camera roll and bob, 0 to 1. Never moves the point of aim. */ motion: number; showFps: boolean;
   /** Voice chat: off, always open, or while the key is held. Off until asked for, because it needs the microphone. */ voice: "off" | "open" | "push"; voiceVolume: number;
@@ -11,6 +13,7 @@ export interface Settings {
   /** The kind of match last chosen, and whether strangers and bots may fill up a team. */ mode: Mode; teamFill: boolean;
 }
 const DEFAULTS: Settings = {
+  bindings: {}, leftHanded: false, soundCues: false,
   name: "", sensitivity: 1, adsSensitivity: 0.8, fov: 82, invertY: false,
   toggleAds: false, toggleCrouch: false, preset: "auto", adaptive: true, volume: 0.8, motion: 0.7, showFps: false, voice: "off", voiceVolume: 1, radio: true, announcer: true, botTags: true, energy: true, lens: true, chat: true, mode: "solo", teamFill: true,
 };
@@ -18,6 +21,7 @@ const KEY = "winkit.settings";
 function load(): Settings {
   try {
     const s = { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<Settings>) };
+    s.bindings = validBindings(s.bindings);
     return s;
   } catch { return { ...DEFAULTS }; }
 }

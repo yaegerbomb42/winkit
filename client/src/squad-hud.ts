@@ -1,3 +1,4 @@
+import { boundKey, labelFor } from "./controls";
 import { EMPTY_PURSE, HEALTH, type MateRow, type Purse } from "@winkit/shared";
 import type { MatchState } from "./net";
 import { isTouch } from "./settings";
@@ -15,7 +16,7 @@ export class SquadHud {
       return `<div class="${p.alive ? "" : "out"}${now > 0 && now <= 35 ? " low" : ""}" style="--mate:${mateColor(all, p)}"><b>${esc(p.name)}${p.bot ? ` <small>bot</small>` : ""}</b>${p.alive ? `<span class="hb"><i style="width:${full}%"></i><u style="width:${over}%"></u></span>` : `<em>${p.connected ? "Out" : "Left"}</em>`}</div>`;
     }).join("");
     const line = s!.phase === "live" && !mine!.place ? purseLine(purse, rows.filter((p) => !p.alive && p.connected).map((p) => p.name), !mine!.alive, tick) : { text: "", ready: false };
-    const html = people + (line.text ? `<p class="${line.ready ? "ready" : ""}">${line.ready && !isTouch ? `<kbd>${pad ? "D-pad right" : "J"}</kbd>` : ""}${esc(line.text)}</p>` : ""); if (this.touch) this.touch.hidden = !line.ready;
+    const html = people + (line.text ? `<p class="${line.ready ? "ready" : ""}">${line.ready && !isTouch ? `<kbd>${pad ? "D-pad right" : labelFor(boundKey(settings.bindings, "KeyJ"))}</kbd>` : ""}${esc(line.text)}</p>` : ""); if (this.touch) this.touch.hidden = !line.ready;
     if (html !== this.shown) { this.shown = html; this.root.innerHTML = html; }
   }
 }

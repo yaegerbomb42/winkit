@@ -12,10 +12,10 @@ async function connected() {
   });
   const { Net } = await import("../../client/src/net");
   const restored = vi.fn();
-  const net = new Net({ restored } as unknown as Handlers);
+  const net = new Net({ restored, arrive: () => Promise.resolve(), state() {} } as unknown as Handlers);
   let reconnect!: () => void;
   const room = {
-    connection: { isOpen: true }, reconnection: {}, reconnectionToken: "first",
+    connection: { isOpen: true }, reconnection: {}, reconnectionToken: "first", state: { code: "ABCDE", map: "meridian" },
     onReconnect: (fn: () => void) => { reconnect = fn; },
     onMessage() {}, onStateChange() {}, onDrop() {}, onLeave() {}, leave() {}, send: vi.fn(),
   };
