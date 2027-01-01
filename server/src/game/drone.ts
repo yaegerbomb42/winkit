@@ -46,7 +46,7 @@ export class Drones {
   /** Whoever the drone has a clear line to, its pilot may be told about. And whoever it is close to hears of it. */
   private look(p: Player, rig: Plan): void {
     for (const q of this.m.players.values()) {
-      if (q === p || !q.alive || aloft(q.sim)) continue; const s = q.sim, d = Math.hypot(s.x - rig.x, s.y - rig.y, s.z - rig.z); if (d > SIGHT || !this.m.phys.clear(rig.x, rig.y, rig.z, s.x, s.y + s.eye * s.size, s.z)) continue;
+      if (!q.alive || aloft(q.sim) || this.m.friendly(q.id, p.id)) continue; const s = q.sim, d = Math.hypot(s.x - rig.x, s.y - rig.y, s.z - rig.z); if (d > SIGHT || !this.m.phys.clear(rig.x, rig.y, rig.z, s.x, s.y + s.eye * s.size, s.z)) continue;
       if (d < DRONE.near) this.rigs.warn(q, { streak: ST.drone, x: rig.x, z: rig.z }); if (p.bot) continue;
       const known = p.visible.get(q.id), until = this.m.tickNo + KNOWN; if (known) known.until = Math.max(known.until, until); else p.visible.set(q.id, { until, ray: 0, next: 0, wall: null });
     }
@@ -54,7 +54,7 @@ export class Drones {
   /** For bots: over the walls to the nearest enemy, down on them, and off. */
   private autopilot(p: Player, rig: Plan, c: Craft & { end: boolean }): void {
     const gap = (q: Player): number => Math.hypot(q.sim.x - rig.x, q.sim.z - rig.z);
-    const q = [...this.m.players.values()].filter((o) => o !== p && o.alive && this.m.tickNo >= o.protectedUntil && !aloft(o.sim)).sort((a, b) => gap(a) - gap(b))[0]; if (!q) return;
+    const q = [...this.m.players.values()].filter((o) => o.alive && !this.m.friendly(o.id, p.id) && this.m.tickNo >= o.protectedUntil && !aloft(o.sim)).sort((a, b) => gap(a) - gap(b))[0]; if (!q) return;
     const y = q.sim.y + 1, open = this.m.phys.clear(rig.x, rig.y, rig.z, q.sim.x, y, q.sim.z); if (open && Math.hypot(gap(q), y - rig.y) < BOT.near) { c.end = true; return; }
     const aim = open ? y : Math.max(y + BOT.over, rig.y), yaw = Math.atan2(-(q.sim.x - rig.x), -(q.sim.z - rig.z));
     const stuck = !open && Math.hypot(c.vx, c.vz) < 2, pitch = Math.atan2(aim - rig.y, Math.max(0.5, gap(q)));

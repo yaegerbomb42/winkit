@@ -1,4 +1,4 @@
-import { PUBLIC_SIZE, RULES, type LobbyInfo, type Phase } from "@winkit/shared";
+import { PUBLIC_SIZE, RULES, TEAM, cleanMode, type LobbyInfo, type Mode, type Phase } from "@winkit/shared";
 
 /* The live count on the start menu: when the next match starts, and how many people and bots are in each public one. */
 const EVERY = 4000, TICK = 250, DRIFT = 1500, TIMEOUT = 3500, MOST_ROWS = 6;
@@ -15,7 +15,7 @@ const isLobby = (v: unknown): v is LobbyInfo => {
 /** What the server says about its public matches, or null when it says nothing usable, as an older one does. */
 export function readStatus(body: unknown): LobbyInfo[] | null {
   const list = body && typeof body === "object" ? (body as { matches?: unknown }).matches : null;
-  return Array.isArray(list) ? list.filter(isLobby) : null;
+  return Array.isArray(list) ? list.filter(isLobby).map((l) => ({ ...l, mode: cleanMode(l.mode) })) : null;
 }
 export function summarise(all: readonly LobbyInfo[]): string {
   if (!all.length) return "No public match is running. Press Play to start one.";
@@ -29,11 +29,11 @@ export function nextStart(all: readonly LobbyInfo[]): number | null {
   return open.length ? Math.min(...open) : null;
 }
 export function describeLobby(l: LobbyInfo): { state: string; who: string } {
-  return { state: STATES[l.phase], who: `${people(l.people)}, ${l.phase === "waiting" && l.people < PUBLIC_SIZE && !l.bots ? "bots join at the start" : l.bots ? bots(l.bots) : "no bots"}` };
+  return { state: `${l.mode === "teams" ? "Teams" : "Solo"}, ${STATES[l.phase].toLowerCase()}`, who: `${people(l.people)}, ${l.phase === "waiting" && l.people < (l.mode === "teams" ? TEAM.size : PUBLIC_SIZE) && !l.bots ? "bots join at the start" : l.bots ? bots(l.bots) : "no bots"}` };
 }
 
 /** Keeps `box` up to date for as long as it is on the page. Stays hidden while the server cannot be asked. */
-export function showLobbies(box: HTMLElement, server: string): void {
+export function showLobbies(box: HTMLElement, server: string, mode: () => Mode): void {
   let startAt: number | null = null;
   const next = document.createElement("p"), digits = document.createElement("b"), words = document.createElement("span"); next.className = "next"; next.setAttribute("role", "timer"); next.append(digits, words);
   /** Between two answers the clock runs on by itself. */
@@ -43,7 +43,7 @@ export function showLobbies(box: HTMLElement, server: string): void {
   };
   const draw = (all: LobbyInfo[] | null): void => {
     box.hidden = !all; if (!all) return;
-    const s = nextStart(all), at = s === null ? null : Date.now() + s * 1000; if (at === null || startAt === null || Math.abs(at - startAt) > DRIFT) startAt = at;
+    const s = nextStart(all.filter((l) => l.mode === mode())), at = s === null ? null : Date.now() + s * 1000; if (at === null || startAt === null || Math.abs(at - startAt) > DRIFT) startAt = at;
     const head = document.createElement("p"); head.textContent = summarise(all);
     const rows = all.slice(0, MOST_ROWS).map((l) => {
       const d = describeLobby(l), li = document.createElement("li"), b = document.createElement("b"); b.textContent = d.state; li.append(b, d.who); return li;

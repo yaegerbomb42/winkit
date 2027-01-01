@@ -17,19 +17,21 @@ const FIDGET = 0.012, HOP = 0.004;
 export class Jump {
   private at = -1; private spot: SpawnPoint | null = null; private gaze: number | null = null;
   constructor(private readonly rnd: () => number) {}
-  /** What to do up there: which way to face, how far down to look, and what to press. */
-  steer(map: GameMap, s: SimState): { yaw: number; pitch: number; go: number; buttons: number } {
-    if (s.mode === MODE.seat) return this.aboard(s);
-    this.at = -1; this.gaze = null; const p = (this.spot ??= this.pick(map, s)), dx = p.x - s.x, dz = p.z - s.z, d = Math.hypot(dx, dz), time = Math.max(0.5, (s.y - p.y) / DIVE.flat), near = d < 5;
+  /** What to do up there: which way to face, how far down to look, and what to press. Whoever follows somebody leaves right after them and comes down beside them. */
+  steer(map: GameMap, s: SimState, after: SimState | null = null): { yaw: number; pitch: number; go: number; buttons: number } {
+    if (s.mode === MODE.seat) return this.aboard(s, after);
+    this.at = -1; this.gaze = null; const p = (this.spot ??= this.pick(map, s, after)), dx = p.x - s.x, dz = p.z - s.z, d = Math.hypot(dx, dz), time = Math.max(0.5, (s.y - p.y) / DIVE.flat), near = d < 5;
     return { yaw: near ? s.yaw : Math.atan2(-dx, -dz), pitch: d / time < DIVE.rush * 0.6 ? -1.1 : -0.25, go: near ? 0 : 1, buttons: 0 };
   }
   /** Looks about, hops now and then, and when the time comes walks to the back and off the ramp. */
-  private aboard(s: SimState): { yaw: number; pitch: number; go: number; buttons: number } {
+  private aboard(s: SimState, after: SimState | null): { yaw: number; pitch: number; go: number; buttons: number } {
     this.spot = null; if (this.at < 0) this.at = s.modeT * (0.12 + 0.82 * this.rnd()); const back = Math.atan2(s.vx, s.vz);
+    if (after) this.at = after.mode === MODE.seat ? 0 : Infinity;
     if (s.modeT < this.at) return { yaw: s.fz > CABIN.sill ? back - clamp(s.fx * 0.5, -0.5, 0.5) : back, pitch: 0, go: 1, buttons: 0 };
     if (this.rnd() < FIDGET) this.gaze = back + (this.rnd() * 2 - 1) * Math.PI; return { yaw: this.gaze ?? s.yaw, pitch: 0, go: 0, buttons: this.rnd() < HOP ? BTN.jump : 0 };
   }
-  private pick(map: GameMap, s: SimState): SpawnPoint {
+  private pick(map: GameMap, s: SimState, after: SimState | null): SpawnPoint {
+    if (after) { const gap = (p: SpawnPoint): number => Math.hypot(p.x - after.x, p.z - after.z), three = [...map.spawns].sort((a, b) => gap(a) - gap(b)).slice(0, 3); return three[Math.floor(this.rnd() * three.length)]!; }
     const far = (p: SpawnPoint): number => Math.hypot(p.x - (s.x + s.vx * 0.6), p.z - (s.z + s.vz * 0.6)), near = map.spawns.filter((p) => far(p) < REACH * (s.y / PLANES.low));
     return near.length ? near[Math.floor(this.rnd() * near.length)]! : map.spawns.reduce((a, b) => (far(a) < far(b) ? a : b));
   }

@@ -1,5 +1,6 @@
 import { VOICE, clamp, voiceGain, type Vec3 } from "@winkit/shared";
 import type { MatchState } from "./net";
+import { isMate } from "./team-look";
 import { settings } from "./settings";
 
 /*
@@ -84,7 +85,7 @@ export class Voice {
       if (!p?.gain || !p.meter || !c) continue;
       p.level += (this.power(p.meter) - p.level) * 0.3; if (p.level > 0.012) p.heard = now;
       const b = body(r.id); let g = 0;
-      if (this.muted.has(r.id)) g = 0; else if (lobby || (!self.alive && !r.alive)) g = 1;
+      if (this.muted.has(r.id)) g = 0; else if (lobby || (!self.alive && !r.alive) || isMate(s.players, this.me, r.id)) g = 1; // A team hears its own wherever they are
       else if (b) g = voiceGain({ id: r.id, ...b }, { id: this.me, ...self }, !clear(self, b));
       p.gain.gain.setTargetAtTime(g * settings.voiceVolume * 1.4, c.currentTime, 0.06);
       const at = lobby || !b ? { x: self.x, y: self.y, z: self.z - 0.01 } : b, q = p.pan!; q.positionX.value = at.x; q.positionY.value = at.y; q.positionZ.value = at.z;
