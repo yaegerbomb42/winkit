@@ -1,6 +1,6 @@
 import { bindingPanel, boundKey, labelFor } from "./controls";
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
-import "./style.css"; import "./lobby.css"; import "./controls.css"; import "./victory.css"; import "./menu.css"; import "./hud.css";
+import "./style.css"; import "./lobby.css"; import "./controls.css"; import "./victory.css"; import "./menu.css"; import "./hud.css"; import "./front.css";
 import { ARMOR_MAX, BTN, CAUSE, FARWAKE_MATCH, cleanMode, LADDER, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, isPartyCode, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone, gunOf, perkGun } from "@winkit/shared";
 import { BuildBar } from "./build-bar";
 import type { Game } from "./game";
@@ -118,17 +118,18 @@ export class UI {
   showMenu(error = "") {
     this.hudEl.hidden = true; $("#touch").hidden = true; this.endTitle = ""; this.letterbox(null); this.lobbyOpen = false; this.game.menuGun = activeClass(loadClasses()).primary.weapon;
     const invite = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
-    const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1>${FARWAKE}<p class="lede"></p>${this.careerLine()}
-      <label class="field"><span>Name</span><input type="text" maxlength="${NAME_LENGTH}" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
-      <div class="seg modes" role="group" aria-label="Kind of match">${MODES.map((m) => `<button type="button" data-mode="${m.mode}">${m.name}<small>${m.about}</small></button>`).join("")}</div>
-      <div class="stack">${choice("play", "Play", "", "go")}<div class="row">${choice("create", "Private match")}${choice("joinb", "Join match")}</div>${choice("practice", "Practice", "Try every weapon, streak and car")}
-      <form class="row joinf" hidden><input type="text" class="code" maxlength="6" autocomplete="off" aria-label="Match code" placeholder="CODE"><button class="btn fit">Join</button><button type="button" class="btn fit watch">Watch</button></form>
-      <button class="btn classcard card">${cardLine(loadClasses())}</button><button class="btn season" hidden></button><div class="row">${choice("set", "Settings")}${choice("bug", "Report a bug")}</div></div><p class="error" role="alert"></p><a class="small" href="privacy.html" target="_blank" rel="noopener">Privacy</a><div class="live" hidden></div></section></main>`);
+    const n = el(`<main class="screen menu"><header class="topbar"><div class="name"><h1 class="word">Winkit</h1><p class="lede"></p></div>
+      <nav class="tabs" aria-label="Screens"><span class="btn tab on" aria-current="page">Play</span><button class="btn tab season" hidden></button><button class="btn tab set">Settings</button><button class="btn tab bug">Report a bug</button></nav>
+      <div class="who">${this.careerLine()}<label class="field"><span>Name</span><input type="text" maxlength="${NAME_LENGTH}" autocomplete="off" spellcheck="false" placeholder="Recruit"></label></div></header>
+      <section class="deploy"><div class="seg modes" role="group" aria-label="Kind of match">${MODES.map((m) => `<button type="button" data-mode="${m.mode}">${m.name}<small>${m.about}</small></button>`).join("")}</div>
+      ${FARWAKE}
+      <div class="stack">${choice("play", "Play", "", "go")}<div class="row">${choice("create", "Private match")}${choice("joinb", "Join match")}</div>${choice("practice", "Practice", "Try every weapon, streak and vehicle")}<button class="btn card classcard">${cardLine(loadClasses())}</button>
+      <form class="row joinf" hidden><input type="text" class="code" maxlength="6" autocomplete="off" aria-label="Match code" placeholder="CODE"><button class="btn fit">Join</button><button type="button" class="btn fit watch">Watch</button></form></div><p class="error" role="alert"></p><div class="live" hidden></div><a class="small" href="privacy.html" target="_blank" rel="noopener">Privacy</a></section></main>`);
     n.append(el(GUIDE)); wireGuide($(".arsenal", n));
     const name = $<HTMLInputElement>("input", n), code = $<HTMLInputElement>(".code", n), err = $(".error", n), form = $<HTMLFormElement>(".joinf", n); if (portal.name) { settings.name = portal.name; name.closest<HTMLElement>(".field")!.hidden = true; } name.value = settings.name; err.textContent = error;
     name.oninput = () => { settings.name = name.value; saveSettings(); }; name.onchange = () => { this.party.rename(settings.name); draw(); };
     const go = async (fn: (o: JoinOptions) => Promise<void>, spectate = false) => {
-      this.game.audio.unlock(); const all = n.querySelectorAll<HTMLButtonElement>(".btn"); all.forEach((b) => (b.disabled = true)); err.textContent = "Connecting…";
+      this.game.audio.unlock(); const all = n.querySelectorAll<HTMLButtonElement>("button.btn"); all.forEach((b) => (b.disabled = true)); err.textContent = "Connecting…";
       try { this.game.begin(spectate); await fn({ name: settings.name, spectate, pass: myPass(), class: activeClass(loadClasses()), mode: settings.mode }); if (this.party.view) { this.party.ready(false); this.party.go(this.game.net.code); } }
       catch (e) { this.game.leave(); this.screens.querySelector(".error")!.textContent = e instanceof Error ? e.message : String(e); }
     };
@@ -184,7 +185,7 @@ export class UI {
       const starter = s.players.get(String(s.host))?.name ?? "the host";
       $(".sub", n).textContent = g.spectating ? "You are watching this match" : s.practice ? "Take anything, then press Resume. Press Escape to come back here" : !waiting ? (s.phase === "live" && !g.alive ? "The match is still running. Watch it, and play in the next one" : "The match is still running") : s.phaseEnd ? `More players can still join. Bots fill the empty places` : s.isPrivate ? (host ? (s.teams ? "Share the code and pick your sides, then start" : "Share the code, then start when everyone is in") : `Waiting for ${starter} to start`) : "Waiting for more players";
       this.lobbyClock(g); n.classList.toggle("ranking", g.outOfIt); if (g.outOfIt) this.drawStandings($(".teams", n), s); else this.set($(".teams", n), s.teams ? this.sides(s.isPrivate && waiting && !g.spectating) : this.tables(), true);
-      n.classList.toggle("lobbying", waiting); n.classList.toggle("practising", s.practice); this.drawSettings($(".matchset", n), s, host && waiting);
+      n.classList.toggle("lobbying", waiting); n.classList.toggle("practising", s.practice); n.classList.toggle("paused", !waiting && !s.practice && !g.outOfIt); this.drawSettings($(".matchset", n), s, host && waiting);
       const key = `${waiting && host}|${waiting}|${g.spectating}`; if (key !== shape) {
         shape = key; main.replaceChildren(); if (waiting && host) { const b = el(choice("start", "Start match", "", "go")); b.onclick = () => g.net.send("start", {}); main.append(b); }
         const r = el(choice("resume", g.spectating ? "Watch" : waiting && !s.practice ? "Warm up" : "Resume", "", waiting && host ? "" : "go")); r.onclick = () => { g.audio.unlock(); g.input.lock(); }; main.append(r);
@@ -268,7 +269,7 @@ export class UI {
 
   banner(small: string, big: string, secs: number) { const b = el(`<div class="banner"><span>${esc(small)}</span><b>${esc(big)}</b></div>`); $(".banner", this.hudEl)?.remove(); this.hudEl.append(b); b.animate([{ opacity: 0 }, { opacity: 1, offset: 0.1 }, { opacity: 1, offset: 0.85 }, { opacity: 0 }], secs * 1000).onfinish = () => b.remove(); }
   letterbox(c: { title: string; killer: string; victim: string; detail: string } | null) { this.film?.remove(); this.film = null; if (!c) return; this.film = el(`<div class="film"><h3>${c.title}</h3><p>${esc(c.killer)} eliminated ${esc(c.victim)}<small>${c.detail}</small></p></div>`); this.hudEl.append(this.film); }
-  showEnd(title: string, awards: ServerMessages["end"]["awards"]) { this.endTitle = title; this.lobbyOpen = false; this.show(el(`<div class="screen dimmed end"><div class="panel"><h2></h2><p class="sub"></p><div class="earned stars" hidden></div><div class="earned xp" hidden></div><div class="teams"></div><div class="awards" hidden></div><div class="talk"></div><div class="stack"><button class="btn go again">Rematch</button><button class="btn quit">Return to menu</button></div></div></div>`)); this.drawEnd();
+  showEnd(title: string, awards: ServerMessages["end"]["awards"]) { this.endTitle = title; this.lobbyOpen = false; this.show(el(`<div class="screen dimmed end"><div class="panel"><header><h2></h2><p class="sub"></p></header><div class="pay"><div class="earned xp" hidden></div><div class="earned stars" hidden></div></div><div class="outcome"><div class="teams"></div><div class="awards" hidden></div><div class="talk"></div></div><div class="stack"><button class="btn go again">Rematch</button><button class="btn quit">Return to menu</button></div></div></div>`)); this.drawEnd();
     const n = this.screens.firstElementChild as HTMLElement, g = this.game; if (!g.spectating) this.earned($(".xp", n)); this.progress(); this.awards($(".awards", n), awards); $(".quit", n).onclick = () => { history.replaceState(null, "", location.pathname); g.leave(); }; $(".again", n).onclick = () => { g.net.send("rematch", { yes: !g.row?.vote }); g.audio.unlock(); g.input.lock(); };
     $(".again", n).hidden = g.spectating; }
   /** Stars for this match. They may arrive a moment after the end screen. */
