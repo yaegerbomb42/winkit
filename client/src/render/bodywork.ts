@@ -16,7 +16,8 @@ const finish = (g: THREE.BufferGeometry, edge = EDGE): THREE.BufferGeometry => {
 /** Skin drawn over cuts, front to back, closed at both ends. */
 export function shell(cuts: readonly Cut[], edge?: number): THREE.BufferGeometry {
   const pos: number[] = [], idx: number[] = [], m = cuts[0]!.ring.length, n = m * 2 - 1;
-  for (const { z, ring } of cuts) { for (let i = 0; i < m; i++) pos.push(ring[i]![0], ring[i]![1], z); for (let i = m - 2; i >= 0; i--) pos.push(-ring[i]![0], ring[i]![1], z); }
+  for (const { z, ring } of cuts) { for (let i = 0; i < m; i++) pos.push(ring[i]![0], ring[i]![1], z);
+    for (let i = m - 2; i >= 0; i--) pos.push(-ring[i]![0], ring[i]![1], z); }
   for (let c = 0; c + 1 < cuts.length; c++) for (let i = 0; i + 1 < n; i++) { const a = c * n + i, b = a + n; idx.push(a, a + 1, b, a + 1, b + 1, b); }
   for (const c of [0, cuts.length - 1]) { // The ends, as strips from side to side
     for (let i = 0; i + 1 < m; i++) { const a = c * n + i, b = c * n + n - 1 - i; if (c) idx.push(a, a + 1, b, a + 1, b - 1, b); else idx.push(a, b, a + 1, a + 1, b, b - 1); }

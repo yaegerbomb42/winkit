@@ -131,7 +131,8 @@ export class Machines {
   private lean = new THREE.Quaternion(); private level = new THREE.Quaternion();
   /** Tilts whoever drives along with the vehicle. Call it once both are placed. */
   carry(id: number, driver: THREE.Object3D): void {
-    const r = this.ridden.get(id); if (!r) return; const { root, body } = r.rig; this.level.setFromAxisAngle(UP, r.yaw).invert(); this.lean.copy(root.quaternion).multiply(body.quaternion).multiply(this.level);
+    const r = this.ridden.get(id); if (!r) return;
+    const { root, body } = r.rig; this.level.setFromAxisAngle(UP, r.yaw).invert(); this.lean.copy(root.quaternion).multiply(body.quaternion).multiply(this.level);
     driver.quaternion.premultiply(this.lean); driver.position.set(0, chassisOf(r.kind).seat.lift + body.position.y, -(VEHICLES[r.kind]?.sit ?? 0)).applyQuaternion(root.quaternion).add(root.position);
   }
   /** Which way the vehicle under somebody points. */

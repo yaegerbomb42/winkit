@@ -208,7 +208,8 @@ export class Streaks {
     for (const { p } of all) {
       if (at.length === LOT.count) return; const kind = LINE_UP[at.length % LINE_UP.length]!, v = VEHICLES[kind]!, y = p.y + 0.05;
       if (at.some((o) => flat(o, p) < LOT.apart) || !this.m.phys.fits(p.x, y, p.z, v.height, v.radius) || !this.roomy(p)) continue;
-      const yaw = this.lengthways(p, kind); if (yaw === null) continue; const parked = { id: this.nextId++, kind, x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r2(yaw) }; at.push(p); this.parked.push(parked); this.m.sink.send(null, "park", parked);
+      const yaw = this.lengthways(p, kind); if (yaw === null) continue;
+      const parked = { id: this.nextId++, kind, x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r2(yaw) }; at.push(p); this.parked.push(parked); this.m.sink.send(null, "park", parked);
     }
   }
   /** A direction in which neither end stands in a wall, or null. */
