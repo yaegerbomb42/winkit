@@ -48,7 +48,7 @@ function report(t: Tally): void {
   const out = [`${"Weapon".padEnd(28)}   Kills    Held`, ...rows.map((k) => `${k.padEnd(28)}${share(t.kills.get(k) ?? 0, kills)}${share(t.held.get(k) ?? 0, held)}`),
     `Rewards called in: ${[...t.called].map(([k, n]) => `${k} ${n}`).join(", ") || "none"}`,
     `Kills by them: ${[...t.kills].filter(([k]) => k.startsWith("Reward")).map(([k, n]) => `${k.slice(8)} ${n}`).join(", ") || "none"}`,
-    `Match length: ${t.lengths.join(", ")} s`, `Server time per update: average ${(ms.reduce((a, b) => a + b, 0) / ms.length).toFixed(3)} ms, slowest 1% above ${ms[Math.floor(ms.length * 0.99)]!.toFixed(2)} ms`,
+    `Match length: ${t.lengths.join(", ")} s`, `Server time per update: average ${(ms.reduce((a, b) => a + b, 0) / ms.length).toFixed(3)} ms, p95 ${ms[Math.floor(ms.length * 0.95)]!.toFixed(3)} ms, slowest 1% above ${ms[Math.floor(ms.length * 0.99)]!.toFixed(2)} ms`,
     `Fell out of the world: ${t.falls.length}`, ...t.falls.map((f) => `  ${f}`), `Matches that never ended: ${t.endless.length ? t.endless.join(", ") : 0}`];
   process.stdout.write(`${out.join("\n")}\n`);
 }

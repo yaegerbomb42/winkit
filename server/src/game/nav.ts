@@ -121,7 +121,13 @@ export class Nav {
   private *straighten(from: Spot, cells: Spot[]): Search {
     const out: Spot[] = []; let at = from, i = 0;
     while (i < cells.length) {
-      let next = i; for (let j = i + 1; j < cells.length && j < i + 24; j++) { yield LINE; if (this.walkable(at, cells[j]!)) next = j; }
+      // Only the farthest clear corner wins. Check that end first and skip
+      // shorter rays after a hit. A blocked long ray tells us nothing about the next one.
+      let next = i;
+      for (let j = Math.min(i + 23, cells.length - 1); j > i; j--) {
+        yield LINE;
+        if (this.walkable(at, cells[j]!)) { next = j; break; }
+      }
       at = cells[next]!; out.push(at); i = next + 1;
     }
     return out;
