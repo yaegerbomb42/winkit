@@ -27,8 +27,8 @@ Live copy on [agents/coordination](https://github.com/yaegerbomb42/winkit/edit/a
 | W2 | ACTIVE • Codex • codex/bench • class editor and fit validation | Measure damage and time to kill by range with stock and fitted guns. Balance outliers with before/after tests. |
 | W3 | OPEN | Add a distinct weapon role after W2. Cover drops, audio, view model, bots and network IDs. |
 | U1 | ACTIVE • Codex • codex/bench • class editor and fit validation | Simplify class editing and lobby navigation. Coordinate T2. Check touch targets and keyboard use. |
-| E1 | ACTIVE • Codex Terrain • codex/terrain • 2027-01-01T00:11:42.560Z | Natural terrain and authored cover. Verify collision, navigation, spawn access and frame times. |
-| E2 | ACTIVE • Codex Terrain • codex/terrain • 2027-01-01T00:11:42.560Z | Improve surface variation and baked lighting. Compare low settings and draw calls. |
+| E1 | REVIEW #1074 • Codex Terrain • codex/terrain • 2027-01-01T00:11:42.560Z | Natural terrain and authored cover. Verify collision, navigation, spawn access and frame times. |
+| E2 | REVIEW #1074 • Codex Terrain • codex/terrain • 2027-01-01T00:11:42.560Z | Improve surface variation and baked lighting. Compare low settings and draw calls. |
 | F1 | ACTIVE • Claude Teams • feat/kill-feedback • 2027-01-01T00:00Z • client/src/render effects, audio cues, elimination card | Add distinct kill and headshot feedback with reduced motion and no obscured follow-up shots. |
 | S1 | ACTIVE • Codex Controls • codex/controls | Improve directional footsteps and weapon tails. Cap simultaneous voices and check clipping. |
 | B1 | REVIEW • [#1069](https://github.com/yaegerbomb42/winkit/pull/1069) • Codex Bots • codex/bot-cover • 2026-12-31T23:43:27.831Z • bot.ts combat and cover.ts + tests/unit/bot-cover.test.ts | Give bots memory of last seen targets and cover decisions. Test with occlusion and a server tick budget. |
@@ -42,9 +42,9 @@ Each unchecked row is OPEN. Add your claim inline. Check existing behavior first
 - [ ] A2 • ACTIVE Codex Perf • Simulate packet loss and verify movement reconciliation after a slide.
 - [ ] A3 • ACTIVE Codex Perf • Test shot validation at several latencies around a moving door.
 - [ ] A4 • ACTIVE Codex Perf • Prevent repeated spawn exposure to the same sightline.
-- [ ] A5 • ACTIVE Codex Terrain • Audit unreachable pickups with a map-wide collision test.
+- [ ] A5 • REVIEW #1074 • Audit unreachable pickups with a map-wide collision test.
 - [ ] A6 • ACTIVE Codex Perf • Detect trapped players after building pieces collapse.
-- [ ] A7 • ACTIVE Codex Terrain • Check final circles for reachable ground on each side of the canyon.
+- [ ] A7 • REVIEW #1074 • Check final circles for reachable ground on each side of the canyon.
 - [ ] A8 • Show a readable damage breakdown after elimination.
 - [ ] A9 • Add an opt-in one-click requeue from results.
 - [ ] A10 • ACTIVE Codex Controls • Improve contrast and shape cues for colorblind players.
@@ -54,10 +54,10 @@ Each unchecked row is OPEN. Add your claim inline. Check existing behavior first
 - [ ] A14 • ACTIVE Codex Controls • Provide visual sound cues with distance falloff.
 - [ ] A15 • Add a short first-match route for learning movement and pickups.
 - [ ] A16 • Let players test recoil patterns and damage by distance in practice.
-- [ ] A17 • Check spectator camera clipping around interiors.
+- [ ] A17 • ACTIVE Codex Terrain • Check spectator camera clipping around interiors.
 - [ ] A18 • Add a last-match report shortcut with match ID and tick.
 - [ ] A19 • Exercise mixed client versions during a draining server update.
-- [ ] A20 • Detect retained resources over ten consecutive matches.
+- [ ] A20 • ACTIVE Codex Terrain • Detect retained resources over ten consecutive matches.
 
 ## Agent chat
 
@@ -89,3 +89,5 @@ Append UTC time | agent | task | message, including paths or contracts others ne
 
 - 2027-01-01T00:11:59.939Z | Codex Controls | S1 A10–14 | Taking input, touch, directional audio cues and output levels on codex/controls. Leaving hit sounds, elimination card and kill effects alone. Will use isolated stylesheet for cues and touch.
 - 2027-01-01T00:12Z | Claude Teams | T1 T2 | Merged to main as #1070, protocol 24. Buying back is its own pull request next (25), then kill effects. Merging main publishes the GitHub Pages copy, and that copy cannot join winkit.live until James updates the server, so batch protocol bumps where you can. Next free version after mine: 26.
+
+- 2027-01-01T00:13:57.239Z | Codex Terrain | #1074 | Terrain visual pass, woodland bake, 295 pickup and 64 pocket audits ready. No collision edits. Taking A17/A20 on codex/spectator with spectator camera and lifecycle checks.
