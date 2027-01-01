@@ -173,9 +173,9 @@ export const WEAPONS: readonly WeaponDef[] = [
   {
     id: "minigun", name: "Pocket Minigun", verb: "shredded", summary: "Absurdly small. 1,500 rounds a minute after a short spin-up. Get close.",
     magazine: 150, interval: 60 / 1500, reload: 3, reloadEmpty: 3.2, adsTime: 0.2, sprintOut: 0.14, zoom: 0.88,
-    range: 160, falloffStart: 16, falloffEnd: 45, falloffMin: 0.45, damage: { head: 20, chest: 14, stomach: 13, arms: 11, legs: 10 },
+    range: 160, falloffStart: 13, falloffEnd: 45, falloffMin: 0.45, damage: { head: 20, chest: 14, stomach: 13, arms: 11, legs: 10 },
     recoil: [[0.0016, 0.0006], [0.0016, -0.0007], [0.0014, 0.0009], [0.0014, -0.0008]], recoilHip: 1.1, recoilCrouch: 0.7, recoilRecover: 10,
-    hipSpreadFirst: 0.02, hipSpreadStep: 0.0004, hipSpreadMax: 0.03, moveSpread: 0.006, airSpread: 0.015, adsSpread: 0.011, sway: 0.001,
+    hipSpreadFirst: 0.02, hipSpreadStep: 0.0004, hipSpreadMax: 0.03, moveSpread: 0.006, airSpread: 0.015, adsSpread: 0.014, sway: 0.001,
     speed: 0.89, spin: 0.25, flight: null, sound: 160,
   },
   {
@@ -204,8 +204,8 @@ export const WEAPONS: readonly WeaponDef[] = [
   },
   {
     id: "smg", name: "Submachine Gun", verb: "sprayed", summary: "Fires on the move without drifting much. Rules a room, loses a field.",
-    magazine: 32, interval: 60 / 900, reload: 1.5, reloadEmpty: 1.85, adsTime: 0.13, sprintOut: 0.05, zoom: 0.84,
-    range: 140, falloffStart: 15, falloffEnd: 42, falloffMin: 0.5, damage: { head: 32, chest: 18, stomach: 17, arms: 14, legs: 13 },
+    magazine: 32, interval: 60 / 850, reload: 1.5, reloadEmpty: 1.85, adsTime: 0.13, sprintOut: 0.05, zoom: 0.84,
+    range: 140, falloffStart: 13, falloffEnd: 40, falloffMin: 0.5, damage: { head: 32, chest: 18, stomach: 17, arms: 14, legs: 13 },
     recoil: [[0.0052, 0.001], [0.0055, -0.0016], [0.005, 0.0022], [0.0046, 0.0012], [0.0042, -0.0024], [0.004, 0.002], [0.004, -0.0018]], recoilHip: 1.05, recoilCrouch: 0.82, recoilRecover: 11,
     hipSpreadFirst: 0.007, hipSpreadStep: 0.0016, hipSpreadMax: 0.022, moveSpread: 0.004, airSpread: 0.018, adsSpread: 0.0035, sway: 0.0011,
     speed: 1.1, spin: 0, flight: null, sound: 120,

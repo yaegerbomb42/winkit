@@ -80,8 +80,8 @@ export const SNIPER_WEAPONS: readonly WeaponDef[] = [
   },
   {
     id: "needle", name: "Needle Drum", verb: "needled", summary: "A machine-pistol action stretched onto a scoped carbine. Fast follow-up shots, lighter hits, and a drum that runs dry in a hurry.",
-    magazine: 18, interval: 0.2, reload: 2.3, reloadEmpty: 2.7, adsTime: 0.18, sprintOut: 0.08, zoom: 0.34,
-    range: 260, falloffStart: 40, falloffEnd: 110, falloffMin: 0.58, damage: { head: 62, chest: 32, stomach: 30, arms: 23, legs: 20 },
+    magazine: 18, interval: 0.22, reload: 2.3, reloadEmpty: 2.7, adsTime: 0.18, sprintOut: 0.08, zoom: 0.34,
+    range: 260, falloffStart: 40, falloffEnd: 110, falloffMin: 0.58, damage: { head: 64, chest: 34, stomach: 31, arms: 24, legs: 21 },
     recoil: [[0.011, 0.002], [0.012, -0.0024], [0.011, 0.0028], [0.01, -0.002]], recoilHip: 1.2, recoilCrouch: 0.82, recoilRecover: 10,
     hipSpreadFirst: 0.016, hipSpreadStep: 0.003, hipSpreadMax: 0.032, moveSpread: 0.012, airSpread: 0.028, adsSpread: 0.001, sway: 0.0013,
     speed: 1.02, spin: 0, flight: null, bullet: { speed: 260, gravity: 12 }, sound: 150,
