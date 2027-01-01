@@ -79,7 +79,7 @@ export class Island {
       const soldier = new Soldier(this.q.pbr, p.weapon); soldier.setDistance(plane === 2 ? 0 : 100); this.scene.add(soldier.root); this.runners.push({ soldier, plane, seat, pose: { id: p.id, flags: FL.grounded, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.64, weapon: p.weapon, size: 1 } });
     });
   }
-  close(): void { this.group.visible = false; for (const r of this.runners) { this.scene.remove(r.soldier.root); r.soldier.mesh.skeleton.dispose(); (r.soldier.mesh.material as THREE.Material).dispose(); } this.runners = []; }
+  close(): void { this.group.visible = false; for (const r of this.runners) { r.soldier.dispose(); } this.runners = []; }
   /** Everything as it is `t` seconds into the countdown. Gives back where the planes are. */
   update(t: number, dt: number, fx: Effects): Pose[] {
     for (const r of this.runners) { const b = boarder(r.plane, r.seat, t); r.soldier.root.visible = !b.aboard; if (b.aboard) continue; r.pose = { ...r.pose, x: b.x, y: b.y, z: b.z, flags: FL.grounded | (b.running ? FL.sprint : 0) }; r.soldier.update(r.pose, dt); }
