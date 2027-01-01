@@ -114,11 +114,11 @@ export class Effects {
     const R = Math.random, [r, g, b] = f.hue, top = { x: p.x, y: p.y + 0.5, z: p.z };
     for (let i = 0; i < f.sparks; i++) {
       const a = f.family === "blade" ? Math.atan2(dx, -dz) + (i % 2 ? Math.PI : 0) + (R() - 0.5) * 0.5 : R() * 6.283, out = f.speed * (0.45 + R() * 0.55), side = out * (1 - f.along), on = out * f.along;
-      this.emit({ ...p, vx: Math.cos(a) * side + dx * on, vy: (R() - 0.25) * out * (0.75 - 0.5 * f.along), vz: Math.sin(a) * side + dz * on, life: 0.25 + R() * 0.35, max: 0.6, size: 0.016, r, g, b, a: 1, tile: 5, gravity: 5, streak: 0.045, floor: p.y - 1.3 });
+      this.emit({ ...p, vx: Math.cos(a) * side + dx * on, vy: (R() - 0.25) * out * (0.75 - 0.5 * f.along), vz: Math.sin(a) * side + dz * on, life: 0.25 + R() * 0.35, max: 0.6, size: 0.04, r, g, b, a: 1, tile: 5, gravity: 5, streak: 0.06, floor: p.y - 1.3 });
     }
-    for (let i = 0; i < f.crown; i++) { const a = (i / f.crown) * 6.283, v = 1.5 + R() * 0.7; this.emit({ ...top, vx: Math.cos(a) * v, vy: 4.6 + R() * 1.4, vz: Math.sin(a) * v, life: 0.75 + R() * 0.25, max: 1, size: 0.021, r: 4.4, g: 3.1, b: 0.9, a: 1, tile: 5, gravity: 9, streak: 0.026, floor: p.y - 1.3 }); }
-    if (f.crown) this.ring(top, -dx, 0, -dz, 0.9, 0.3, 0xffd34a);
-    for (let i = 0, n = Math.round(f.column * 1.6); i < n; i++) this.emit({ x: p.x + (R() - 0.5) * 0.24, y: p.y - 1 + (i / n) * f.column * 0.5, z: p.z + (R() - 0.5) * 0.24, vy: f.column * (0.8 + R() * 0.5), life: 0.5 + R() * 0.35, max: 0.85, size: 0.03, r: r * 0.7, g: g * 0.7, b: b * 0.7, a: 0.9, tile: 5, streak: 0.07 });
+    for (let i = 0; i < f.crown; i++) { const a = (i / f.crown) * 6.283, v = 1.5 + R() * 0.7; this.emit({ ...top, vx: Math.cos(a) * v, vy: 4.6 + R() * 1.4, vz: Math.sin(a) * v, life: 0.75 + R() * 0.25, max: 1, size: 0.05, r: 4.4, g: 3.1, b: 0.9, a: 1, tile: 5, gravity: 9, streak: 0.045, floor: p.y - 1.3 }); }
+    if (f.crown) this.ring(top, -dx, 0, -dz, 0.7, 0.3, 0xffd34a);
+    for (let i = 0, n = Math.round(f.column * 1.6); i < n; i++) this.emit({ x: p.x + (R() - 0.5) * 0.24, y: p.y - 1 + (i / n) * f.column * 0.5, z: p.z + (R() - 0.5) * 0.24, vy: f.column * (0.8 + R() * 0.5), life: 0.5 + R() * 0.35, max: 0.85, size: 0.06, r: r * 0.7, g: g * 0.7, b: b * 0.7, a: 0.9, tile: 5, streak: 0.07 });
     for (let i = 0; i < f.rings; i++) this.ring({ x: p.x, y: p.y - 0.95 + i * 0.5, z: p.z }, 0, 1, 0, 3 + i * 1.6, 0.4 + i * 0.12, (Math.min(255, r * 64) << 16) | (Math.min(255, g * 64) << 8) | Math.min(255, b * 64));
   }
   /** Something left the ground hard, or came down hard. */
