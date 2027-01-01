@@ -123,6 +123,14 @@ const scenarios = {
     await a.enter(); await a.shot("practice-target"); await a.aim(t.sim.x, t.sim.y + 1.2, t.sim.z); await a.shoot(300); await until(() => t.health < 100 || !t.alive, "target hit"); ok("practice: a chosen weapon and a target, hit within seconds");
     await a.page.evaluate(() => document.exitPointerLock()); await a.click("[data-give=streak][data-i='5']"); await until(() => me().sim.ride > 0, "in the car"); ok("practice: a car on request");
   },
+  async finishes(ok) { // Every way to go looks its own way, and a headshot says so
+    const a = await player("Flo", VIEW); await a.click(".practice"); const m = matchOf(await until(() => a.g((g) => g.me && g.state?.code), "practice room")), me = m.players.get(1); await a.enter(); me.protectedUntil = Infinity;
+    for (const [name, weapon, region, far] of [["rifle", WP.rifle, 1, 12], ["headshot", WP.rifle, 0, 12], ["sniper", WP.sniper, 0, 60], ["shotgun", WP.shotgun, 1, 5], ["lightning", 102, 1, 12]]) {
+      for (const p of [...m.players.values()]) if (p.bot) m.leave(p.id); await a.page.evaluate(() => document.querySelector("[data-give=target]").click()); const t = await until(() => [...m.players.values()].find((p) => p.bot), "target"); place(m, 1, ...A); place(m, t.id, ...B); await arrived(a, m, 1); await a.aim(B[0], 1.2, B[1]); await until(() => seen(a, t.id), "target in sight"); await sleep(250);
+      m.damage(me, t, region, far, 0, weapon, 999); await until(() => a.g(() => /\+\d/.test(document.querySelector(".elim").textContent) && Number(getComputedStyle(document.querySelector(".elim")).opacity) > 0.3), "told at once", 2500); await a.shot(`finish-${name}`); check((await a.page.$(".elim em")) !== null === (region === 0), "a headshot is called one", name); await sleep(2100);
+    }
+    ok("five kills, five looks, and headshots named"); clean(a); await close(a);
+  },
   async classes(ok) {
     const says = (p) => p.g(() => document.activeElement?.dataset.do ?? ""), kept = (p) => p.g(() => JSON.parse(localStorage.getItem("winkit.classes") ?? "null")), fits = (p) => p.g(() => { const e = document.querySelector(".panel.classes"); return e.scrollWidth <= e.clientWidth + 1; });
     const [a, b] = await Promise.all([player("Ivy", { w: 1280, h: 800 }), player("Jon", { w: 960, h: 540 })]); await a.shot("classes-menu"); await a.click(".classcard"); await a.shot("classes-primary"); check(await fits(a), "nothing sticks out sideways");
