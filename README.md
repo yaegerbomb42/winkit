@@ -71,6 +71,7 @@ Set `DATA_DIR` to a folder that survives restarts, or season progress is kept in
 | Build, and stop building | Q | D-pad left |
 | While building: choose a piece, place, turn | 1 to 7 or mouse wheel, left click, R or right click | RB / LB, RT, X |
 | Large map | M | |
+| Ping what you look at for your team; twice for an enemy | middle mouse or Y | |
 | Scoreboard | Tab | Back |
 
 Phones and tablets get on-screen controls.
