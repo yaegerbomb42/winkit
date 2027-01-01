@@ -47,7 +47,14 @@ export class Net {
       room.onMessage(k, (m: never) => hear(() => (this.h[k] as (m: never) => void)(m)));
     room.onStateChange((s) => { if (here && this.room === room) this.h.state(s); });
     room.onDrop(() => { if (this.room === room) this.h.dropped(); });
-    room.onReconnect(() => { if (this.room !== room) return; sessionStorage.setItem(TOKEN, room.reconnectionToken); if (here) this.send("hello", {}); this.h.restored(); });
+    // Colyseus installs the rotated token and acknowledges the join after
+    // onReconnect returns. Read it only then, and only for this session.
+    room.onReconnect(() => queueMicrotask(() => {
+      if (this.room !== room) return;
+      sessionStorage.setItem(TOKEN, room.reconnectionToken);
+      if (here) this.send("hello", {});
+      this.h.restored();
+    }));
     room.onLeave((code: number) => { if (this.room !== room) return; this.room = null; sessionStorage.removeItem(TOKEN); this.h.left(code === 1000 || code === 4000 ? "" : "Connection to the match was lost"); });
     const state = await first; if (!state || this.room !== room) return;
     try { await this.h.arrive(state.map ?? ""); } catch { if (this.room === room) this.leave(); throw new Error("The map could not be loaded. Try again in a moment."); }
