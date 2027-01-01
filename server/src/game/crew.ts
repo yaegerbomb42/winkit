@@ -38,13 +38,14 @@ export class Crew {
   }
   /** Brings people and bots together to `total`. For between matches: nobody leaves or arrives halfway through one. */
   staff(total: number) {
-    while (this.m.players.size > total && this.dismiss());
+    const { squads } = this.m; if (squads) for (let id = squads.surplus(total); id && this.dismiss(id); id = squads.surplus(total));
+    else while (this.m.players.size > total && this.dismiss());
     const free = Array.from({ length: total }, (_, i) => i + 1).filter((id) => !this.m.players.has(id));
     this.fill(free.slice(0, Math.max(0, total - this.m.players.size)));
   }
-  /** Takes one out, preferring somebody already out of the match. Gives back its id, or 0. */
-  dismiss(): number {
-    const b = this.bots.find((x) => !this.m.players.get(x.id)?.alive) ?? this.bots[0]; if (!b) return 0;
+  /** Takes one out: this one, or preferring somebody already out of the match. Gives back its id, or 0. */
+  dismiss(id = 0): number {
+    const b = id ? this.bots.find((x) => x.id === id) : this.bots.find((x) => !this.m.players.get(x.id)?.alive) ?? this.bots[0]; if (!b) return 0;
     this.bots = this.bots.filter((x) => x !== b); this.m.leave(b.id); return b.id;
   }
   /** How many are after this person right now. */

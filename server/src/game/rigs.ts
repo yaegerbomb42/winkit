@@ -44,7 +44,7 @@ export class Rigs {
   first(by: number, lag: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number, fat: number): { rig: Rig; distance: number } | null {
     let rig: Rig | null = null, distance = max;
     for (const r of this.list) {
-      if (r.owner === by) continue; const { mid, radius } = RIG_BODY[r.kind]!, R = radius + fat, at = r.trail[clamp(r.trail.length - 1 - Math.round(lag), 0, Math.max(0, r.trail.length - 1))] ?? r;
+      if (this.m.friendly(r.owner, by)) continue; const { mid, radius } = RIG_BODY[r.kind]!, R = radius + fat, at = r.trail[clamp(r.trail.length - 1 - Math.round(lag), 0, Math.max(0, r.trail.length - 1))] ?? r;
       const x = at.x - ox, y = at.y + mid - oy, z = at.z - oz, along = x * dx + y * dy + z * dz, off = x * x + y * y + z * z - along * along; if (along < 0 || off > R * R) continue;
       const l = Math.max(0, along - Math.sqrt(R * R - off)); if (l < distance) { distance = l; rig = r; }
     }
@@ -57,7 +57,7 @@ export class Rigs {
   /** Everything of others in reach of an explosion that it can see, less the farther off. */
   blast(by: Player, x: number, y: number, z: number, radius: number, damage: number): void {
     for (const r of [...this.list]) {
-      if (r.owner === by.id) continue; const { mid, radius: R } = RIG_BODY[r.kind]!, d = Math.max(0, Math.hypot(r.x - x, r.y + mid - y, r.z - z) - R);
+      if (this.m.friendly(r.owner, by.id)) continue; const { mid, radius: R } = RIG_BODY[r.kind]!, d = Math.max(0, Math.hypot(r.x - x, r.y + mid - y, r.z - z) - R);
       if (d < radius && this.m.phys.clear(x, y, z, r.x, r.y + mid, r.z)) this.hurt(r, by, damage * (1 - d / radius));
     }
   }

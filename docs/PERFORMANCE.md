@@ -62,7 +62,7 @@ npm run loadtest -- --stages 300 --settle 5 --seconds 10 --windows 8
 npm run loadtest -- --stages 15 --alone --settle 18 --seconds 10 --windows 8
 ```
 
-In the older run, up to 300 players it holds its rate. At 400 the core is full, and at 500 it falls behind. The limit was 15 matches of 20 then; now it is `LOBBIES` (2) public and `PRIVATE_ROOMS` (2) private or practice ones.
+In the older run, up to 300 players it holds its rate. At 400 the core is full, and at 500 it falls behind. The limit was 15 matches of 20 then; now it is `LOBBIES` (3) public and `PRIVATE_ROOMS` (2) private or practice ones.
 
 Bandwidth is the payload, before WebSocket, TLS and TCP headers: about 11 kB/s down and 1.4 kB/s up per player. Command to ack includes up to 33 ms spent waiting for the next snapshot, and no real network.
 

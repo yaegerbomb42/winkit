@@ -17,6 +17,10 @@ export interface StreakHost {
   readonly scenery: Pick<Scenery, "shaken">; readonly building: Pick<Building, "blast" | "hurt">;
   readonly players: Map<number, Player>; readonly phys: WorldPhysics; readonly sink: MatchSink; readonly tickNo: number; readonly phase: Phase;
   harm(from: Player, to: Player, cause: number, amount: number, distance?: number): void;
+  /** The same person, or two of one team: neither hunts, hurts or gives away the other. */
+  friendly(a: number, b: number): boolean;
+  /** Everybody still up on somebody's side, without them. */
+  mates(p: Player): Player[];
   /** Something goes off on account of `by`, who may be gone. */
   wave(by: number, x: number, y: number, z: number, b: { radius: number; damage: number; cause: number }): void;
 }
@@ -56,7 +60,7 @@ export class Streaks {
     this.traffic = new Traffic(m, this); this.rigs = new Rigs(m, (r) => this.lost(r)); this.drones = new Drones(m, this.rigs); this.gunships = new Gunships(m, this.rigs, this.rnd);
   }
   /** What the end of a machine means for its owner. */
-  private lost(r: Rig) { const p = this.m.players.get(r.owner); if (!p) return; if (r.kind === RIG.uav) p.sim.uavT = 0; else if (r.kind === RIG.drone) this.drones.over(p); }
+  private lost(r: Rig) { const p = this.m.players.get(r.owner); if (!p) return; if (r.kind === RIG.uav) for (const q of [p, ...this.m.mates(p)]) q.sim.uavT = 0; else if (r.kind === RIG.drone) this.drones.over(p); }
 
   // ---- Earning and calling in
 
@@ -113,7 +117,7 @@ export class Streaks {
 
   /** An eye in the sky, circling over where it was called. The map stays lit for as long as it is up. */
   private scout(p: Player) {
-    const old = this.rigs.of(p.id, RIG.uav), { x, y, z } = p.sim, from = p.id * 2.4; if (old) this.rigs.remove(old); p.sim.uavT = STREAK.uavTime; let turned = 0;
+    const old = this.rigs.of(p.id, RIG.uav), { x, y, z } = p.sim, from = p.id * 2.4; if (old) this.rigs.remove(old); for (const q of [p, ...this.m.mates(p)]) q.sim.uavT = STREAK.uavTime; let turned = 0;
     const place = (a: number) => ({ x: x + Math.cos(a) * UAV.circle, y: y + UAV.height, z: z + Math.sin(a) * UAV.circle, yaw: Math.PI - a });
     const rig: Rig = this.rigs.add({ kind: RIG.uav, owner: p.id, pitch: 0, until: Infinity, ...place(from), step: () => { turned += UAV.turn * DT; Object.assign(rig, place(from + turned)); return p.sim.uavT > 0; } });
   }
@@ -123,14 +127,14 @@ export class Streaks {
   }
   /** Knocks out what others have in the air and silences the rest of it. */
   private pulse(by: Player) {
-    for (const p of this.m.players.values()) if (p !== by && p.alive) p.sim.jamT = EMP.time;
-    this.storm = this.storm.filter((s) => s.by === by.id);
-    for (const r of this.rigs.list) if (r.owner !== by.id && r.kind !== RIG.sentry) this.rigs.wreck(r, by.id);
+    for (const p of this.m.players.values()) if (p.alive && !this.m.friendly(p.id, by.id)) p.sim.jamT = EMP.time;
+    this.storm = this.storm.filter((s) => this.m.friendly(s.by, by.id));
+    for (const r of this.rigs.list) if (!this.m.friendly(r.owner, by.id) && r.kind !== RIG.sentry) this.rigs.wreck(r, by.id);
   }
   /** Every explosion passes through here: vehicles are thrown about, dogs and machines hurt. */
   blast(by: number, x: number, y: number, z: number, radius: number, damage: number): void {
     this.traffic.blast(by, x, y, z, radius); const from = this.m.players.get(by); if (!from) return; this.rigs.blast(from, x, y, z, radius, damage);
-    for (const d of this.dogs) { const l = Math.hypot(d.x - x, d.y + DOG_MID - y, d.z - z); if (d.owner !== by && l < radius && this.m.phys.clear(x, y, z, d.x, d.y + DOG_MID, d.z)) this.hurtDog(d, from, damage * (1 - l / radius)); }
+    for (const d of this.dogs) { const l = Math.hypot(d.x - x, d.y + DOG_MID - y, d.z - z); if (!this.m.friendly(d.owner, by) && l < radius && this.m.phys.clear(x, y, z, d.x, d.y + DOG_MID, d.z)) this.hurtDog(d, from, damage * (1 - l / radius)); }
   }
   private hurtDog(d: Dog, from: Player, amount: number): void {
     d.health -= amount; const dead = d.health <= 0; if (dead) this.dogs = this.dogs.filter((o) => o !== d); this.m.sink.send(from.id, "hit", { region: 1, damage: Math.round(amount), kill: dead, victim: 0 });
@@ -184,7 +188,7 @@ export class Streaks {
     const v = VEHICLES[kind], speed = Math.hypot(s.vx, s.vz), t = this.m.tickNo;
     if (!v || speed < RIDE.ramSpeed) return;
     for (const q of this.m.players.values()) {
-      if (q === p || !q.alive || q.sim.ride || t < q.protectedUntil || t < (this.rammed.get(q.id) ?? 0)) continue;
+      if (!q.alive || q.sim.ride || this.m.friendly(q.id, p.id) || t < q.protectedUntil || t < (this.rammed.get(q.id) ?? 0)) continue;
       const dx = q.sim.x - s.x, dz = q.sim.z - s.z;
       if (Math.hypot(dx, dz) > v.bumper || Math.abs(q.sim.y - s.y) > 1.4 || dx * s.vx + dz * s.vz < 0) continue;
       this.rammed.set(q.id, t + secs(RIDE.ramEvery)); this.toss(q.sim, s); this.m.harm(p, q, CAUSE.roadkill, speed * v.ram); if (this.m.phase === "ended") return;
@@ -219,7 +223,7 @@ export class Streaks {
   private aimBolt(p: Player): boolean {
     const at = this.looksAt(p); if (!at) return false;
     let near: Player | null = null, best: number = STREAK.boltSnap;
-    for (const q of this.m.players.values()) { if (q === p || !q.alive) continue; const l = flat(q.sim, at); if (l < best) { best = l; near = q; } }
+    for (const q of this.m.players.values()) { if (!q.alive || this.m.friendly(q.id, p.id)) continue; const l = flat(q.sim, at); if (l < best) { best = l; near = q; } }
     this.bolt(p.id, near ? near.sim.x : at.x, near ? near.sim.z : at.z);
     return true;
   }
@@ -227,7 +231,7 @@ export class Streaks {
   private bolt(by: number, x: number, z: number) {
     const down = this.m.phys.rayDistance(x, SKY, z, 0, -1, 0, SKY * 2), b: Bolt = { x: r2(x), y: r2(down < 0 ? 0 : SKY - down), z: r2(z), by, wait: STREAK.boltDelay };
     this.strikes.push({ ...b, at: this.m.tickNo + secs(STREAK.boltDelay) }); this.m.sink.send(null, "bolt", b);
-    for (const q of this.m.players.values()) if (q.id !== by && q.alive && flat(q.sim, b) < STREAK.boltRadius) this.rigs.warn(q, { streak: ST.lightning, x, z });
+    for (const q of this.m.players.values()) if (q.alive && !this.m.friendly(q.id, by) && flat(q.sim, b) < STREAK.boltRadius) this.rigs.warn(q, { streak: ST.lightning, x, z });
   }
   private strike(b: Strike) {
     this.hit(b); this.m.building.blast(b.x, b.y + 0.1, b.z, STREAK.boltRadius, STREAK.boltDamage); // Walls hold until everybody behind them is spared
@@ -235,7 +239,7 @@ export class Streaks {
   private hit(b: Strike) {
     const from = this.m.players.get(b.by); if (!from) return;
     for (const q of [...this.m.players.values()]) {
-      if (q === from || !q.alive || this.m.tickNo < q.protectedUntil) continue;
+      if (!q.alive || this.m.tickNo < q.protectedUntil || this.m.friendly(q.id, from.id)) continue;
       const s = q.sim, d = Math.max(0, Math.hypot(s.x - b.x, s.y - b.y, s.z - b.z) - 1);
       if (d > STREAK.boltRadius || !this.m.phys.clear(b.x, b.y + 1, b.z, s.x, s.y + s.eye * s.size, s.z)) continue;
       this.m.harm(from, q, CAUSE.bolt, STREAK.boltDamage + (STREAK.boltEdge - STREAK.boltDamage) * (d / STREAK.boltRadius), flat(from.sim, s));
@@ -244,7 +248,7 @@ export class Streaks {
   }
   /** Somebody else out in the open, a different one each time if there are several. */
   private exposed(by: number, turn: number): Player | null {
-    const open = [...this.m.players.values()].filter((q) => q.id !== by && q.alive && this.m.phys.rayDistance(q.sim.x, q.sim.y + 2, q.sim.z, 0, 1, 0, SKY) < 0);
+    const open = [...this.m.players.values()].filter((q) => q.alive && !this.m.friendly(q.id, by) && this.m.phys.rayDistance(q.sim.x, q.sim.y + 2, q.sim.z, 0, 1, 0, SKY) < 0);
     return open.length ? open[turn % open.length]! : null;
   }
 
@@ -259,7 +263,7 @@ export class Streaks {
   private prey(d: Dog): Player | null {
     let best: Player | null = null, near: number = DOG.sight;
     for (const q of this.m.players.values()) {
-      if (q.id === d.owner || !q.alive || this.m.tickNo < q.protectedUntil) continue;
+      if (!q.alive || this.m.friendly(q.id, d.owner) || this.m.tickNo < q.protectedUntil) continue;
       const l = flat(q.sim, d) + Math.abs(q.sim.y - d.y) * 3; if (l < near) { near = l; best = q; }
     }
     return best;
@@ -290,7 +294,7 @@ export class Streaks {
   shoot(from: Player, lag: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number, fat: number, amount: number): number {
     let hit: Dog | null = null, best = max; const r = DOG.hitRadius + fat;
     for (const d of this.dogs) {
-      if (d.owner === from.id) continue;
+      if (this.m.friendly(d.owner, from.id)) continue;
       const at = d.trail[clamp(d.trail.length - 1 - Math.round(lag), 0, Math.max(0, d.trail.length - 1))] ?? d;
       const x = at.x - ox, y = at.y + DOG_MID - oy, z = at.z - oz, along = x * dx + y * dy + z * dz, off = x * x + y * y + z * z - along * along;
       if (along < 0 || off > r * r) continue;

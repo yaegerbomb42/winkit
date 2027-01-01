@@ -13,6 +13,10 @@ export class Player {
   streak = 0; earned: readonly number[] = []; juggernaut = false;
   /** The class they set up, the one in their crate, which crate that is, and whether they have it. `Classes` keeps it. */
   setup: ClassSetup | null = null; kit: { crate: number; setup: ClassSetup | null; worn: boolean } = { crate: 0, setup: null, worn: false };
+  /** Whose side they are on, 0 for nobody's; the friends they came with; and whether others may join them. `Squads` keeps it. */
+  team = 0; party = ""; fill = true;
+  /** A bot whose teammate is out and looks over its shoulder: what it sees is worked out as for a person. */
+  guide = false;
   /** For the awards at the end. */
   tally: Tally = emptyTally();
   killTicks: number[] = [];

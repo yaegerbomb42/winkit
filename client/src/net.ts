@@ -1,8 +1,8 @@
 import { Client, type Room } from "@colyseus/sdk";
 import { MSG, type ClientMessages, type JoinOptions, type Phase, type ServerMessages } from "@winkit/shared";
 
-export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean; bot: boolean; /** What they wear, packed, and how often they have won. */ look: number; wins: number }
-export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; practice: boolean; timeLimit: number; /** The weather, and who won the match before; 0 is nobody. */ sky: number; champion: number; players: Map<string, PlayerRow> }
+export interface PlayerRow { id: number; name: string; weapon: number; kills: number; deaths: number; alive: boolean; connected: boolean; vote: boolean; place: number; voice: boolean; bot: boolean; /** What they wear, packed, and how often they have won. */ look: number; wins: number; /** Whose side they are on; 0 without teams. */ team: number }
+export interface MatchState { phase: Phase; phaseEnd: number; host: number; code: string; isPrivate: boolean; practice: boolean; teams: boolean; timeLimit: number; /** The weather, and who won the match before; 0 is nobody. */ sky: number; champion: number; players: Map<string, PlayerRow> }
 
 const TOKEN = "winkit.session";
 /** Where the match server lives. Pages builds set VITE_SERVER_URL; a self-hosted build uses its own origin. */
@@ -13,13 +13,15 @@ export type Handlers = { [K in keyof ServerMessages]: (m: ServerMessages[K]) => 
 };
 
 /** Every message the server sends. Written as a record so that leaving one out does not compile. */
-const HEARD: Record<keyof ServerMessages, true> = { welcome: true, spawn: true, hit: true, hurt: true, kill: true, replay: true, power: true, fly: true, land: true, axe: true, item: true, drop: true, take: true, crate: true, crateOpen: true, fuel: true, bell: true, zone: true, rtc: true, end: true, notice: true, earned: true, streak: true, dogs: true, bolt: true, roll: true, crash: true, park: true, board: true, flight: true, crater: true, progress: true, piece: true, crack: true, gone: true, door: true, charges: true, refused: true, rigs: true, wreck: true, danger: true, shell: true, kit: true, chat: true, lethal: true, cam: true, camGone: true, smoke: true, poison: true };
+const HEARD: Record<keyof ServerMessages, true> = { welcome: true, spawn: true, hit: true, hurt: true, kill: true, replay: true, power: true, fly: true, land: true, axe: true, item: true, drop: true, take: true, crate: true, crateOpen: true, fuel: true, bell: true, zone: true, rtc: true, end: true, notice: true, earned: true, streak: true, dogs: true, bolt: true, roll: true, crash: true, park: true, board: true, flight: true, crater: true, progress: true, piece: true, crack: true, gone: true, door: true, charges: true, refused: true, rigs: true, wreck: true, danger: true, shell: true, kit: true, chat: true, lethal: true, cam: true, camGone: true, smoke: true, poison: true, squad: true };
 
 export class Net {
   private client = new Client(SERVER_URL);
   private room: Room<unknown, MatchState> | null = null;
   constructor(private h: Handlers) {}
   get connected() { return this.room !== null; }
+  /** What friends need to follow here. */
+  get code(): string { return this.room?.roomId ?? ""; }
 
   quick(o: JoinOptions) { return this.enter(() => this.client.joinOrCreate("match", { ...o })); }
   create(o: JoinOptions) { return this.enter(() => this.client.create("match", { ...o, private: true })); }

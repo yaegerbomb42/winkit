@@ -62,7 +62,7 @@ WINKIT_HOST=play.example.com docker compose --profile tls up -d --build   # with
 | `PORT` | server | 2567 | |
 | `HOST` | server | 0.0.0.0 | Address to listen on |
 | `STATIC_DIR` | server | none | Folder of the built client to serve |
-| `LOBBIES` | server | 2 | Public matches at once, up to 50 people each. When all are running, whoever comes watches one and plays the next |
+| `LOBBIES` | server | 3 | Public matches at once, solo and teams together, up to 50 people each. The last place is kept for the kind that has none. When all are running, whoever comes watches one and plays the next |
 | `PRIVATE_ROOMS` | server | 2 | Private and practice matches at once; further ones are refused politely |
 | `WORKERS` | server | 1 | Game processes. Each uses one core and runs its share of the matches; `deploy/vps.sh` picks all cores but one |
 | `BUILD_CHARGES`, `BUILD_RECHARGE` | server | 12, 4 | Building charges somebody holds at most, and the seconds until one comes back |
