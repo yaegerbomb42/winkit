@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: farwake-${{ github.ref }}
+  group: farwake-${{ github.ref }}-${{ inputs.visit }}
   cancel-in-progress: true
 defaults:
   run:
