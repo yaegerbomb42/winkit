@@ -8,13 +8,14 @@ import { Rigs, type Rig } from "./rigs";
 import { sentry, sentrySpot } from "./sentry";
 import type { MatchSink } from "./match";
 import type { Player } from "./player";
+import type { Things } from "./things";
 import type { Building } from "./building";
 import type { Scenery } from "./scenery";
 import { Traffic } from "./traffic";
 
 /** What this needs from the match it belongs to. */
 export interface StreakHost {
-  readonly scenery: Pick<Scenery, "shaken">; readonly building: Pick<Building, "blast" | "hurt">;
+  readonly scenery: Pick<Scenery, "shaken">; readonly building: Pick<Building, "blast" | "hurt">; readonly things: Pick<Things, "blast" | "struck">;
   readonly players: Map<number, Player>; readonly phys: WorldPhysics; readonly sink: MatchSink; readonly tickNo: number; readonly phase: Phase;
   harm(from: Player, to: Player, cause: number, amount: number, distance?: number): void;
   /** The same person, or two of one team: neither hunts, hurts or gives away the other. */
@@ -234,7 +235,7 @@ export class Streaks {
     for (const q of this.m.players.values()) if (q.alive && !this.m.friendly(q.id, by) && flat(q.sim, b) < STREAK.boltRadius) this.rigs.warn(q, { streak: ST.lightning, x, z });
   }
   private strike(b: Strike) {
-    this.hit(b); this.m.building.blast(b.x, b.y + 0.1, b.z, STREAK.boltRadius, STREAK.boltDamage); // Walls hold until everybody behind them is spared
+    this.hit(b); this.m.things.blast(b.x, b.y + 0.1, b.z, STREAK.boltRadius); this.m.building.blast(b.x, b.y + 0.1, b.z, STREAK.boltRadius, STREAK.boltDamage); // Walls hold until everybody behind them is spared
   }
   private hit(b: Strike) {
     const from = this.m.players.get(b.by); if (!from) return;

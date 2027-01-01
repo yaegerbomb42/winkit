@@ -1,18 +1,19 @@
 import { bindingPanel, boundKey, labelFor } from "./controls";
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
-import "./style.css"; import "./lobby.css"; import "./controls.css";
+import "./style.css"; import "./lobby.css"; import "./controls.css"; import "./victory.css"; import "./menu.css";
 import { BTN, CAUSE, FARWAKE_MATCH, HEALTH, cleanMode, LADDER, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, isPartyCode, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone, gunOf, perkGun } from "@winkit/shared";
 import { BuildBar } from "./build-bar";
 import type { Game } from "./game";
 import { leaderboard } from "./leaderboard";
 import { showLobbies } from "./lobbies";
-import { GUIDE, choice, icon } from "./menu-html";
+import { GUIDE, choice, icon, wireGuide } from "./menu-html";
 import { Minimap } from "./minimap";
 import { Party } from "./party";
 import { portal } from "./portal";
 import { SERVER_URL, type MatchState, type PlayerRow } from "./net";
 import { Rewards, levelOf, type Medal } from "./rewards";
 import { isTouch, saveSettings, settings, type Settings } from "./settings";
+import { showVictory, type VictoryCard } from "./victory";
 import { practiceKit } from "./practice";
 import { openReport } from "./report-box";
 import { standings } from "./standings";
@@ -33,7 +34,7 @@ import { esc, ordinal } from "./text";
 const el = <T extends HTMLElement = HTMLElement>(html: string): T => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild as T; };
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s)!;
 const time = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fire"], ["Right mouse", "aim down sights"], ["Shift", "sprint"], ["Shift twice", "tactical sprint"], ["C", "crouch. While sprinting: slide, and again to get up at once"], ["Space", "jump, vault, climb"], ["E", "pick up, open and close, get in"], ["Left / right click, or → / ←", "next / previous player while watching"], ["R", "reload"], ["I", "look your weapon over"], ["T or mouse wheel", "swap knife and gun"], ...POWERS.map((p, i): [string, string] => [`${p.key} or ${i + 1}`, p.name]), ["Q", "build. Then 1 to 7 or the wheel choose, click places, R turns"], ["B", "call in a kill streak reward"], ["H", "call in your class, once per match"], ["J", "in teams: buy your team back"], ["N", "throw a sticky camera"], ["K", "look through your camera. Fire blows it up"], ["Enter", "write to everybody in the match"], ["V", "talk, when set to push to talk"], ["M", "full map"], ["Tab", "scoreboard"], ["Esc", "menu"], ["Controller", "sticks move and look, RT fire, LT aim, A jump, B crouch, X reload, D-pad down pick up, D-pad up swap, D-pad left build (RB / LB choose, X turn, RT place), Start kill streak reward, D-pad right call in your class, Back scoreboard, RB / LB next / previous player while watching"]];
+const CONTROLS: [string, string][] = [["W A S D", "move"], ["Mouse", "aim and fire"], ["Right mouse", "aim down sights"], ["Shift", "sprint"], ["Shift twice", "tactical sprint"], ["C", "crouch. While sprinting: slide, and again to get up at once"], ["Space", "jump, vault, climb. Again in the air against a wall: kick off it"], ["E", "pick up, open and close, get in"], ["Left / right click, or → / ←", "next / previous player while watching"], ["R", "reload"], ["I", "look your weapon over"], ["T or mouse wheel", "swap knife and gun"], ...POWERS.map((p, i): [string, string] => [`${p.key} or ${i + 1}`, p.name]), ["Q", "build. Then 1 to 7 or the wheel choose, click places, R turns"], ["B", "call in a kill streak reward"], ["H", "call in your class, once per match"], ["J", "in teams: buy your team back"], ["N", "throw a sticky camera"], ["K", "look through your camera. Fire blows it up"], ["Enter", "write to everybody in the match"], ["V", "talk, when set to push to talk"], ["M", "full map"], ["Tab", "scoreboard"], ["Esc", "menu"], ["Controller", "sticks move and look, RT fire, LT aim, A jump, B crouch, X reload, D-pad down pick up, D-pad up swap, D-pad left build (RB / LB choose, X turn, RT place), Start kill streak reward, D-pad right call in your class, Back scoreboard, RB / LB next / previous player while watching"]];
 /** Lines in a player list, so 50 fit on a screen; fewer after a match, above the buttons. */
 const MOST_ROWS = 14, END_ROWS = 7, END_TEAMS = 4;
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -65,9 +66,10 @@ export class UI {
       t.innerHTML = `<div class="knob"></div><div class="touch-buttons">${b(BTN.fire, "FIRE", "right:26px;bottom:78px;width:84px;height:84px")}${b(BTN.ads, "AIM", "right:122px;bottom:120px")}${b(BTN.jump, "JUMP", "right:26px;bottom:176px")}${b(BTN.crouch, "DUCK", "right:122px;bottom:40px")}${b(BTN.reload, "LOAD", "right:200px;bottom:78px;width:52px;height:52px")}${b(BTN.use, "USE", "right:200px;bottom:140px;width:52px;height:52px")}${b(BTN.swap, "SWAP", "right:262px;bottom:78px;width:52px;height:52px")}${POWERS.map((_, i) => b([BTN.pounce, BTN.flash, BTN.mega, BTN.shield][i]!, icon(i), `right:${26 + i * 60}px;bottom:252px;width:52px;height:52px`)).join("")}<div data-s="1" role="button" hidden>STREAK</div><div data-k="1" role="button" hidden>CLASS</div><div data-j="1" role="button" hidden>BUY BACK</div><div data-l="throw" role="button" hidden>CAMERA</div><div data-l="look" role="button" hidden>LOOK</div><div data-w="-1" role="button" aria-label="Previous player">‹ PREVIOUS</div><div data-w="1" role="button" aria-label="Next player">NEXT ›</div></div>`;
     }
     game.energy.mount(h); game.classCall.mount(h); game.gadgets.mount(h); this.pilotHud = new PilotHud(h); this.squad = new SquadHud(h); this.buildBar = new BuildBar(isTouch ? $("#touch") : h, isTouch);
-    this.game.input.onLock = (on) => { if (!on) game.skipReplay(); if (on) this.close(); else if (game.net.connected && !this.endTitle && !this.film && !game.killcam.playing && game.phase !== "ended") this.lobby(); $("#touch").hidden = !on || !isTouch; };
+    this.game.input.onLock = (on) => { if (!on) game.skipReplay(); if (on) this.close(); else if (game.net.connected && !this.endTitle && !this.film && !game.killcam.playing && !game.parade.playing && game.phase !== "ended") this.lobby(); $("#touch").hidden = !on || !isTouch; };
     this.game.input.onEscape = () => { if (game.killcam.playing) game.killcam.stop(); };
-    addEventListener("keydown", (e) => { if (game.killcam.playing && !game.replaying && (e.code === "Space" || e.code === "Escape")) game.killcam.stop(); });
+    const past = (): void => { if (game.parade.playing && game.parade.seconds > 1.5) game.parade.stop(); }; addEventListener("pointerdown", past);
+    addEventListener("keydown", (e) => { if (e.code === "Space" || e.code === "Escape" || e.code === "Enter") past(); if (game.killcam.playing && !game.replaying && (e.code === "Space" || e.code === "Escape")) game.killcam.stop(); });
     this.party.onChange = () => this.onParty?.(); this.party.onLost = (why) => { if (this.onParty) $(".error", this.screens).textContent = why; };
     this.party.onGo = (m) => { const code = this.party.view?.code ?? ""; if (game.net.connected || !code) return; settings.mode = "teams"; this.showMenu(); this.enter?.((o) => game.net.join(m.match, { ...o, party: code, size: m.size, fill: m.fill })); };
     this.screens.addEventListener("click", (e) => { const t = (e.target as HTMLElement).closest<HTMLElement>("[data-team]"); if (t) { game.net.send("team", { team: Number(t.dataset.team) }); game.audio.play("ui", 0.5); } });
@@ -87,7 +89,7 @@ export class UI {
     if (act === "back") { root.querySelector<HTMLElement>(".btn.go, .btn")?.focus(); return; }
     const n = act === "up" || act === "left" ? (i + nodes.length - 1) % nodes.length : (i + 1) % nodes.length; nodes[n]?.focus();
   }
-  private close() { this.game.chat.dock(null); this.screens.replaceChildren(); this.lobbyOpen = false; this.refresh = null; }
+  close() { this.game.chat.dock(null); this.screens.replaceChildren(); this.lobbyOpen = false; this.refresh = null; }
   loading(f: number) { $("#loading i").style.width = `${Math.round(f * 100)}%`; }
   ready() { const l = $("#loading"); l.style.opacity = "0"; setTimeout(() => l.remove(), 500); }
   fatal(msg: string) { $("#loading p").textContent = msg; $("#loading .bar").remove(); }
@@ -106,15 +108,15 @@ export class UI {
   playNow(): void { this.showMenu(); $(".play", this.screens).click(); }
   joinMatch(code: string): void { this.showMenu(); $<HTMLInputElement>(".code", this.screens).value = code; $<HTMLFormElement>(".joinf", this.screens).requestSubmit(); }
   showMenu(error = "") {
-    this.hudEl.hidden = true; $("#touch").hidden = true; this.endTitle = ""; this.letterbox(null); this.lobbyOpen = false;
+    this.hudEl.hidden = true; $("#touch").hidden = true; this.endTitle = ""; this.letterbox(null); this.lobbyOpen = false; this.game.menuGun = activeClass(loadClasses()).primary.weapon;
     const invite = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
     const n = el(`<main class="screen menu"><section><h1 class="word">Winkit</h1>${FARWAKE}<p class="lede"></p>${this.careerLine()}
       <label class="field"><span>Name</span><input type="text" maxlength="${NAME_LENGTH}" autocomplete="off" spellcheck="false" placeholder="Recruit"></label>
       <div class="seg modes" role="group" aria-label="Kind of match">${MODES.map((m) => `<button type="button" data-mode="${m.mode}">${m.name}<small>${m.about}</small></button>`).join("")}</div>
-      <div class="stack">${choice("play", "Play", "", "go")}<div class="row">${choice("create", "Create private match")}${choice("joinb", "Join match")}</div>${choice("practice", "Practice", "Try every weapon, streak and car")}
+      <div class="stack">${choice("play", "Play", "", "go")}<div class="row">${choice("create", "Private match")}${choice("joinb", "Join match")}</div>${choice("practice", "Practice", "Try every weapon, streak and car")}
       <form class="row joinf" hidden><input type="text" class="code" maxlength="6" autocomplete="off" aria-label="Match code" placeholder="CODE"><button class="btn fit">Join</button><button type="button" class="btn fit watch">Watch</button></form>
       <button class="btn classcard card">${cardLine(loadClasses())}</button><button class="btn season" hidden></button><div class="row">${choice("set", "Settings")}${choice("bug", "Report a bug")}</div></div><p class="error" role="alert"></p><a class="small" href="privacy.html" target="_blank" rel="noopener">Privacy</a><div class="live" hidden></div></section></main>`);
-    n.append(el(GUIDE));
+    n.append(el(GUIDE)); wireGuide($(".arsenal", n));
     const name = $<HTMLInputElement>("input", n), code = $<HTMLInputElement>(".code", n), err = $(".error", n), form = $<HTMLFormElement>(".joinf", n); if (portal.name) { settings.name = portal.name; name.closest<HTMLElement>(".field")!.hidden = true; } name.value = settings.name; err.textContent = error;
     name.oninput = () => { settings.name = name.value; saveSettings(); }; name.onchange = () => { this.party.rename(settings.name); draw(); };
     const go = async (fn: (o: JoinOptions) => Promise<void>, spectate = false) => {
@@ -169,7 +171,7 @@ export class UI {
     this.refresh = () => {
       const s = g.state; if (!s) { $("h2", n).textContent = "Joining"; return; }
       const host = s.host === g.me && s.isPrivate && !s.practice, waiting = s.phase === "waiting";
-      const kit = $(".kit", n); if (s.practice && kit.hidden) { kit.hidden = false; kit.append(practiceKit((give, i) => { g.net.send("practice", { give, i }); g.audio.unlock(); g.audio.play("ui", 0.5); })); }
+      const kit = $(".kit", n); kit.hidden = g.spectating || !(s.practice || waiting); if (!kit.hidden && !kit.firstChild) kit.append(practiceKit((give, i) => { g.net.send("practice", { give, i }); g.audio.unlock(); g.audio.play("ui", 0.5); }, !s.practice));
       $("h2", n).textContent = s.practice ? "Practice" : waiting ? (s.teams ? "Teams" : RULES.name) : g.outOfIt ? "Standings" : "Paused"; $(".invite", n).hidden = !s.isPrivate; $(".invite strong", n).textContent = s.code; if (s.isPrivate) history.replaceState(null, "", `#${s.code}`);
       const starter = s.players.get(String(s.host))?.name ?? "the host";
       $(".sub", n).textContent = g.spectating ? "You are watching this match" : s.practice ? "Take anything, then press Resume. Press Escape to come back here" : !waiting ? (s.phase === "live" && !g.alive ? "The match is still running. Watch it, and play in the next one" : "The match is still running") : s.phaseEnd ? `More players can still join. Bots fill the empty places` : s.isPrivate ? (host ? (s.teams ? "Share the code and pick your sides, then start" : "Share the code, then start when everyone is in") : `Waiting for ${starter} to start`) : "Waiting for more players";
@@ -268,7 +270,11 @@ export class UI {
     const rows = [...(this.game.state?.players.values() ?? [])]; box.replaceChildren(...list.flatMap((a) => { const p = rows.find((q) => q.id === a.id); return p ? [el(`<div class="${a.id === this.game.me ? "me" : ""}"><b>${esc(a.title)}</b><span>${esc(shownName(p))}</span><small>${esc(a.detail)}</small></div>`)] : []; })); box.hidden = !box.childElementCount;
   }
   private drawEnd() { const n = $(".end", this.screens), s = this.game.state; if (!n || !s) return; const here = [...s.players.values()].filter((p) => p.connected && !p.bot), v = here.filter((p) => p.vote).length; $("h2", n).textContent = this.endTitle; $(".sub", n).textContent = v ? `${v} of ${here.length} want a rematch. It starts when more than half agree.` : RULES.name; this.set($(".teams", n), s.teams ? this.sides(false, END_TEAMS) : this.tables(END_ROWS), true); $(".again", n).textContent = this.game.row?.vote ? "Waiting for the others" : "Rematch"; }
-  hideEnd() { this.letterbox(null); if (this.endTitle) { this.endTitle = ""; this.close(); if (!this.game.input.captured) this.lobby(); } }
+  private unveil: (() => void) | null = null;
+  /** The card over the winner's walk; null takes it away. */
+  /** The end is for everybody to see: a panel somebody had open makes way for it. */
+  victory(c: VictoryCard | null): void { if (c) this.close(); this.unveil?.(); this.unveil = c && showVictory(document.body, c, (n, gain, rate) => this.game.audio.play(n, gain, rate)); }
+  hideEnd() { this.victory(null); this.letterbox(null); if (this.endTitle) { this.endTitle = ""; this.close(); if (!this.game.input.captured) this.lobby(); } }
 
   // ---- HUD events
 

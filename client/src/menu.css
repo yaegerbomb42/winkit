@@ -1,0 +1,31 @@
+/* The start menu and every choice in a panel: dark plates, one gold for what matters, and the soldier between the two columns. */
+.choice { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 14px 0 0; border: 0; border-left: 3px solid transparent; border-radius: 0; background: var(--plate); transition: background .12s, border-color .12s, padding .12s; }
+.choice > svg { flex: 0 0 44px; width: 44px; height: auto; padding: 12px; box-sizing: border-box; color: var(--dim); stroke-width: 2; transition: color .12s; }
+.choice small { display: block; margin-top: 2px; font: 400 14px/1.2 var(--body); letter-spacing: 0; color: var(--dim); }
+.choice:hover, .choice:focus-visible { background: rgb(36 41 44 / .94); border-left-color: var(--gold); } .choice:hover > svg, .choice:focus-visible > svg { color: var(--gold); }
+.choice.quit:hover { border-left-color: var(--alert); } .choice.quit:hover > svg { color: var(--alert); }
+.btn.choice.go { min-height: 68px; padding: 0 16px 0 0; border: 0; background: linear-gradient(180deg, #f3b450, #dc9029); color: #17110a; font-size: 32px; } .btn.choice.go > svg { flex-basis: 62px; width: 62px; padding: 18px; color: #17110a; } .btn.choice.go:hover, .btn.choice.go:focus-visible { background: linear-gradient(180deg, #ffcb74, #eba33b); }
+.menu .btn.card, .menu .btn.season, .menu .btn.skins { padding: 12px 14px; border: 0; border-left: 3px solid transparent; border-radius: 0; background: var(--plate); text-align: left; } .menu .btn:is(.card, .season, .skins):hover { background: rgb(36 41 44 / .94); border-left-color: var(--gold); }
+
+.menu { grid-template-columns: minmax(290px, 350px) minmax(0, 1fr) minmax(400px, 500px); gap: 0; padding: 4vh 4vw; background: linear-gradient(90deg, rgb(9 11 12 / .88) 0, rgb(9 11 12 / .62) 27%, transparent 44%, transparent 56%, rgb(9 11 12 / .6) 72%, rgb(9 11 12 / .88) 100%), linear-gradient(0deg, rgb(9 11 12 / .7), transparent 26%); }
+.menu > .arsenal { grid-column: 3; } .menu .word { font-size: clamp(60px, 6.2vw, 88px); color: var(--bone); } .menu .lede { margin: 8px 0 14px; color: var(--gold); }
+.menu .seg button[aria-pressed=true] { background: rgb(233 162 59 / .16); box-shadow: inset 0 -2px var(--gold); } .menu .career { margin: -4px 0 14px; } .menu .field { margin-bottom: 10px; } .menu .stack { gap: 6px; } .menu .row { gap: 6px; } .menu .row .choice { gap: 4px; padding-right: 8px; }
+
+.pick h2 { display: flex; align-items: baseline; gap: 12px; } .pick h2 small { font: 400 15px/1 var(--body); color: var(--dim); } .pick h2 kbd, .belt kbd { padding: 2px 7px; border: 1px solid rgb(232 227 214 / .4); border-radius: 2px; font: 600 14px/1 var(--cond); }
+.art { display: block; width: 100%; aspect-ratio: 8 / 5; background: radial-gradient(ellipse at 50% 42%, #343c41, #1b2023 74%); }
+.spot { display: grid; grid-template-columns: 46% 1fr; margin-bottom: 4px; background: var(--plate); } .spot > div { align-self: center; padding: 10px 18px; } .spot b { display: block; font: 700 34px/1 var(--cond); } .spot em { display: inline-block; margin: 8px 0; padding: 3px 9px; background: var(--gold); color: #17110a; font: 600 17px/1.1 var(--cond); } .spot p { color: #cfcbbf; font-size: 16px; line-height: 1.35; }
+.spot .art { animation: spot-in .22s cubic-bezier(.2,.8,.3,1); } .spot > div { animation: spot-in .22s cubic-bezier(.2,.8,.3,1); } @keyframes spot-in { from { opacity: .2; transform: translateX(10px); } }
+.rail { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-bottom: 24px; } .rail button { position: relative; padding: 0; overflow: hidden; border: 0; outline: 1px solid transparent; outline-offset: -1px; background: none; } .rail .art { box-sizing: border-box; padding: 9px 2px 2px 12px; opacity: .72; transition: opacity .12s; } .rail i { position: absolute; left: 5px; top: 3px; font: 700 16px/1 var(--cond); color: var(--bone); text-shadow: 0 1px 3px #000; }
+.rail button:hover .art, .rail [aria-pressed=true] .art { opacity: 1; } .rail [aria-pressed=true] { outline: 2px solid var(--gold); outline-offset: -2px; } .rail [aria-pressed=true] i { color: var(--gold); }
+.belt { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 0; list-style: none; } .belt li { display: flex; align-items: center; gap: 11px; min-width: 0; padding: 10px 12px; background: var(--plate); } .belt svg { flex: 0 0 28px; width: 28px; height: 28px; color: var(--gold); } .belt div { flex: 1; min-width: 0; } .belt b { display: block; font: 600 19px/1.1 var(--cond); } .belt small { display: block; font-size: 14px; line-height: 1.25; color: var(--dim); }
+
+.kit { clear: both; } .kit summary { display: inline-block; padding: 9px 14px; background: rgb(232 227 214 / .08); color: var(--gold); font: 600 17px/1 var(--cond); cursor: pointer; list-style: none; } .kit summary::after { content: " +"; } .kit [open] summary { margin-bottom: 12px; } .kit [open] summary::after { content: " −"; } .kit summary:hover { background: rgb(232 227 214 / .14); }
+.invite strong { color: var(--bone); } .panel, .menu { scrollbar-width: thin; scrollbar-color: #4a5258 transparent; }
+
+@media (max-width: 1100px) { .menu { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); gap: 4vw; } .menu > .arsenal { grid-column: 2; } .rail { grid-template-columns: repeat(5, minmax(0, 1fr)); } .spot b { font-size: 27px; } }
+@media (max-width: 860px) { .menu { grid-template-columns: 1fr; gap: 28px; } .menu > .arsenal { grid-column: 1; } .menu .word { font-size: 76px; }
+  /* One column lies right over the soldier: dark enough to read */ .menu { background: linear-gradient(180deg, rgb(9 11 12 / .5), rgb(9 11 12 / .84) 150px); } .spot { grid-template-columns: minmax(0, min(46%, 250px)) 1fr; } }
+@media (max-width: 480px) { .belt { grid-template-columns: 1fr; } .spot > div { padding: 8px 12px; } .spot b { font-size: 24px; } .spot p { font-size: 15px; } }
+@media (max-height: 760px) and (min-width: 861px) { .menu { align-items: start; } .choice { min-height: 40px; } .btn.choice.go { min-height: 54px; } .rail { margin-bottom: 14px; } .belt li { padding: 7px 12px; } }
+@media (max-height: 620px) { .menu .choice { min-height: 36px; } .menu .choice.go { min-height: 46px; } }
+@media (prefers-reduced-motion: reduce) { .spot .art, .spot > div { animation: none; } }

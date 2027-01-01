@@ -11,6 +11,7 @@ import { BuiltView } from "./built-view";
 import { Craters } from "./craters";
 import { Target } from "./target";
 import { Drums } from "./drums";
+import { ThingView } from "./thing-view";
 import { loadGuns } from "./gun";
 import { Loose } from "./loose";
 import { setCloth } from "./kit";
@@ -38,7 +39,7 @@ export class View {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(82, 1, 0.05, 600);
   readonly quality: Quality;
-  effects!: Effects; smoke!: SmokeView; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; rigs!: RigModels; crates!: SkyCrates; drums!: Drums; birds!: Birds; planes!: Planes; craters!: Craters; target!: Target; built!: BuiltView; private world!: World;
+  effects!: Effects; smoke!: SmokeView; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; rigs!: RigModels; crates!: SkyCrates; drums!: Drums; things!: ThingView; birds!: Birds; planes!: Planes; craters!: Craters; target!: Target; built!: BuiltView; private world!: World;
   /** Pictures of the weapons, for menus. */ portraits: string[] = [];
   readonly actors = new Map<number, Actor>();
   private corpses: { soldier: Soldier; pose: EntitySample; t: number; fly: Fling | null }[] = [];
@@ -61,7 +62,7 @@ export class View {
     const q = this.quality, atlas = buildSpriteAtlas();
     [this.world] = await Promise.all([World.create(this.scene, this.renderer, q, progress), loadGuns(q.pbr, q.anisotropy), loadTexture("cloth", false, 2).then(setCloth)]);
     warmSoldiers(q.pbr); keepStill((await this.world.load(phys.map, phys)).group);
-    this.effects = new Effects(this.scene, atlas, q); this.smoke = new SmokeView(this.scene); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.planes = new Planes(this.scene, q); this.craters = new Craters(this.scene); this.target = new Target(this.scene); this.built = new BuiltView(this.scene, q); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows); this.rigs = new RigModels(this.scene, q.pbr, q.playerShadows);
+    this.effects = new Effects(this.scene, atlas, q); this.smoke = new SmokeView(this.scene); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.things = this.furnish(phys.map); this.planes = new Planes(this.scene, q); this.craters = new Craters(this.scene); this.target = new Target(this.scene); this.built = new BuiltView(this.scene, q); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows); this.rigs = new RigModels(this.scene, q.pbr, q.playerShadows);
     this.world.show(this.camera); this.portraits = portraits(this.renderer, this.scene.environment, q.pbr); this.resize();
     // Compile everything now so the first firefight does not stutter.
     const s = new Soldier(q.pbr); this.scene.add(s.root); this.built.warm(true); this.renderer.shadowMap.needsUpdate = true;
@@ -71,8 +72,9 @@ export class View {
   /** Shows another map, built on the first visit. Nobody is in a match meanwhile. */
   async travel(map: GameMap, phys: WorldPhysics): Promise<void> {
     const { group } = await this.world.load(map, phys); if (!this.still.has(group)) { keepStill(group); this.still.add(group); }
-    this.drums.remove(); this.birds.remove(); this.drums = new Drums(this.scene, map.fuel); this.birds = new Birds(this.scene, map); this.world.show(this.camera); this.renderer.compile(this.scene, this.camera);
+    this.things.remove(); this.things = this.furnish(map); this.drums.remove(); this.birds.remove(); this.drums = new Drums(this.scene, map.fuel); this.birds = new Birds(this.scene, map); this.world.show(this.camera); this.renderer.compile(this.scene, this.camera);
   }
+  private furnish(map: GameMap): ThingView { return new ThingView(this.scene, map.things, this.quality.pbr, () => { this.renderer.shadowMap.needsUpdate = true; }); }
   private still = new WeakSet<THREE.Object3D>();
   /** The weather the server chose for this match; 0 behind the menus. */
   setSky(n: number): void { if (n === this.sky) return; this.sky = n; this.world.setSky(n); this.vm.scene.environmentIntensity = this.scene.environmentIntensity; }

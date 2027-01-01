@@ -88,7 +88,8 @@ export class LobbyStage {
 
 let blobMat: THREE.MeshBasicMaterial | null = null;
 const blobGeo = new THREE.PlaneGeometry(1.15, 1.15).rotateX(-Math.PI / 2).translate(0, 0.02, 0);
-function blob() {
+/** A soft round shadow for where real ones are off. */
+export function blob() {
   if (!blobMat) { const n = 32, d = new Uint8Array(n * n * 4); for (let i = 0; i < n * n; i++) { const r = Math.hypot((i % n) / (n - 1) * 2 - 1, Math.floor(i / n) / (n - 1) * 2 - 1); d[i * 4 + 3] = 150 * Math.max(0, 1 - r) ** 1.3; } const t = new THREE.DataTexture(d, n, n); t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true; blobMat = new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }); }
   const m = new THREE.Mesh(blobGeo, blobMat); m.renderOrder = 1; return m;
 }

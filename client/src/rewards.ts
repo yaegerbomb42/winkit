@@ -17,7 +17,7 @@ export function levelOf(xp: number) { let n = 1; while (xp >= levelStart(n + 1))
 
 const MULTI = ["", "", "Double kill", "Triple kill", "Quad kill", "Rampage"], MULTI_WINDOW = 4;
 const STREAKS: Record<number, [string, number]> = { 3: ["On a run", 50], 5: ["Dominating", 100], 8: ["Untouchable", 200], 12: ["Legendary", 400] };
-export const KILL_XP = 100;
+export const KILL_XP = 100, VICTORY_XP = 500, FINAL_KILL_XP = 200; const TOP_THREE_XP = 150, TOP_TEN_XP = 75;
 
 export class Rewards {
   career = read();
@@ -58,12 +58,14 @@ export class Rewards {
   dare(xp: number): void { if (this.banked) return; this.xp += xp; this.dareXp += xp; this.dares++; }
 
   /** The match is over: adds it to the career, once. */
-  bank(won: boolean) {
+  bank(won: boolean, how: { place?: number; final?: boolean } = {}) {
     if (this.banked) return; this.banked = true; this.before = this.career.xp;
     const killXp = this.xp - this.dareXp; this.lines = [[`${this.kills} ${this.kills === 1 ? "kill" : "kills"} and medals`, killXp]];
     if (this.dares) this.lines.push([`${this.dares} ${this.dares === 1 ? "dare" : "dares"}`, this.dareXp]);
     this.lines.push(["Match finished", 150]); this.xp += 150;
-    if (won) { this.lines.push(["Victory", 250]); this.xp += 250; }
+    const add = (name: string, xp: number): void => { this.lines.push([name, xp]); this.xp += xp; };
+    if (won) add("Victory", VICTORY_XP); else if (how.place && how.place <= 10) add(how.place <= 3 ? "Top three" : "Top ten", how.place <= 3 ? TOP_THREE_XP : TOP_TEN_XP);
+    if (how.final) add("Final kill", FINAL_KILL_XP);
     const c = this.career; c.xp += this.xp; c.kills += this.kills; c.headshots += this.headshots; c.matches++; if (won) c.wins++; c.bestStreak = Math.max(c.bestStreak, this.best);
     if (typeof window !== "undefined") window.dispatchEvent(new Event("winkit-bank"));
     try { localStorage.setItem(KEY, JSON.stringify(c)); } catch { /* Private browsing: counts for this visit only. */ }

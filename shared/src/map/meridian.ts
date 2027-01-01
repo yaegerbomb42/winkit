@@ -12,6 +12,10 @@ import { CANYON, canyon, joined, rift } from "./canyon";
 import { cinema, fireStation, lighthouse, lodge, observatory, terminal, windmill } from "./landmarks";
 import { museum } from "./museum";
 import { pagoda } from "./pagoda";
+import { church } from "./church";
+import { park } from "./park";
+import { school } from "./school";
+import { site } from "./site";
 import { diner, glasshouse, graveyard, maze, treewalk } from "./places";
 import { cover, lining, railing, type Rect } from "./shapes";
 import { PLANS, furnish, type Use } from "./rooms";
@@ -39,7 +43,7 @@ const PAINT = { home: [0xf0e6d0, 0xd5dfd8, 0xe9d3c0, 0xd9dde6], shop: [0xefe9da,
 interface House { x: number; z: number; w: number; d: number; floors: number; mat: Material; tint: number; doors?: string; roof?: boolean; shop?: boolean; use?: Use }
 
 /** Ground kept clear round the landmarks, for their doors, porches and overhangs: middle and half sizes. */
-const LANDMARK_PLOTS = [[-22, -65, 15.5, 11.5], [-176, -66, 8, 10], [-130, -67, 20.5, 11.5], [-52, -99, 12, 8], [168, 133, 6, 6.5], [-89, 79, 7, 7.5], [83, 27, 9.5, 13.5], [83, -103, 8.5, 10], [-178, 61.5, 13, 6.5], [-97, 17, 11, 9], [-124, 138.6, 19, 7], [-42, -139, 34, 3], [-90, -32.2, 14.2, 12.6], [84, -25.3, 9, 16.6], [-88.4, 37, 12.2, 8.6]] as const;
+const LANDMARK_PLOTS = [[-22, -65, 15.5, 11.5], [-176, -66, 8, 10], [-130, -67, 20.5, 11.5], [-52, -99, 12, 8], [168, 133, 6, 6.5], [-89, 79, 7, 7.5], [83, 27, 9.5, 13.5], [83, -103, 8.5, 10], [-178, 61.5, 13, 6.5], [-97, 17, 11, 9], [-124, 138.6, 19, 7], [-42, -139, 34, 3], [-90, -32.2, 14.2, 12.6], [84, -25.3, 9, 16.6], [-88.4, 37, 12.2, 8.6], [-122, 10, 9, 16], [-93, -68.5, 13.8, 15.5], [21, -92, 11, 21], [27, -138, 26.5, 8.8], [-60, -39, 5, 6], [-40, 113, 6.8, 6], [178, -38, 7, 5.5], [124, 135, 8.3, 6], [20.2, 6.5, 3, 2], [20.2, -6.5, 3, 2], [-20.2, 6.5, 3, 2], [-20.2, -6.5, 3, 2]] as const;
 
 /** What grows outside the pinewood. */
 /** Around which places drums of fuel stand. */
@@ -191,13 +195,7 @@ export function buildMeridian(): GameMap {
   // ---- Village
   for (const [x, z, w, d, m, t] of [[-184, -30, 11, 9, "plaster", 0xd9cfb8], [-160, -32, 12, 10, "brick", 0xd8c2b0], [-136, -30, 10, 9, "plaster", 0xc9b896], [-112, -32, 12, 9, "brick", 0xc9b4a2], [-184, 28, 12, 10, "brick", 0xcdb8a8], [-158, 30, 10, 9, "plaster", 0xd6cdb4], [-134, 29, 12, 10, "plaster", 0xbfb59c], [-110, 31, 11, 9, "brick", 0xd8c2b0], [-90, -8, 10, 9, "plaster", 0xd9cfb8]] as const) cottage(x, z, w, d, m, t, pick([0x7a4434, 0x5f4a3a, 0x6d4f36]));
   roadX(-196, -74, 0, 6); house({ x: -148, z: 13, w: 14, d: 11, floors: 2, mat: "plaster", tint: 0xd2c8ae, doors: "NSE", shop: true });
-  { // Church: nave and a bell tower with a ladder
-    const x = -122, z = 4, S = { tint: 0xc9c1ae }; b.wallZ(z - 4, z + 14, x - 5, 0, 6.5, 0.4, "concrete", [2, 6, 10].map((o) => ({ at: z + o, w: 1.1, y: 1.6, h: 3 })), S); b.wallZ(z - 4, z + 14, x + 5, 0, 6.5, 0.4, "concrete", [2, 6, 10].map((o) => ({ at: z + o, w: 1.1, y: 1.6, h: 3 })), S); b.wallX(x - 5, x + 5, z + 14, 0, 6.5, 0.4, "concrete", [{ at: x + 3, w: 1.5, h: 2.4 }], S); b.wallX(x - 5, x + 5, z - 4, 0, 6.5, 0.4, "concrete", [{ at: x, w: 2, h: 3 }], S);
-    for (const s of [-1, 1]) b.box(x + s * 2.75, 7.6, z + 5, 19, 0.2, 6.4, "wood", { tint: 0x5f4a3a, yaw: Math.PI / 2, pitch: -s * 0.48 }); for (let i = 0; i < 5; i++) for (const s of [-1, 1]) b.box(x + s * 2.4, 0, z + 1 + i * 2, 3, 0.85, 0.5, "wood", { tint: WOOD }); b.box(x, 0, z + 12, 2, 1, 0.8, "concrete"); b.item("revolver", x, z + 10.6); b.lamp(x, 6.2, z + 5); b.lamp(x, 6.2, z + 1);
-    b.wallZ(z - 8, z - 4, x - 2, 0, 14, 0.3, "concrete", [{ at: z - 6, w: 1.4, y: 11, h: 2 }], S); b.wallZ(z - 8, z - 4, x + 2, 0, 14, 0.3, "concrete", [{ at: z - 6, w: 1.4, y: 11, h: 2 }], S); b.wallX(x - 2.15, x + 2.15, z - 8, 0, 14, 0.3, "concrete", [{ at: x, w: 1.6, h: 2.5 }, { at: x, w: 1.4, y: 11, h: 2 }], S);
-    b.wallX(x - 2, x + 2, z - 3.95, 6.5, 7.5, 0.3, "concrete", [{ at: x, w: 1.4, y: 4.5, h: 2 }], S); slab(x - 1.85, x + 1.85, z - 7.85, z - 4.1, 10, [x + 0.7, x + 1.85, z - 6.6, z - 5.4]); b.span(x - 2.4, x + 2.4, 14, 14.2, z - 8.4, z - 3.6, "concrete"); b.box(x, 14.2, z - 6, 2.6, 2, 2.6, "metal", { tint: 0x4c5c58 }); b.cyl(x, 12.6, z - 6, 0.55, 0.9, "y", "metal", 0x9b7a3c); b.box(x, 12.15, z - 6, 0.86, 0.9, 0.86, "metal", { vis: false }); b.map.bell = { x, y: 12.6, z: z - 6 };
-    b.ladder(x + 0.95, x + 1.85, z - 6.55, z - 5.45, 0, 10.1, -1, 0); for (const s of [-0.28, 0.28]) b.box(x + 1.8, 0, z - 6 + s, 0.06, 10.8, 0.06, "metal", { ...M, tint: GREY }); for (let y = 0.3; y < 10.6; y += 0.4) b.box(x + 1.8, y, z - 6, 0.05, 0.04, 0.56, "metal", { ...N, tint: GREY });
-  }
+  church(b, -122, 4);
   waterTower(b, -196, 6); for (const [x, z] of [[-172, -16], [-146, -14], [-170, 15]] as const) { b.wallX(x - 8, x + 8, z, 0, 1, 0.3, "rock", [{ at: x + 2, w: 2, h: 1 }], { tint: 0xc9c1ae }); }
 
   // ---- Rail yard: three tracks of wagons, a platform and a workshop
@@ -215,7 +213,7 @@ export function buildMeridian(): GameMap {
   hangar(110, 28, 24, 18, 0x8a7f70); container(b, 107, 28, "x", RUST); hangar(150, 30, 22, 18, 0x7f8a86); truck(b, 150, 30, 1.2); house({ x: 184, z: 28, w: 14, d: 12, floors: 3, mat: "brick", tint: 0xd6c3b4, doors: "NSW" });
 
   // ---- Farm: barns, silos, hay and stone walls
-  const barn = (x: number, z: number, tint: number) => { const w = 14, d = 20; for (const s of [-1, 1]) { b.wallX(x - w / 2, x + w / 2, z + s * d / 2, 0, 5, 0.2, "wood", [{ at: x, w: 4.4, h: 4 }], { tint }); b.wallZ(z - d / 2, z + d / 2, x + s * w / 2, 0, 5, 0.2, "wood", [{ at: z + s * 5, w: 1.6, h: 2.4 }, { at: z - s * 3, w: 1.6, y: 1.2, h: 1.2 }], { tint }); b.box(x + s * 3.7, 6.4, z, d + 1, 0.18, 8.4, "metal", { tint: 0x7d4a3a, yaw: Math.PI / 2, pitch: -s * 0.42 }); }
+  const barn = (x: number, z: number, tint: number) => { const w = 14, d = 20; for (const s of [-1, 1]) { b.wallX(x - w / 2, x + w / 2, z + s * d / 2, 0, 5, 0.2, "wood", [{ at: x, w: 4.4, h: 4 }], { tint }); b.wallZ(z - d / 2, z + d / 2, x + s * w / 2, 0, 5, 0.2, "wood", [{ at: z + s * 5, w: 1.6, h: 2.4 }, { at: z - s * 3, w: 1.6, y: 1.2, h: 1.2 }], { tint }); b.box(x + s * 3.7, 6.4, z, d + 1, 0.18, 8.4, "metal", { tint: 0x7d4a3a, yaw: Math.PI / 2, pitch: s * 0.42 }); }
     b.span(x - 6.8, x + 6.8, 3.2, 3.35, z - 9.8, z - 3, "wood", { tint: WOOD }); b.stairsX(x - 1, x + 3.9, z - 3, z - 1.6, 0, 3.35, "wood", 0x8d7150); b.span(x + 3.9, x + 6.8, 3.2, 3.35, z - 3, z - 1.6, "wood", { tint: WOOD }); b.item("armor", x - 4, z - 7, 3.35); for (let i = 0; i < 5; i++) b.box(x - 5 + (i % 3) * 1.5, i > 2 ? 0.8 : 0, z + 6.5 + (i % 2) * 0.2, 1.4, 0.8, 0.9, "wood", { tint: 0xd8b45c }); b.lamp(x, 4.9, z + 4); b.lamp(x, 3.2, z - 6); };
   barn(-176, 92, 0xa8553f); barn(-136, 112, 0x9b7950); for (const [x, z] of [[-160, 84], [-154, 84], [-157, 78]] as const) { round(x, z, 2.4, 11, "metal", 0xc2c4bf); b.cyl(x, 11.4, z, 2.5, 0.8, "y", "metal", 0x8c9296); }
   cottage(-112, 80, 12, 10, "wood", 0xd8d2c0, 0x5f4a3a); house({ x: -94, z: 106, w: 13, d: 11, floors: 2, mat: "wood", tint: 0xc4b08c, doors: "NSE" }); b.span(-198, -148, 0, 0.012, 104, 140, "dirt", M);
@@ -224,7 +222,7 @@ export function buildMeridian(): GameMap {
 
   // ---- Army camp: walls of hesco, tents, a motor pool and a watch post
   b.span(-56, 56, 0, 0.012, 62, 138, "dirt", M);
-  const tent = (x: number, z: number) => { for (const s of [-1, 1]) b.box(x + s * 1.7, 1.05, z, 9, 0.1, 4, "sandbag", { tint: OLIVE, yaw: Math.PI / 2, pitch: -s * 0.72 }); for (const s of [-1, 1]) for (const e of [-2.4, 0.6]) b.box(x + s * 1.9, 0, z + e, 0.9, 0.45, 2, "sandbag", { tint: 0x7a7a5a }); b.item("med", x, z); };
+  const tent = (x: number, z: number) => { for (const s of [-1, 1]) b.box(x + s * 1.7, 1.05, z, 9, 0.1, 4, "sandbag", { tint: OLIVE, yaw: Math.PI / 2, pitch: s * 0.72 }); for (const s of [-1, 1]) for (const e of [-2.4, 0.6]) b.box(x + s * 1.9, 0, z + e, 0.9, 0.45, 2, "sandbag", { tint: 0x7a7a5a }); b.item("med", x, z); };
   for (const x of [-44, -32, -20]) for (const z of [82, 98]) tent(x, z);
   for (const [x, z, n, m] of [[-40, 66, 9, 1], [-14, 66, 6, 1], [30, 66, 14, 1], [-55, 84, 1, 12], [-55, 116, 1, 10], [55, 90, 1, 14], [55, 122, 1, 10]] as const) hesco(b, x, z, n, m);
   house({ x: 16, z: 90, w: 15, d: 12, floors: 2, mat: "concrete", tint: 0xa9a48f, doors: "NSEW", use: "army" }); hangar(34, 112, 22, 18, 0x6f7a62); truck(b, 30, 112, 0.2); truck(b, 38, 111, 3); tank(b, 14, 128, 1.2); tank(b, -22, 126, 0.3); rifles(b, 13, 9, 84.6); container(b, -40, 124, "x", OLIVE); container(b, -40, 128, "x", TAN); container(b, -30, 131, "z", OLIVE); ammoBoxes(b, 40, 84, 0, 0.4); ammoBoxes(b, -8, 112, 0, 1.4); sandbags(b, 8, 72, 5, 0); sandbags(b, 28, 80, 4, 1.2); sandbags(b, -10, 134, 5, 0.2);
@@ -242,7 +240,7 @@ export function buildMeridian(): GameMap {
 
   // ---- One of a kind
   cinema(b, -22, -66); observatory(b, -176, -67); terminal(b, -130, -68); lodge(b, -53, -100); lighthouse(b, 168, 133); windmill(b, -89, 78); fireStation(b, 85, 27);
-  diner(b, 84, -103); glasshouse(b, -178, 61.5); graveyard(b, -97, 17); maze(b, -124, 138.6); treewalk(b, -38, -139); museum(b, -90, -30); baths(b, 84, -26); pagoda(b, -92, 36.5);
+  diner(b, 84, -103); glasshouse(b, -178, 61.5); graveyard(b, -97, 17); maze(b, -124, 138.6); treewalk(b, -38, -139); museum(b, -90, -30); baths(b, 84, -26); pagoda(b, -92, 36.5); school(b, -93, -74); site(b, 20.5, -102); park(b, 27, -138);
 
   branding(b);
 

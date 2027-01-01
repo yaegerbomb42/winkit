@@ -1,0 +1,17 @@
+/* The winner's walk: their name below, what the match paid on the right, black bars above and below. */
+.won { position: fixed; inset: 0; z-index: 30; pointer-events: none; overflow: hidden; }
+.won::before, .won::after { content: ""; position: absolute; left: 0; right: 0; height: 9vh; background: #000; animation: won-bar .5s cubic-bezier(.2,.8,.2,1) both; }
+.won::before { top: 0; --off: -100%; } .won::after { bottom: 0; --off: 100%; }
+.won-head { position: absolute; left: 5vw; bottom: 12vh; max-width: 52vw; animation: won-in .6s .25s cubic-bezier(.2,.9,.3,1) both; }
+.won-head small { display: block; font: 700 24px/1 var(--cond); color: #f0c987; }
+.won-head h2 { font: 700 clamp(52px, 8.4vw, 124px)/.9 var(--cond); margin: 6px 0 10px; overflow-wrap: anywhere; text-shadow: 0 3px 24px rgb(0 0 0 / .55); }
+.won.mine .won-head h2 { color: #ffdf9c; }
+.won-head p { display: flex; flex-wrap: wrap; gap: 6px 22px; font: 500 22px/1.2 var(--cond); text-shadow: 0 1px 8px #000; }
+.won aside { position: absolute; right: 5vw; top: 50%; translate: 0 -50%; width: min(330px, 38vw); text-align: right; font-family: var(--cond); text-shadow: 0 1px 10px rgb(0 0 0 / .8); }
+.won aside strong { display: block; transform-origin: right; font: 700 clamp(48px, 6vw, 84px)/1 var(--cond); color: #ffdf9c; font-variant-numeric: tabular-nums; } .won aside strong i { font-style: normal; font-size: .5em; }
+.won aside ul { list-style: none; padding: 0; margin: 10px 0; } .won aside li { display: flex; justify-content: space-between; gap: 16px; padding: 5px 0; font-size: 22px; border-bottom: 1px solid var(--line); animation: won-pay .35s var(--at) cubic-bezier(.2,.9,.3,1) both; } .won aside li b { color: #ffdf9c; }
+.won aside p { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; } .won aside em { font: 600 18px/1 var(--cond); padding: 7px 10px; background: #f0c987; color: #191510; text-shadow: none; animation: won-pay .35s var(--at) cubic-bezier(.2,.9,.3,1) both; }
+.won footer { position: absolute; z-index: 1; right: 5vw; bottom: 3vh; font-size: 15px; color: var(--dim); }
+@keyframes won-bar { from { transform: translateY(var(--off)); } } @keyframes won-in { from { opacity: 0; transform: translateX(-40px); } } @keyframes won-pay { from { opacity: 0; transform: translateX(60px) scale(1.15); } }
+@media (max-width: 720px) { .won aside { top: 32%; } .won-head { bottom: 11vh; max-width: 88vw; } .won aside li { font-size: 18px; } }
+@media (prefers-reduced-motion: reduce) { .won *, .won::before, .won::after { animation-duration: 1ms; } }

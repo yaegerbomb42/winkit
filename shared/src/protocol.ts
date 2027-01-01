@@ -1,4 +1,5 @@
 import { isRude } from "./names";
+import type { ThingRow } from "./things";
 import type { BuildRules, PieceRow, Place, Refusal } from "./building";
 import type { MatchSettings } from "./constants";
 import type { KitState } from "./classes";
@@ -7,6 +8,7 @@ import type { Crate } from "./crates";
 import type { ChatLine } from "./chat";
 import type { CameraRow, LethalAct } from "./lethals";
 import type { ClassSetup } from "./loadout";
+import type { EntitySample } from "./codec";
 import type { KillClip, PackedClip } from "./killcam";
 import type { Flight } from "./planes";
 import type { Flyer, Resting } from "./projectile";
@@ -29,7 +31,7 @@ export interface JoinOptions extends TeamJoin { name?: string; private?: boolean
 
 /** Low-rate messages, server -> client. */
 export interface ServerMessages {
-  welcome: { id: number; chat: ChatLine[]; cams: CameraRow[]; smoke: SmokeRow[]; tick: number; build: number; axes: Resting[]; /** Items that are taken right now. */ gone: number[]; zone: Zone | null; drops: Drop[]; parked: Parked[]; earned: number[]; crates: Crate[]; /** Fuel drums that are gone. */ burnt: number[]; /** The planes, while they are in the air. */ flight: Flight | null; /** What people have built, the rules of it, and when you have all your charges again. */ pieces: PieceRow[]; rules: BuildRules; full: number };
+  welcome: { id: number; /** Furniture that is no longer where the map puts it. */ strays: ThingRow[]; chat: ChatLine[]; cams: CameraRow[]; smoke: SmokeRow[]; tick: number; build: number; axes: Resting[]; /** Items that are taken right now. */ gone: number[]; zone: Zone | null; drops: Drop[]; parked: Parked[]; earned: number[]; crates: Crate[]; /** Fuel drums that are gone. */ burnt: number[]; /** The planes, while they are in the air. */ flight: Flight | null; /** What people have built, the rules of it, and when you have all your charges again. */ pieces: PieceRow[]; rules: BuildRules; full: number };
   spawn: { x: number; y: number; z: number; yaw: number };
   hit: { region: number; damage: number; kill: boolean; victim: number };
   hurt: { from: number; x: number; z: number; damage: number; region: number };
@@ -76,6 +78,8 @@ export interface ServerMessages {
   /** Vehicles nobody drives that moved, and two vehicles running into each other at `hit` m/s. */
   roll: RollRow[];
   crash: { x: number; y: number; z: number; hit: number };
+  /** Furniture and clutter that moved: where each lies now. */
+  things: ThingRow[];
   /** Somebody built something; it looks worse than before; and these are gone, all at once. */
   piece: PieceRow;
   crack: [id: number, crack: number];
@@ -93,7 +97,7 @@ export interface ServerMessages {
   purse: Purse;
   /** A respawn kit was opened: these are in the match again. */
   back: { team: number; by: number; ids: number[] };
-  end: { winner: number; /** The team that won; 0 where everybody is on their own. */ team: number; reason: "time" | "last"; clip: KillClip | null; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
+  end: { winner: number; /** The team that won; 0 where everybody is on their own. */ team: number; reason: "time" | "last"; clip: KillClip | null; /** The winner where they stood at the end, then up to three of their team who were still up. */ stage: EntitySample[]; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
   /** What the match brought you, as soon as your place is known. */
   progress: Progress;
   notice: { text: string };
@@ -139,7 +143,7 @@ export interface ClientMessages {
   lethal: { act: LethalAct };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 29;
+export const PROTOCOL_VERSION = 30;
 export interface Drop { id: number; weapon: number; /** What is still on it. */ fit: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 /** As long as the longest name on CrazyGames. */
 export const NAME_LENGTH = 20;

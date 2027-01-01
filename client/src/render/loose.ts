@@ -62,6 +62,8 @@ export class Loose {
   private plant(weapon: number, at: Vec3, d: THREE.Vector3, mega: boolean) { const q = new THREE.Quaternion().setFromUnitVectors(FWD, d), k = (weapon === WP.stars ? 0.07 : weapon === WP.blowdart ? 0.13 : 0.62) * (mega ? 2.6 : 1); this.stuck.push({ x: at.x - d.x * k, y: at.y - d.y * k, z: at.z - d.z * k, q, s: mega ? 2.6 : 1, weapon }); if (this.stuck.length > ARROWS) this.stuck.shift(); }
   adopt(list: Resting[]) { for (const r of list) this.rest.set(r.id, r); }
   collect(id: number) { const r = this.rest.get(id) ?? null; this.rest.delete(id); return r; }
+  /** The light over things to pick up; off while the winner walks, as it would stand between them and the camera. */
+  glow(on: boolean): void { this.halos.visible = on; }
   taken(i: number) { return this.gone.has(i); }
   *mine() { for (const r of this.rest.values()) if (r.owner === this.me) yield r; }
 

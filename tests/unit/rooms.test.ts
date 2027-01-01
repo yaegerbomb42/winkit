@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client, type Room } from "@colyseus/sdk";
 import { KIND, MAX_PLAYERS, MOVE, MSG, TIME_CHOICES, WEAPONS, Writer, buildMapMeshes, defaultSettings, MAP_IDS, mapById, readSnapshot, voiceGain, writeCommand, type JoinOptions, type PieceRow, type ServerMessages, type Snapshot } from "@winkit/shared";
+import { WARMUP } from "../../server/src/game/warmup";
 import { Online, until, type Guest } from "./online";
 
 /* Real server, real sockets, no browser: matchmaking, codes, isolation and hostile input. */
@@ -60,7 +61,7 @@ describe("matchmaking", () => {
     const b = await bot((c) => c.joinById(code, { name: "Guest" })), m = matchIn(code);
     expect(m.hostId).toBe(a.id);
     await a.room.leave(); await until(() => m.hostId === b.id);
-    const c = await bot((q) => q.joinById(code, { name: "Late" })); expect(c.room.roomId).toBe(code); expect(m.players.size).toBe(2);
+    const c = await bot((q) => q.joinById(code, { name: "Late" })); expect(c.room.roomId).toBe(code); expect(m.people.length).toBe(2);
     b.room.send("start", {}); await until(() => m.phase === "countdown");
     await leaveAll();
   });
@@ -81,7 +82,7 @@ describe("matchmaking", () => {
   it("spectators see the match without taking a seat", async () => {
     const a = await bot((c) => c.create("match", { private: true })), snaps: Snapshot[] = [];
     const s = await new Client(net.url).joinById(a.room.roomId, { spectate: true }); net.track(s); s.onMessage(MSG.snapshot, (m: Uint8Array) => { snaps.push(readSnapshot(m)); }); s.onMessage("*", () => {});
-    await until(() => snaps.at(-1)?.entities.length); expect(snaps.at(-1)!.self).toBeNull(); expect(matchIn(a.room.roomId).players.size).toBe(1);
+    await until(() => snaps.at(-1)?.entities.length); expect(snaps.at(-1)!.self).toBeNull(); expect(matchIn(a.room.roomId).people.length).toBe(1);
     await leaveAll();
   });
 });
@@ -92,7 +93,7 @@ describe("isolation and hostile input", () => {
     const [a, b] = await mk(), [c, d] = await mk(), m = matchIn(a.room.roomId); c.got.length = d.got.length = 0;
     m.sink.send(null, "notice", { text: "room one only" }); m.players.get(b.id)!.sim.x = 5; await until(() => a.got.includes("notice") && b.got.includes("notice"));
     await new Promise((r) => setTimeout(r, 150)); expect([...c.got, ...d.got]).not.toContain("notice");
-    for (const q of [c, d]) for (const s of q.snaps) expect(s.entities.length).toBeLessThanOrEqual(1);
+    for (const q of [c, d]) for (const s of q.snaps) expect(s.entities.length).toBeLessThanOrEqual(1 + WARMUP.privateBots);
     await leaveAll();
   });
   it("malformed commands and messages change nothing and hurt nobody", async () => {

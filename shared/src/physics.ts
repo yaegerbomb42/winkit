@@ -7,7 +7,7 @@ import { enters, solidOf, type Entry, type Solid } from "./solid";
 let ready: Promise<void> | null = null;
 export const initPhysics = () => (ready ??= RAPIER.init() as Promise<void>);
 
-export interface RayHit { distance: number; nx: number; ny: number; nz: number; material: number; /** What stood there and can be broken, by the number it was put with; 0 is the map. */ piece: number; /** It is a door of such a piece, and shut. */ door: boolean }
+export interface RayHit { distance: number; nx: number; ny: number; nz: number; material: number; /** What stood there and can be broken, by the number it was put with; 0 is the map. */ piece: number; /** It is a door of such a piece, and shut. */ door: boolean; /** A thing that can be knocked about, by its number, or 0. */ thing: number }
 
 const SHOT = 0xffff0001, MOVEABLE = 0xffff0002; // (membership << 16) | filter
 const CELL = 4;
@@ -38,7 +38,7 @@ export class WorldPhysics {
   private materials = new Map<number, number>();
   private walls = new Map<number, Solid>();
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
-  private hit: RayHit = { distance: 0, nx: 0, ny: 0, nz: 0, material: 0, piece: 0, door: false };
+  private hit: RayHit = { distance: 0, nx: 0, ny: 0, nz: 0, material: 0, piece: 0, door: false, thing: 0 };
   private entry: Entry = { t: 0, axis: 0, sign: 0 };
   private grid: Solid[][] = [];
   private gw: number; private gh: number; private ox: number; private oz: number;
@@ -46,6 +46,8 @@ export class WorldPhysics {
   private looks = { n: 0 };
   /** What stands in this match only; the shared map has none. */
   private own: Pieces | null = null;
+  /** What lies about in this match and can be knocked over. Apart from the pieces, as it bars nobody's way. */
+  private things: Pieces | null = null;
   private near: Solid[] = [];
   /** The map as all matches share it, without anything that was put up. */
   shared: WorldPhysics;
@@ -55,7 +57,7 @@ export class WorldPhysics {
     this.rapier = base?.rapier ?? new RAPIER.World({ x: 0, y: 0, z: 0 });
     this.ox = -map.bounds.x - 8; this.oz = -map.bounds.z - 8;
     this.gw = Math.ceil((-this.ox * 2) / CELL); this.gh = Math.ceil((-this.oz * 2) / CELL);
-    if (base) { this.materials = base.materials; this.walls = base.walls; this.grid = base.grid; this.looks = base.looks; this.own = new Pieces(); return; }
+    if (base) { this.materials = base.materials; this.walls = base.walls; this.grid = base.grid; this.looks = base.looks; this.own = new Pieces(); this.things = new Pieces(); return; }
     for (let i = 0; i < this.gw * this.gh; i++) this.grid.push([]);
     for (const b of map.boxes) if (b.move || b.shot) this.add(b);
     this.rapier.step(); // Builds the query structures; nothing ever moves after this.
@@ -66,7 +68,7 @@ export class WorldPhysics {
   /** Takes this fork to another map, for whoever holds on to it: a browser goes from match to match with the same one. */
   travel(to: WorldPhysics): void {
     if (!this.own) throw new Error("Every match shares this map: only a fork can go to another");
-    const { map, shared, ladders, rapier, materials, walls, grid, looks, gw, gh, ox, oz } = to.shared; Object.assign(this, { map, shared, ladders, rapier, materials, walls, grid, looks, gw, gh, ox, oz, own: new Pieces(), near: [] });
+    const { map, shared, ladders, rapier, materials, walls, grid, looks, gw, gh, ox, oz } = to.shared; Object.assign(this, { map, shared, ladders, rapier, materials, walls, grid, looks, gw, gh, ox, oz, own: new Pieces(), things: new Pieces(), near: [] });
   }
   /** Puts something up in this match, or replaces what had that number. Numbers start at 1. */
   putPiece(piece: number, boxes: readonly MapBox[]): void {
@@ -76,6 +78,9 @@ export class WorldPhysics {
   /** Whether there was something to take away. */
   removePiece(piece: number): boolean { return this.own?.remove(piece) ?? false; }
   clearPieces(): void { this.own?.clear(); }
+  /** Where a thing is now. */
+  putThing(id: number, boxes: readonly MapBox[]): void { if (!this.things) throw new Error("The map is shared by every match: fork it before anything lies about"); this.things.put(id, boxes); }
+  clearThings(): void { this.things?.clear(); }
   /** How many stand in this match. */
   get pieces(): number { return this.own?.size ?? 0; }
 
@@ -111,7 +116,9 @@ export class WorldPhysics {
   castShot(x: number, y: number, z: number, dx: number, dy: number, dz: number, max: number): RayHit | null {
     const r = this.ray; r.origin.x = x; r.origin.y = y; r.origin.z = z; r.dir.x = dx; r.dir.y = dy; r.dir.z = dz;
     const h = this.rapier.castRayAndGetNormal(r, max, true, undefined, SHOT);
-    const o = this.hit, p = this.pieceOn(x, y, z, dx, dy, dz, h ? h.timeOfImpact : max);
+    const o = this.hit, p = this.pieceOn(x, y, z, dx, dy, dz, h ? h.timeOfImpact : max); o.thing = 0;
+    const q = this.things?.size ? this.things.cast(x, y, z, dx, dy, dz, p ? p.distance : h ? h.timeOfImpact : max, false) : null;
+    if (q) { o.distance = q.distance; o.nx = q.nx; o.ny = q.ny; o.nz = q.nz; o.material = q.material; o.piece = 0; o.door = false; o.thing = q.piece; return o; }
     if (p) { o.distance = p.distance; o.nx = p.nx; o.ny = p.ny; o.nz = p.nz; o.material = p.material; o.piece = p.piece; o.door = p.door; return o; }
     if (!h) return null;
     o.distance = h.timeOfImpact; o.nx = h.normal.x; o.ny = h.normal.y; o.nz = h.normal.z;
@@ -173,6 +180,7 @@ export class WorldPhysics {
       }
     }
     if (this.own?.size) this.own.gather(x, z, y0, y1, r, st, near);
+    if (this.things?.size) this.things.gather(x, z, y0, y1, r, st, near);
   }
   /**
    * Contact between a body with its feet at (px, py, pz) and one solid, written to `this.c`.
@@ -185,7 +193,7 @@ export class WorldPhysics {
   }
   private contactUpright(s: Solid, px: number, py: number, pz: number, h: number, r: number, step: number): boolean {
     const up = s.yMax - py, down = py + h - s.yMin;
-    if (up <= 0 || down <= 0) return false;
+    if (up <= 0 || down <= 0 || (s.top && up > step)) return false;
     const m = s.m, c = this.c, dx = px - s.x, dz = pz - s.z;
     const lx = m[0]! * dx + m[2]! * dz, lz = m[6]! * dx + m[8]! * dz;
     let ex = lx - Math.min(Math.max(lx, -s.hx), s.hx), ez = lz - Math.min(Math.max(lz, -s.hz), s.hz);

@@ -4,6 +4,7 @@ import {
 } from "@winkit/shared";
 import { Breach, inTheWay, type Answer, type Obstacle } from "./breach";
 import { findCover } from "./cover";
+import { WARMUP } from "./warmup";
 import type { Match } from "./match";
 import type { Nav, Plan, Spot } from "./nav";
 import type { Player } from "./player";
@@ -145,8 +146,8 @@ export class Bot {
 
   private look(m: Match, p: Player) {
     const eye = eyePosition(p.sim), hurt = p.health < this.health; this.health = p.health;
-    if (!hurt && !this.target && m.tickNo - this.liveSince < OPENING) return;
-    const near = [...m.players.values()].filter((q) => q !== p && q.alive && !allied(q, p) && flat(q.sim, p.sim) < SIGHT)
+    if (!hurt && !this.target && !m.muster && m.tickNo - this.liveSince < OPENING) return;
+    const near = [...m.players.values()].filter((q) => q !== p && q.alive && !(m.muster && q.protectedUntil === Infinity) && !allied(q, p) && flat(q.sim, p.sim) < SIGHT)
       .sort((a, b) => flat(a.sim, p.sim) - flat(b.sim, p.sim)).slice(0, LOOKS);
     const seen = near.find((q) => {
       const away = Math.abs(wrapAngle(Math.atan2(-(q.sim.x - eye.x), -(q.sim.z - eye.z)) - this.yaw));
@@ -193,7 +194,8 @@ export class Bot {
   // ---- Where to go
 
   private choose(m: Match, p: Player) {
-    const s = p.sim, z = m.zone;
+    const s = p.sim, z = m.zone, home = m.muster;
+    if (home && flat(s, home) > WARMUP.leash) { this.goTo(m, home.x + (this.rnd() - 0.5) * 20, home.z + (this.rnd() - 0.5) * 20); return; }
     if (z && zoneMargin(z, (m.tickNo - z.start) / TICK_RATE + 4, s.x, s.z) < FALLOUT_MARGIN) { this.goTo(m, z.x + (this.rnd() - 0.5) * 8, z.z + (this.rnd() - 0.5) * 8); return; }
     if (this.item >= 0) {
       if (m.tickNo - this.goalSince < GOAL_TIME && !m.gone().includes(this.item)) return;
@@ -387,9 +389,9 @@ export class Bot {
   /** Walks along `along` whichever way it is facing. */
   private command(m: Match, buttons: number, mx: number, my: number, along: number): Command {
     const s = m.players.get(this.id)?.sim; if (s && (mx || my) && !aloft(s) && stepsOff(m.phys.map, s, along - Math.atan2(mx, my))) mx = my = 0; // Not one step further
-    const a = wrapAngle(along - this.yaw), c = Math.cos(a), n = Math.sin(a);
+    const a = wrapAngle(along - this.yaw), c = Math.cos(a), n = Math.sin(a), again = !!s && !s.grounded && !(s.prev & BTN.jump); // Pressed anew in the air it would kick them off the very wall they climb
     return {
-      seq: ++this.seq, buttons: buttons | (this.jump ? BTN.jump : 0) | (this.leap ? BTN.pounce : 0),
+      seq: ++this.seq, buttons: buttons | (this.jump && !again ? BTN.jump : 0) | (this.leap ? BTN.pounce : 0),
       mx: mx * c - my * n, my: mx * n + my * c, yaw: this.yaw, pitch: this.pitch, view: m.tickNo,
     };
   }

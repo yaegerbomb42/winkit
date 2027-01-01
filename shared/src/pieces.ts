@@ -53,7 +53,7 @@ export class Pieces {
   /** Adds everything that stops people near a place to `near`, each once. */
   gather(x: number, z: number, y0: number, y1: number, r: number, stamp: number, near: Solid[]): void {
     for (let j = cellOf(z - r); j <= cellOf(z + r); j++) for (let i = cellOf(x - r); i <= cellOf(x + r); i++) for (const p of this.grid.get(j * ROW + i) ?? NONE) {
-      const s = p.solid; if (p.move && s.stamp !== stamp && s.yMin < y1 && s.yMax > y0) { s.stamp = stamp; near.push(s); }
+      const s = p.solid; if ((p.move || s.top) && s.stamp !== stamp && s.yMin < y1 && s.yMax > y0) { s.stamp = stamp; near.push(s); }
     }
   }
 

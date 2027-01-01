@@ -8,6 +8,7 @@ import { stepFall } from "./fall";
 import type { WorldPhysics } from "./physics";
 import { DIVE, MODE_DIVE, MODE_SEAT, aloft } from "./planes";
 import { climbLadder, ladderAt, pullOver, tryMantle } from "./climbing";
+import { kickOff, slideSlope } from "./footwork";
 import { STREAK, VEHICLES, scrape, steer, type VehicleDef } from "./streaks";
 import { boing, hop, tuned, turbo } from "./stunts";
 
@@ -39,6 +40,7 @@ export const SIM_FIELDS = [
   "ride", "rideYaw", "wheel", "skid", "doubleT", "juggT", "uavT", "droneT", "jamT",
   "fit", "holsterFit", "perks",
   /** Rounds still to come of a burst that has begun. */ "volley",
+  /** Times kicked off a wall since the ground, and which way the last one faced. */ "kicks", "kickX", "kickZ",
 ] as const;
 export type SimField = (typeof SIM_FIELDS)[number];
 export type SimState = Record<SimField, number>;
@@ -56,7 +58,7 @@ export function copySim(from: SimState, to: SimState): SimState {
 
 export const EV = {
   fire: 1, jump: 2, land: 4, slide: 8, mantle: 16, reload: 32, reloaded: 64, pounce: 128, empty: 256,
-  flash: 512, mega: 1024, shield: 2048, /** Out of the plane. */ bail: 4096, swap: 8192, /** Hit the ground after a fall from a plane. */ crash: 16384, /** A vehicle bounced off a wall. */ thud: 32768,
+  flash: 512, mega: 1024, shield: 2048, /** Out of the plane. */ bail: 4096, swap: 8192, /** Hit the ground after a fall from a plane. */ crash: 16384, /** A vehicle bounced off a wall. */ thud: 32768, /** Off a wall. */ kick: 65536,
 } as const;
 export interface StepOut { ev: number; ox: number; oy: number; oz: number; dx: number; dy: number; dz: number; landSpeed: number }
 export const createStepOut = (): StepOut => ({ ev: 0, ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 0, landSpeed: 0 });
@@ -244,7 +246,7 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
   }
 
   // ---- Jump, vault, mantle
-  const canClimb = my > 0 && (s.jumpBuf > 0 || (!s.grounded && (btn & BTN.jump) !== 0 && s.vy < 3.5));
+  const canClimb = my > 0 && (s.jumpBuf > 0 || ((btn & BTN.jump) !== 0 && s.vy < 3.5));
   if (canClimb && tryMantle(s, w)) { s.jumpBuf = 0; s.slideCd = Math.max(s.slideCd, 0.2); out.ev |= EV.mantle; pullOver(s); return; } // Moving already on this tick, so that nobody stops for one
   if (s.jumpBuf > 0 && (s.grounded || s.air < MOVE.coyote) && s.vy <= 0.01) {
     if (!s.crouched || s.mode === MODE.slide || w.fits(s.x, s.y, s.z, stand, radius)) {
@@ -252,15 +254,18 @@ function move(s: SimState, btn: number, pressed: number, mx: number, my: number,
       s.mode = MODE.walk; s.vy = MOVE.jump * (1 - s.leg * 0.3); s.grounded = 0; s.air = MOVE.coyote; s.jumpBuf = 0;
       out.ev |= EV.jump;
     }
-  }
+  } else if (s.jumpBuf > 0 && kickOff(s, w)) out.ev |= EV.jump | EV.kick;
 
-  integrate(s, w, out, bodyHeight(s), radius);
+  const y = s.y, sliding = s.mode === MODE.slide && s.grounded !== 0;
+  integrate(s, w, out, bodyHeight(s), radius); if (sliding && s.grounded) slideSlope(s, s.y - y);
 }
 /** Out of a slide and back on one's feet, no faster than one can run. Returns the speed left. */
 function standUp(s: SimState, speed: number): number {
   const v = Math.min(speed, MOVE.tacSprint); s.vx *= v / speed; s.vz *= v / speed;
   s.mode = MODE.walk; s.crouched = 0; s.slideCd = MOVE.slideCooldown; return v;
 }
+/** Coming down slower than this is a stair or a kerb, not a landing. */
+const SCUFF = 1;
 /** Gravity, collision and landing for one tick. */
 function integrate(s: SimState, w: WorldPhysics, out: StepOut, height: number, radius: number) {
   const stick = s.grounded !== 0 && s.vy <= 0;
@@ -274,9 +279,9 @@ function integrate(s: SimState, w: WorldPhysics, out: StepOut, height: number, r
   }
   if (w.ceiling && s.vy > 0) s.vy = 0;
   if (w.grounded && s.vy <= 0) {
-    s.grounded = 1;
+    s.grounded = 1; s.kicks = 0;
     if (wasAir) {
-      out.ev |= EV.land; out.landSpeed = -fall;
+      if (-fall > SCUFF) { out.ev |= EV.land; out.landSpeed = -fall; }
       if (fall < -9 && fall > -13) { s.vx *= 0.75; s.vz *= 0.75; }
       s.air = Math.max(s.air, DT); // Lets a held crouch turn a landing into a slide on the next step.
     }

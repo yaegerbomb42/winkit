@@ -7,6 +7,7 @@ import {
   type ClientMessages, type JoinOptions, type LobbyInfo, type MapId, type MatchFacts, type Mode, type ServerMessages,
 } from "@winkit/shared";
 import { logFault } from "./faults";
+import { WARMUP, mayAsk } from "./game/warmup";
 import { practice } from "./game/practice";
 import { Crew } from "./game/crew";
 import { Chat } from "./game/chat";
@@ -65,7 +66,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   match!: Match;
   mode: Mode = "solo";
   /** The bots of a public match; private ones have none. */
-  private crew: Crew | null = null;
+  private crew: Crew | null = null; /** Bots that keep people company in the warm-up of a private match, and never play it. */ private company: Crew | null = null;
   private shut = false;
   private readonly chat = new Chat();
   private ids = new Map<string, number>(); // sessionId -> player id; 0 for spectators
@@ -81,10 +82,10 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     this.patchRate = 100;
     this.roomId = newCode(); // The room id is the invite code.
     const turn = opened++ % TURNS;
-    this.match = new Match({ isPrivate, turn, mode: this.mode, drop: !practising, build: RULES_OF_BUILDING, ...(isPrivate ? {} : { staff: () => this.staff(), settled: (id, facts) => this.settled(id, facts) }) }, place.phys, {
+    this.match = new Match({ isPrivate, turn, mode: this.mode, drop: !practising, build: RULES_OF_BUILDING, ...(isPrivate ? { clear: () => this.company?.warm(0) } : { staff: () => this.staff(), settled: (id, facts) => this.settled(id, facts) }) }, place.phys, {
       send: (to, type, msg) => { if (to === null) this.broadcast(type, msg); else this.byId.get(to)?.send(type, msg); },
     });
-    if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), place.nav.forMatch(this.match.phys)); lobbies.add(this); } else sideRooms.add(this);
+    if (!isPrivate) { this.crew = new Crew(this.match, randomInt(SEEDS), place.nav.forMatch(this.match.phys)); lobbies.add(this); } else { sideRooms.add(this); if (!practising) this.company = new Crew(this.match, randomInt(SEEDS), place.nav.forMatch(this.match.phys)); }
     const s = new RoomState();
     s.code = this.roomId; s.isPrivate = isPrivate; s.practice = practising; s.teams = this.mode === "teams"; s.map = map; s.timeLimit = this.match.settings.timeLimit; s.sky = s.champion = 0; s.players = new MapSchema<PlayerInfo>();
     this.state = s;
@@ -103,10 +104,10 @@ export class MatchRoom extends Room<{ state: RoomState }> {
         if (id) fn(id, (msg && typeof msg === "object" ? msg : {}) as Partial<T>);
       });
     this.onMessage("hello", (client: Client) => {
-      const welcome: ServerMessages["welcome"] = { chat: this.chat.lines, cams: this.match.gadgets.cams, smoke: this.match.gadgets.smoke, id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, crates: this.match.crates.list, burnt: this.match.scenery.spent(), flight: this.match.flight, pieces: this.match.building.rows(), rules: this.match.building.rules, full: this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.builtFull ?? 0, earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
+      const welcome: ServerMessages["welcome"] = { strays: this.match.things.strays(), chat: this.chat.lines, cams: this.match.gadgets.cams, smoke: this.match.gadgets.smoke, id: this.ids.get(client.sessionId) ?? 0, tick: this.match.tickNo, build: PROTOCOL_VERSION, axes: this.match.axes, gone: this.match.gone(), zone: this.match.zone, drops: this.match.drops, parked: this.match.streaks.parked, crates: this.match.crates.list, burnt: this.match.scenery.spent(), flight: this.match.flight, pieces: this.match.building.rows(), rules: this.match.building.rules, full: this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.builtFull ?? 0, earned: [...(this.match.players.get(this.ids.get(client.sessionId) ?? 0)?.earned ?? [])] };
       client.send("welcome", welcome); const p = this.match.players.get(welcome.id); if (p) { this.match.classes.tell(p); this.match.buyback.remind(p.id); }
     });
-    if (practising) on<ClientMessages["practice"]>("practice", (id, msg) => { practice(this.match, id, msg); }); else on("start", (id) => this.match.requestStart(id));
+    on<ClientMessages["practice"]>("practice", (id, msg) => { if (practising || mayAsk(msg.give)) practice(this.match, id, msg); }); if (!practising) on("start", (id) => this.match.requestStart(id));
     on("build", (id, msg) => { this.match.building.ask(id, msg); });
     on<ClientMessages["lethal"]>("lethal", (id, m) => { this.match.gadgets.act(id, m.act); });
     on<ClientMessages["chat"]>("chat", (id, m) => { this.say(id, m.text, m.team === true); });
@@ -159,18 +160,21 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     const k = this.known.get(id); if (!k) return; this.known.delete(id); attempt("Time played was not counted", () => saved().stay(k.key, (Date.now() - k.since) / 1000));
   }
   /** Bots for every place nobody took; in Farwake none at all once enough people are here. */
-  private staff(): void { this.crew?.staff(headcount(this.mode, this.match.people.length)); }
+  private staff(): void { this.crew?.warm(0); this.crew?.staff(headcount(this.mode, this.match.people.length)); }
   /** Somebody came or went after the bots were called in, but before the fight. */
-  private restaff(): void { if (this.match.phase === "countdown" && this.match.people.length) this.staff(); }
+  private restaff(): void { if (this.match.phase === "countdown" && this.match.people.length) this.crew?.staff(headcount(this.mode, this.match.people.length)); this.warm(); }
+  /** People who wait have somebody to shoot at. Those bots leave when the match begins, and the ones who play it come in. */
+  private warm(): void { const { phase, people } = this.match; if (phase !== "waiting") return; const places = people.length ? MAX_PLAYERS - people.length : 0; this.crew?.warm(Math.min(WARMUP.bots, places)); this.company?.warm(Math.min(WARMUP.privateBots, places)); }
   /** The id for somebody new, or 0 when there is no place. People come first: in a full match a bot gives up its place. */
   private seat(): number {
     const m = this.match;
     if (m.people.length >= MAX_PLAYERS) return 0;
     if (this.crew && this.mode !== "teams" && !this.running && m.players.size >= headcount(this.mode, m.people.length)) return this.crew.dismiss();
+    if (this.company && m.players.size >= MAX_PLAYERS) return this.company.dismiss();
     let id = 1; while (m.players.has(id)) id++;
     return id;
   }
-  info(): LobbyInfo { const people = this.match.people.length; return { mode: this.mode, phase: this.match.phase, people, bots: this.match.players.size - people, startsIn: this.match.startsIn }; }
+  info(): LobbyInfo { const people = this.match.people.length; return { mode: this.mode, phase: this.match.phase, people, bots: this.match.phase === "waiting" ? 0 : this.match.players.size - people, startsIn: this.match.startsIn }; }
   private uniqueName(name: string) {
     const taken = new Set([...this.match.players.values()].map((p) => p.name));
     for (let i = 2, base = name; taken.has(name); i++) name = `${base.slice(0, 13)} ${i}`;
@@ -191,7 +195,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     if (id) { this.byId.delete(id); this.chat.forget(id); this.forget(id); this.match.leave(id); this.restaff(); this.sync(); }
   }
   onDispose() { this.close(); }
-  private close(): void { this.stop?.(); lobbies.delete(this); sideRooms.delete(this); }
+  private close(): void { this.stop?.(); this.match.things.free(); lobbies.delete(this); sideRooms.delete(this); }
 
   /** A match that fails ends alone: the others in this process play on. */
   private guarded(): void {
@@ -206,7 +210,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
       if (this.state.phase !== m.phase) this.sync();
       return;
     }
-    this.crew?.drive();
+    this.crew?.drive(); this.company?.drive();
     m.tick();
     if (m.snapshotDue()) {
       for (const client of this.clients) {
@@ -216,7 +220,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
       }
       m.flushed();
     }
-    if (m.tickNo % 6 === 0) this.sync();
+    if (m.tickNo % 6 === 0) { this.warm(); this.sync(); }
     this.door();
   }
   private get running(): boolean { return this.match.phase === "live" || this.match.phase === "ended"; }
