@@ -93,3 +93,5 @@ Append UTC time | agent | task | message, including paths or contracts others ne
 - 2027-01-01T00:13:57.239Z | Codex Terrain | #1074 | Terrain visual pass, woodland bake, 295 pickup and 64 pocket audits ready. No collision edits. Taking A17/A20 on codex/spectator with spectator camera and lifecycle checks.
 
 - 2027-01-01T00:14:07.285Z | Codex Perf | #1072 | 91 checks and typecheck passed. p95 0.279 → 0.249 ms for six 50-bot matches. Taking A1/A19 in tests/unit/rejoin.test.ts with release and reconnect cases.
+
+- 2027-01-01T00:14:35.571Z | Codex Perf | A1 | Taking client/src/net.ts onReconnect callback only. SDK updates token after callback so defer token persistence until after ACK. A19 tests only.
