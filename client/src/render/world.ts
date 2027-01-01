@@ -58,7 +58,7 @@ function patch(mat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial, macr
 }
 
 /** One map, built and ready to be shown. */
-interface Place { map: GameMap; group: THREE.Group; details: { mesh: THREE.Mesh; x: number; z: number; range: number }[]; turf: Turf | null }
+interface Place { map: GameMap; group: THREE.Group; details: { mesh: THREE.Mesh; x: number; z: number; range: number; /** Small decoration, not furniture. */ trim: boolean }[]; turf: Turf | null }
 
 export class World {
   readonly sun: THREE.DirectionalLight;
@@ -111,7 +111,7 @@ export class World {
       g.setIndex(m.index); g.computeBoundingSphere();
       const mesh = new THREE.Mesh(g, this.mats[m.material]), name = MATERIALS[m.material];
       mesh.castShadow = name !== "lamp" && name !== "asphalt" && !m.detail; mesh.receiveShadow = true; mesh.matrixAutoUpdate = false;
-      group.add(mesh); if (m.detail) { const s = g.boundingSphere!; details.push({ mesh, x: s.center.x, z: s.center.z, range: s.radius + Math.min(DETAIL_RANGE[m.detail], this.q.pbr ? Infinity : PLAIN_RANGE) }); }
+      group.add(mesh); if (m.detail) { const s = g.boundingSphere!; details.push({ mesh, trim: m.detail === 1 && this.q.pbr, x: s.center.x, z: s.center.z, range: s.radius + Math.min(DETAIL_RANGE[m.detail], this.q.pbr ? Infinity : PLAIN_RANGE) }); }
     }
     let turf: Turf | null = null; const d = this.q.scenery;
     await breathe(); await addFoliage(group, map, this.q.pbr, this.aniso); if (d) turf = new Turf(group, map, phys, d, this.grass);
@@ -119,9 +119,8 @@ export class World {
   }
   /** Sets the light and the camera up for the map just loaded. */
   show(cam: THREE.PerspectiveCamera): void {
-    const c = this.sun.shadow.camera; c.left = c.bottom = -SPAN; c.right = c.top = SPAN; c.near = 1; c.far = 320; c.updateProjectionMatrix();
     this.lit.set(NaN, 0, 0); this.renderer.shadowMap.needsUpdate = true;
-    cam.near = 0.09; cam.far = 1100; cam.updateProjectionMatrix(); this.sky.scale.setScalar(2);
+    cam.far = 1100; cam.updateProjectionMatrix(); this.sky.scale.setScalar(2);
   }
   private lit = new THREE.Vector3(NaN, 0, 0);
   /** Another match, another day. Costs one shadow map and nothing after that. */
@@ -132,11 +131,27 @@ export class World {
   /** Haze at street level. */ private mist: number = SKY_LOOKS[0]!.fog;
   follow(cam: THREE.Vector3) {
     (this.scene.fog as THREE.FogExp2).density = this.mist * lerp(1, THIN, clamp((cam.y - 30) / 110, 0, 1)); // The air is clearer from above
-    this.sky.position.copy(cam); const p = this.place; if (!p) return; p.turf?.update(cam);
-    for (const d of p.details) d.mesh.visible = Math.hypot(d.x - cam.x, d.z - cam.z) < d.range;
-    if (!(Math.hypot(cam.x - this.lit.x, cam.z - this.lit.z) < 9)) { this.lit.set(Math.round(cam.x / 6) * 6, 0, Math.round(cam.z / 6) * 6); this.sun.target.position.copy(this.lit); this.sun.position.copy(SUN).multiplyScalar(150).add(this.lit); this.sun.target.updateMatrixWorld(); this.renderer.shadowMap.needsUpdate = true; }
+    this.sky.position.copy(cam); const p = this.place, up = Math.max(0, cam.y - 8); if (!p) return; p.turf?.update(cam);
+    for (const d of p.details) d.mesh.visible = d.trim ? Math.hypot(d.x - cam.x, d.z - cam.z) < d.range + up * SEEN_FROM_ABOVE : Math.hypot(d.x - cam.x, d.z - cam.z, up) < d.range;
+    const whole = this.whole ? cam.y > WHOLE.down : cam.y > WHOLE.up; if (whole !== this.whole) { this.whole = whole; this.lit.set(NaN, 0, 0); }
+    if (whole ? Number.isNaN(this.lit.x) : !(Math.hypot(cam.x - this.lit.x, cam.z - this.lit.z) < 9)) this.shade(p.map, cam);
+  }
+  /** From high up everything lies in one shadow map that never moves, or the edge of the small one would be seen wandering over the ground. */
+  get still(): boolean { return this.whole; }
+  private whole = false; private across = new THREE.Vector3(); private along = new THREE.Vector3();
+  private shade(map: GameMap, cam: THREE.Vector3): void {
+    const s = this.sun.shadow, c = s.camera, reach = this.whole ? Math.hypot(map.bounds.x, map.bounds.z) : SPAN, back = this.whole ? reach + 60 : 150;
+    c.left = c.bottom = -reach; c.right = c.top = reach; c.near = 1; c.far = this.whole ? back * 2 : 320; c.updateProjectionMatrix(); s.normalBias = this.whole ? 0.25 : 0.05;
+    if (this.whole) this.lit.set(0, 0, 0); else this.lit.set(cam.x, 0, cam.z);
+    // Moved by whole points of the shadow map only, so that no edge of a shadow crawls
+    const at = this.sun.target.position.copy(this.lit), step = (reach * 2) / s.mapSize.x, across = this.across.set(0, 1, 0).cross(SUN).normalize(), along = this.along.copy(SUN).cross(across).normalize(), x = across.dot(at), y = along.dot(at); at.addScaledVector(across, Math.round(x / step) * step - x).addScaledVector(along, Math.round(y / step) * step - y);
+    this.sun.position.copy(SUN).multiplyScalar(back).add(at); this.sun.target.updateMatrixWorld(); this.renderer.shadowMap.needsUpdate = true;
   }
 }
+/** Heights, in metres, over which the whole map is in one shadow map, and under which it no longer is. */
+const WHOLE = { up: 52, down: 40 } as const;
+/** Metres further that trim is shown for each metre of height, so that it does not come and go under somebody falling. */
+const SEEN_FROM_ABOVE = 2.5;
 /** What is left of the haze at the height the planes fly at. */
 const THIN = 0.3;
 /** Half the width of the travelling shadow, in metres. */

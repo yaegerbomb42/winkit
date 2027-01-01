@@ -8,6 +8,7 @@ import { Effects } from "./effects";
 import { Birds } from "./birds";
 import { Blasts } from "./blasts";
 import { BuiltView } from "./built-view";
+import { Chutes } from "./chutes";
 import { Craters } from "./craters";
 import { Target } from "./target";
 import { Drums } from "./drums";
@@ -31,6 +32,8 @@ import { World } from "./world";
 
 /** Degrees seen from top to bottom without a scope. */
 const FULL_VIEW = 52;
+/** Where drawing begins on foot, and the share of their height it may begin at for somebody up in the air. */
+const NEAR = 0.09, CLEAR = 40;
 export interface Actor { soldier: Soldier; occluded: boolean; nextCheck: number; seen: number }
 
 /** Owns the renderer and everything drawn. Knows nothing about networking or rules. */
@@ -39,7 +42,7 @@ export class View {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(82, 1, 0.05, 600);
   readonly quality: Quality;
-  effects!: Effects; smoke!: SmokeView; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; rigs!: RigModels; crates!: SkyCrates; drums!: Drums; things!: ThingView; birds!: Birds; planes!: Planes; craters!: Craters; target!: Target; built!: BuiltView; private world!: World;
+  effects!: Effects; smoke!: SmokeView; vm!: ViewModel; loose!: Loose; blasts!: Blasts; machines!: Machines; rigs!: RigModels; crates!: SkyCrates; drums!: Drums; things!: ThingView; birds!: Birds; planes!: Planes; craters!: Craters; chutes!: Chutes; target!: Target; built!: BuiltView; private world!: World;
   /** Pictures of the weapons, for menus. */ portraits: string[] = [];
   readonly actors = new Map<number, Actor>();
   private corpses: { soldier: Soldier; pose: EntitySample; t: number; fly: Fling | null }[] = [];
@@ -62,7 +65,7 @@ export class View {
     const q = this.quality, atlas = buildSpriteAtlas();
     [this.world] = await Promise.all([World.create(this.scene, this.renderer, q, progress), loadGuns(q.pbr, q.anisotropy), loadTexture("cloth", false, 2).then(setCloth)]);
     warmSoldiers(q.pbr); keepStill((await this.world.load(phys.map, phys)).group);
-    this.effects = new Effects(this.scene, atlas, q); this.smoke = new SmokeView(this.scene); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.things = this.furnish(phys.map); this.planes = new Planes(this.scene, q); this.craters = new Craters(this.scene); this.target = new Target(this.scene); this.built = new BuiltView(this.scene, q); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows); this.rigs = new RigModels(this.scene, q.pbr, q.playerShadows);
+    this.effects = new Effects(this.scene, atlas, q); this.smoke = new SmokeView(this.scene); this.vm = new ViewModel(q.pbr, atlas); this.vm.scene.environment = this.scene.environment; this.loose = new Loose(this.scene, q); this.blasts = new Blasts(this.scene); this.crates = new SkyCrates(this.scene, q); this.drums = new Drums(this.scene, phys.map.fuel); this.things = this.furnish(phys.map); this.chutes = new Chutes(this.scene, q); this.planes = new Planes(this.scene, q); this.craters = new Craters(this.scene); this.target = new Target(this.scene); this.built = new BuiltView(this.scene, q); this.birds = new Birds(this.scene, phys.map); this.machines = new Machines(this.scene, q.pbr, q.playerShadows); this.rigs = new RigModels(this.scene, q.pbr, q.playerShadows);
     this.world.show(this.camera); this.portraits = portraits(this.renderer, this.scene.environment, q.pbr); this.resize();
     // Compile everything now so the first firefight does not stutter.
     const s = new Soldier(q.pbr); this.scene.add(s.root); this.built.warm(true); this.renderer.shadowMap.needsUpdate = true;
@@ -149,8 +152,8 @@ export class View {
     }
     this.effects.update(dt); this.machines.update(dt, cam.position); this.birds.update(now); FLOW.value = (now / 1000) % 1000; this.world.follow(cam.position);
     r.info.reset(); r.clear(); r.toneMappingExposure = skyLook(this.sky).exposure * this.gain;
-    if (this.quality.playerShadows && this.frameNo++ % 3 === 0) r.shadowMap.needsUpdate = true;
-    r.render(this.scene, cam);
+    if (this.quality.playerShadows && !this.world.still && this.frameNo++ % 3 === 0) r.shadowMap.needsUpdate = true;
+    this.clip(phys); r.render(this.scene, cam);
     if (!sim || (SCOPED.has(sim.weapon) && ads > 0.86)) return; // Behind the scope there is only the scope
     if (now > this.light.next) {
       this.light.next = now + 90; const p = cam.position;
@@ -160,6 +163,12 @@ export class View {
     this.vm.update(sim, ads, dt, this.light.sun, this.light.sky, this.sunView, blind);
     this.vm.camera.fov = lerp(52, gunOf(sim.weapon, sim.fit).zoom < 0.5 ? 26 : 40, ads); this.vm.camera.updateProjectionMatrix(); this.vm.reach(cam);
     r.clearDepth(); r.render(this.vm.scene, this.vm.camera);
+  }
+  /** Metres around the camera that are empty for sure in this frame; whoever places it far from everything says so. */ room: number = NEAR;
+  /** Nothing nearer than this is drawn. From high up the nearest thing is far away, and the sooner drawing begins, the less the depth buffer can tell a road from the ground a finger's width under it: the two would flicker. */
+  private clip(phys: WorldPhysics): void {
+    const c = this.camera, room = this.room; this.room = NEAR; let near = NEAR; if (room > NEAR) { const p = c.position, d = phys.rayDistance(p.x, p.y, p.z, 0, -1, 0, 300); near = Math.max(NEAR, Math.min(room, (d < 0 ? p.y : d) / CLEAR)); }
+    if (Math.abs(near - c.near) > c.near * 0.04) { c.near = near; c.updateProjectionMatrix(); }
   }
   /** Screen position of a world point in CSS pixels, or null when behind the camera. */
   project(x: number, y: number, z: number): { x: number; y: number } | null {

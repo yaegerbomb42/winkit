@@ -4,12 +4,14 @@ import type { SimState } from "./sim";
 
 /*
  * How a match opens: five planes cross the map on random courses, ten seats in each. Everybody walks about
- * inside and jumps off the ramp when they like, or is tipped out at the edge, and falls without a parachute. A course is a straight line known from the
+ * inside and jumps off the ramp when they like, or is tipped out at the edge, falls freely, and comes down the rest of the way under a parachute that opens by itself. A course is a straight line known from the
  * start, so client and server work out where a plane is from the tick alone.
  */
 export const PLANES = { count: 5, seats: 10, speed: 18, low: 168, step: 7, /** How far inside the map a course begins and ends. */ margin: 9, /** No course is shorter. */ least: 230 } as const;
 /** Falling, in metres and seconds: flat on the air, and head first. */
-export const DIVE = { pull: 15, flat: 25, head: 46, glide: 17, rush: 9, steer: 26, /** Where the eyes are right after the impact; they come up on their own. */ crouch: 0.45, /** Seconds before the hands are free again. */ dazed: 0.55, /** Slower than this it was a hop, not a crash. */ crash: 12 } as const;
+export const DIVE = { pull: 15, flat: 25, head: 46, glide: 17, rush: 9, steer: 26, /** Where the eyes are right after the impact; they come up on their own. */ crouch: 0.45, /** Seconds before the hands are free again. */ dazed: 0.55, /** Slower than this it was a hop, not a landing. */ crash: 3 } as const;
+/** Under the parachute, in metres and seconds: looking ahead one glides far, looking down one comes down sooner. */
+export const CHUTE = { /** It opens by itself this high over whatever is below. */ open: 60, /** Seconds of falling before one can open it by hand. */ early: 0.7, fall: 5.5, sink: 13, glide: 15.5, rush: 10, steer: 17, /** How hard the canopy bites. */ brake: 46 } as const;
 
 export interface Course { x: number; y: number; z: number; /** Unit vector along it. */ dx: number; dz: number; yaw: number; length: number }
 /** The planes of one match: when they set off, their courses, and who stands where. */
@@ -43,8 +45,8 @@ export function planeAt(c: Course, t: number): { x: number; y: number; z: number
 /** Where a place is in its plane: metres to the right and forward. Two rows along the walls. */
 export const seatAt = (seat: number): { right: number; fore: number } => ({ right: seat % 2 ? 1.05 : -1.05, fore: 2.6 - Math.floor(seat / 2) * 1.35 });
 
-/** Out of the plane, or still in it. */
-export const MODE_SEAT = 4, MODE_DIVE = 5;
+/** Still in the plane, falling from it, or under the parachute. */
+export const MODE_SEAT = 4, MODE_DIVE = 5, MODE_CHUTE = 6;
 export const aloft = (s: Pick<SimState, "mode">): boolean => s.mode >= MODE_SEAT;
 /** Puts somebody in their place as the plane sets off. */
 export function board(s: SimState, c: Course, seat: number): void {

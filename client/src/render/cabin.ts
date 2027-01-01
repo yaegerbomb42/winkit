@@ -20,7 +20,7 @@ function side(k: Kit, s: number): void {
   for (const z of ribs) { k.box(0.09, SHOULDER.y, 0.1, [s * (WALL - 0.03), SHOULDER.y / 2, z]); k.box(Math.hypot(dx, dy), 0.08, 0.1, [s * (WALL - dx / 2 - 0.02), SHOULDER.y + dy / 2 - 0.03, z], [0, 0, -s * Math.atan2(dy, dx)]); }
   // Seats of red webbing, folded up against the wall
   for (const z of PANES) { k.paint(WEB, 0.95, 0, 0.75); for (const e of [-0.29, 0.29]) k.round(0.05, 0.52, 0.48, 0.02, [s * (WALL - 0.06), 0.7, z + e]).round(0.07, 0.34, 0.48, 0.03, [s * (WALL - 0.11), 0.42, z + e], [0, 0, s * 0.12]); k.paint(STEEL, 0.4, 0.7).cyl(0.018, 0.018, 1.25, [s * (WALL - 0.08), 0.98, z], [Math.PI / 2, 0, 0], 8); }
-  // The cable nobody has a parachute to hook to
+  // The cable overhead
   k.paint(STEEL, 0.4, 0.8).cyl(0.012, 0.012, LONG - 0.3, [s * 0.78, 2.28, MID], [Math.PI / 2, 0, 0], 6); k.paint(YELLOW, 0.8, 0, 0.75); for (let i = 0; i < 6; i++) k.box(0.02, 0.24, 0.05, [s * 0.78, 2.16, -4.6 + i * 1.75], [0.06 * ((i % 3) - 1), 0, 0.08 * ((i % 2) * 2 - 1)]);
   // Edge of the ramp, and the ram that holds it
   k.paint(YELLOW, 0.6, 0.1).box(0.1, 0.16, RAMP, [s * 1.27, slab(0.08).y, slab(0.08).z], [STEEP, 0, 0]); k.paint(STEEL, 0.35, 0.8).rod([s * 1.36, 1.9, 5.75], [s * 1.33, -0.55, 7.6], 0.04, 0.055);

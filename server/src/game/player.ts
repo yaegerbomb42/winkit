@@ -90,7 +90,7 @@ export class Player {
       | (s.mode === MODE.climb ? FL.climb : 0) | (s.ads > 0.5 ? FL.ads : 0) | (s.reload > 0 ? FL.reload : 0) | (s.sprint ? FL.sprint : 0)
       | (s.leg > 0.2 ? FL.limp : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0)
       | (s.shieldT > 0 ? FL.shield : 0) | (s.crouched ? FL.crouch : 0) | (tick < this.protectedUntil ? FL.protected : 0)
-      | rideFlags(s.ride) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0) | (s.ride && s.prev & BTN.crouch ? FL.horn : 0) | (tuningOf(s.perks).steps < 1 ? FL.quiet : 0);
+      | rideFlags(s.ride) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : s.mode === MODE.chute ? FL.dive | FL.chute : 0) | (s.ride && s.prev & BTN.crouch ? FL.horn : 0) | (tuningOf(s.perks).steps < 1 ? FL.quiet : 0);
   }
   record(tick: number) {
     const s = this.sim, e = this.ring[tick % NET.historyTicks]!;

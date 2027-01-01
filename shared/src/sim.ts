@@ -6,7 +6,7 @@ import { perkGun, tuningOf } from "./perks";
 import { slipping, swing } from "./crash";
 import { stepFall } from "./fall";
 import type { WorldPhysics } from "./physics";
-import { DIVE, MODE_DIVE, MODE_SEAT, aloft } from "./planes";
+import { DIVE, MODE_CHUTE, MODE_DIVE, MODE_SEAT, aloft } from "./planes";
 import { climbLadder, ladderAt, pullOver, tryMantle } from "./climbing";
 import { kickOff, slideSlope } from "./footwork";
 import { STREAK, VEHICLES, scrape, steer, type VehicleDef } from "./streaks";
@@ -17,7 +17,7 @@ import { boing, hop, tuned, turbo } from "./stunts";
  * predict. It is animation-free: animation reads this state and can never hold it up.
  */
 
-export const MODE = { walk: 0, slide: 1, mantle: 2, climb: 3, seat: MODE_SEAT, dive: MODE_DIVE } as const;
+export const MODE = { walk: 0, slide: 1, mantle: 2, climb: 3, seat: MODE_SEAT, dive: MODE_DIVE, chute: MODE_CHUTE } as const;
 
 /** One 60 Hz input. Everything a client is allowed to tell the server about its player. */
 export interface Command {
@@ -58,7 +58,7 @@ export function copySim(from: SimState, to: SimState): SimState {
 
 export const EV = {
   fire: 1, jump: 2, land: 4, slide: 8, mantle: 16, reload: 32, reloaded: 64, pounce: 128, empty: 256,
-  flash: 512, mega: 1024, shield: 2048, /** Out of the plane. */ bail: 4096, swap: 8192, /** Hit the ground after a fall from a plane. */ crash: 16384, /** A vehicle bounced off a wall. */ thud: 32768, /** Off a wall. */ kick: 65536,
+  flash: 512, mega: 1024, shield: 2048, /** Out of the plane. */ bail: 4096, swap: 8192, /** Came down after a fall from a plane. */ crash: 16384, /** A vehicle bounced off a wall. */ thud: 32768, /** Off a wall. */ kick: 65536, /** The parachute opened. */ chute: 131072,
 } as const;
 export interface StepOut { ev: number; ox: number; oy: number; oz: number; dx: number; dy: number; dz: number; landSpeed: number }
 export const createStepOut = (): StepOut => ({ ev: 0, ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 0, landSpeed: 0 });
@@ -153,7 +153,7 @@ export function swapHands(s: SimState): void {
 /** In the plane or falling from it: nothing to do with one's hands but walk and steer. */
 function plummet(s: SimState, btn: number, pressed: number, mx: number, my: number, w: WorldPhysics, out: StepOut) {
   const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw), f = stepFall(s, btn, pressed, cos * mx - sin * my, -sin * mx - cos * my, w);
-  if (s.mode !== MODE.seat) s.sprint = 0; s.ads = s.crouched = 0; if (f.left) out.ev |= EV.bail;
+  if (s.mode !== MODE.seat) s.sprint = 0; s.ads = s.crouched = 0; if (f.left) out.ev |= EV.bail; if (f.opened) out.ev |= EV.chute;
   if (f.crash > 0) { out.ev |= EV.land | (f.crash > DIVE.crash ? EV.crash : 0); out.landSpeed = f.crash; }
 }
 /** One tick at the wheel. */

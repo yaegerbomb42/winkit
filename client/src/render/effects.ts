@@ -123,9 +123,9 @@ export class Effects {
   }
   /** Something left the ground hard, or came down hard. */
   slam(p: Vec3, size: number) { this.dust(p.x, p.y, p.z, Math.round(8 * size), 0.3 * size); this.ring(p, 0, 1, 0, 2.4 * size, 0.4, 0xcfc4a8); }
-  /** Somebody came down without a parachute: a skirt of dust racing outward, a column of smoke that stands for seconds, and earth thrown up. `k` is 0 to 1, for how much of it is worth drawing; `clear` metres round the middle stay free of dust, for whoever stands in it. */
+  /** Somebody came down from the sky: a skirt of dust racing outward, a column of smoke that stands for seconds, and earth thrown up. `k` is 0 to 1, for how much of it is worth drawing; `clear` metres round the middle stay free of dust, for whoever stands in it. */
   crash(p: Vec3, speed: number, k = 1, clear = 0.5): void {
-    const R = Math.random, s = Math.min(1.4, 0.5 + speed / 50); this.ring({ x: p.x, y: p.y + 0.06, z: p.z }, 0, 1, 0, 5.5 * s, 0.4, 0x6e5f45);
+    const R = Math.random, s = Math.min(1.4, 0.16 + speed / 37); this.ring({ x: p.x, y: p.y + 0.06, z: p.z }, 0, 1, 0, 5.5 * s, 0.4, 0x6e5f45);
     for (let i = 0; i < 26 * k; i++) { const a = (i / (26 * k)) * 6.283 + R() * 0.3, v = (5 + R() * 5) * s; this.emit({ x: p.x + Math.cos(a) * clear, y: p.y + 0.25, z: p.z + Math.sin(a) * clear, vx: Math.cos(a) * v, vy: 0.4 + R() * 0.9, vz: Math.sin(a) * v, life: 0.9 + R() * 0.7, max: 1.6, size: 0.45 * s, grow: 1.5, r: 0.52, g: 0.43, b: 0.31, a: 0.42, drag: 3.4, spin: R() - 0.5 }); }
     for (let i = 0; i < 15 * k; i++) { const a = R() * 6.283, d = clear + R() * 0.4 - 0.4; this.emit({ x: p.x + Math.cos(a) * d, y: p.y + 0.3 + R() * 0.8, z: p.z + Math.sin(a) * d, vx: (R() - 0.5) * 1.2, vy: 1.6 + R() * 4.2 * s, vz: (R() - 0.5) * 1.2, life: 2.2 + R() * 2.4, max: 4.6, size: 0.6 * s, grow: 0.75, r: 0.3, g: 0.26, b: 0.21, a: 0.46, drag: 1.3, gravity: -0.25, spin: (R() - 0.5) * 0.6 }); }
     for (let i = 0; i < 30 * k; i++) { const a = R() * 6.283, v = 1.5 + R() * 6 * s; this.emit({ x: p.x, y: p.y + 0.1, z: p.z, vx: Math.cos(a) * v, vy: 4 + R() * 8 * s, vz: Math.sin(a) * v, life: 1.1 + R() * 0.9, max: 2, size: 0.03 + R() * 0.075, r: 0.27, g: 0.2, b: 0.13, a: 1, tile: 7, gravity: 14, floor: p.y + 0.02 }); }
