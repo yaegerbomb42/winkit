@@ -29,7 +29,7 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       # The runner brings its own Chrome, so only the driver is fetched
-      - run: npm install --no-save playwright@1.63.0
+      - run: npm install --no-save --ignore-scripts playwright@1.63.0
         env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1 }
       - run: npm run bake && npm run build -w client
       - run: |
