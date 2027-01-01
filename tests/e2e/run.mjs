@@ -214,6 +214,14 @@ const scenarios = {
     await until(() => p.sim.mode === 6, "parachute opens by itself", 20000); check(p.sim.y < 110, "not before it has to", p.sim.y); await sleep(1100); await a.shot("parachute-down"); check(await a.g((g) => g.view.chutes.mesh.visible && g.view.chutes.opened(g.me) > 0.9), "parachute drawn"); ok("a parachute opens by itself");
     await until(() => p.sim.mode < 4, "down", 30000); check(Math.hypot(p.sim.x - ring.x, p.sim.z - ring.z) < 9, "lands by the ring", { ring, x: p.sim.x, z: p.sim.z }); check(!(await a.g((g) => g.view.target.mesh.visible)), "ring gone"); ok("lands where the ring was"); clean(a); await close(a);
   },
+  async scope(ok) { // Through the glass: marks for where a falling round will be, and none for a beam
+    const a = await player("Sky", { w: 960, h: 540 }); await a.click(".practice"); const code = await until(() => a.g((g) => g.me && g.state?.code), "practice"), m = matchOf(code), id = await idOf(a); await a.enter(); const marks = () => a.page.$$eval("#holdover i", (l) => l.map((e) => Number(e.textContent)));
+    for (const [weapon, some] of [[WP.sniper, true], [WP.coil, false]]) {
+      arm(m, id, weapon); await until(() => a.g((g, w) => g.view.vm.weapon === w, weapon), "in hand", 9000); await a.page.mouse.down({ button: "right" }); await until(() => a.g(() => !document.querySelector("#scope").hidden), "through the glass", 9000); await sleep(400); const seen = await marks(); await a.shot(`scope-${WEAPONS[weapon].id}`);
+      check(some ? seen.length >= 2 && seen.every((n, i) => !i || n > seen[i - 1]) : !seen.length, `marks of the ${WEAPONS[weapon].name}`, seen); await a.page.mouse.up({ button: "right" }); await until(() => a.g(() => document.querySelector("#scope").hidden && document.querySelector("#holdover").hidden), "out of the glass", 9000); ok(`${WEAPONS[weapon].name}: ${seen.length ? `marks at ${seen.join(", ")} m` : "no marks"}`);
+    }
+    clean(a); await close(a);
+  },
   async parachute(ok) { // From high up again: open it early, glide far, and a steady picture of the ground
     const a = await player("Ola", { w: 960, h: 540, preset: process.env.CHUTE_PRESET ?? "low" }); await a.click(".play"); const code = await until(() => a.g((g) => g.me && g.state?.code), "public match"), m = matchOf(code), id = await idOf(a); m.phaseEnd = Math.min(m.phaseEnd, m.tickNo + 30); await until(() => m.phase === "live", "live", 20000); m.zone.start = m.tickNo + 1e7; await a.enter();
     const p = m.players.get(id), look = (yaw, pitch) => a.g((g, v) => { g.input.yaw = v[0]; g.input.pitch = v[1]; }, [yaw, pitch]), up = (mode, x, y, z) => { Object.assign(p.sim, { x, y, z, vx: 0, vy: mode === 6 ? -5 : -20, vz: 0, mode, modeT: 1, fx: 0, fy: 0, fz: 0, tx: 0, ty: 0, tz: 0, grounded: 0 }); p.protectedUntil = Infinity; };
