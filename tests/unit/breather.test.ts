@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { Breather, drawn } from "../../client/src/breather";
+import { Breather, drawn, settled } from "../../client/src/breather";
 
 const yes = () => true, no = () => false;
 it("a fast machine draws every frame", () => { const b = new Breather(); for (let i = 0; i < 60; i++) { expect(b.next(16)).toBeCloseTo(0.016); b.drew(yes); } });
@@ -16,4 +16,8 @@ it("goes on when the graphics never answer", () => { const b = new Breather(); b
 it("asks the graphics, and cleans up once", () => {
   let status = 0, deleted = 0; const gl = { SIGNALED: 1, fenceSync: () => ({}), flush: () => {}, isContextLost: () => false, getSyncParameter: () => status, deleteSync: () => deleted++ } as unknown as WebGL2RenderingContext;
   const ask = drawn(gl); expect(ask()).toBe(false); status = 1; expect(ask()).toBe(true); expect(ask()).toBe(true); expect(deleted).toBe(1);
+});
+it("waits for the first picture, but not for ever", async () => {
+  let asked = 0; await settled(() => ++asked > 3, 1000, 1); expect(asked).toBe(4);
+  asked = 0; await settled(() => { asked++; return false; }, 5, 1); expect(asked).toBe(6);
 });

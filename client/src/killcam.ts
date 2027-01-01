@@ -77,9 +77,10 @@ export class KillCam {
     const pos = this.clearView(shot.from, shot.pos), ahead = shot.look.clone().sub(pos); return inTheWay(props, pos, pos.clone().add(ahead.clampLength(0, 4)));
   }
 
-  update(dt: number): void {
+  /** `clock` is the time that really passed: on a slow machine bodies move by small steps, but the film lasts no longer. */
+  update(dt: number, clock = dt): void {
     const c = this.clip; if (!c) return;
-    this.t += dt;
+    this.t += clock;
     const { act, k } = this.moment(), own = this.cut.open === "eyes", back = own ? c.tick - c.start : Math.min(CLASSIC_LEAD, c.tick - c.start);
     // Clip time runs up to the shot, nearly stops for the bullet, then lets the body fall.
     const tick = act > 0 ? c.tick : own ? leadTick(c, this.cut.acts[0], this.t) : c.tick - back * (1 - Math.pow(k, 0.85));

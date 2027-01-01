@@ -11,6 +11,11 @@ export function drawn(gl: WebGL2RenderingContext): () => boolean {
   return () => { if (!done && (gl.isContextLost() || gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED)) { done = true; gl.deleteSync(fence); } return done; };
 }
 
+/** Waits until the graphics are done, but not for ever. */
+export async function settled(finished: () => boolean, most = GIVE_UP, every = 30): Promise<void> {
+  for (let waited = 0; !finished() && waited < most; waited += every) await new Promise((go) => setTimeout(go, every));
+}
+
 export class Breather {
   private finished: (() => boolean) | null = null; private took = 0; private rest = 0; private missed = 0;
   /** Called every frame with the milliseconds since the last one. The seconds to draw for, or null while the last picture is not finished, or resting. */

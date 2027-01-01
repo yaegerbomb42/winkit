@@ -22,8 +22,9 @@ export class Parade {
   /** Ends it with nothing to follow: the next match is on. */
   drop(): void { if (this.show) this.view.loose.glow(true); this.show = null; this.view.clearPeople(); }
 
-  update(dt: number): void {
-    const s = this.show, w = s?.stage[0]; if (!s || !w) return; this.t += dt; if (this.t >= MARCH.seconds) { this.stop(); return; }
+  /** `clock` is the time that really passed, see KillCam.update. */
+  update(dt: number, clock = dt): void {
+    const s = this.show, w = s?.stage[0]; if (!s || !w) return; this.t += clock; if (this.t >= MARCH.seconds) { this.stop(); return; }
     const at = marchAt(this.phys, w, this.march, this.t); s.stage.slice(0, FLANKS.length).forEach((e, i) => this.stand(s, e, i, at, dt)); this.gold(at, s.calm);
     const { pos, look } = lensAt(this.phys, at, this.march.yaw, this.t, w.size), cam = this.view.camera;
     cam.position.set(pos.x, pos.y, pos.z); cam.up.set(0, 1, 0); cam.lookAt(look.x, look.y, look.z); cam.updateMatrixWorld(); this.view.setFov(FOV); this.audio.listener(cam.position, cam.rotation.y, cam.rotation.x);

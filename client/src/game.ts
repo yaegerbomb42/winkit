@@ -11,7 +11,7 @@ import {
 import { whyNot } from "./build-bar";
 import { BuildMode } from "./build-mode";
 import { Built } from "./built";
-import { Breather, drawn } from "./breather";
+import { Breather, drawn, settled } from "./breather";
 import { Clutter } from "./clutter";
 import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
 import { CHASE, DropShow, rushFov, seated } from "./drop";
@@ -68,6 +68,8 @@ const outside = (s: SimState) => s.ride > 0 || s.mode === MODE.dive || s.droneT 
 const REPLAY_AFTER = 1100, SKIP_AFTER = 0.35;
 
 /** Glues input, prediction, remote players, rendering, sound and HUD into one frame. */
+/** Seconds a film or the walk of the winner may jump between two pictures. */
+const MOST_FILM_STEP = 2;
 export class Game {
   readonly phys = new WorldPhysics(mapById("meridian")).fork(); private built = new Built(this.phys);
   private clutter = new Clutter(this.phys, { view: () => this.view.things, unmark: (s) => this.unmark(s), knock: (wood, at, heavy) => this.audio.at(wood ? "hit_wood" : "thunk", at, 0.35 + heavy * 0.5, 32, 1.15 - heavy * 0.35 + Math.random() * 0.1) });
@@ -396,13 +398,13 @@ export class Game {
     this.ui.letterbox({ title: quip(r.clip), killer: r.clip.killerName, victim: "you", detail: `${this.killcam.caption} · ${skip}` });
   }
   /** One frame of a film, mine or the one at the end. */
-  private drawFilm(dt: number, now: number): void {
+  private drawFilm(dt: number, now: number, clock: number): void {
     const jump = this.input.sample(dt).buttons & BTN.jump; if (!jump) this.skipReady = true; else if (this.skipReady) this.pressSkip();
-    this.dim(dt); this.killcam.update(dt); this.talk(now); this.handsFree(); const h = this.killcam.hands; this.view.render(dt, this.phys, h?.sim ?? null, h?.ads ?? 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(h?.scoped ?? false); this.ui.prompt(""); this.ui.hud(this, 0);
+    this.dim(dt); this.killcam.update(dt, clock); this.talk(now); this.handsFree(); const h = this.killcam.hands; this.view.render(dt, this.phys, h?.sim ?? null, h?.ads ?? 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(h?.scoped ?? false); this.ui.prompt(""); this.ui.hud(this, 0);
   }
 
-  private drawParade(dt: number, now: number): void {
-    this.input.sample(dt); this.dim(dt); this.parade.update(dt); this.talk(now); this.handsFree(); this.view.render(dt, this.phys, null, 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(false); this.ui.prompt(""); this.ui.lobbyHud(true);
+  private drawParade(dt: number, now: number, clock: number): void {
+    this.input.sample(dt); this.dim(dt); this.parade.update(dt, clock); this.talk(now); this.handsFree(); this.view.render(dt, this.phys, null, 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(false); this.ui.prompt(""); this.ui.lobbyHud(true);
   }
 
   // ---- Own shots: everything the shooter sees and hears happens on the tick the trigger is pulled
@@ -453,7 +455,11 @@ export class Game {
 
   // ---- Frame
 
-  start() { this.settle(); this.last = performance.now(); const loop = () => { requestAnimationFrame(loop); this.frame(); }; requestAnimationFrame(loop); }
+  /** Done once the first picture is on the screen: until then a slow machine would show buttons that do not answer. */
+  async start(): Promise<void> {
+    this.settle(); this.menuHero(0); await settled(this.fence()); this.last = performance.now(); const loop = () => { requestAnimationFrame(loop); this.frame(); }; requestAnimationFrame(loop);
+  }
+  private fence(): () => boolean { return drawn(this.view.renderer.getContext() as WebGL2RenderingContext); }
 
   /** What a games portal around us wants to know. */
   private tellPortal(): void { const s = this.state; portal.playing(this.phase === "live" && !this.ended && (this.alive || aloft(this.predict.cur)) && this.input.captured); portal.room(s?.code ?? null, !!s && !s.practice && this.phase === "waiting"); }
@@ -462,8 +468,8 @@ export class Game {
     const now = performance.now(), raw = now - this.last, dt = Math.min(0.25, raw / 1000); this.last = now;
     this.view.things?.update(dt, this.net.connected && this.alive && this.predict.active ? this.predict.cur : null, this.view.camera.position); this.fps += (1000 / Math.max(1, raw) - this.fps) * 0.06; this.view.adapt(raw);
     this.input.watching = this.net.connected && this.canSwitchWatch;
-    if (!this.net.connected) { this.input.sample(dt); const s = this.breather.next(raw); if (s !== null) { this.menuHero(s); this.breather.drew(drawn(this.view.renderer.getContext() as WebGL2RenderingContext)); } return; } this.hero.clear();
-    this.startReplay(now); if (this.killcam.playing) { this.drawFilm(dt, now); return; } if (this.parade.playing) { this.drawParade(dt, now); return; }
+    if (!this.net.connected) { this.input.sample(dt); const s = this.breather.next(raw); if (s !== null) { this.menuHero(s); this.breather.drew(this.fence()); } return; } this.hero.clear();
+    this.startReplay(now); const clock = Math.min(MOST_FILM_STEP, raw / 1000); if (this.killcam.playing) { this.drawFilm(dt, now, clock); return; } if (this.parade.playing) { this.drawParade(dt, now, clock); return; }
 
     // Simulation: fixed 60 Hz, however fast or slow frames arrive
     this.acc += dt; this.remote.update(now, dt);
