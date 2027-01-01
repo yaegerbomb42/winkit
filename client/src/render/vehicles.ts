@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { FL, RIDE, wrapAngle, type EntitySample } from "@winkit/shared";
+import { FL, flagged, RIDE, wrapAngle, type EntitySample } from "@winkit/shared";
 import { Kit, WEBBING, type V } from "./kit";
 import { flank, lip, outAt, sheet, shell, sill, slab, type Arch, type Cut, type P2 } from "./bodywork";
 
@@ -278,7 +278,7 @@ function fork(): THREE.BufferGeometry {
 
 /** How a driver is drawn: as high as the seat asks for, and turned with the vehicle, so that only the head and chest follow a look to the side. Whoever aims turns all the way. */
 export function driving(e: EntitySample, kind: number, heading: number): EntitySample {
-  const turned = wrapAngle(e.yaw - heading); return { ...e, eye: e.eye - chassisOf(kind).seat.lift, yaw: (e.flags & FL.ads) !== 0 ? e.yaw : heading + Math.max(-NECK, Math.min(NECK, turned)) };
+  const turned = wrapAngle(e.yaw - heading); return { ...e, eye: e.eye - chassisOf(kind).seat.lift, yaw: flagged(e.flags, FL.ads) ? e.yaw : heading + Math.max(-NECK, Math.min(NECK, turned)) };
 }
 /** What one kind of vehicle is made of. `bars` turn with the wheel, about a point; `glass` is seen through. */
 export interface Model { body: THREE.BufferGeometry; glass: THREE.BufferGeometry | null; bars: { g: THREE.BufferGeometry; at: V } | null }
