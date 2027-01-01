@@ -75,22 +75,26 @@ function scout(): THREE.BufferGeometry {
   k.paint(paint, 0.62, 0.08).add(shell(nose.map(({ z, y }): Cut => ({ z, ring: ring(z, y) }))), [0, 0, 0]);
   // The sides of the tub, with a low entry on each side of the seats, and its tail
   const out = (y: number, z: number): number => outAt(ring(z, 0.44), y), edge: P2[] = [...tub.map(({ z, y }): P2 => [z, y]), [1.84, 0.98], [1.8, 1.01], [0.72, 1.01], [0.6, 0.97], [0.55, 0.72], [0.46, 0.64], [-0.34, 0.64], [-0.42, 0.72], [-0.46, 0.97], [-0.56, 1.0]];
-  for (const g of flank(edge, [], 0.05, out)) k.add(g, [0, 0, 0]); k.round(1.56, 0.56, 0.05, 0.02, [0, 0.72, 1.835]).round(1.5, 0.05, 2.36, 0.01, [0, 0.47, 0.64]);
+  for (const g of flank(edge, [], 0.05, out)) k.add(g, [0, 0, 0]);
+  k.round(1.56, 0.56, 0.05, 0.02, [0, 0.72, 1.835]).round(1.5, 0.05, 2.36, 0.01, [0, 0.47, 0.64]);
   k.paint(0x17191a, 0.9); for (const x of BOTH) for (const a of arches) k.add(new THREE.CylinderGeometry(a.r * 0.985, a.r * 0.985, 0.34, 18, 1, false, -H, Math.PI), [x * 0.63, a.y, a.z], [0, 0, 0].map((n, i) => (i === 2 ? H : n)) as unknown as V);
   k.box(1.0, 0.5, 2.9, [0, 0.66, -0.1]);
   // Mudguard lips, sill plates, bonnet with its ribs, latches and vents
   k.paint(dark, 0.75); for (const s of BOTH) { for (const a of arches) k.add(lip(a.r, 0.032), [s * (W - 0.005), a.y, a.z], [0, 0, 0], [1.7, 1, 1]);
     k.round(0.09, 0.07, 1.36, 0.025, [s * 0.8, 0.42, -0.02]); }
-  k.paint(paint, 0.62, 0.08).round(0.5, 0.03, 0.86, 0.012, [0, 1.035, -1.2], [0.035, 0, 0]); k.paint(0x0c0d0e, 0.85); for (const x of [-0.42, 0.42]) for (let i = 0; i < 6; i++) k.box(0.2, 0.008, 0.016, [x, 1.024 + i * 0.0017, -1.32 + i * 0.05]); gap(k, { ring: () => ring(-1, 0.44) }, [[-1.7, 0.9], [-0.62, 0.93]]); k.rod([-0.74, 1.005, -0.62], [0.74, 1.005, -0.62], 0.006, 0.006, 4);
+  k.paint(paint, 0.62, 0.08).round(0.5, 0.03, 0.86, 0.012, [0, 1.035, -1.2], [0.035, 0, 0]); k.paint(0x0c0d0e, 0.85); for (const x of [-0.42, 0.42]) for (let i = 0; i < 6; i++) k.box(0.2, 0.008, 0.016, [x, 1.024 + i * 0.0017, -1.32 + i * 0.05]);
+  gap(k, { ring: () => ring(-1, 0.44) }, [[-1.7, 0.9], [-0.62, 0.93]]); k.rod([-0.74, 1.005, -0.62], [0.74, 1.005, -0.62], 0.006, 0.006, 4);
   k.paint(BLACK, 0.5, 0.5); for (const s of BOTH) k.round(0.03, 0.09, 0.05, 0.008, [s * 0.8, 0.92, -1.05]).round(0.03, 0.09, 0.05, 0.008, [s * 0.8, 0.9, -1.5]);
   // Face: a dark panel with upright slots, round lamps, a winch on a steel bumper
   k.paint(dark, 0.7, 0.2).round(1.44, 0.36, 0.05, 0.03, [0, 0.77, -1.8]); k.paint(0x08090a, 0.95).box(0.7, 0.26, 0.02, [0, 0.77, -1.82]); k.paint(dark, 0.6, 0.3); for (let i = 0; i < 4; i++) k.box(0.7, 0.014, 0.03, [0, 0.69 + i * 0.053, -1.828]);
   k.paint(paint, 0.62, 0.08).round(0.74, 0.06, 0.05, 0.02, [0, 0.77, -1.832]);
   for (const s of BOTH) { k.paint(BLACK, 0.5, 0.4).round(0.29, 0.2, 0.05, 0.03, [s * 0.545, 0.78, -1.82]); for (const x of [0.48, 0.61]) k.paint(0xaab0b2, 0.15, 0.9).round(0.115, 0.13, 0.03, 0.02, [s * x, 0.785, -1.838]).paint(LAMP, 0.08).round(0.095, 0.11, 0.03, 0.025, [s * x, 0.785, -1.845]);
     k.paint(AMBER, 0.3).round(0.27, 0.026, 0.03, 0.01, [s * 0.545, 0.667, -1.83]); }
-  k.paint(BLACK, 0.6, 0.45).round(1.56, 0.17, 0.14, 0.03, [0, 0.53, -1.93]).round(0.62, 0.05, 0.26, 0.015, [0, 0.6, -1.99]); k.paint(STEEL, 0.4, 0.8).cyl(0.06, 0.06, 0.34, [0, 0.68, -1.98], [0, 0, H], 14); k.paint(dark, 0.5, 0.5); for (const s of BOTH) k.round(0.12, 0.16, 0.15, 0.03, [s * 0.22, 0.69, -1.98]).paint(STEEL, 0.35, 0.85).add(new THREE.TorusGeometry(0.045, 0.014, 8, 14), [s * 0.56, 0.5, -2.02], [0, H, 0]).paint(dark, 0.5, 0.5); k.paint(BLACK, 0.45, 0.6).rod([-0.5, 0.6, -1.98], [-0.42, 0.98, -1.93], 0.024, 0.024, 10).rod([0.5, 0.6, -1.98], [0.42, 0.98, -1.93], 0.024, 0.024, 10).rod([-0.42, 0.98, -1.93], [0.42, 0.98, -1.93], 0.024, 0.024, 10);
+  k.paint(BLACK, 0.6, 0.45).round(1.56, 0.17, 0.14, 0.03, [0, 0.53, -1.93]).round(0.62, 0.05, 0.26, 0.015, [0, 0.6, -1.99]); k.paint(STEEL, 0.4, 0.8).cyl(0.06, 0.06, 0.34, [0, 0.68, -1.98], [0, 0, H], 14); k.paint(dark, 0.5, 0.5); for (const s of BOTH) k.round(0.12, 0.16, 0.15, 0.03, [s * 0.22, 0.69, -1.98]).paint(STEEL, 0.35, 0.85).add(new THREE.TorusGeometry(0.045, 0.014, 8, 14), [s * 0.56, 0.5, -2.02], [0, H, 0]).paint(dark, 0.5, 0.5);
+  k.paint(BLACK, 0.45, 0.6).rod([-0.5, 0.6, -1.98], [-0.42, 0.98, -1.93], 0.024, 0.024, 10).rod([0.5, 0.6, -1.98], [0.42, 0.98, -1.93], 0.024, 0.024, 10).rod([-0.42, 0.98, -1.93], [0.42, 0.98, -1.93], 0.024, 0.024, 10);
   // Windscreen in a flat frame, mirrors, roll cage with a net of bars, and a light bar
-  k.paint(paint, 0.62, 0.08); for (const s of BOTH) bar(k, [s * 0.72, 1.0, -0.56], [s * 0.68, 1.5, -0.38], 0.05, 0.06); k.box(1.42, 0.06, 0.05, [0, 1.5, -0.38], [-0.34, 0, 0]).box(1.44, 0.07, 0.06, [0, 1.03, -0.55]).box(0.03, 0.48, 0.03, [0, 1.26, -0.465], [0.345, 0, 0]);
+  k.paint(paint, 0.62, 0.08); for (const s of BOTH) bar(k, [s * 0.72, 1.0, -0.56], [s * 0.68, 1.5, -0.38], 0.05, 0.06);
+  k.box(1.42, 0.06, 0.05, [0, 1.5, -0.38], [-0.34, 0, 0]).box(1.44, 0.07, 0.06, [0, 1.03, -0.55]).box(0.03, 0.48, 0.03, [0, 1.26, -0.465], [0.345, 0, 0]);
   k.paint(BLACK, 0.5, 0.55); const post = (x: number): void => { k.rod([x, 0.95, 0.66], [x * 0.93, 1.72, 0.6], 0.032, 0.032, 12).rod([x * 0.93, 1.72, 0.6], [x * 0.97, 0.98, 1.72], 0.028, 0.028, 10).rod([x * 0.93, 1.72, 0.6], [x * 0.9, 1.52, -0.36], 0.026, 0.026, 10); }; post(-0.74); post(0.74); k.rod([-0.69, 1.72, 0.6], [0.69, 1.72, 0.6], 0.032, 0.032, 12).rod([-0.7, 1.35, 0.63], [0.7, 1.35, 0.63], 0.022, 0.022, 10).rod([0, 1.72, 0.6], [0, 1.52, -0.36], 0.02, 0.02, 8);
   for (const s of BOTH) k.rod([s * 0.74, 1.08, -0.5], [s * 0.94, 1.16, -0.46], 0.01, 0.01, 6).round(0.16, 0.13, 0.04, 0.02, [s * 1.0, 1.2, -0.45]).paint(0x88949a, 0.05, 0.9).box(0.13, 0.1, 0.004, [s * 1.0, 1.2, -0.428]).paint(BLACK, 0.5, 0.55);
   k.round(0.94, 0.07, 0.07, 0.02, [0, 1.585, -0.38]); for (let i = 0; i < 8; i++) k.paint(LAMP, 0.1).box(0.09, 0.042, 0.012, [-0.385 + i * 0.11, 1.585, -0.418]);
@@ -133,13 +137,15 @@ function suv(): THREE.BufferGeometry {
   // Flat black deck under the windows, dashboard, seats
   k.paint(0x121314, 0.9).round(1.62, 0.05, 3.0, 0.02, [0, belt + 0.002, 0.66]).round(1.56, 0.12, 0.34, 0.05, [0, belt + 0.035, -0.62], undefined, 2); steering(k, 0, 1.2, -0.3); for (const x of [0, -0.5, 0.5]) k.paint(0x2c2d2b, 0.9, 0, WEBBING).round(0.4, 0.46, 0.12, 0.05, [x, 1.28, 0.36], [-0.12, 0, 0], 2).round(0.22, 0.14, 0.09, 0.035, [x, 1.59, 0.41], undefined, 2);
   // Black plastic round the bottom: sills, mudguard lips, both bumpers
-  k.paint(trim, 0.78); for (const s of BOTH) { for (const a of arches) k.add(lip(a.r + 0.005, 0.036), [s * (w + 0.008), a.y, a.z], [0, 0, 0], [1.5, 1, 1]).box(0.07, 0.11, 0.05, [s * (w - 0.02), 0.43, a.z - a.r]).box(0.07, 0.11, 0.05, [s * (w - 0.02), 0.43, a.z + a.r]); k.round(0.1, 0.13, 1.84, 0.03, [s * (w - 0.005), 0.43, -0.03]).round(0.16, 0.035, 1.66, 0.015, [s * (w + 0.06), 0.34, -0.03]); }
+  k.paint(trim, 0.78); for (const s of BOTH) { for (const a of arches) k.add(lip(a.r + 0.005, 0.036), [s * (w + 0.008), a.y, a.z], [0, 0, 0], [1.5, 1, 1]).box(0.07, 0.11, 0.05, [s * (w - 0.02), 0.43, a.z - a.r]).box(0.07, 0.11, 0.05, [s * (w - 0.02), 0.43, a.z + a.r]);
+    k.round(0.1, 0.13, 1.84, 0.03, [s * (w - 0.005), 0.43, -0.03]).round(0.16, 0.035, 1.66, 0.015, [s * (w + 0.06), 0.34, -0.03]); }
   const bumper = (z: number, face: number): void => { k.add(shell([0, 0.06, 0.16, 0.3].map((d): Cut => { const b = w - 0.03 - 0.06 * (1 - d / 0.3) ** 2; return { z: z + face * d, ring: [[b - 0.1, 0.36], [b - 0.02, 0.4], [b, 0.52], [b - 0.01, 0.66], [b - 0.06, 0.72], [b * 0.5, 0.73], [0, 0.73]] }; }).sort((a, b) => a.z - b.z)), [0, 0, 0]); }; bumper(-2.46, 1); bumper(2.42, -1);
   k.paint(0x7d8386, 0.45, 0.6).round(0.9, 0.05, 0.1, 0.015, [0, 0.41, -2.42]); for (const s of BOTH) k.paint(0xe9e7dc, 0.1).cyl(0.045, 0.045, 0.02, [s * 0.66, 0.58, -2.46], [H, 0, 0], 16).paint(STEEL, 0.35, 0.85).add(new THREE.TorusGeometry(0.04, 0.013, 8, 14), [s * 0.4, 0.46, -2.47], [0, H, 0]);
   // Face: a wide slatted grille between narrow lamps
   k.paint(trim, 0.6, 0.3).round(1.62, 0.25, 0.07, 0.04, [0, 0.89, -2.345], undefined, 2); k.paint(0x3c4144, 0.4, 0.6); for (let i = 0; i < 4; i++) k.round(0.86, 0.02, 0.03, 0.008, [0, 0.815 + i * 0.05, -2.385]);
   for (let i = 0; i < 5; i++) k.box(0.014, 0.18, 0.02, [-0.34 + i * 0.17, 0.89, -2.38]);
-  for (const s of BOTH) { k.paint(0xb4babd, 0.14, 0.9).round(0.28, 0.15, 0.03, 0.03, [s * 0.63, 0.9, -2.372]); for (const x of [0.565, 0.69]) k.paint(LAMP, 0.06).ball(0.052, [s * x, 0.905, -2.38], [1, 1, 0.35], undefined, 14); k.paint(AMBER, 0.25).round(0.25, 0.022, 0.012, 0.006, [s * 0.63, 0.838, -2.39]); }
+  for (const s of BOTH) { k.paint(0xb4babd, 0.14, 0.9).round(0.28, 0.15, 0.03, 0.03, [s * 0.63, 0.9, -2.372]); for (const x of [0.565, 0.69]) k.paint(LAMP, 0.06).ball(0.052, [s * x, 0.905, -2.38], [1, 1, 0.35], undefined, 14);
+    k.paint(AMBER, 0.25).round(0.25, 0.022, 0.012, 0.006, [s * 0.63, 0.838, -2.39]); }
   // Doors, bonnet, fuel flap, handles, mirrors
   gap(k, side, [[-0.9, 0.46], [-0.9, 0.9], [-0.84, 1.1]]); gap(k, side, [[0.35, 0.46], [0.35, 1.11]]); gap(k, side, [[1.19, 1.11], [1.17, 0.96], [0.95, 0.9], [0.86, 0.74], [0.84, 0.46]]); gap(k, side, [[-2.1, 0.96], [-1.6, 1.0], [-0.92, 1.04]]); gap(k, side, [[1.5, 1.06], [1.66, 1.06], [1.66, 0.92], [1.5, 0.92], [1.5, 1.06]], 0.0035);
   k.paint(0x0c0d0e, 0.9).rod([-0.84, 1.155, cowl - 0.02], [0.84, 1.155, cowl - 0.02], 0.008, 0.008, 4); k.paint(trim, 0.5, 0.2); for (const s of BOTH) { for (const z of [0.2, 1.02]) k.round(0.03, 0.03, 0.17, 0.012, [s * (w + 0.03), 1.0, z]);
@@ -147,7 +153,8 @@ function suv(): THREE.BufferGeometry {
   for (const s of BOTH) k.round(0.12, 0.014, 0.42, 0.006, [s * 0.44, 1.135, -1.5], [0.06, 0, 0]);
   k.rod([-0.5, 1.165, -0.84], [-0.02, 1.2, -0.79], 0.007, 0.005, 5).rod([0.5, 1.165, -0.84], [0.06, 1.2, -0.79], 0.007, 0.005, 5);
   // Roof rack with a case and a rolled tarpaulin, aerial
-  k.paint(BLACK, 0.55, 0.5); for (const s of BOTH) { k.rod([s * 0.62, 1.99, 0.0], [s * 0.62, 1.98, 1.75], 0.016, 0.016, 8); for (const z of [0.1, 0.9, 1.65]) k.rod([s * 0.62, 1.99, z], [s * 0.64, 1.85, z], 0.014, 0.014, 6); } for (let i = 0; i < 7; i++) k.rod([-0.62, 1.945, 0.05 + i * 0.28], [0.62, 1.945, 0.05 + i * 0.28], 0.012, 0.012, 6); k.rod([-0.62, 1.99, 0], [0.62, 1.99, 0], 0.016, 0.016, 8).rod([-0.62, 1.98, 1.75], [0.62, 1.98, 1.75], 0.016, 0.016, 8);
+  k.paint(BLACK, 0.55, 0.5); for (const s of BOTH) { k.rod([s * 0.62, 1.99, 0.0], [s * 0.62, 1.98, 1.75], 0.016, 0.016, 8); for (const z of [0.1, 0.9, 1.65]) k.rod([s * 0.62, 1.99, z], [s * 0.64, 1.85, z], 0.014, 0.014, 6); } for (let i = 0; i < 7; i++) k.rod([-0.62, 1.945, 0.05 + i * 0.28], [0.62, 1.945, 0.05 + i * 0.28], 0.012, 0.012, 6);
+  k.rod([-0.62, 1.99, 0], [0.62, 1.99, 0], 0.016, 0.016, 8).rod([-0.62, 1.98, 1.75], [0.62, 1.98, 1.75], 0.016, 0.016, 8);
   k.paint(0x3f4432, 0.7).round(0.62, 0.2, 0.74, 0.04, [-0.22, 2.055, 1.2], undefined, 2).paint(0x2a2d22, 0.6).round(0.64, 0.03, 0.76, 0.01, [-0.22, 2.08, 1.2]); k.paint(0x5d563f, 0.95, 0, WEBBING).cyl(0.1, 0.1, 0.98, [0.02, 2.05, 0.42], [0, 0, H], 14).paint(0x1d1f1c, 0.8); for (const x of [-0.25, 0.3]) k.cyl(0.103, 0.103, 0.03, [x, 2.05, 0.42], [0, 0, H], 14);
   k.paint(BLACK, 0.6).rod([0.66, 1.84, 1.8], [0.68, 2.5, 2.02], 0.006, 0.002, 5);
   // Tail: upright lamps, a tailgate with a handle, a blank plate, hitch
@@ -211,16 +218,21 @@ return k.build(); }
 function quad(): THREE.BufferGeometry {
   const k = small(), paint = 0x5f6044, dark = 0x1c1e20;
   // Frame and engine
-  k.paint(dark, 0.6, 0.5); for (const x of [-0.16, 0.16]) k.rod([x, 0.34, -0.7], [x, 0.34, 0.62], 0.022, 0.022).rod([x, 0.34, -0.5], [x, 0.74, -0.34], 0.02, 0.02).rod([x, 0.34, 0.5], [x, 0.74, 0.38], 0.02, 0.02).rod([x, 0.74, -0.34], [x, 0.76, 0.6], 0.02, 0.02); k.paint(0x4a4e51, 0.5, 0.7).round(0.28, 0.24, 0.4, 0.05, [0, 0.46, 0.0], undefined, 2).cyl(0.1, 0.1, 0.3, [0, 0.62, -0.06], [-0.3, 0, 0], 16); for (let i = 0; i < 6; i++) k.cyl(0.125, 0.125, 0.008, [0, 0.54 + i * 0.03, -0.035 - i * 0.0095], [-0.3, 0, 0], 16); k.cyl(0.11, 0.11, 0.34, [0, 0.44, 0.06], [0, 0, H], 18);
+  k.paint(dark, 0.6, 0.5); for (const x of [-0.16, 0.16]) k.rod([x, 0.34, -0.7], [x, 0.34, 0.62], 0.022, 0.022).rod([x, 0.34, -0.5], [x, 0.74, -0.34], 0.02, 0.02).rod([x, 0.34, 0.5], [x, 0.74, 0.38], 0.02, 0.02).rod([x, 0.74, -0.34], [x, 0.76, 0.6], 0.02, 0.02);
+  k.paint(0x4a4e51, 0.5, 0.7).round(0.28, 0.24, 0.4, 0.05, [0, 0.46, 0.0], undefined, 2).cyl(0.1, 0.1, 0.3, [0, 0.62, -0.06], [-0.3, 0, 0], 16); for (let i = 0; i < 6; i++) k.cyl(0.125, 0.125, 0.008, [0, 0.54 + i * 0.03, -0.035 - i * 0.0095], [-0.3, 0, 0], 16);
+  k.cyl(0.11, 0.11, 0.34, [0, 0.44, 0.06], [0, 0, H], 18);
   k.paint(0x5d6265, 0.4, 0.8).rod([0.16, 0.6, -0.1], [0.22, 0.44, 0.16], 0.02, 0.02, 10).rod([0.22, 0.44, 0.16], [0.22, 0.58, 0.5], 0.02, 0.024, 10).rod([0.22, 0.58, 0.48], [0.2, 0.62, 0.96], 0.055, 0.05, 14).paint(BLACK, 0.8).cyl(0.022, 0.022, 0.03, [0.2, 0.622, 0.97], [H, 0, 0], 10);
   // Plastics: a pointed nose, mudguards that flow from it into the foot wells, tank cover
   k.paint(paint, 0.5, 0.05).add(shell([[-0.95, 0.1, 0.62, 0.76], [-0.9, 0.17, 0.58, 0.82], [-0.72, 0.21, 0.58, 0.9], [-0.46, 0.2, 0.62, 0.97], [-0.24, 0.17, 0.66, 0.98], [0.0, 0.15, 0.7, 0.94], [0.1, 0.13, 0.74, 0.9]].map(([z, w, lo, hi]): Cut => ({ z: z!, ring: [[w! * 0.8, lo!], [w!, lo! + 0.05], [w! * 0.96, (lo! + hi!) / 2], [w! * 0.8, hi! - 0.04], [w! * 0.45, hi!], [0, hi! + 0.012]] }))), [0, 0, 0]);
-  for (const s of BOTH) { const a = s > 0 ? 0.15 : -0.62, b = s > 0 ? 0.62 : -0.15; k.add(sheet([[-1.0, 0.64], [-0.92, 0.74], [-0.76, 0.81], [-0.56, 0.83], [-0.36, 0.77], [-0.24, 0.62], [-0.18, 0.44]], a, b, 0.022, 0.035), [0, 0, 0]).add(sheet([[0.18, 0.44], [0.24, 0.64], [0.36, 0.79], [0.56, 0.85], [0.78, 0.83], [0.95, 0.76], [1.0, 0.7]], a, b, 0.022, 0.035), [0, 0, 0]); k.paint(dark, 0.85).round(0.25, 0.03, 0.44, 0.012, [s * 0.36, 0.36, 0]).box(0.02, 0.1, 0.02, [s * 0.48, 0.41, -0.06]); for (let i = 0; i < 4; i++) k.box(0.2, 0.012, 0.02, [s * 0.36, 0.38, -0.15 + i * 0.1]); k.paint(paint, 0.5, 0.05); }
+  for (const s of BOTH) { const a = s > 0 ? 0.15 : -0.62, b = s > 0 ? 0.62 : -0.15; k.add(sheet([[-1.0, 0.64], [-0.92, 0.74], [-0.76, 0.81], [-0.56, 0.83], [-0.36, 0.77], [-0.24, 0.62], [-0.18, 0.44]], a, b, 0.022, 0.035), [0, 0, 0]).add(sheet([[0.18, 0.44], [0.24, 0.64], [0.36, 0.79], [0.56, 0.85], [0.78, 0.83], [0.95, 0.76], [1.0, 0.7]], a, b, 0.022, 0.035), [0, 0, 0]); k.paint(dark, 0.85).round(0.25, 0.03, 0.44, 0.012, [s * 0.36, 0.36, 0]).box(0.02, 0.1, 0.02, [s * 0.48, 0.41, -0.06]); for (let i = 0; i < 4; i++) k.box(0.2, 0.012, 0.02, [s * 0.36, 0.38, -0.15 + i * 0.1]);
+    k.paint(paint, 0.5, 0.05); }
   k.paint(0x141516, 0.9).add(sheet([[-0.02, 0.91], [0.08, 0.93], [0.3, 0.9], [0.52, 0.91], [0.72, 0.97], [0.8, 0.96]], -0.15, 0.15, 0.11, 0.03), [0, 0, 0]);
   // Racks with a bag and a can, bull bar, winch
-  k.paint(BLACK, 0.5, 0.6); const rack = (z0: number, z1: number, w: number): void => { for (const s of BOTH) k.rod([s * w, 0.95, z0], [s * w, 0.95, z1], 0.013, 0.013, 8).rod([s * w * 0.8, 0.95, (z0 + z1) / 2], [s * w * 0.55, 0.78, (z0 + z1) / 2], 0.011, 0.011, 6); const n = 5; for (let i = 0; i <= n; i++) k.rod([-w, 0.95, z0 + ((z1 - z0) * i) / n], [w, 0.95, z0 + ((z1 - z0) * i) / n], i % n ? 0.008 : 0.013, i % n ? 0.008 : 0.013, 6); }; rack(-0.92, -0.5, 0.36); rack(0.62, 1.02, 0.38);
+  k.paint(BLACK, 0.5, 0.6); const rack = (z0: number, z1: number, w: number): void => { for (const s of BOTH) k.rod([s * w, 0.95, z0], [s * w, 0.95, z1], 0.013, 0.013, 8).rod([s * w * 0.8, 0.95, (z0 + z1) / 2], [s * w * 0.55, 0.78, (z0 + z1) / 2], 0.011, 0.011, 6);
+    const n = 5; for (let i = 0; i <= n; i++) k.rod([-w, 0.95, z0 + ((z1 - z0) * i) / n], [w, 0.95, z0 + ((z1 - z0) * i) / n], i % n ? 0.008 : 0.013, i % n ? 0.008 : 0.013, 6); }; rack(-0.92, -0.5, 0.36); rack(0.62, 1.02, 0.38);
   k.paint(0x4d4a36, 0.95, 0, WEBBING).round(0.42, 0.18, 0.28, 0.07, [-0.06, 1.05, 0.82], undefined, 2).paint(0x26271f, 0.8).box(0.44, 0.19, 0.03, [-0.06, 1.051, 0.75]).box(0.44, 0.19, 0.03, [-0.06, 1.051, 0.89]); k.paint(0x4d4a36, 0.95, 0, WEBBING).cyl(0.075, 0.075, 0.5, [0, 1.03, -0.7], [0, 0, H], 14);
-  k.paint(BLACK, 0.5, 0.6); for (const s of BOTH) k.rod([s * 0.2, 0.36, -0.94], [s * 0.24, 0.6, -1.04], 0.018, 0.018).rod([s * 0.24, 0.6, -1.04], [s * 0.18, 0.82, -0.98], 0.016, 0.016); k.rod([-0.3, 0.6, -1.04], [0.3, 0.6, -1.04], 0.018, 0.018, 10).rod([-0.2, 0.36, -0.94], [0.2, 0.36, -0.94], 0.018, 0.018, 10).paint(STEEL, 0.4, 0.8).cyl(0.04, 0.04, 0.16, [0, 0.47, -1.0], [0, 0, H], 12);
+  k.paint(BLACK, 0.5, 0.6); for (const s of BOTH) k.rod([s * 0.2, 0.36, -0.94], [s * 0.24, 0.6, -1.04], 0.018, 0.018).rod([s * 0.24, 0.6, -1.04], [s * 0.18, 0.82, -0.98], 0.016, 0.016);
+  k.rod([-0.3, 0.6, -1.04], [0.3, 0.6, -1.04], 0.018, 0.018, 10).rod([-0.2, 0.36, -0.94], [0.2, 0.36, -0.94], 0.018, 0.018, 10).paint(STEEL, 0.4, 0.8).cyl(0.04, 0.04, 0.16, [0, 0.47, -1.0], [0, 0, H], 12);
   for (const s of BOTH) k.paint(0xb4babd, 0.14, 0.9).round(0.13, 0.07, 0.03, 0.02, [s * 0.11, 0.74, -0.945], [0, s * 0.3, 0]).paint(LAMP, 0.07).round(0.11, 0.052, 0.03, 0.018, [s * 0.11, 0.74, -0.953], [0, s * 0.3, 0]);
   k.paint(RED, 0.25).round(0.22, 0.04, 0.03, 0.012, [0, 0.8, 0.95]);
   // Arms and springs to each wheel
@@ -266,7 +278,7 @@ function fork(): THREE.BufferGeometry {
 
 /** How a driver is drawn: as high as the seat asks for, and turned with the vehicle, so that only the head and chest follow a look to the side. Whoever aims turns all the way. */
 export function driving(e: EntitySample, kind: number, heading: number): EntitySample {
-  const turned = wrapAngle(e.yaw - heading); return { ...e, eye: e.eye - chassisOf(kind).seat.lift, yaw: e.flags & FL.ads ? e.yaw : heading + Math.max(-NECK, Math.min(NECK, turned)) };
+  const turned = wrapAngle(e.yaw - heading); return { ...e, eye: e.eye - chassisOf(kind).seat.lift, yaw: (e.flags & FL.ads) !== 0 ? e.yaw : heading + Math.max(-NECK, Math.min(NECK, turned)) };
 }
 /** What one kind of vehicle is made of. `bars` turn with the wheel, about a point; `glass` is seen through. */
 export interface Model { body: THREE.BufferGeometry; glass: THREE.BufferGeometry | null; bars: { g: THREE.BufferGeometry; at: V } | null }

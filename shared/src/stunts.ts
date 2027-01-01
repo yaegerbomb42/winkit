@@ -38,10 +38,12 @@ export function ends(s: SimState, kind: number, v: VehicleDef, w: WorldPhysics):
   const { half, radius } = CRASH.hull[kind]!, long = half + radius, side = radius * 0.75, fx = -Math.sin(s.rideYaw), fz = -Math.cos(s.rideYaw); let px = 0, pz = 0, hitX = 0, hitZ = 0, deep = 0, met = 0;
   for (const way of [1, -1]) { let most = 0, nx = 0, nz = 0;
     for (const off of [0, -side, side]) { const h = w.castShot(s.x - fz * off, s.y + BUMPER, s.z + fx * off, fx * way, 0, fz * way, long); if (h && Math.abs(h.ny) < 0.5 && long - h.distance > most) { most = long - h.distance; nx = h.nx; nz = h.nz; } }
-    if (!most) continue; met++; px -= fx * way * most; pz -= fz * way * most; if (most > deep) { deep = most; hitX = nx; hitZ = nz; }
+    if (!most) continue;
+    met++; px -= fx * way * most; pz -= fz * way * most; if (most > deep) { deep = most; hitX = nx; hitZ = nz; }
   }
   if (met !== 1 || deep < 0.02) return false; // Wedged in between two walls it stays where it is
   const k = Math.min(1, FREE / deep); w.move(s, px * k, 0, pz * k, v.height, v.radius, s.grounded !== 0);
-  const l = Math.hypot(hitX, hitZ) || 1, nx = hitX / l, nz = hitZ / l, into = -(s.vx * nx + s.vz * nz); if (into <= 0) return false; if (into < STUNT.thud) { s.vx += nx * into; s.vz += nz * into; scrape(s, nx, nz); return false; }
+  const l = Math.hypot(hitX, hitZ) || 1, nx = hitX / l, nz = hitZ / l, into = -(s.vx * nx + s.vz * nz); if (into <= 0) return false;
+  if (into < STUNT.thud) { s.vx += nx * into; s.vz += nz * into; scrape(s, nx, nz); return false; }
   s.vx += nx * into * (1 + STUNT.rebound); s.vz += nz * into * (1 + STUNT.rebound); return true;
 }
