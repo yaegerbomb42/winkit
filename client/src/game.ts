@@ -11,7 +11,7 @@ import {
 import { whyNot } from "./build-bar";
 import { BuildMode } from "./build-mode";
 import { Built } from "./built";
-import { Breather } from "./breather";
+import { Breather, drawn } from "./breather";
 import { Clutter } from "./clutter";
 import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
 import { CHASE, DropShow, rushFov, seated } from "./drop";
@@ -462,7 +462,7 @@ export class Game {
     const now = performance.now(), raw = now - this.last, dt = Math.min(0.25, raw / 1000); this.last = now;
     this.view.things?.update(dt, this.net.connected && this.alive && this.predict.active ? this.predict.cur : null, this.view.camera.position); this.fps += (1000 / Math.max(1, raw) - this.fps) * 0.06; this.view.adapt(raw);
     this.input.watching = this.net.connected && this.canSwitchWatch;
-    if (!this.net.connected) { this.input.sample(dt); const s = this.breather.next(raw); if (s !== null) this.menuHero(s); return; } this.hero.clear();
+    if (!this.net.connected) { this.input.sample(dt); const s = this.breather.next(raw); if (s !== null) { this.menuHero(s); this.breather.drew(drawn(this.view.renderer.getContext() as WebGL2RenderingContext)); } return; } this.hero.clear();
     this.startReplay(now); if (this.killcam.playing) { this.drawFilm(dt, now); return; } if (this.parade.playing) { this.drawParade(dt, now); return; }
 
     // Simulation: fixed 60 Hz, however fast or slow frames arrive
