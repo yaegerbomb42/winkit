@@ -7,7 +7,7 @@ import type { ItemSpot } from "./builder";
  */
 const TURNS: Readonly<Partial<Record<ItemKind, readonly ItemKind[]>>> = {
   rifle: ["rifle", "burst", "lmg", "quarrel"], smg: ["smg", "machine", "carbine", "whisper", "needle"], shotgun: ["shotgun", "double", "slug"], marksman: ["marksman", "lever", "saddle"],
-  tomahawk: ["tomahawk", "crossbow", "stars"], pistol: ["pistol", "smoker"], bow: ["bow", "blowdart", "stars"], minigun: ["minigun", "lmg"], sniper: ["sniper", "rail", "skyglass", "sixfoot", "coil"], revolver: ["revolver", "desert"], launcher: ["launcher", "stitch"],
+  tomahawk: ["tomahawk", "crossbow", "stars"], pistol: ["pistol", "smoker"], bow: ["bow", "blowdart", "stars"], minigun: ["minigun", "rivet"], sniper: ["sniper", "rail", "skyglass", "sixfoot", "coil"], revolver: ["revolver", "desert"], launcher: ["launcher", "stitch"],
 };
 /** The same places, with the guns dealt out. The same map always deals the same way. */
 export function dealt(items: readonly ItemSpot[]): ItemSpot[] {

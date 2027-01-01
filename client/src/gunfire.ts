@@ -9,7 +9,7 @@ export const spitsFire = (weapon: number): boolean => !COLD.has(weapon);
 const FLASH: Readonly<Record<number, number>> = {
   [WP.sniper]: 1.7, [WP.minigun]: 0.6, [WP.shotgun]: 1.6, [WP.smg]: 0.78, [WP.marksman]: 1.2, [WP.revolver]: 1.32, [WP.launcher]: 0.65,
   [WP.lmg]: 1.15, [WP.burst]: 0.85, [WP.double]: 1.9, [WP.carbine]: 0.25, [WP.lever]: 1.4, [WP.machine]: 0.7, [WP.rail]: 1.5,
-  [WP.skyglass]: 1.75, [WP.sixfoot]: 2.1, [WP.desert]: 1.35, [WP.slug]: 1.55, [WP.whisper]: 0.28, [WP.saddle]: 1.4, [WP.coil]: 1.55, [WP.stitch]: 1.05, [WP.needle]: 0.85,
+  [WP.skyglass]: 1.75, [WP.sixfoot]: 2.1, [WP.desert]: 1.35, [WP.slug]: 1.55, [WP.whisper]: 0.28, [WP.saddle]: 1.4, [WP.coil]: 1.55, [WP.stitch]: 1.05, [WP.needle]: 0.85, [WP.rivet]: 0.4,
 };
 /** A suppressor swallows most of it. */
 const SWALLOWED = 0.25;
@@ -21,7 +21,7 @@ export const FLASH_HEAT = 0xffb45e, FLASH_ARC = 0x6fc4ff;
 export const flashColor = (weapon: number): number => (weapon === WP.rail || weapon === WP.coil ? FLASH_ARC : FLASH_HEAT);
 
 /** Guns that keep their cases until they are opened, or have none. */
-const TIDY: ReadonlySet<number> = new Set([WP.sniper, WP.revolver, WP.launcher, WP.double, WP.lever, WP.rail, WP.skyglass, WP.sixfoot, WP.slug, WP.saddle, WP.coil, WP.quarrel]);
+const TIDY: ReadonlySet<number> = new Set([WP.sniper, WP.revolver, WP.launcher, WP.double, WP.lever, WP.rail, WP.skyglass, WP.sixfoot, WP.slug, WP.saddle, WP.coil, WP.quarrel, WP.rivet]);
 export const throwsBrass = (weapon: number): boolean => spitsFire(weapon) && !TIDY.has(weapon);
 /** How hard the view shakes with a shot of one's own. */
 const SHAKE: Readonly<Record<number, number>> = { [WP.sniper]: 0.35, [WP.shotgun]: 0.3, [WP.double]: 0.42, [WP.lever]: 0.18, [WP.rail]: 0.36, [WP.skyglass]: 0.38, [WP.sixfoot]: 0.46, [WP.desert]: 0.28, [WP.slug]: 0.32, [WP.saddle]: 0.2, [WP.coil]: 0.34 };

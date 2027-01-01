@@ -30,6 +30,7 @@ const BY_WEAPON: Readonly<Record<number, readonly string[]>> = {
   [WP.stitch]: ["Three stitches, one hem", "The burst arrived by post"],
   [WP.quarrel]: ["A bolt with a better view", "Stuck, then startled"],
   [WP.needle]: ["A drum of small arguments", "Needled from downtown"],
+  [WP.rivet]: ["Permanently attached to the scenery", "Built to code. The code was you"],
 };
 const HEAD = ["Right in the thinking part", "Lost your head for a second", "Hats would not have helped"], LONG = ["That came from another postcode", "You will hear the shot tomorrow"], NEAR = ["Close enough to shake hands", "They could smell your lunch"], LEGS = ["Kneecapped. Literally", "Leg day was cancelled"], HEAVY = ["That was a bit much", "Overkill, by the book"];
 

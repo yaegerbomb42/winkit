@@ -1,6 +1,6 @@
 # Winkit
 
-A multiplayer first-person shooter that runs in the browser. Thirty-three weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
+A multiplayer first-person shooter that runs in the browser. Thirty-four weapons, four rare powers that fall from the sky, kill streaks, voice chat, no accounts.
 
 - Battle Royale, up to 50 players, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
 - Teams, beside the match everybody plays alone: up to four on a side, twelve teams, the last one standing wins. Friends gather on the start menu with a link or a five-letter code and go in together; other people and bots fill the empty places, unless you switch that off. Teammates see each other's name, health and place, talk over any distance, share a UAV and cannot hurt each other. Whoever is out watches their own team, and the whole team shares its place

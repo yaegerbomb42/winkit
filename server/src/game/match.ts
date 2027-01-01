@@ -528,7 +528,7 @@ export class Match {
 
   private damage(from: Player, to: Player, region: number, distance: number, lag: number, weapon: number, amount: number) {
     if (allied(from, to)) return; // The one place all harm goes through
-    const base = weapon >= CAUSE.blast ? amount : amount * (1 - (VEHICLES[to.sim.ride]?.armor ?? 0)), dmg = Math.min(to.health, Math.round(base));
+    const base = weapon >= CAUSE.blast ? amount : WEAPONS[weapon]?.pierces ? amount : amount * (1 - (VEHICLES[to.sim.ride]?.armor ?? 0)), dmg = Math.min(to.health, Math.round(base));
     to.hurt(dmg); from.tally.dealt += dmg; to.tally.taken += dmg;
     if (isLeg(region) && weapon < 100) woundLeg(to.sim, ++to.legHits);
     const kill = to.health <= 0;

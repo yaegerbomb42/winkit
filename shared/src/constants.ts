@@ -1,4 +1,4 @@
-import { LATER_WEAPONS } from "./armoury";
+import { LATER_WEAPONS, TOOL_WEAPONS } from "./armoury";
 import { SNIPER_WEAPONS } from "./snipers";
 
 /** Every number that defines how Winkit plays. Client and server import the same values. */
@@ -80,7 +80,8 @@ export type WeaponId = "rifle" | "sniper" | "bow" | "tomahawk" | "minigun" | "kn
   | "shotgun" | "smg" | "marksman" | "revolver" | "launcher"
   | "lmg" | "burst" | "double" | "crossbow" | "carbine" | "lever" | "machine" | "rail"
   | "stars" | "smoker" | "blowdart"
-  | "skyglass" | "sixfoot" | "desert" | "slug" | "whisper" | "saddle" | "coil" | "stitch" | "quarrel" | "needle";
+  | "skyglass" | "sixfoot" | "desert" | "slug" | "whisper" | "saddle" | "coil" | "stitch" | "quarrel" | "needle"
+  | "rivet";
 export interface WeaponDef {
   id: WeaponId; name: string; summary: string;
   /** What finished someone, for the kill feed. */
@@ -121,6 +122,8 @@ export interface WeaponDef {
   oneByOne?: number;
   /** How many times its damage it does to what people build. */
   breach?: number;
+  /** Goes through the bodywork of a vehicle, which then spares its driver nothing. */
+  pierces?: boolean;
   /** Goes on hurting after the hit: health per second, and for how long. Another hit starts the time again, it does not add up. */
   poison?: { perSecond: number; seconds: number };
   /** Leaves a cloud nobody sees through where it lands: how wide in metres, and for how long. */
@@ -231,11 +234,13 @@ export const WEAPONS: readonly WeaponDef[] = [
   },
   ...LATER_WEAPONS,
   ...SNIPER_WEAPONS,
+  ...TOOL_WEAPONS,
 ];
 export const WP = { rifle: 0, sniper: 1, bow: 2, tomahawk: 3, minigun: 4, knife: 5, pistol: 6, shotgun: 7, smg: 8, marksman: 9, revolver: 10, launcher: 11,
   lmg: 12, burst: 13, double: 14, crossbow: 15, carbine: 16, lever: 17, machine: 18, rail: 19,
   stars: 20, smoker: 21, blowdart: 22,
-  skyglass: 23, sixfoot: 24, desert: 25, slug: 26, whisper: 27, saddle: 28, coil: 29, stitch: 30, quarrel: 31, needle: 32 } as const satisfies Record<WeaponId, number>;
+  skyglass: 23, sixfoot: 24, desert: 25, slug: 26, whisper: 27, saddle: 28, coil: 29, stitch: 30, quarrel: 31, needle: 32,
+  rivet: 33 } as const satisfies Record<WeaponId, number>;
 /** Scoped snipers hide the gun behind the glass and throw a glint when they aim. */
 export const SCOPED: ReadonlySet<number> = new Set([WP.sniper, WP.skyglass, WP.sixfoot, WP.desert, WP.slug, WP.whisper, WP.saddle, WP.coil, WP.stitch, WP.quarrel, WP.needle]);
 /** One round to the chest is enough. */
@@ -282,7 +287,7 @@ export const ITEMS: Record<ItemKind, { name: string; respawn: number }> = {
   stars: { name: "Ninja Stars", respawn: 180 }, smoker: { name: "Smoke Machine", respawn: 180 }, blowdart: { name: "Blowgun", respawn: 180 },
   skyglass: { name: "Observatory Glass", respawn: 180 }, sixfoot: { name: "Six-Foot Rifle", respawn: 180 }, desert: { name: "Desert Scope", respawn: 180 }, slug: { name: "Slug Lance", respawn: 180 },
   whisper: { name: "Whisper Needle", respawn: 180 }, saddle: { name: "Saddle Glass", respawn: 180 }, coil: { name: "Coil Eye", respawn: 180 }, stitch: { name: "Stitch Scope", respawn: 180 },
-  quarrel: { name: "Quarrel Glass", respawn: 180 }, needle: { name: "Needle Drum", respawn: 180 },
+  quarrel: { name: "Quarrel Glass", respawn: 180 }, needle: { name: "Needle Drum", respawn: 180 }, rivet: { name: "Rivet Gun", respawn: 180 },
 };
 export const ITEM_REACH = 1.7, ARMOR_MAX = 175;
 export const isWeaponItem = (k: ItemKind): k is WeaponId => k in WP;

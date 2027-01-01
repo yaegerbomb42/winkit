@@ -191,6 +191,10 @@ const BENCHES: Readonly<Record<WeaponDef["id"], Bench>> = {
     optic: [part(4, "Drum Glass", "scope2", { zoom: 0.68, aimTime: 1.16 }), TWO, HOLO],
     barrel: [SUPPRESSOR, BRAKE, LONG, SHORT], magazine: [EXTENDED, QUICK, DRUM], grip: [VERTICAL, ANGLED, LASER, STOCK],
   } },
+  rivet: { names: { ...ORDINARY, barrel: "Nose", magazine: "Rivets" }, parts: {
+    optic: [REFLEX, HOLO], barrel: [BRAKE, LONG, SHORT],
+    magazine: [part(1, "Long Strip", "extended", { magazine: 1.5, reload: 1.2, aimTime: 1.06 }), part(2, "Spring Clip", "quick", { reload: 0.72, magazine: 0.75 }), part(4, "Hardened Rivets", "tip", { damage: 1.14, interval: 1.16, recoil: 1.2 })], grip: [VERTICAL, ANGLED, LASER],
+  } },
 };
 
 export const benchParts = (weapon: number, slot: FitSlot): readonly FittedPart[] => BENCHES[WEAPONS[weapon]?.id ?? "rifle"].parts[slot];
