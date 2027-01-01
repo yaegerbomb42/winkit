@@ -26,3 +26,9 @@
   width: 20px; margin-right: 5px; text-align: center; border-radius: 50%; background: #ffdc86; color: #101317; text-shadow: none;
 }
 #hud .vital.low .hpbar i { background: repeating-linear-gradient(115deg, #ffdc86 0 5px, #483419 5px 7px); }
+/* Left-handed, FIRE is where the chat was: the chat goes to the free side. */
+@media (pointer: coarse) {
+  body:has(#touch.left-hand) > .chat:not(.typing) { left: auto; right: 14px; }
+  body:has(#touch.left-hand) > .chat:not(.typing) .open { margin-left: auto; }
+  body:has(#touch.left-hand) > .chat:not(.typing) p { margin-left: auto; }
+}
