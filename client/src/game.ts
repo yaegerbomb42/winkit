@@ -1,3 +1,4 @@
+import { chaseLength } from "./spectator";
 import { ChatBox } from "./chat";
 import { ClassCall } from "./class-call";
 import { flung } from "./render/fling";
@@ -120,6 +121,7 @@ export class Game {
 
   begin(spectating = false) { this.resetSession(); this.spectating = spectating; this.input.active = true; this.ui.enterMatch(); }
   private resetSession() {
+    this.watch = this.killer = 0; this.spectating = false;
     this.season.latest = null; this.mates.clear(); this.sides = 0;
     this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.calls.reset(); this.classCall.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.chat.stop(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
@@ -574,7 +576,10 @@ export class Game {
     } else {
       const watching = this.watchingOthers, target = watching || this.phase !== "live" && !this.killer ? this.watchTarget() : this.remote.tracks.get(this.killer)?.out ?? null; this.input.zoom = 1;
       if (watching && target) {
-        const d = viewDir(this.input.yaw, this.input.pitch), h = this.eyeA.set(target.x, target.y + target.eye * target.size + 0.15, target.z), far = seated(target, FL.dive) ? CHASE.plane : (target.flags & FL.dive ? 5 : 2.8) * target.size, r = this.phys.rayDistance(h.x, h.y, h.z, -d.x, -d.y, -d.z, far + 0.2), l = r < 0 ? far : Math.max(0.3, r - 0.2);
+        const d = viewDir(this.input.yaw, this.input.pitch), h = this.eyeA.set(target.x, target.y + target.eye * target.size, target.z);
+        const roof = this.phys.rayDistance(h.x, h.y, h.z, 0, 1, 0, 0.2);
+        h.y += roof < 0 ? 0.15 : Math.max(0, roof - 0.05);
+        const far = seated(target, FL.dive) ? CHASE.plane : (target.flags & FL.dive ? 5 : 2.8) * target.size, l = chaseLength(this.phys, h, d, this.input.yaw, cam.near, cam.aspect, far);
         cam.position.set(h.x - d.x * l, h.y - d.y * l, h.z - d.z * l); cam.rotation.set(this.input.pitch, this.input.yaw, 0); this.view.setFov(56);
       } else if (this.deathAt) {
         const t = clamp((now - this.deathAt) / 700, 0, 1), k = t * t * (3 - 2 * t), up = this.phys.rayDistance(this.deathPos.x, this.deathPos.y, this.deathPos.z, 0, 1, 0, 1.4); cam.position.copy(this.deathPos); cam.position.y += (up < 0 ? 0.9 : Math.max(0, up - 0.3)) * k;

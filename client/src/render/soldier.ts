@@ -59,6 +59,14 @@ export class Soldier {
     this.glow = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.7, 1.9, 16, 1, true), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
     this.glow.position.y = 0.95; this.root.add(this.glow);
   }
+  /** Outfit and crown geometry are shared. The glow and skeleton belong to one actor. */
+  dispose(): void {
+    this.root.removeFromParent();
+    this.mesh.skeleton.dispose();
+    (this.mesh.material as THREE.Material).dispose();
+    this.glow.geometry.dispose();
+    (this.glow.material as THREE.Material).dispose();
+  }
   private fit = 0;
   setWeapon(weapon: number, heavy = false, fit = 0): void { if (weapon === this.weapon && heavy === this.heavy && fit === this.fit) return; this.weapon = weapon; this.fit = fit; this.heavy = heavy; this.dress(); }
   private plain = false;

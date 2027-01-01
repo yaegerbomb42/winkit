@@ -81,7 +81,7 @@ export class LobbyStage {
 
   private drop(id: number) {
     const s = this.people.get(id); if (!s) return;
-    this.scene.remove(s.soldier.root); s.soldier.mesh.skeleton.dispose(); (s.soldier.mesh.material as THREE.Material).dispose();
+    s.soldier.dispose();
     this.people.delete(id);
   }
 }

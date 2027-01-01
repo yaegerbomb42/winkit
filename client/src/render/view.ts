@@ -66,7 +66,7 @@ export class View {
     // Compile everything now so the first firefight does not stutter.
     const s = new Soldier(q.pbr); this.scene.add(s.root); this.built.warm(true); this.renderer.shadowMap.needsUpdate = true;
     this.renderer.compile(this.scene, this.camera); this.renderer.compile(this.vm.scene, this.vm.camera);
-    this.renderer.render(this.scene, this.camera); this.scene.remove(s.root); this.built.warm(false); this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.render(this.scene, this.camera); s.dispose(); this.built.warm(false); this.renderer.shadowMap.needsUpdate = true;
   }
   /** Shows another map, built on the first visit. Nobody is in a match meanwhile. */
   async travel(map: GameMap, phys: WorldPhysics): Promise<void> {
@@ -111,7 +111,7 @@ export class View {
     return a;
   }
   removeActor(id: number) { const a = this.actors.get(id); if (a) { this.dispose(a.soldier); this.actors.delete(id); } }
-  private dispose(s: Soldier) { this.scene.remove(s.root); s.mesh.skeleton.dispose(); (s.mesh.material as THREE.Material).dispose(); }
+  private dispose(s: Soldier) { s.dispose(); }
   /** Turns a live body into a falling one that stays on the ground for a while. */
   kill(id: number, pose: EntitySample | null, dx: number, dz: number, fly: Fling | null = null) {
     const a = this.actors.get(id);
