@@ -52,6 +52,7 @@ describe("a piece under fire", () => {
   it("falls to the second grenade; the wall behind it is spared by the first", () => {
     const g = field(WP.launcher); wall(g); build(g, KIND.wall, 0, -1); shoot(g, 1); g.ticks(30); expect(g.of("gone")).toEqual([]); expect(g.of("crack").map((c) => c[0])).toEqual([1]); shoot(g, 1); g.ticks(30); expect(g.of("gone")).toEqual([[1]]);
   });
+  it("comes down to two rivets, and stands up to two rounds from a rifle", () => { for (const [weapon, gone] of [[WP.rivet, 1], [WP.rifle, 0]] as const) { const g = field(weapon); wall(g); shoot(g, 2); expect(g.of("gone")).toHaveLength(gone); } });
   it("takes down what stood on it, in one message", () => { const g = field(); const id = wall(g); build(g, KIND.floor, 0, 0, 0, LEVEL); g.m.building.hurt([[id, 999]]); expect(g.of("gone")).toEqual([[1, 2]]); });
   it("drops the guns that lay on it and loses the tomahawks that stuck in it", () => {
     const g = field(); wall(g); build(g, KIND.floor, 0, 0, 0, LEVEL); g.m["leaveDrop"](WP.smg, 0, 9, 1.5, LEVEL / 100 + 0.15, 1.5); g.m.axes.push({ id: 5, owner: g.a.id, x: 1.5, y: 1, z: 0.1, nx: 0, ny: 0, nz: 1 }, { id: 6, owner: g.a.id, x: 9, y: 0, z: 0, nx: 0, ny: 1, nz: 0 });

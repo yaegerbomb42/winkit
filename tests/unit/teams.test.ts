@@ -118,7 +118,7 @@ describe("the numbers behind teams", () => {
     for (const g of groups) expect(f.seats.filter((l) => g.some((id) => l.includes(id)))).toHaveLength(1);
   });
   it("keeps the last place for the kind of match that has none", () => {
-    expect(mayOpen("solo", [], 3)).toBe(true); expect(mayOpen("solo", ["solo"], 3)).toBe(true); expect(mayOpen("solo", ["solo", "solo"], 3)).toBe(false); expect(mayOpen("teams", ["solo", "solo"], 3)).toBe(true); expect(mayOpen("teams", ["solo", "solo", "teams"], 3)).toBe(false); expect(mayOpen("solo", [], 1)).toBe(true); expect(mayOpen("teams", ["solo"], 1)).toBe(false);
+    expect(mayOpen("solo", [], 4)).toBe(true); expect(mayOpen("solo", ["solo"], 4)).toBe(true); expect(mayOpen("solo", ["solo", "solo"], 4)).toBe(false); expect(mayOpen("teams", ["solo", "solo"], 4)).toBe(true); expect(mayOpen("teams", ["solo", "solo", "teams"], 4)).toBe(false); expect(mayOpen("solo", [], 1)).toBe(true); expect(mayOpen("teams", ["solo"], 1)).toBe(false);
   });
   it("counts sides and places", () => { expect(sidesOf([{ id: 1, team: 1 }, { id: 2, team: 1 }, { id: 3, team: 0 }, { id: 4, team: 0 }])).toBe(3); expect([0, 1, 2, 3].map(placeAmongPeople)).toEqual([0, 1, 5, 9]); });
 });

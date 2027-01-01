@@ -11,6 +11,7 @@ import { BREAK, LEVER, RAIL_Y, STRING_Y, addBarrelPair, addCell, addCrossbow, ad
 import { OPTIC_Z, addOptic } from "./rifle";
 import { addBlowgun, addSmoker, addStar } from "./trinkets";
 import { addKnife, addPistolFrame, addPistolMagazine, addPistolSlide } from "./sidearms";
+import { addRivet, addRivetStrip } from "./tools";
 import { SADDLE_LEVER, SIXFOOT, addCoil, addCoilCell, addDesertFrame, addDesertMag, addDesertSlide, addNeedle, addNeedleMag, addQuarrel as addQuarrelGlass, addQuarrelBolt, addSaddle, addSaddleLever, addSaddleTube, addSixfoot, addSixfootMag, addSkyglass, addSkyglassMag, addSlug, addSlugTube, addStitch, addStitchMag, addWhisper, addWhisperMag } from "./snipers";
 
 /* What every weapon is made of: a body, the parts that move, and where attachments go. Everything is given where it sits on the gun. */
@@ -96,6 +97,8 @@ export const MODELS: Readonly<Record<number, Model>> = {
     pieces: [{ add: (k, d, l) => addQuarrelGlass(k, d, l) }, { name: "arrow", add: addQuarrelBolt }] },
   [WP.needle]: { own: "scope4", mount: { rail: [0.067, -0.06], muzzle: [0.036, -0.78, 0.009], from: -0.42, under: [0.006, -0.28], side: [0.026, 0.03, -0.26], mag: box(-0.02, -0.1, 0.024, 0.05, -0.09), stock: 0.08, butt: [-0.02, 0.23] },
     pieces: [{ add: addNeedle }, { name: "mag", add: addNeedleMag, carries: ["magazine"] }] },
+  [WP.rivet]: { mount: { rail: [0.085, -0.06], muzzle: [0.04, -0.42, 0.0125], from: -0.3, under: [0.006, -0.19], side: [0.029, 0.04, -0.19], mag: box(-0.02, -0.1, 0.028, 0.052, -0.137, -0.148) }, mark: { y: 0.036, z: -0.09, half: 0.0272, long: 0.1 },
+    pieces: [{ add: (k, d, l) => addRivet(k, d, bare(l)) }, { name: "mag", add: addRivetStrip, carries: ["magazine"] }] },
 };
 /** Middle of the scope that belongs to the scan. */
 const SCOPE_Y = 0.0885;

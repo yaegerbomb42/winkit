@@ -11,7 +11,7 @@ services:
     init: true
     ports: ["127.0.0.1:${WINKIT_PORT:-2567}:2567"]
     environment:
-      LOBBIES: ${LOBBIES:-3}
+      LOBBIES: ${LOBBIES:-4}
       PRIVATE_ROOMS: ${PRIVATE_ROOMS:-2}
       WORKERS: ${WORKERS:-1}
       METRICS: ${METRICS:-0}

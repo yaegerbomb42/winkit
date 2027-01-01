@@ -1,6 +1,7 @@
+import { bindingPanel, boundKey, labelFor } from "./controls";
 import "@fontsource/barlow-condensed/500.css"; import "@fontsource/barlow-condensed/600.css"; import "@fontsource/barlow-condensed/700.css"; import "@fontsource/barlow/400.css"; import "@fontsource/barlow/500.css";
-import "./style.css"; import "./lobby.css";
-import { BTN, CAUSE, HEALTH, LADDER, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, isPartyCode, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone, gunOf, perkGun } from "@winkit/shared";
+import "./style.css"; import "./lobby.css"; import "./controls.css";
+import { BTN, CAUSE, FARWAKE_MATCH, HEALTH, cleanMode, LADDER, POWERS, POWER_COLOR, POWER_USES, REGION_NAMES, RULES, NAME_LENGTH, STREAKS, TIME_CHOICES, WEAPONS, WP, aloft, horizSpeed, powerTime, shownName, isPartyCode, type JoinOptions, type Phase, type ServerMessages, type SimState, type Zone, gunOf, perkGun } from "@winkit/shared";
 import { BuildBar } from "./build-bar";
 import type { Game } from "./game";
 import { leaderboard } from "./leaderboard";
@@ -38,7 +39,7 @@ const MOST_ROWS = 14, END_ROWS = 7, END_TEAMS = 4;
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** The way into the other game, a page of its own under /farwake/. Only in builds that carry it. */
-const FARWAKE = import.meta.env.VITE_FARWAKE === "1" ? `<a class="farwake" href="${import.meta.env.BASE_URL}farwake/">Play Farwake</a>` : "";
+const FARWAKE = import.meta.env.VITE_FARWAKE === "1" ? `<a class="farwake" href="${import.meta.env.BASE_URL}farwake/">Farwake survival</a>` : "";
 export class UI {
   /** The friends I play with, over any number of matches. */
   readonly party = new Party();
@@ -60,7 +61,8 @@ export class UI {
     this.h.bar = $(".hpbar i", h); this.h.over = $(".hpbar u", h); this.map = new Minimap(this.h.mini as HTMLCanvasElement);
     if (isTouch) {
       const t = $("#touch"), b = (bit: number, label: string, css: string) => `<div data-b="${bit}" style="${css}">${label}</div>`;
-      t.innerHTML = `<div class="knob"></div>${b(BTN.fire, "FIRE", "right:26px;bottom:78px;width:84px;height:84px")}${b(BTN.ads, "AIM", "right:122px;bottom:120px")}${b(BTN.jump, "JUMP", "right:26px;bottom:176px")}${b(BTN.crouch, "DUCK", "right:122px;bottom:40px")}${b(BTN.reload, "LOAD", "right:200px;bottom:78px;width:52px;height:52px")}${b(BTN.use, "USE", "right:200px;bottom:140px;width:52px;height:52px")}${b(BTN.swap, "SWAP", "right:262px;bottom:78px;width:52px;height:52px")}${POWERS.map((_, i) => b([BTN.pounce, BTN.flash, BTN.mega, BTN.shield][i]!, icon(i), `right:${26 + i * 60}px;bottom:252px;width:52px;height:52px`)).join("")}<div data-s="1" role="button" hidden>STREAK</div><div data-k="1" role="button" hidden>CLASS</div><div data-j="1" role="button" hidden>BUY BACK</div><div data-l="throw" role="button" hidden>CAMERA</div><div data-l="look" role="button" hidden>LOOK</div><div data-w="-1" role="button" aria-label="Previous player">‹ PREVIOUS</div><div data-w="1" role="button" aria-label="Next player">NEXT ›</div>`;
+      t.classList.toggle("left-hand", settings.leftHanded);
+      t.innerHTML = `<div class="knob"></div><div class="touch-buttons">${b(BTN.fire, "FIRE", "right:26px;bottom:78px;width:84px;height:84px")}${b(BTN.ads, "AIM", "right:122px;bottom:120px")}${b(BTN.jump, "JUMP", "right:26px;bottom:176px")}${b(BTN.crouch, "DUCK", "right:122px;bottom:40px")}${b(BTN.reload, "LOAD", "right:200px;bottom:78px;width:52px;height:52px")}${b(BTN.use, "USE", "right:200px;bottom:140px;width:52px;height:52px")}${b(BTN.swap, "SWAP", "right:262px;bottom:78px;width:52px;height:52px")}${POWERS.map((_, i) => b([BTN.pounce, BTN.flash, BTN.mega, BTN.shield][i]!, icon(i), `right:${26 + i * 60}px;bottom:252px;width:52px;height:52px`)).join("")}<div data-s="1" role="button" hidden>STREAK</div><div data-k="1" role="button" hidden>CLASS</div><div data-j="1" role="button" hidden>BUY BACK</div><div data-l="throw" role="button" hidden>CAMERA</div><div data-l="look" role="button" hidden>LOOK</div><div data-w="-1" role="button" aria-label="Previous player">‹ PREVIOUS</div><div data-w="1" role="button" aria-label="Next player">NEXT ›</div></div>`;
     }
     game.energy.mount(h); game.classCall.mount(h); game.gadgets.mount(h); this.pilotHud = new PilotHud(h); this.squad = new SquadHud(h); this.buildBar = new BuildBar(isTouch ? $("#touch") : h, isTouch);
     this.game.input.onLock = (on) => { if (!on) game.skipReplay(); if (on) this.close(); else if (game.net.connected && !this.endTitle && !this.film && !game.killcam.playing && game.phase !== "ended") this.lobby(); $("#touch").hidden = !on || !isTouch; };
@@ -126,10 +128,10 @@ export class UI {
     const card = teamCard({ party, name: () => settings.name, fill: () => settings.teamFill, setFill: (on) => { settings.teamFill = on; saveSettings(); draw(); }, link: (c) => portal.invite(c) ?? `${location.origin}${location.pathname}#${c}`, error: tell, sound: () => { this.game.audio.unlock(); this.game.audio.play("ui", 0.5); } }); $(".modes", n).after(card.root);
     const draw = (): void => {
       const teams = settings.mode === "teams", h = teams ? party.hurdle : { kind: "none" as const }; for (const b of n.querySelectorAll<HTMLElement>("[data-mode]")) b.setAttribute("aria-pressed", String(b.dataset.mode === settings.mode)); card.root.hidden = !teams; if (teams) card.draw();
-      $(".lede", n).textContent = `${WEAPONS.length} weapons. Last ${teams ? "team" : "one"} standing wins.`; if (this.game.net.connected) return;
+      $(".lede", n).textContent = settings.mode === "farwake" ? `A frozen dam, a hamlet and the woods between. Bots play until ${FARWAKE_MATCH.crowd} people are in.` : `${WEAPONS.length} weapons. Last ${teams ? "team" : "one"} standing wins.`; if (this.game.net.connected) return;
       this.set(words, h.kind === "follow" ? (h.ready ? "Ready<small>Waiting for your leader. Press to take it back</small>" : "I am ready<small>Your leader starts for everybody</small>") : h.kind === "wait" ? `Play<small>Waiting for ${esc(h.names.join(" and "))}</small>` : teams && party.size > 1 ? `Play<small>${party.size === 2 ? "Both" : `All ${party.size}`} of you go in together</small>` : "Play", true); play.disabled = h.kind === "wait"; $(".create", n).hidden = h.kind === "follow"; play.classList.toggle("set-off", h.kind === "follow" && h.ready);
     };
-    for (const b of n.querySelectorAll<HTMLElement>("[data-mode]")) b.onclick = () => { settings.mode = b.dataset.mode === "teams" ? "teams" : "solo"; saveSettings(); this.game.audio.unlock(); this.game.audio.play("ui", 0.5); draw(); };
+    for (const b of n.querySelectorAll<HTMLElement>("[data-mode]")) b.onclick = () => { settings.mode = cleanMode(b.dataset.mode); saveSettings(); this.game.audio.unlock(); this.game.audio.play("ui", 0.5); draw(); };
     const joinTeam = (c: string): void => { settings.mode = "teams"; saveSettings(); tell("Joining the team…"); draw(); party.join(c, settings.name).then(() => { tell(""); history.replaceState(null, "", location.pathname + location.search); form.hidden = true; $(".joinb", n).hidden = false; draw(); }, (e: unknown) => { tell(e instanceof Error ? e.message : String(e)); }); };
     play.onclick = () => { const h = settings.mode === "teams" ? party.hurdle : null; if (h?.kind === "follow") { this.game.audio.unlock(); this.game.audio.play("ui", 0.5); party.ready(!h.ready); } else void go((o) => this.game.net.quick(sided(o))); }; $(".create", n).onclick = () => void go((o) => this.game.net.create(sided(o))); $(".practice", n).onclick = () => void go((o) => this.game.net.practice(o));
     const openJoin = () => { form.hidden = false; $(".joinb", n).hidden = true; code.focus(); }; $(".joinb", n).onclick = openJoin;
@@ -235,9 +237,19 @@ export class UI {
   settings(back: () => void) {
     const n = el(`<div class="screen dimmed"><div class="panel"><h2>Settings</h2><p class="sub">Changes apply right away unless noted</p><div class="opts"></div><div class="keys">${CONTROLS.map(([k, v]) => `<span><b>${k}</b> ${v}</span>`).join("")}</div><button class="btn go">Done</button></div></div>`), o = $(".opts", n);
     const range = (label: string, k: "sensitivity" | "adsSensitivity" | "fov" | "volume" | "voiceVolume" | "motion", min: number, max: number, step: number, f: (v: number) => string) => { const r = el(`<label class="opt"><span>${label}</span><input type="range" min="${min}" max="${max}" step="${step}" value="${settings[k]}"><output>${f(settings[k])}</output></label>`); const i = $<HTMLInputElement>("input", r); i.oninput = () => { settings[k] = Number(i.value); $("output", r).textContent = f(settings[k]); if (k === "volume") this.game.audio.setVolume(settings.volume); saveSettings(); }; o.append(r); };
-    const check = (label: string, k: "invertY" | "toggleAds" | "toggleCrouch" | "adaptive" | "showFps" | "radio" | "announcer" | "botTags" | "energy" | "lens" | "chat") => { const r = el(`<label class="opt"><span>${label}</span><input type="checkbox" ${settings[k] ? "checked" : ""}><output></output></label>`); $<HTMLInputElement>("input", r).onchange = (e) => { settings[k] = (e.target as HTMLInputElement).checked; saveSettings(); if (k === "chat") this.game.chat.redraw(); }; o.append(r); };
+    const check = (label: string, k: "invertY" | "toggleAds" | "toggleCrouch" | "adaptive" | "showFps" | "radio" | "announcer" | "botTags" | "energy" | "lens" | "chat" | "soundCues" | "leftHanded") => { const r = el(`<label class="opt"><span>${label}</span><input type="checkbox" ${settings[k] ? "checked" : ""}><output></output></label>`); $<HTMLInputElement>("input", r).onchange = (e) => { settings[k] = (e.target as HTMLInputElement).checked; saveSettings(); if (k === "chat") this.game.chat.redraw(); if (k === "leftHanded") $("#touch").classList.toggle("left-hand", settings.leftHanded); }; o.append(r); };
     range("Look sensitivity", "sensitivity", 0.1, 4, 0.05, (v) => v.toFixed(2)); range("Aiming sensitivity", "adsSensitivity", 0.2, 2, 0.05, (v) => v.toFixed(2)); range("Field of view", "fov", 70, 110, 1, (v) => `${v}°`); range("Camera motion", "motion", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`); range("Volume", "volume", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`); if (portal.voice) range("Voice volume", "voiceVolume", 0, 1.5, 0.05, (v) => `${Math.round(v * 100)}%`); if (portal.voice) o.prepend(this.voiceSwitch());
     const q = el(`<label class="opt"><span>Graphics (reloads the page)</span><select>${["auto", "low", "medium", "high"].map((p) => `<option value="${p}" ${settings.preset === p ? "selected" : ""}>${p === "auto" ? `Automatic (${this.game.view.quality.preset})` : p[0]!.toUpperCase() + p.slice(1)}</option>`).join("")}</select><output></output></label>`); $<HTMLSelectElement>("select", q).onchange = (e) => { settings.preset = (e.target as HTMLSelectElement).value as Settings["preset"]; saveSettings(); location.reload(); }; o.append(q);
+    check("Show directional footsteps and gunshots", "soundCues");
+    if (isTouch) check("Left-handed touch controls", "leftHanded");
+    const refresh = () => {
+      const key = (k: string) => labelFor(boundKey(settings.bindings, k === "Space" ? k : "Key" + k));
+      $(".keys", n).querySelectorAll("b").forEach((e, i) => {
+        e.textContent = CONTROLS[i]![0].replace(/\b([A-Z]|Space)\b/g, key);
+      });
+    };
+    refresh();
+    o.append(bindingPanel(() => settings.bindings, keys => { settings.bindings = keys; saveSettings(); refresh(); }));
     check("Lower resolution to keep frame rate", "adaptive"); check("Invert vertical look", "invertY"); check("Toggle aim instead of hold", "toggleAds"); check("Toggle crouch instead of hold", "toggleCrouch"); check("Radio chatter in the background", "radio"); check("Announcer", "announcer"); check("Mark bots above their heads", "botTags"); check("Overdrive, dares and flying XP", "energy"); check("Camera effects: glare, adapting eyes, darker edges", "lens"); check("Text chat", "chat"); check("Show performance figures", "showFps");
     $(".btn", n).onclick = back; this.show(n);
   }

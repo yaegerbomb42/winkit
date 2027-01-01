@@ -77,6 +77,13 @@ const scenarios = {
 
   async lobby(ok) {
     const [a, b] = await Promise.all([player("Host", { w: 1280, h: 800 }), player("Guest", { w: 1280, h: 800 })]);
+    await a.click(".set"); await a.click(".binding-panel summary");
+    const forward = a.page.locator(".binding-panel select").first();
+    await forward.selectOption("KeyJ"); await a.click(".panel .btn.go");
+    await a.click(".set"); await a.click(".binding-panel summary");
+    check(await forward.inputValue() === "KeyJ", "custom forward position survives reopening");
+    await a.click(".binding-panel button"); check(await forward.inputValue() === "KeyW", "default forward position restored");
+    await a.click(".panel .btn.go"); ok("custom physical keys and restore defaults");
     await a.click(".create"); const code = await until(() => a.g((g) => g.state?.code), "invite code"); const m = matchOf(code);
     await until(() => a.g((g) => g.lobby.active && g.lobby.count === 1), "host standing in the 3D lobby");
     const hostMark = await until(() => a.g((g) => { const m = g.lobby.marks[0], p = m && g.view.project(m.x, 1.6, m.z); return p && p.x > 40 && p.x < 1240 && p.y > 20 && p.y < 520 ? p : null; }), "host soldier is on screen above the panel");
@@ -371,7 +378,13 @@ const scenarios = {
   },
 
   async pilottouch(ok) { // A phone: called in, flown and set off with the buttons on the glass
-    const t = await player("Wes", { touch: true, w: 780, h: 360 }); await t.page.tap(".practice"); const code = await until(() => t.g((g) => g.me && g.state?.code), "practice room"), m = matchOf(code), me = m.players.get(1); await t.page.tap(".resume"); await until(() => t.g((g) => g.input.captured && g.alive && g.predict.active), "playing", 12000);
+    const t = await player("Wes", { touch: true, w: 780, h: 360 });
+    await t.page.tap(".set");
+    await t.page.getByLabel("Left-handed touch controls").check();
+    await t.page.getByLabel("Show directional footsteps and gunshots").check();
+    await t.page.tap(".panel .btn.go"); await t.page.tap(".practice"); const code = await until(() => t.g((g) => g.me && g.state?.code), "practice room"), m = matchOf(code), me = m.players.get(1); await t.page.tap(".resume"); await until(() => t.g((g) => g.input.captured && g.alive && g.predict.active), "playing", 12000);
+    const fireButton = await t.page.locator('#touch [data-b="1"]').boundingBox();
+    check(fireButton && fireButton.x >= 0 && fireButton.x + fireButton.width < 390, "left-handed fire on screen");
     const cdp = await t.page.context().newCDPSession(t.page), press = async (sel, on) => { const q = await t.page.locator(sel).boundingBox(); await cdp.send("Input.dispatchTouchEvent", { type: on ? "touchStart" : "touchEnd", touchPoints: on ? [{ x: q.x + q.width / 2, y: q.y + q.height / 2 }] : [] }); }, drone = () => m.streaks.rigs.list.find((r) => r.kind === 2);
     place(m, 1, ...A); await arrived(t, m, 1); me.earned = [ST.drone]; m.sink.send(1, "earned", { list: [ST.drone], streak: 0 }); await t.page.waitForSelector("#touch [data-s]:not([hidden])", { timeout: 9000 }); await t.page.tap("#touch [data-s]"); await until(() => t.g((g) => g.calls.pilot.id > 0), "flying", 9000); const y = drone().y;
     await press(`#touch [data-b="4"]`, true); await until(() => drone().y > y + 0.5, "JUMP climbs", 15000); /* A page at 3 frames a second has most of its commands skipped by the match, so not far */ await press(`#touch [data-b="4"]`, false); await sleep(600); await t.shot("drone-touch"); await press(`#touch [data-b="1"]`, true); await until(() => !drone(), "FIRE sets it off", 9000); await press(`#touch [data-b="1"]`, false); await until(() => me.sim.droneT === 0, "hands free", 9000); ok("Strike Drone on a phone: called, flown and set off by touch"); clean(t); await close(t);
@@ -405,6 +418,18 @@ const scenarios = {
     // Kill a browser outright
     await d.close(); const t0 = Date.now(); await until(() => !two.m.players.has(ids[3]), "seat freed", 40000); check(one.m.phase === "live" && one.m.players.size === 2, "the other match is untouched"); await until(() => two.m.phase === "ended", "abandoned match ends", 12000); ok(`a vanished player is removed after ${Math.round((Date.now() - t0) / 1000)} s and the match ends cleanly`);
     await c.page.waitForSelector(".quit", { timeout: 15000 }); await c.click(".quit"); await c.click(".joinb"); await c.page.fill(".code", "ZZZZZZ"); await c.page.press(".code", "Enter"); await until(async () => /No match/.test(await c.page.textContent(".error")), "wrong code message"); ok("a wrong code is explained"); clean(b); await close(a, b, c);
+  },
+
+  async farwake(ok) { // The other map: its own public matches, quick building on it, and back again
+    const a = await player("Fay", { w: 1280, h: 720, preset: process.env.LOOK ?? "low" }), key = (k) => a.page.keyboard.press(k); await a.click('[data-mode="farwake"]'); await a.shot("farwake-menu"); check(/4 people/.test(await a.page.textContent(".lede")), "says when the bots go"); await a.click(".play");
+    await until(() => a.g((g) => g.me && g.state?.code), "in a match", 60000); const m = matchOf(await a.g((g) => g.state.code)), id = await idOf(a); check((await a.g((g) => g.map.id)) === "farwake" && m.phys.map.id === "farwake", "the same map on both sides"); await sleep(900); await a.shot("farwake-lobby"); ok("a public Farwake match opens on its own map");
+    m.phaseEnd = Math.min(m.phaseEnd, m.tickNo + 30); await until(() => m.phase === "countdown", "countdown", 20000); check(m.players.size === 24, "bots fill it up", m.players.size); await until(() => m.phase === "live", "live", 20000); m.zone.start = m.tickNo + 1e7; await a.enter(); await sleep(900); await a.shot("farwake-plane"); ok("one person plays against 23 bots");
+    const foe = m.join(99, "Zed", true); foe.team = 0; foe.alive = true; foe.place = 0; foe.late = false; foe.protectedUntil = Infinity; for (const p of [...m.players.values()]) if (p.bot && p.id !== 99) m.leave(p.id); place(m, 99, 140, 110);
+    for (const [name, x, z, tx, ty, tz] of [["dam", -30, -28, -10, 4, -80], ["hall", 20, 32, 20, 5, -6], ["hamlet", -64, 22, -95, 2, 8], ["mill", -52, 62, -78, 3, 76], ["quarry", 78, 84, 98, 5, 62], ["yard", 82, -14, 102, 3, -32], ["woods", 60, 46, -20, 3, -40], ["map", -34, 22, -10, 3, -80]]) { place(m, id, x, z); await arrived(a, m, id); await a.aim(tx, ty, tz); await sleep(500); if (name === "map") await a.page.keyboard.down("m"); await sleep(250); await a.shot(`farwake-${name}`); if (name === "map") { await a.page.keyboard.up("m"); await key("m"); } }
+    place(m, id, 24, 8); await sleep(900); await a.aim(30, 4, -10); await sleep(500); await a.shot("farwake-inside"); place(m, id, -20, -79.8, 7); await sleep(900); await a.aim(20, 3, 0); await sleep(400); await a.shot("farwake-crest"); ok("its places can be stood in and seen");
+    place(m, id, -34, 22); await arrived(a, m, id); await a.aim(-34, 1.6, 10); await key("q"); await until(() => a.g((g) => g.input.building && g.building.ghost), "a piece in hand"); await until(() => a.g((g) => g.building.ghost.why === null), "room for a wall", 4000); await a.shoot(300); await until(() => a.g((g) => g.phys.pieces === 1), "the wall stands on the page"); check(m.building.rows().length === 1, "and on the server"); await a.shot("farwake-built"); await key("q"); ok("quick building works there in a fight");
+    await a.g((g) => g.leave()); await a.page.waitForSelector(".play"); await a.click('[data-mode="solo"]'); await a.click(".practice"); await until(() => a.g((g) => g.me && g.state?.code), "practice room", 60000); await until(() => a.g((g) => g.alive && g.predict.active), "alive"); check((await a.g((g) => g.map.id)) === "meridian", "back on the first map"); await sleep(600); await a.shot("farwake-back"); ok("the next match may be on the other map again"); clean(a); await close(a);
+    const t = await player("Ida", { touch: true, w: 360, h: 740, extra: { mode: "farwake" } }); await t.shot("farwake-phone"); const out = await t.page.evaluate(() => [...document.querySelectorAll("[data-mode], [data-mode] *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1 || e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent)); check(!out.length, "three kinds fit a phone", out); clean(t); await close(t); ok("the three kinds fit a phone");
   },
 
   async building(ok) {
@@ -487,7 +512,7 @@ const scenarios = {
 };
 
 /** Scenarios that press Play and so share the public matches. */
-const PUBLIC = new Set(["matchmaking", "teams", "bots", "plane", "drive", "pileup", "season", "standings"]);
+const PUBLIC = new Set(["matchmaking", "teams", "farwake", "bots", "plane", "drive", "pileup", "season", "standings"]);
 const pick = process.argv.slice(2), names = pick.length ? pick : Object.keys(scenarios), bank = new FakeStripe(), srv = await openShop(), t0 = Date.now(), failed = [];
 const queue = [...names];
 await Promise.all(Array.from({ length: Math.min(Number(process.env.E2E_PARALLEL) || 2, names.length) }, async () => { for (let n; (n = queue.shift()); ) try { const go = () => tidily(() => scenarios[n]((t) => pass(n, t))); await (PUBLIC.has(n) ? inTurn(go) : go()); } catch (e) { failed.push(n); console.log(`FAIL  [${n}] ${e.stack.split("\n").slice(0, 4).join("\n")}`); } }));

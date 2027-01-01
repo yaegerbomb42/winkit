@@ -54,11 +54,21 @@ function boulder(seed: number) {
   const R = mulberry(seed), g = new THREE.IcosahedronGeometry(0.5, 3), p = g.attributes.position!, cuts = Array.from({ length: 9 }, () => { const v = new THREE.Vector3(R() - 0.5, R() * 0.8 - 0.25, R() - 0.5).normalize(); return { v, d: 0.33 + R() * 0.13 }; }), v = new THREE.Vector3(), uv: number[] = [];
   for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); for (const c of cuts) { const o = v.dot(c.v) - c.d; if (o > 0) v.addScaledVector(c.v, -o * 0.92); } p.setXYZ(i, v.x, v.y, v.z); }
   g.computeVertexNormals(); const n = g.attributes.normal!; for (let i = 0; i < p.count; i++) { const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i)); uv.push(ay > ax && ay > az ? p.getX(i) : ax > az ? p.getZ(i) : p.getX(i), ay > ax && ay > az ? p.getZ(i) : p.getY(i)); }
+  // Ground contact shade and warmer weathering on exposed stone. Shared vertices
+  // at each facet boundary use the same object-space height, independent of UV seams.
+  const colours = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) {
+    const h = THREE.MathUtils.smoothstep(p.getY(i), -0.3, 0.32);
+    colours[3 * i] = 0.54 + h * 0.46;
+    colours[3 * i + 1] = 0.57 + h * 0.4;
+    colours[3 * i + 2] = 0.6 + h * 0.33;
+  }
+  g.setAttribute("color", new THREE.BufferAttribute(colours, 3));
   g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2)); return g;
 }
 export async function addFoliage(group: THREE.Group, map: GameMap, pbr: boolean, aniso: number): Promise<void> {
   if (!map.props.length) return;
-  const rockMap = await loadTexture("rock_512", true, aniso), leaf = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), stone = pbr ? new THREE.MeshStandardMaterial({ map: rockMap, roughness: 0.95, envMapIntensity: 0.4 }) : new THREE.MeshLambertMaterial({ map: rockMap });
+  const rockMap = await loadTexture("rock_512", true, aniso), leaf = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), stone = pbr ? new THREE.MeshStandardMaterial({ vertexColors: true, map: rockMap, roughness: 0.95, envMapIntensity: 0.4 }) : new THREE.MeshLambertMaterial({ vertexColors: true, map: rockMap });
   const shapes: Record<Prop["kind"], [THREE.BufferGeometry[], THREE.Material]> = { tree: [[spruce(3), spruce(8), spruce(21)], leaf], oak: [[broadleaf(5, OAK), broadleaf(12, OAK)], leaf], birch: [[broadleaf(7, BIRCH)], leaf], bush: [[scrub(4), scrub(9)], leaf], rock: [[boulder(2), boulder(7), boulder(12)], stone] };
   // Boughs are cut into slanting twigs in the shader, which costs far less than modelling them
   leaf.onBeforeCompile = (s) => { s.vertexShader = s.vertexShader.replace("void main() {", "attribute vec2 twig; varying vec2 vTwig;\nvoid main() { vTwig = twig;"); s.fragmentShader = s.fragmentShader.replace("void main() {", "varying vec2 vTwig;\nvoid main() { float e = abs(vTwig.x), k = fract(vTwig.y * 17. - e * 5.), n = fract(vTwig.y * 47. + e * 31.); if (e > .05 && k > .74 - e * .3 + n * .16) discard;"); };
