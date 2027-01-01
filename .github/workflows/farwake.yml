@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       visit: { description: Address to visit, default: "" }
+      only: { description: farwake or teams; both when empty, default: "" }
 permissions:
   contents: read
 concurrency:
@@ -90,7 +91,7 @@ jobs:
       - run: node tests/browser/visit.mjs "$AT"
         env: { AT: "${{ inputs.visit }}", SHOTS: output/shots }
       - if: always()
-        run: node tests/browser/live.mjs "$AT"
+        run: node tests/browser/live.mjs "$AT" ${{ inputs.only }}
         env: { AT: "${{ inputs.visit }}", SHOTS: output/shots }
       - uses: actions/upload-artifact@v4
         if: always()
