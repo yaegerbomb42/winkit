@@ -176,7 +176,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     range: 160, falloffStart: 13, falloffEnd: 45, falloffMin: 0.45, damage: { head: 20, chest: 14, stomach: 13, arms: 11, legs: 10 },
     recoil: [[0.0016, 0.0006], [0.0016, -0.0007], [0.0014, 0.0009], [0.0014, -0.0008]], recoilHip: 1.1, recoilCrouch: 0.7, recoilRecover: 10,
     hipSpreadFirst: 0.02, hipSpreadStep: 0.0004, hipSpreadMax: 0.03, moveSpread: 0.006, airSpread: 0.015, adsSpread: 0.014, sway: 0.001,
-    speed: 0.89, spin: 0.25, flight: null, sound: 160,
+    speed: 0.89, spin: 0.3, flight: null, sound: 160,
   },
   {
     id: "knife", name: "Knife", verb: "stabbed", summary: "Close work. Fast, quiet, and useless past a couple of metres.",

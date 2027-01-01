@@ -20,15 +20,15 @@ export const LATER_WEAPONS: readonly WeaponDef[] = [
     range: 320, falloffStart: 52, falloffEnd: 125, falloffMin: 0.7, damage: { head: 46, chest: 27, stomach: 25, arms: 20, legs: 18 },
     recoil: [[0.0052, 0.0006], [0.0058, -0.001], [0.0064, 0.0014], [0.0052, -0.0008], [0.0058, 0.0012], [0.0064, -0.0014]], recoilHip: 1.4, recoilCrouch: 0.8, recoilRecover: 11,
     hipSpreadFirst: 0.012, hipSpreadStep: 0.004, hipSpreadMax: 0.03, moveSpread: 0.014, airSpread: 0.034, adsSpread: 0.0009, sway: 0.0013,
-    speed: 0.99, spin: 0, flight: null, sound: 185, salvo: { count: 3, wait: 0.34, aimed: false },
+    speed: 0.99, spin: 0, flight: null, sound: 185, salvo: { count: 3, wait: 0.36, aimed: false },
   },
   {
     id: "double", name: "Double Barrel", verb: "gave both barrels to", summary: "Two shells, as fast as you can pull twice. Then you had better be out of sight.",
     magazine: 2, interval: 0.22, reload: 1.5, reloadEmpty: 1.75, adsTime: 0.13, sprintOut: 0.06, zoom: 0.9,
-    range: 40, falloffStart: 5.5, falloffEnd: 15, falloffMin: 0.15, damage: { head: 13, chest: 10, stomach: 10, arms: 8, legs: 7 },
+    range: 40, falloffStart: 5.5, falloffEnd: 15, falloffMin: 0.15, damage: { head: 12, chest: 9, stomach: 9, arms: 7, legs: 7 },
     recoil: [[0.042, 0.008], [0.046, -0.009]], recoilHip: 1.1, recoilCrouch: 0.85, recoilRecover: 7,
     hipSpreadFirst: 0.006, hipSpreadStep: 0, hipSpreadMax: 0.006, moveSpread: 0.006, airSpread: 0.016, adsSpread: 0, sway: 0.0012,
-    speed: 1.08, spin: 0, flight: null, sound: 190, pellets: { count: 12, cone: 0.075 },
+    speed: 1.08, spin: 0, flight: null, sound: 190, pellets: { count: 12, cone: 0.068 },
   },
   {
     id: "crossbow", name: "Crossbow", verb: "skewered", summary: "One quiet bolt that goes off where it sticks. To the head it kills, to the body it nearly does, and then you crank.",
