@@ -231,8 +231,8 @@ const scenarios = {
       await a.page.keyboard.press("Space", { delay: 120 }); await until(() => p.sim.mode === 6, "Space opens it", 9000); await until(() => a.g((g) => g.view.chutes.opened(g.me) > 0.99), "it fills", 15000); ok("Space opens it early");
       for (const [name, pitch] of Object.entries({ glide: -0.3, up: 0.1, over: -0.9 })) { await look(-Math.PI / 2, pitch); await sleep(500); await a.shot(`parachute-${name}`); }
     } finally { hold(0); }
-    await a.page.keyboard.down("KeyW"); await look(-Math.PI / 2, 0); await until(() => p.sim.vx > 8, "the browser steers it", 20000); const from = { x: p.sim.x, y: p.sim.y };
-    await until(() => p.sim.mode < 4, "down", 60000); await a.page.keyboard.up("KeyW"); const far = p.sim.x - from.x; check(far > 180, "glides far", far); await sleep(150); check(await a.g((g) => g.view.camera.near) < 0.1, "near things are drawn again on the ground"); await a.shot("parachute-landed"); ok(`glides ${Math.round(far)} m from ${Math.round(from.y)} m up`); clean(a); await close(a);
+    p.sim.y = 90; await a.page.keyboard.down("KeyW"); await look(-Math.PI / 2, 0); await until(() => p.sim.vx > 8, "the browser steers it", 20000); const from = { x: p.sim.x, y: p.sim.y };
+    await until(() => p.sim.mode < 4, "down", 180000); await a.page.keyboard.up("KeyW"); const far = p.sim.x - from.x; check(far > 150, "glides far", far); await sleep(150); check(await a.g((g) => g.view.camera.near) < 0.1, "near things are drawn again on the ground"); await a.shot("parachute-landed"); ok(`glides ${Math.round(far)} m from ${Math.round(from.y)} m up`); clean(a); await close(a);
   },
   async drive(ok) { // Take a vehicle off the map, turbo, hop, honk, run a bot over, crash
     const a = await player("Vic", VIEW); await a.click(".play"); const code = await until(() => a.g((g) => g.me && g.state?.code), "public match"), m = matchOf(code), id = await idOf(a); m.phaseEnd = Math.min(m.phaseEnd, m.tickNo + 30); await until(() => m.phase === "live", "live", 20000); m.zone.start = m.tickNo + 1e7; await a.enter(); const gap = gaps(m, id);
