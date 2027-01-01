@@ -91,8 +91,8 @@ jobs:
       - run: node tests/browser/visit.mjs "$AT"
         env: { AT: "${{ inputs.visit }}", SHOTS: output/shots }
       - if: always()
-        run: node tests/browser/live.mjs "$AT" ${{ inputs.only }}
-        env: { AT: "${{ inputs.visit }}", SHOTS: output/shots }
+        run: node tests/browser/live.mjs "$AT" "$ONLY"
+        env: { AT: "${{ inputs.visit }}", ONLY: "${{ inputs.only }}", SHOTS: output/shots }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots-live, path: games/farwake/output/shots, if-no-files-found: ignore, retention-days: 7 }
