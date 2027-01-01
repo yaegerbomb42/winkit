@@ -119,14 +119,14 @@ export class Terrain {
     return h;
   }
   /** How much this place is trail (0 to 1), its height, and whether it is a made road. */
-  trail(x: number, z: number): { on: number; y: number; core: number; road: boolean } {
-    let best = 0, y = 0, core = 0, road = false;
+  trail(x: number, z: number): { on: number; y: number; core: number; road: boolean; /** From the middle, in half widths. */ off: number } {
+    let best = 0, y = 0, core = 0, road = false, off = 9;
     if (x > -190 && x < 70 && z > -70 && z < 165) for (const t of TRAILS) for (let i = 1; i < t.pts.length; i++) {
       const p = t.pts[i - 1]!, q = t.pts[i]!, dx = q[0] - p[0], dz = q[2] - p[2], u = clamp(((x - p[0]) * dx + (z - p[2]) * dz) / (dx * dx + dz * dz), 0, 1);
       const ex = x - p[0] - dx * u, ez = z - p[2] - dz * u, d = Math.sqrt(ex * ex + ez * ez), on = 1 - smooth(t.w, t.w + (t.kind === "road" ? 9 : 4.5), d);
-      if (on > best) { best = on; y = p[1] + (q[1] - p[1]) * u; core = 1 - smooth(t.w * 0.55, t.w + 0.5, d); road = t.kind === "road"; }
+      if (on > best) { best = on; y = p[1] + (q[1] - p[1]) * u; core = 1 - smooth(t.w * 0.55, t.w + 0.5, d); road = t.kind === "road"; off = d / t.w; }
     }
-    return { on: best, y, core, road };
+    return { on: best, y, core, road, off };
   }
   slope(x: number, z: number, e = 1): number { const a = this.height(x + e, z) - this.height(x - e, z), b = this.height(x, z + e) - this.height(x, z - e); return Math.sqrt(a * a + b * b) / (2 * e); }
 
