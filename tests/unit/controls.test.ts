@@ -6,7 +6,7 @@ it("swaps occupied keyboard positions, persists them, and frees reassigned keys"
   const first = rebind({}, "KeyW", "KeyE");
   expect(actionFor(first, "KeyE")).toBe("KeyW");
   expect(actionFor(first, "KeyW")).toBe("KeyE");
-  const next = validBindings(JSON.parse(JSON.stringify(rebind(first, "KeyE", "KeyJ"))));
+  const next = validBindings(JSON.parse(JSON.stringify(rebind(first, "KeyE", "KeyL"))));
   expect(actionFor(next, "KeyW")).toBe("");
   for (const key of Object.keys(actions)) expect(actionFor(next, boundKey(next, key))).toBe(key);
   expect(validBindings({ KeyW: "KeyA" })).toEqual({});

@@ -286,6 +286,8 @@ export class WorldPhysics {
     this.advance(sx, sy, sz, dx, dy, dz, n, h, r, step);
     // Between a low ledge and a wall there may be no room to slide off the rim: then the rim holds, or they would hang in the air for good.
     if (!stick && dy <= 0 && this.wedged(sx, sy, sz, h, r)) { this.rimHolds = true; this.advance(sx, sy, sz, dx, dy, dz, n, h, r, step); this.rimHolds = false; }
+    // Between a slope and something low over it a fall that also goes sideways ends nowhere, tick after tick: straight down they come to rest and can walk out.
+    if (!stick && dy < 0 && this.wedged(sx, sy, sz, h, r)) { this.rimHolds = true; this.advance(sx, sy, sz, 0, dy, 0, n, h, r, step); this.rimHolds = false; }
     if (stick && !this.ceiling) {
       const bx = p.x, by = p.y, bz = p.z, g = this.grounded, wx = this.wallX, wz = this.wallZ;
       this.grounded = false;
