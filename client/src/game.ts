@@ -656,7 +656,7 @@ export class Game {
     for (const [id, t] of this.remote.tracks) {
       if (!t.shown || seated(t.out, FL.dive)) continue; const e = t.out, mate = this.friend(id); if (!mate && fog.length && smokeBetween(fog, c.x, c.y, c.z, e.x, e.y + e.eye * e.size, e.z)) continue; const talking = this.voice.speaking(id, now); if (!named({ talking, watching: this.watchingOthers, mate })) continue;
       const p = this.view.project(e.x, e.y + (e.eye + 0.42) * e.size, e.z); if (!p) continue;
-      yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking, color: mate ? this.colorOf(id) : "" };
+      yield { id, x: p.x, y: p.y, name: this.rowOf(id)?.name ?? "", dist: Math.hypot(e.x - c.x, e.z - c.z), talking, color: mate ? this.colorOf(id) : "" };
     }
   }
   /** What the team points out to each other. */
