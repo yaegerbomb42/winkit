@@ -11,6 +11,7 @@ import {
 import { whyNot } from "./build-bar";
 import { BuildMode } from "./build-mode";
 import { Built } from "./built";
+import { Breather } from "./breather";
 import { Clutter } from "./clutter";
 import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
 import { CHASE, DropShow, rushFov, seated } from "./drop";
@@ -74,7 +75,7 @@ export class Game {
   get map() { return this.phys.map; }
   readonly audio = new AudioSystem(() => this.phys);
   readonly input: Input; readonly view: View; readonly net: Net; readonly predict: Predictor; readonly remote = new RemoteWorld(); readonly killcam: KillCam; readonly parade: Parade; readonly voice: Voice; readonly streaks: StreakBoard; readonly drop: DropShow; readonly calls: CallIns; readonly classCall: ClassCall; readonly gadgets: Gadgets; readonly chat: ChatBox;
-  readonly rewards = new Rewards(); readonly season = new SeasonState(); readonly energy = new Energy(this.audio, this.rewards); readonly lobby: LobbyStage; private readonly hero: Hero; private punch = 0;
+  readonly rewards = new Rewards(); readonly season = new SeasonState(); readonly energy = new Energy(this.audio, this.rewards); readonly lobby: LobbyStage; private readonly hero: Hero; private readonly breather = new Breather(); private punch = 0;
   state: MatchState | null = null;
   me = 0; health = 100; /** What of it is a Shield. */ shield = 0; alive = false; protectedT = 0;
   private acc = 0; private last = performance.now(); private menuT = 0; private climb = LEVEL; private landDip = 0; private landV = 0; private stride = 0; private strides = new Map<number, { d: number; x: number; z: number; g: boolean; fell?: boolean }>();
@@ -461,7 +462,7 @@ export class Game {
     const now = performance.now(), raw = now - this.last, dt = Math.min(0.25, raw / 1000); this.last = now;
     this.view.things?.update(dt, this.net.connected && this.alive && this.predict.active ? this.predict.cur : null, this.view.camera.position); this.fps += (1000 / Math.max(1, raw) - this.fps) * 0.06; this.view.adapt(raw);
     this.input.watching = this.net.connected && this.canSwitchWatch;
-    if (!this.net.connected) { this.input.sample(dt); this.menuHero(dt); return; } this.hero.clear();
+    if (!this.net.connected) { this.input.sample(dt); const s = this.breather.next(raw); if (s !== null) this.menuHero(s); return; } this.hero.clear();
     this.startReplay(now); if (this.killcam.playing) { this.drawFilm(dt, now); return; } if (this.parade.playing) { this.drawParade(dt, now); return; }
 
     // Simulation: fixed 60 Hz, however fast or slow frames arrive
