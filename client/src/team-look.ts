@@ -1,3 +1,4 @@
+import { buyState, type Purse } from "@winkit/shared";
 import { TEAM, type Mode } from "@winkit/shared";
 import type { MatchState, PlayerRow } from "./net";
 import { esc, killCount, ordinal } from "./text";
@@ -34,3 +35,9 @@ export function teamsHtml(s: Pick<MatchState, "players">, { me, phase, most = In
 
 /** What the two kinds of match are called, and what they are in a line. */
 export const MODES: readonly { mode: Mode; name: string; about: string }[] = [{ mode: "solo", name: "Solo", about: "Everyone for themselves" }, { mode: "teams", name: "Teams", about: "Up to four on a side" }];
+/** What the team's money can do right now, in a few words. `names` are those who are out, `me` whether I am one of them. */
+export function purseLine(p: Purse, names: readonly string[], me: boolean, tick: number): { text: string; ready: boolean } {
+  const who = names.length > 1 ? `${names.length} teammates` : names[0] ?? "", s = buyState(p, names.length + (me ? 1 : 0), tick), plain = (text: string) => ({ text, ready: false });
+  if (s === "none") return plain(p.cash ? `Team money $${p.cash}` : ""); if (s === "sent") return plain("Respawn kit: run to the green light"); if (s === "shut") return plain("No more respawn kits");
+  if (s === "short") return plain(`$${p.cash} of $${p.price} for a respawn kit`); return me ? plain("Your team can bring you back") : { text: `Bring ${who} back, $${p.price}`, ready: true };
+}

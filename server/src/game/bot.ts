@@ -183,7 +183,7 @@ export class Bot {
     if (item >= 0) { const it = m.phys.map.items[item]!; this.goTo(m, it.x, it.z); this.ask(s, it); this.item = item; return; }
     if (this.crate && (m.crates.list.every((c) => c.id !== this.crate) || m.tickNo - this.goalSince > GOAL_TIME)) { this.skipped = this.crate; this.crate = 0; this.goal = null; }
     if (this.crate) return;
-    const drop = m.crates.list.filter((c) => (!c.owner || c.owner === p.id) && c.id !== this.skipped && Math.abs(c.y - s.y) < 1 && flat(c, s) < CRATE_RANGE && !crossesGap(m.phys.map, s, c)).sort((a, b) => flat(a, s) - flat(b, s))[0];
+    const drop = m.crates.list.filter((c) => (!c.owner || c.owner === p.id) && (!c.team || c.team === p.team) && c.id !== this.skipped && Math.abs(c.y - s.y) < 1 && flat(c, s) < CRATE_RANGE && !crossesGap(m.phys.map, s, c)).sort((a, b) => flat(a, s) - flat(b, s))[0];
     if (drop) { this.goTo(m, drop.x, drop.z); this.ask(s, drop); this.crate = drop.id; return; }
     const lead = this.leader(m, p), gap = lead && !aloft(lead.sim) ? flat(lead.sim, s) : 0;
     if (lead && gap > LEASH && (!this.goal || flat(this.goal, lead.sim) > LEASH)) { this.goTo(m, lead.sim.x + (this.rnd() - 0.5) * BESIDE, lead.sim.z + (this.rnd() - 0.5) * BESIDE); if (Math.abs(s.y) < 0.6) this.ask(s, this.goal!); this.huntUntil = m.tickNo + FOLLOW; return; }

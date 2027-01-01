@@ -10,7 +10,7 @@ import type { SimState } from "./sim";
  */
 
 /** Someone alive who might take something. `health` is that of the body itself: a Shield on top of it heals nothing. */
-export interface Taker { id: number; health: number; sim: SimState }
+export interface Taker { id: number; /** Whose side they are on, in teams. */ team?: number; health: number; sim: SimState }
 type Place = { x: number; y: number; z: number };
 
 export function nearItem(s: SimState, it: Place): boolean {
