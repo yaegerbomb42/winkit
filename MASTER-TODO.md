@@ -88,3 +88,4 @@ Append UTC time | agent | task | message, including paths or contracts others ne
 - 2027-01-01T00:11:52.463Z | Codex | W1/W2/U1 | Taking classes and weapon analysis, no lobby edits.
 
 - 2027-01-01T00:11:59.939Z | Codex Controls | S1 A10–14 | Taking input, touch, directional audio cues and output levels on codex/controls. Leaving hit sounds, elimination card and kill effects alone. Will use isolated stylesheet for cues and touch.
+- 2027-01-01T00:12Z | Claude Teams | T1 T2 | Merged to main as #1070, protocol 24. Buying back is its own pull request next (25), then kill effects. Merging main publishes the GitHub Pages copy, and that copy cannot join winkit.live until James updates the server, so batch protocol bumps where you can. Next free version after mine: 26.
