@@ -1,3 +1,4 @@
+import { SoundCues, allowVoice } from "./sound-cues";
 import { MATERIALS, WP, clamp, gunOf, type Vec3, type WorldPhysics } from "@winkit/shared";
 import { isMuffled } from "./gunfire";
 import { isTouch, settings } from "./settings";
@@ -156,6 +157,7 @@ export const impactSound = (m: number) => { const n = MATERIALS[m]; return n ===
 
 export class AudioSystem {
   private ctx: AudioContext | null = null; private master!: GainNode; private muffle!: BiquadFilterNode; private world!: GainNode; private yard!: GainNode; private room!: GainNode; private voiceBus!: GainNode; private windGain: GainNode | null = null; private inside = -1; private nextBeat = 0;
+  private cues = new SoundCues();
   private bufs = new Map<string, AudioBuffer[]>(); private playing = 0; private pos: Vec3 = { x: 0, y: 0, z: 0 };
   volume = 0.8;
   constructor(private phys: () => WorldPhysics | null) {}
@@ -173,7 +175,13 @@ export class AudioSystem {
     // The world goes through its own bus so it can dip for a moment under a kill, and through a room: open yard or concrete interior
     this.world = c.createGain(); this.world.connect(this.master); this.voiceBus = c.createGain(); this.voiceBus.connect(this.master); this.yard = c.createGain(); this.room = c.createGain(); this.room.gain.value = 0;
     for (const [g, len, first, bright] of [[this.yard, 1.3, 0.05, 0.14], [this.room, 0.4, 0.008, 0.3]] as const) { const v = c.createConvolver(); v.buffer = this.impulse(isTouch ? len * 0.5 : len, first, bright, g === this.yard ? CLIFFS : []); g.connect(v).connect(this.world); }
-    this.master.connect(this.muffle).connect(comp).connect(c.destination); this.setVolume(this.volume);
+    // Keep transient peaks below full scale even during a dense firefight.
+    const limiter = c.createWaveShaper();
+    limiter.curve = Float32Array.from({ length: 1025 }, (_, i) => {
+      const x = i / 512 - 1;
+      return Math.abs(x) <= 0.75 ? x : Math.sign(x) * (0.75 + 0.2 * Math.tanh((Math.abs(x) - 0.75) / 0.2));
+    });
+    this.master.connect(this.muffle).connect(comp).connect(limiter).connect(c.destination); this.setVolume(this.volume);
     const r = recipes(c.sampleRate), names = Object.keys(r).sort((a, b) => Number(FEEDBACK.has(b)) - Number(FEEDBACK.has(a)));
     const make = () => { // A few per frame keeps the menu smooth
       for (let k = 0; k < 3 && names.length; k++) { const n = names.shift()!, [len, gen] = r[n]!; if (!this.recorded.has(n)) this.bufs.set(n, Array.from({ length: VARIANTS[n] ?? 1 }, () => this.bake(len, gen(), LOOPS.has(n)))); if (n === "wind" && !this.recorded.has(n)) this.ambience(); }
@@ -236,6 +244,7 @@ export class AudioSystem {
   hush(on: boolean): void { this.hushed = on; this.setVolume(this.volume); }
   listener(p: Vec3, yaw: number, pitch: number) {
     this.pos = p; const c = this.ctx; if (!c) return;
+    this.cues.draw(c.currentTime, p.x, p.z, yaw, settings.soundCues && !this.hushed);
     const l = c.listener, cp = Math.cos(pitch), fx = -Math.sin(yaw) * cp, fy = Math.sin(pitch), fz = -Math.cos(yaw) * cp;
     if (l.positionX) { l.positionX.value = p.x; l.positionY.value = p.y; l.positionZ.value = p.z; l.forwardX.value = fx; l.forwardY.value = fy; l.forwardZ.value = fz; l.upX.value = 0; l.upY.value = 1; l.upZ.value = 0; }
     else { l.setPosition(p.x, p.y, p.z); l.setOrientation(fx, fy, fz, 0, 1, 0); }
@@ -254,17 +263,20 @@ export class AudioSystem {
   at(name: string, p: Vec3, gain = 1, range = 40, rate = 1) {
     if (!this.ctx) return;
     const d = Math.hypot(p.x - this.pos.x, p.y - this.pos.y, p.z - this.pos.z);
-    if (d > range || (this.playing > 28 && d > range * 0.4)) return;
+    const foot = name.startsWith("step_");
+    if (!allowVoice(this.playing, d / range, foot)) return;
     const s = this.source(name, rate); if (!s) return;
     const c = this.ctx, g = c.createGain(), pan = c.createPanner(), blocked = d > 1 && !(this.phys()?.clear(this.pos.x, this.pos.y, this.pos.z, p.x, p.y + 0.1, p.z) ?? true);
-    pan.panningModel = this.playing < 14 ? "HRTF" : "equalpower"; pan.distanceModel = "linear"; pan.refDistance = 0.01; pan.maxDistance = 1e4; pan.rolloffFactor = 0;
+    pan.panningModel = this.playing < 14 || (foot && d < 14) ? "HRTF" : "equalpower"; pan.distanceModel = "linear"; pan.refDistance = 0.01; pan.maxDistance = 1e4; pan.rolloffFactor = 0;
     pan.positionX.value = p.x; pan.positionY.value = p.y; pan.positionZ.value = p.z;
     const fade = 1 - d / range; g.gain.value = gain * fade * fade * (blocked ? 0.55 : 1);
     let n: AudioNode = s;
     if (blocked || d > 30) { const f = c.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = blocked ? 1100 : clamp(14000 - d * 130, 2500, 14000); n = n.connect(f); }
-    n.connect(g).connect(pan).connect(this.world); if (ECHO.has(name)) { const e = c.createGain(); e.gain.value = 0.9; pan.connect(e); e.connect(this.yard); e.connect(this.room); }
+    n.connect(g).connect(pan).connect(this.world); if (ECHO.has(name)) { const e = c.createGain(); e.gain.value = foot ? 0.38 : blocked ? 0.52 : 0.7 + 0.2 * (1 - fade); pan.connect(e); e.connect(this.yard); e.connect(this.room); }
     this.playing++; s.onended = () => { this.playing--; pan.disconnect(); };
-    s.start(c.currentTime + soundDelay(d));
+    const when = c.currentTime + soundDelay(d);
+    s.start(when);
+    if (settings.soundCues && !this.hushed) this.cues.add(name, p.x, p.z, when, g.gain.value);
   }
   /** One shot by somebody else, with whatever they carry. */
   gunshot(p: Vec3, weapon: number, mega: boolean, fit = 0) {

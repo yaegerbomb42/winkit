@@ -1,3 +1,4 @@
+import { actionFor } from "./controls";
 import { BTN, clamp } from "@winkit/shared";
 import { isTouch, settings } from "./settings";
 
@@ -38,6 +39,7 @@ export class Input {
   /** Whether game input is wanted at all (a match is on screen). */
   active = false;
 
+  private resetTouch?: () => void;
   constructor(private canvas: HTMLCanvasElement) {
     document.addEventListener("pointerlockchange", () => {
       this.locked = document.pointerLockElement === canvas;
@@ -54,15 +56,27 @@ export class Input {
     document.addEventListener("wheel", (e) => { if (!this.captured) return; e.preventDefault(); if (this.watching) return; if (this.building) this.onBuild(e.deltaY < 0 ? "prev" : "next"); else this.tap(BTN.swap, e.timeStamp); }, { passive: false });
     document.addEventListener("contextmenu", (e) => { if (this.active) e.preventDefault(); });
     addEventListener("keydown", (e) => this.key(e, true)); addEventListener("keyup", (e) => this.key(e, false));
-    addEventListener("blur", () => this.release());
+    const lostFocus = () => {
+      this.release();
+      if (this.captured) this.unlock();
+    };
+    addEventListener("blur", lostFocus);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) lostFocus(); });
+    document.addEventListener("pointerlockerror", () => {
+      if (this.active && !this.locked) { this.release(); this.onLock(false); }
+    });
     if (isTouch) this.buildTouch();
   }
   lock() {
     if (isTouch) { this.touching = true; this.onLock(true); return; }
     // Raw mouse input where the browser has it; plain pointer lock otherwise.
     const ask = (o?: object) => (this.canvas.requestPointerLock as (o?: object) => Promise<void> | undefined).call(this.canvas, o);
-    const p = ask({ unadjustedMovement: true });
-    p?.catch((e: DOMException) => { if (e.name === "NotSupportedError") ask()?.catch(() => {}); });
+    const failed = () => { if (this.active && !this.locked) { this.release(); this.onLock(false); } };
+    const fallback = (error: unknown) => {
+      if (!(error instanceof Error) || error.name !== "NotSupportedError") return failed();
+      try { ask()?.catch(failed); } catch { failed(); }
+    };
+    try { ask({ unadjustedMovement: true })?.catch(fallback); } catch (e) { fallback(e); }
   }
   unlock() { if (this.touching) { this.touching = false; this.release(); } if (document.pointerLockElement) document.exitPointerLock(); else if (isTouch) this.onLock(false); }
   get captured() { return this.locked || this.touching; }
@@ -86,33 +100,35 @@ export class Input {
   /** For things that have no release, like the wheel: down for one tick only. */
   private tap(b: number, at: number) { this.tapped |= b; if (!this.urgent) this.urgent = at; }
   private pressAds() { if (settings.toggleAds) this.adsOn = !this.adsOn; else this.press(BTN.ads); }
-  private release() { this.held = this.tapped = this.urgent = 0; this.keys.clear(); this.tac = false; this.scoreboard = this.talk = false; this.adsOn = false; }
+  private release() { this.resetTouch?.(); this.touchBtn = 0; this.lastShift = -Infinity; this.crouchOn = this.map = this.placing = this.placed = false; this.held = this.tapped = this.urgent = 0; this.keys.clear(); this.tac = false; this.scoreboard = this.talk = false; this.adsOn = false; }
   /** Nothing is held any more, as when the keys go to a text box. */
   letGo(): void { this.release(); }
   /** Drops toggles, e.g. on respawn. */
   reset() { this.adsOn = this.crouchOn = false; this.tapped = 0; this.map = this.building = false; }
   private key(e: KeyboardEvent, down: boolean) {
     if (!this.active || e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLInputElement && e.target.type === "text")) return;
-    if (e.code === "Tab") { e.preventDefault(); this.scoreboard = down; return; }
-    if (e.code === "Enter" && down && !e.repeat && (this.captured || document.activeElement === document.body)) { e.preventDefault(); this.onChat(); return; }
-    if (e.code === "KeyV") { this.talk = down; return; }
-    if (e.code === "KeyM") { if (down && !e.repeat) this.map = !this.map; return; }
-    if (e.code === "Escape" && down && !this.locked) { this.onEscape(); return; }
+    if (e.target && e.target instanceof HTMLElement && e.target.closest(".binding-panel")) return;
+    const code = actionFor(settings.bindings, e.code);
+    if (code === "Tab") { e.preventDefault(); this.scoreboard = down; return; }
+    if (code === "Enter" && down && !e.repeat && (this.captured || document.activeElement === document.body)) { e.preventDefault(); this.onChat(); return; }
+    if (code === "KeyV") { this.talk = down; return; }
+    if (code === "KeyM") { if (down && !e.repeat) this.map = !this.map; return; }
+    if (code === "Escape" && down && !this.locked) { this.onEscape(); return; }
     if (!this.captured) return;
-    if (e.code !== "F11" && e.code !== "F12" && !e.metaKey) e.preventDefault();
+    if (code !== "F11" && code !== "F12" && !e.metaKey) e.preventDefault();
     if (e.repeat) return;
-    if (down && this.watching) { const dir = WATCH_KEYS[e.code]; if (dir) { this.onWatch(dir); return; } }
-    if (down) this.keys.add(e.code); else this.keys.delete(e.code);
+    if (down && this.watching) { const dir = WATCH_KEYS[code]; if (dir) { this.onWatch(dir); return; } }
+    if (down) this.keys.add(code); else this.keys.delete(code);
     if (down && this.watching) return;
-    if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
+    if (code === "ShiftLeft" || code === "ShiftRight") {
       if (down) { const t = performance.now(); if (t - this.lastShift < DOUBLE_TAP) this.tac = true; this.lastShift = t; } else this.tac = false;
       return;
     }
-    if (e.code === "KeyB") { if (down) this.onStreak(); return; } if (e.code === "KeyH") { if (down) this.onClass(); return; }
-    if (e.code === "KeyN" || e.code === "KeyK") { if (down) this.onLethal(e.code === "KeyN" ? "throw" : "look"); return; }
-    if (e.code === "KeyI") { if (down) this.onInspect(); return; }
-    if (down && this.buildKey(e.code)) return;
-    const b = KEYS[e.code]; if (!b) return;
+    if (code === "KeyB") { if (down) this.onStreak(); return; } if (code === "KeyH") { if (down) this.onClass(); return; }
+    if (code === "KeyN" || code === "KeyK") { if (down) this.onLethal(code === "KeyN" ? "throw" : "look"); return; }
+    if (code === "KeyI") { if (down) this.onInspect(); return; }
+    if (down && this.buildKey(code)) return;
+    const b = KEYS[code]; if (!b) return;
     if (b === BTN.crouch && settings.toggleCrouch) { if (down) { this.crouchOn = !this.crouchOn; this.tapped |= this.crouchOn ? b : 0; } return; }
     if (down) this.press(b, e.timeStamp); else this.held &= ~b;
   }
@@ -177,6 +193,11 @@ export class Input {
   private buildTouch() {
     const root = document.getElementById("touch")!; let move = -1, look = -1, ox = 0, oy = 0, px = 0, py = 0;
     let knob!: HTMLElement; // The HUD fills #touch after this runs.
+    this.resetTouch = () => {
+      move = look = -1; this.stick.x = this.stick.y = 0;
+      if (knob) knob.style.opacity = "0";
+      root.querySelectorAll("[data-b].on").forEach(b => b.classList.remove("on"));
+    };
     root.addEventListener("pointerdown", (e) => {
       this.onGesture(); if (!this.captured) return; knob = root.querySelector<HTMLElement>(".knob")!;
       const w = (e.target as HTMLElement).closest<HTMLElement>("[data-w]"); if (w) { if (this.watching) this.onWatch(w.dataset.w === "1" ? 1 : -1); return; }
@@ -185,7 +206,7 @@ export class Input {
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-b]");
       if (b && this.building && Number(b.dataset.b) === BTN.ads) { this.onBuild("turn"); return; }
       if (b) { this.touchBtn |= Number(b.dataset.b); this.tapped |= Number(b.dataset.b); this.urgent ||= performance.now(); b.classList.add("on"); if (Number(b.dataset.b) === BTN.fire && look < 0) { look = e.pointerId; px = e.clientX; py = e.clientY; } b.setPointerCapture(e.pointerId); return; }
-      if (e.clientX < innerWidth * 0.42 && move < 0) { move = e.pointerId; ox = e.clientX; oy = e.clientY; knob.style.cssText = `left:${ox}px;top:${oy}px;opacity:1`; }
+      if ((settings.leftHanded ? innerWidth - e.clientX : e.clientX) < innerWidth * 0.42 && move < 0) { move = e.pointerId; ox = e.clientX; oy = e.clientY; knob.style.cssText = `left:${ox}px;top:${oy}px;opacity:1`; }
       else if (look < 0) { look = e.pointerId; px = e.clientX; py = e.clientY; }
     });
     addEventListener("pointermove", (e) => {

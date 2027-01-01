@@ -77,6 +77,13 @@ const scenarios = {
 
   async lobby(ok) {
     const [a, b] = await Promise.all([player("Host", { w: 1280, h: 800 }), player("Guest", { w: 1280, h: 800 })]);
+    await a.click(".set"); await a.click(".binding-panel summary");
+    const forward = a.page.locator(".binding-panel select").first();
+    await forward.selectOption("KeyJ"); await a.click(".panel .btn.go");
+    await a.click(".set"); await a.click(".binding-panel summary");
+    check(await forward.inputValue() === "KeyJ", "custom forward position survives reopening");
+    await a.click(".binding-panel button"); check(await forward.inputValue() === "KeyW", "default forward position restored");
+    await a.click(".panel .btn.go"); ok("custom physical keys and restore defaults");
     await a.click(".create"); const code = await until(() => a.g((g) => g.state?.code), "invite code"); const m = matchOf(code);
     await until(() => a.g((g) => g.lobby.active && g.lobby.count === 1), "host standing in the 3D lobby");
     const hostMark = await until(() => a.g((g) => { const m = g.lobby.marks[0], p = m && g.view.project(m.x, 1.6, m.z); return p && p.x > 40 && p.x < 1240 && p.y > 20 && p.y < 520 ? p : null; }), "host soldier is on screen above the panel");
@@ -359,7 +366,13 @@ const scenarios = {
   },
 
   async pilottouch(ok) { // A phone: called in, flown and set off with the buttons on the glass
-    const t = await player("Wes", { touch: true, w: 780, h: 360 }); await t.page.tap(".practice"); const code = await until(() => t.g((g) => g.me && g.state?.code), "practice room"), m = matchOf(code), me = m.players.get(1); await t.page.tap(".resume"); await until(() => t.g((g) => g.input.captured && g.alive && g.predict.active), "playing", 12000);
+    const t = await player("Wes", { touch: true, w: 780, h: 360 });
+    await t.page.tap(".set");
+    await t.page.getByLabel("Left-handed touch controls").check();
+    await t.page.getByLabel("Show directional footsteps and gunshots").check();
+    await t.page.tap(".panel .btn.go"); await t.page.tap(".practice"); const code = await until(() => t.g((g) => g.me && g.state?.code), "practice room"), m = matchOf(code), me = m.players.get(1); await t.page.tap(".resume"); await until(() => t.g((g) => g.input.captured && g.alive && g.predict.active), "playing", 12000);
+    const fireButton = await t.page.locator('#touch [data-b="1"]').boundingBox();
+    check(fireButton && fireButton.x >= 0 && fireButton.x + fireButton.width < 390, "left-handed fire on screen");
     const cdp = await t.page.context().newCDPSession(t.page), press = async (sel, on) => { const q = await t.page.locator(sel).boundingBox(); await cdp.send("Input.dispatchTouchEvent", { type: on ? "touchStart" : "touchEnd", touchPoints: on ? [{ x: q.x + q.width / 2, y: q.y + q.height / 2 }] : [] }); }, drone = () => m.streaks.rigs.list.find((r) => r.kind === 2);
     place(m, 1, ...A); await arrived(t, m, 1); me.earned = [ST.drone]; m.sink.send(1, "earned", { list: [ST.drone], streak: 0 }); await t.page.waitForSelector("#touch [data-s]:not([hidden])", { timeout: 9000 }); await t.page.tap("#touch [data-s]"); await until(() => t.g((g) => g.calls.pilot.id > 0), "flying", 9000); const y = drone().y;
     await press(`#touch [data-b="4"]`, true); await until(() => drone().y > y + 0.5, "JUMP climbs", 15000); /* A page at 3 frames a second has most of its commands skipped by the match, so not far */ await press(`#touch [data-b="4"]`, false); await sleep(600); await t.shot("drone-touch"); await press(`#touch [data-b="1"]`, true); await until(() => !drone(), "FIRE sets it off", 9000); await press(`#touch [data-b="1"]`, false); await until(() => me.sim.droneT === 0, "hands free", 9000); ok("Strike Drone on a phone: called, flown and set off by touch"); clean(t); await close(t);

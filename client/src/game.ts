@@ -1,3 +1,4 @@
+import { boundKey, labelFor } from "./controls";
 import { ChatBox } from "./chat";
 import { ClassCall } from "./class-call";
 import { flung } from "./render/fling";
@@ -604,7 +605,7 @@ export class Game {
   useHint(): string {
     if (!this.alive || !this.predict.active) return "";
     const aloftHint = this.drop.hint(this.predict.cur, this.predict.cur.mode === MODE.dive ? this.heightAbove(this.predict.cur) : 0); if (aloftHint) return aloftHint;
-    const me: Taker = { id: this.me, health: this.health - this.shield, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : "E", drive = this.streaks.hint(this.predict.cur, key, performance.now()); if (drive) return drive;
+    const me: Taker = { id: this.me, health: this.health - this.shield, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : labelFor(boundKey(settings.bindings, "KeyE")), drive = this.streaks.hint(this.predict.cur, key, performance.now()); if (drive) return drive;
     const tick = this.remote.serverTick(performance.now()); for (const c of this.view.crates.list()) if (canOpenCrate(me, c, tick)) return c.owner ? `[${key}] Take your class` : `[${key}] Open crate: ${crateName(c)}`;
     for (const r of this.view.loose.mine()) if (canTakeAxe(me, r)) return `[${key}] Pick up Tomahawk`;
     const items = this.map.items;
