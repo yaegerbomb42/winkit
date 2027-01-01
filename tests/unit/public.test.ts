@@ -108,7 +108,7 @@ describe("bots in public matches", () => {
 describe("the count on the start menu", () => {
   it("lists people and bots for each public match, and never a private one", async () => {
     await net.guest((c) => c.create("match", { private: true })); expect(await lobbies()).toEqual([]);
-    const a = await net.quick({}); expect(await lobbies()).toEqual([{ phase: "waiting", people: 1, bots: 0, startsIn: RULES.wait + RULES.countdown }]);
-    await live(roomOf(a)); expect(await lobbies()).toEqual([{ phase: "live", people: 1, bots: PUBLIC_SIZE - 1, startsIn: 0 }]);
+    const a = await net.quick({}); expect(await lobbies()).toEqual([{ mode: "solo", phase: "waiting", people: 1, bots: 0, startsIn: RULES.wait + RULES.countdown }]);
+    await live(roomOf(a)); expect(await lobbies()).toEqual([{ mode: "solo", phase: "live", people: 1, bots: PUBLIC_SIZE - 1, startsIn: 0 }]);
   });
 });

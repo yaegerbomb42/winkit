@@ -4,8 +4,9 @@ import { resolve } from "node:path";
 import express, { type Application, type Response } from "express";
 import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
-import { initPhysics, type LobbyInfo, type ServerStatus } from "@winkit/shared";
+import { PARTY_ROOM, initPhysics, type LobbyInfo, type ServerStatus } from "@winkit/shared";
 import { MatchRoom, prepareWorld, publicMatches, useStore } from "./room";
+import { PartyRoom, partyGoers } from "./party";
 import { reports } from "./reports";
 import { profiles } from "./season/routes";
 import { shop } from "./shop/routes";
@@ -28,8 +29,8 @@ export interface AppOptions { port: number; host?: string; staticDir?: string; m
   /** What selling skin crates needs, or null to sell nothing. */
   shop?: ShopSettings | null;
 }
-/** What a front needs to know about a process to send people to it. `rooms` holds the codes of all matches, private ones too. */
-export interface WorkerInfo { players: number; rooms: string[]; matches: LobbyInfo[] }
+/** What a front needs to know about a process to send people to it. `rooms` holds the codes of all matches, private ones too, and of parties. */
+export interface WorkerInfo { players: number; rooms: string[]; /** How many of those are parties, and no matches. */ parties: number; matches: LobbyInfo[] }
 interface Flow { kbPerSecond: number; messagesPerSecond: number }
 export interface Metrics extends ReturnType<typeof ticker.read> { rooms: number; clients: number; cpuPercent: number; rssMb: number; out: Flow; in: Flow }
 
@@ -53,9 +54,9 @@ export async function startServer(o: AppOptions) {
       app.get("/health", (_q, r) => { r.json({ ok: true }); });
       releaseRoutes(app, async () => publicMatches().filter(m => m.phase === "live").length);
       app.get("/status", async (_q, r) => {
-        sendStatus(r, { players: await matchMaker.stats.getGlobalCCU(), matches: publicMatches() });
+        sendStatus(r, { players: Math.max(0, (await matchMaker.stats.getGlobalCCU()) - partyGoers().people), matches: publicMatches() });
       });
-      if (o.worker) app.get("/worker", async (_q, r) => { r.json({ players: matchMaker.stats.local.ccu, rooms: (await matchMaker.query({})).map((x) => x.roomId), matches: publicMatches() } satisfies WorkerInfo); });
+      if (o.worker) app.get("/worker", async (_q, r) => { r.json({ players: Math.max(0, matchMaker.stats.local.ccu - partyGoers().people), parties: partyGoers().rooms, rooms: (await matchMaker.query({})).map((x) => x.roomId), matches: publicMatches() } satisfies WorkerInfo); });
       if (o.metrics) app.get("/metrics", (_q, r) => {
         const cpu = process.cpuUsage(last.cpu), secs = (performance.now() - last.at) / 1000, t = { ...traffic };
         r.json({
@@ -70,7 +71,7 @@ export async function startServer(o: AppOptions) {
       if (o.neighbour) neighbourFiles(app, o.neighbour); if (o.staticDir) serveStatic(app, o.staticDir);
     },
   });
-  server.define("match", MatchRoom);
+  server.define("match", MatchRoom).filterBy(["mode"]); server.define(PARTY_ROOM, PartyRoom);
   await server.listen(o.port, o.host);
   if (o.neighbour) { // The matches' own listeners stay as they are, behind ours
     const http = (server.transport as unknown as { server: Server_ }).server, theirs = http.listeners("upgrade") as ((...a: unknown[]) => void)[], far = neighbourSockets(o.neighbour); http.removeAllListeners("upgrade"); http.on("upgrade", (q, socket, head) => { if (!far(q, socket as Socket, head)) for (const f of theirs) f.call(http, q, socket, head); });

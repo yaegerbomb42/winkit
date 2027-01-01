@@ -1,4 +1,4 @@
-import { MODE, TICK_RATE, sameCabin, viewDir, type Solid, type WorldPhysics } from "@winkit/shared";
+import { MODE, TICK_RATE, allied, sameCabin, viewDir, type Solid, type WorldPhysics } from "@winkit/shared";
 import type { Player } from "./player";
 
 /*
@@ -45,10 +45,10 @@ export class Sight {
 
   /** Once a tick, after everybody moved. Pairs take turns, so no tick pays for all of them. */
   look(players: Iterable<Player>, t: number): void {
-    const all: Player[] = [], people: Player[] = []; for (const p of players) if (p.alive && p.sim.mode !== MODE.seat) { all.push(p); if (!p.bot) people.push(p); }
+    const all: Player[] = [], people: Player[] = []; for (const p of players) if (p.alive && p.sim.mode !== MODE.seat) { all.push(p); if (viewer(p)) people.push(p); }
     for (const p of all) this.measure(p, (p.id + t) % LOOK === 0);
     for (const me of people) for (const other of all) {
-      const turn = me.id * 7 + other.id + t; if (turn % LOOK || me === other || (!other.bot && other.id < me.id)) continue; // Two people: once
+      const turn = me.id * 7 + other.id + t; if (turn % LOOK || me === other || (viewer(other) && other.id < me.id)) continue; // Two people: once
       this.pair(me, other, t, turn);
     }
   }
@@ -56,7 +56,7 @@ export class Sight {
   /** Whether `me` is told where `q` is. */
   knows(me: Player, q: Player, t: number): boolean {
     if (q.sim.mode === MODE.seat) return me.sim.mode === MODE.seat && sameCabin(me.sim, q.sim); if (q.sim.mode === MODE.dive) return true; // Behind the hull, unless both are; and then against the open sky
-    return me.sim.uavT > 0 || this.watched(me, q) || this.given(q, t) || (me.visible.get(q.id)?.until ?? -1) >= t || (q.sim.ride > 0 && away(me, q) < ENGINE);
+    return allied(me, q) || me.sim.uavT > 0 || this.watched(me, q) || this.given(q, t) || (me.visible.get(q.id)?.until ?? -1) >= t || (q.sim.ride > 0 && away(me, q) < ENGINE);
   }
   /** Seen by the camera they are looking through. */
   private watched(me: Player, q: Player): boolean { const c = me.watch, s = q.sim; return c !== null && Math.hypot(c.x - s.x, c.z - s.z) < CAMERA_SEES && (this.phys.clear(c.x, c.y, c.z, s.x, s.y + s.eye * s.size, s.z) || this.phys.clear(c.x, c.y, c.z, s.x, s.y + 0.3, s.z)); }
@@ -65,7 +65,8 @@ export class Sight {
 
   private pair(me: Player, other: Player, t: number, turn: number): void {
     let s = me.visible.get(other.id);
-    if (!s) { s = { until: -1, ray: 0, next: ALWAYS, wall: null }; me.visible.set(other.id, s); if (!other.bot) other.visible.set(me.id, s); }
+    if (!s) { s = { until: -1, ray: 0, next: ALWAYS, wall: null }; me.visible.set(other.id, s); }
+    if (viewer(other) && other.visible.get(me.id) !== s) other.visible.set(me.id, s);
     if (s.until - t > GRACE - TRUST) return; const known = s.until >= t;
     const d = away(me, other), near = d < NEAR; if (d < TOUCHING) { s.until = t + GRACE; return; }
     if (!near && turn % LOOK_FAR) return;
@@ -103,4 +104,6 @@ export class Sight {
     if (b.sides) { put(EAST, x + w, y, z, true); put(WEST, x - w, y, z, true); } else { put(SOUTH, x, y, z + w, true); put(NORTH, x, y, z - w, true); }
   }
 }
+/** Whoever a browser looks through: people, and bots whose teammate watches them. */
+const viewer = (p: Player): boolean => !p.bot || p.guide;
 const away = (a: Player, b: Player): number => { const x = a.sim.x - b.sim.x, y = a.sim.y - b.sim.y, z = a.sim.z - b.sim.z; return Math.sqrt(x * x + y * y + z * z); };

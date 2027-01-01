@@ -26,7 +26,7 @@ export function sentry(m: StreakHost, rigs: Rigs, owner: Player, at: { x: number
   const sees = (r: Plan, q: Player): boolean => m.phys.clear(r.x, eyeY(r), r.z, q.sim.x, q.sim.y + q.sim.eye * 0.8 * q.sim.size, q.sim.z);
   const away = (r: Plan, q: Player): number => Math.hypot(q.sim.x - r.x, q.sim.y - r.y, q.sim.z - r.z);
   const look = (r: Plan): void => {
-    const fair = [...m.players.values()].filter((q) => q !== owner && q.alive && m.tickNo >= q.protectedUntil && !aloft(q.sim) && away(r, q) < SENTRY.range).sort((a, b) => Number(b.id === target) - Number(a.id === target) || away(r, a) - away(r, b));
+    const fair = [...m.players.values()].filter((q) => q.alive && !m.friendly(q.id, owner.id) && m.tickNo >= q.protectedUntil && !aloft(q.sim) && away(r, q) < SENTRY.range).sort((a, b) => Number(b.id === target) - Number(a.id === target) || away(r, a) - away(r, b));
     const q = fair.find((o) => sees(r, o)); if (!q) { if (m.tickNo - seen > secs(SENTRY.grudge)) target = 0; return; }
     if (q.id !== target) { target = q.id; since = m.tickNo; rigs.warn(q, { streak: ST.sentry, x: r.x, z: r.z }); }
     seen = m.tickNo; mark = { x: q.sim.x, y: q.sim.y + q.sim.eye * 0.75 * q.sim.size, z: q.sim.z };
@@ -48,7 +48,7 @@ export function sentry(m: StreakHost, rigs: Rigs, owner: Player, at: { x: number
     step() {
       const r = this as Rig;
       fall = Math.max(-MOVE.maxFall, fall - MOVE.gravity * DT); const was = r.y; m.phys.move(r, 0, fall * DT, 0, SENTRY.height * SWEEP, BODY.radius, false); if (m.phys.grounded || r.y >= was) fall = 0; // What it stood on may be gone
-      const crusher = [...m.players.values()].find((q) => q !== owner && q.alive && VEHICLES[q.sim.ride] && Math.hypot(q.sim.vx, q.sim.vz) > CRUSH && Math.abs(q.sim.y - r.y) < SENTRY.height && Math.hypot(q.sim.x - r.x, q.sim.z - r.z) < VEHICLES[q.sim.ride]!.radius + SENTRY.radius);
+      const crusher = [...m.players.values()].find((q) => q.alive && !m.friendly(q.id, owner.id) && VEHICLES[q.sim.ride] && Math.hypot(q.sim.vx, q.sim.vz) > CRUSH && Math.abs(q.sim.y - r.y) < SENTRY.height && Math.hypot(q.sim.x - r.x, q.sim.z - r.z) < VEHICLES[q.sim.ride]!.radius + SENTRY.radius);
       if (crusher) { rigs.hurt(r, crusher, r.health); return false; }
       if (owner.sim.jamT > 0) { r.shot = -1; target = 0; r.pitch += (-0.5 - r.pitch) * 0.1; return true; }
       if (r.shot < 0) r.shot = 0;

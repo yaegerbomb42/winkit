@@ -1,0 +1,42 @@
+# Plays the match game in real browsers on GitHub's machines, for whoever has none at hand. It publishes nothing.
+# These machines draw in software at some twenty frames a second, so a push plays only the scenarios that do not
+# depend on speed. Any others can be asked for by hand: Actions, play, Run workflow, with their names.
+# Pictures of every scenario are kept with the run for a week.
+name: play
+on:
+  push:
+    branches-ignore: [main, agents/coordination]
+    paths: ["client/**", "server/**", "shared/**", "tests/e2e/**", ".github/workflows/play.yml"]
+  workflow_dispatch:
+    inputs:
+      scenarios: { description: "Names from tests/e2e/run.mjs, with spaces between them", required: true, default: "duel plane bots" }
+permissions:
+  contents: read
+concurrency:
+  group: play-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        scenarios: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["asked"]') || fromJSON('["lobby reports practice classes season shop", "matchmaking standings loot presets pilottouch", "teams"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      # The runner brings its own Chrome, so only the driver is fetched
+      - run: npm install --no-save --ignore-scripts playwright@1.63.0
+        env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1 }
+      - run: npm run bake && npm run build -w client
+      - run: |
+          mkdir -p output/shots
+          read -ra names <<< "$ASKED"
+          npx tsx tests/e2e/run.mjs "${names[@]}"
+        env: { E2E_CHANNEL: chrome, SHOTS: output/shots, E2E_PARALLEL: 1, ASKED: "${{ matrix.scenarios == 'asked' && inputs.scenarios || matrix.scenarios }}" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "shots-${{ strategy.job-index }}", path: output/shots, if-no-files-found: ignore, retention-days: 7 }

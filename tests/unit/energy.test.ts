@@ -4,7 +4,7 @@ import { Dares, DARE_XP } from "../../client/src/dares";
 import { HEAT, Overdrive } from "../../client/src/overdrive";
 import { tagFor } from "../../client/src/nametag";
 
-const kill = (o: Partial<Parameters<Dares["kill"]>[0]> = {}) => ({ killer: 1, victim: 2, region: 1, distance: 12, weapon: WP.pistol, left: 9, ...o });
+const kill = (o: Partial<Parameters<Dares["kill"]>[0]> = {}) => ({ killer: 1, victim: 2, region: 1, distance: 12, weapon: WP.pistol, left: 9, sides: 9, ...o });
 
 describe("bot tag", () => {
   const seen = { bot: true, inSight: true, talking: false, watching: false };

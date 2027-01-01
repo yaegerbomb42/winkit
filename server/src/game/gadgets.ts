@@ -6,6 +6,7 @@ export interface GadgetHost {
   readonly tickNo: number; readonly phase: Phase; readonly players: ReadonlyMap<number, Player>; readonly phys: WorldPhysics;
   readonly sink: { send<K extends keyof ServerMessages>(to: number | null, type: K, msg: ServerMessages[K]): void };
   wave(by: number, x: number, y: number, z: number, b: { radius: number; damage: number; cause: number }): void;
+  friendly(a: number, b: number): boolean;
   harm(from: Player, to: Player, cause: number, amount: number, distance?: number): void;
 }
 interface Camera { row: CameraRow; born: number }
@@ -67,7 +68,7 @@ export class Gadgets {
   // ---- Poison
 
   poison(from: Player, to: Player, weapon: number, fit: number): void {
-    const g = gunOf(weapon, fit).poison; if (!g || !to.alive) return;
+    const g = gunOf(weapon, fit).poison; if (!g || !to.alive || this.m.friendly(from.id, to.id)) return;
     this.doses.set(to.id, { from: from.id, weapon, amount: g.perSecond, left: g.seconds, next: this.m.tickNo + TICK_RATE }); this.m.sink.send(to.id, "poison", { seconds: g.seconds });
   }
   /** A field kit gets it out of them. */
