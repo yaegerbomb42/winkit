@@ -3,10 +3,12 @@ import { boundKey, labelFor } from "./controls";
 import { ChatBox } from "./chat";
 import { ClassCall } from "./class-call";
 import { flung } from "./render/fling";
+import { Pings } from "./pings";
+import { chassisOf, driving } from "./render/vehicles";
 import * as THREE from "three";
 import {
-  BELL, BTN, CAUSE, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, cleanMapId, mapById, type MapId, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
-  unpackClip, type MateRow, type Solid, type Crate, type EntitySample, type KillClip, type Purse, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
+  BELL, BTN, CAUSE, PING, inSeat, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, cleanMapId, mapById, type MapId, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
+  unpackClip, STRETCH, bend, loose, stretch, type MateRow, type Solid, type Crate, type EntitySample, type KillClip, type Purse, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { whyNot } from "./build-bar";
 import { BuildMode } from "./build-mode";
@@ -26,7 +28,8 @@ import { KillCam } from "./killcam";
 import { quip } from "./quips";
 import { ordinal } from "./text";
 import { Lens } from "./lens";
-import { tagFor, type Tag } from "./nametag";
+import { Holdover } from "./holdover";
+import { named } from "./nametag";
 import { isMate, mateColor } from "./team-look";
 import { Net, type Handlers, type MatchState, type PlayerRow } from "./net";
 import { portal } from "./portal";
@@ -61,7 +64,9 @@ const SKID = 2;
 /** How far soft soles are heard, next to others. */
 const QUIET = tuningOf(packPerks([0, 0, 1])).steps;
 /** Seen from outside: sitting on something, or falling. */
-const outside = (s: SimState) => s.ride > 0 || s.mode === MODE.dive || s.droneT > 0;
+/** Metres around a falling body that the camera leaves room for, and around the eyes in the cabin, before anything is cut away. */
+const BODY_ROOM = 2.2, CABIN_ROOM = 0.16;
+const falling = (s: SimState) => aloft(s) && s.mode !== MODE.seat, outside = (s: SimState) => s.ride > 0 || falling(s) || s.droneT > 0;
 /** Size of other people's muzzle flashes, next to the rifle's. */
 
 /** Milliseconds from a death to the film of it, and seconds of film before a press can end it. */
@@ -94,7 +99,7 @@ export class Game {
     this.gadgets = new Gadgets({ scene: this.view.scene, pbr: this.view.quality.pbr, audio: this.audio, phys: () => this.phys, me: () => this.me, ask: (act) => this.net.send("lethal", { act }), look: this.input, explosion: (p, r) => this.explosion(p, r), notice: (t) => ui.notice(t) });
     this.chat = new ChatBox({ send: (text, team) => this.net.send("chat", { text, team }), team: () => !!this.state?.teams, me: () => this.me, muted: (id) => this.voice.muted.has(id), typing: () => this.input.letGo(), on: () => settings.chat }, document.body);
     this.input.onChat = () => { if (this.net.connected) this.chat.open(); }; this.input.onLethal = (act) => this.lethal(act);
-    this.input.onInspect = () => this.view.vm?.inspect();
+    this.input.onInspect = () => this.view.vm?.inspect(); this.input.onPing = () => this.point();
     this.input.onBuild = (act, i) => this.onBuild(act, i);
     this.input.onWatch = (dir) => this.cycleWatch(dir);
     this.net = new Net(this.handlers());
@@ -133,7 +138,7 @@ export class Game {
   private resetSession() {
     this.watch = this.killer = 0; this.spectating = false;
     this.season.latest = null; this.mates.clear(); this.sides = 0;
-    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.parade.drop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.clutter.lay(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.calls.reset(); this.classCall.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.chat.stop(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
+    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.parade.drop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.callouts.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.clutter.lay(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.calls.reset(); this.classCall.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.chat.stop(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
   /** The maps as they were built: each is needed again and again. */
   private worlds = new Map<MapId, WorldPhysics>([["meridian", this.phys.shared]]); private road: Promise<void> = Promise.resolve();
@@ -185,6 +190,7 @@ export class Game {
       wreck: (m) => this.calls.wreck(m),
       danger: (m) => this.calls.danger(m),
       shell: (m) => this.calls.shell(m, performance.now()), kit: (m) => this.classCall.tell(m),
+      ping: (m) => { if (this.voice.muted.has(m.from) || !this.friend(m.from)) return; this.callouts.add(m, performance.now()); this.audio.play("ui", 0.5, m.kind === PING.enemy ? 0.8 : 1.25); },
       chat: (m) => { if (this.chat.add(m) && m.id !== this.me) this.audio.play("ui", 0.35, 1.3); },
       lethal: (m) => { this.gadgets.pocket = m; },
       cam: (m) => this.gadgets.put(m),
@@ -219,7 +225,7 @@ export class Game {
     const was = this.seenPhase; this.seenPhase = s.phase;
     if (s.phase === "countdown" || (s.phase === "waiting" && was === "ended")) { this.season.latest = null; this.replay = null; this.killcam.stop(); this.parade.drop(); this.queued = null; this.ended = false; this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.countdownBeep = -1; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.streaks.reset(); this.calls.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.drop.reset(); this.pings.clear(); this.deathAt = 0; this.ui.hideEnd(); }
     if (s.phase === "countdown") { this.sides = 0; this.rewards.reset(); this.energy.reset(); if (s.champion && s.champion === this.me) this.ui.notice("You won the last one, so you wear the crown. Everybody can see it."); }
-    if (s.phase === "live") { this.audio.play("go", 0.8); this.audio.say("fight"); this.ui.banner("Pick your moment. No parachutes", "Winkit", 2.2); }
+    if (s.phase === "live") { this.audio.play("go", 0.8); this.audio.say("fight"); this.ui.banner("Pick your moment", "Winkit", 2.2); }
     this.ui.phase(s.phase);
   }
   private onSnapshot(s: Snapshot) {
@@ -368,7 +374,7 @@ export class Game {
     const title = m.team && won ? "Your team wins" : m.winner ? `${this.nameOf(m.winner, "Unknown")}${m.team ? "'s team" : ""} wins` : "Draw";
     this.input.unlock(); this.ui.banner(this.spectating ? "" : won ? "Victory" : m.winner ? "Defeat" : "Time", m.reason === "last" && !won && place ? `${title}. ${m.team ? "Your team" : "You"} came ${ordinal(place)}` : title, 2.4); if (!this.spectating) { this.rewards.bank(won, { place, final: m.reason === "last" && m.clip?.killer === this.me }); this.audio.play(won ? "victory" : "defeat", 0.9); this.audio.say(won ? "win" : "lose", 0.5); if (won) { this.ui.confetti(); portal.won(); } }
     const board = () => { if (this.ended) this.ui.showEnd(title, m.awards); };
-    const clip = m.clip, walk = (): void => this.walkOut(m, won, board);
+    const clip = m.clip && unpackClip(m.clip), walk = (): void => this.walkOut(m, won, board);
     if (!clip || !KillCam.shows(clip)) { setTimeout(() => { if (this.ended) walk(); }, 2400); return; }
     this.queued = () => { this.ui.close(); this.killcam.play(clip, () => { this.ui.letterbox(null); if (this.ended) walk(); }); this.ui.letterbox({ title: clip.reason === "winning" ? "Winning kill" : "Best kill", killer: clip.killerName, victim: clip.victimName, detail: this.killcam.caption }); };
     setTimeout(() => { const q = this.queued; this.queued = null; if (this.ended) q?.(); }, 2300);
@@ -423,12 +429,14 @@ export class Game {
   /** One bullet, or one pellet, out of the barrel at `m`: what it draws and where it lands. */
   private ownRay(m: Vec3, dx: number, dy: number, dz: number, mega: boolean, heard: boolean): void {
     const s = this.predict.cur, g = gunOf(s.weapon, s.fit), fx = this.view.effects; let { ox, oy, oz } = this.predict.out, gone = 0, from: Vec3 = m;
-    for (let leg = 0; ; leg++) {
-      const w = this.phys.castShot(ox, oy, oz, dx, dy, dz, g.range - gone), wall = w ? { ...w } : null; let dist = wall?.distance ?? g.range - gone, body = false;
-      for (const [id, t] of this.remote.tracks) { if (!t.shown || this.friend(id)) continue; const h = rayBody(t.out, ox, oy, oz, dx, dy, dz, dist, mega ? POWER.megaRadius : 0); if (h) { dist = h.distance; body = true; } }
-      const end = { x: ox + dx * dist, y: oy + dy * dist, z: oz + dz * dist }; if (s.weapon !== WP.knife) fx.tracer(from, end, mega, s.weapon === WP.rail || s.weapon === WP.coil); fx.impact(end, wall?.nx ?? 0, wall?.ny ?? 0, wall?.nz ?? 0, body ? SURFACE_BODY : wall ? wall.material : SURFACE_NONE, dist < 25, mega);
+    const way = { dx, dy, dz }, turn = (by: typeof bend | typeof loose): void => { Object.assign(way, { dx, dy, dz }); by(g, way, STRETCH); ({ dx, dy, dz } = way); }; turn(loose);
+    for (let leg = 0; ; ) {
+      const ahead = stretch(g, g.range - gone), w = this.phys.castShot(ox, oy, oz, dx, dy, dz, ahead), wall = w ? { ...w } : null; let dist = wall?.distance ?? ahead, body = false;
+      for (const [id, t] of this.remote.tracks) { if (!t.shown || this.friend(id)) continue;
+        const h = rayBody(rideOf(t.out.flags) ? inSeat({ ...t.out }) : t.out, ox, oy, oz, dx, dy, dz, dist, mega ? POWER.megaRadius : 0); if (h) { dist = h.distance; body = true; } }
+      const end = { x: ox + dx * dist, y: oy + dy * dist, z: oz + dz * dist }; if (!wall && !body && gone + dist < g.range - 1e-6) { gone += dist; ox = end.x; oy = end.y; oz = end.z; turn(bend); continue; } if (s.weapon !== WP.knife) fx.tracer(from, end, mega, s.weapon === WP.rail || s.weapon === WP.coil); fx.impact(end, wall?.nx ?? 0, wall?.ny ?? 0, wall?.nz ?? 0, body ? SURFACE_BODY : wall ? wall.material : SURFACE_NONE, dist < 25, mega);
       if (!heard) { /* Its neighbours speak for it */ } else if (body) this.audio.at("flesh", end, 0.7, 60); else if (wall) { this.audio.at(impactSound(wall.material), end, s.weapon === WP.minigun ? 0.4 : 0.7, 34); if (mega) this.audio.at("ricochet", end, 0.6, 60, 0.8); }
-      if (body || !wall || !mega || leg >= POWER.bounces) return;
+      if (body || !wall || !mega || leg++ >= POWER.bounces) return;
       gone += dist; const k = 2 * (dx * wall.nx + dy * wall.ny + dz * wall.nz); dx -= k * wall.nx; dy -= k * wall.ny; dz -= k * wall.nz; ox = end.x + wall.nx * 0.02; oy = end.y + wall.ny * 0.02; oz = end.z + wall.nz * 0.02; from = end;
     }
   }
@@ -438,7 +446,7 @@ export class Game {
     if (ev & EV.empty) this.audio.play("dry", 0.7);
     if (ev & EV.reload) this.reloadCue = reloadCues(s);
     if (ev & EV.jump) { this.landV -= 0.16; this.view.vm.land(3); this.audio.play("jump", 0.4); }
-    if (ev & (EV.bail | EV.crash)) { const hit = this.drop.events(ev, s, this.predict.out.landSpeed); this.shake = Math.max(this.shake, hit); if (ev & EV.crash) { this.landV -= 0.9; this.view.vm.land(16); this.punch = 1.2; return; } }
+    if (ev & (EV.bail | EV.chute | EV.crash)) { const hit = this.drop.events(ev, s, this.predict.out.landSpeed); this.shake = Math.max(this.shake, hit); if (ev & EV.crash) { this.landV -= 0.9; this.view.vm.land(16); this.punch = 1.2; return; } }
     if (ev & EV.thud) { this.audio.play("thunk", 0.9, 0.8); this.audio.play("land", 0.8, 0.7); this.shake = Math.max(this.shake, 0.7); this.view.effects.sparks({ x: s.x, y: s.y + 0.5, z: s.z }, s.vx, s.vz, 18); }
     if (ev & EV.land) { const v = this.predict.out.landSpeed; if (v > 13) { this.shake = Math.max(this.shake, 0.4); this.view.effects.slam(s, 1); } this.landV -= clamp(v * 0.05, 0, 0.5); this.view.vm.land(v); this.audio.play("land", clamp(v / 12, 0.15, 0.8)); if (v > 7) this.view.effects.dust(s.x, s.y, s.z, 4); }
     if (ev & EV.slide) { this.audio.play("slide", 0.6); this.view.effects.dust(s.x, s.y, s.z, 8, 0.28); this.fovKick += 4; const under = this.phys.castShot(s.x, s.y + 0.3, s.z, 0, -1, 0, 0.8); if (under && footSurface(under.material) !== "step_dirt") this.view.effects.sparks(s, s.vx, s.vz, 14); }
@@ -485,14 +493,14 @@ export class Game {
     if (this.drop.boarding(this.state, this.me, this.clock, dt)) { this.drawBoarding(dt, now); return; }
     this.ui.lobbyHud(false);
     const self = this.alive && this.predict.active; this.drop.update(dt, this.remote.viewTick, self ? this.predict.cur : null, self ? this.drawnAt(a) : null, self ? { right: lerp(this.predict.prev.fx, this.predict.cur.fx, a), fore: lerp(this.predict.prev.fz, this.predict.cur.fz, a) } : null); this.aimLanding(dt, self);
-    this.people(dt, now, a); this.streaks.update(now, dt, this.view.camera.position); this.calls.update(now, dt); this.gadgets.update(dt); this.shake = Math.max(this.shake, this.streaks.takeShake()); this.camera(dt, a, b, now); this.build(now); this.doomsday(now, dt);
+    this.people(dt, now, a); this.view.chutes.update(dt); this.streaks.update(now, dt, this.view.camera.position); this.calls.update(now, dt); this.gadgets.update(dt); this.shake = Math.max(this.shake, this.streaks.takeShake()); this.camera(dt, a, b, now); this.build(now); this.doomsday(now, dt);
     this.view.crates.update(this.remote.serverTick(now), now, (c) => { this.audio.at("land", c, 1, 70, 0.7); this.view.effects.slam(c, 1.4); }); this.classCall.draw(this.remote.serverTick(now), self && this.phase === "live" && !aloft(this.predict.cur), this.input.usingPad); const hint = this.useHint();
     this.view.loose.update(dt, now, this.view.camera.position, this.phys, (f, len, dx, dy, dz) => { if (f.owner !== this.me) return false; for (const [id, t] of this.remote.tracks) if (t.shown && !this.friend(id) && rayBody(t.out, f.x, f.y, f.z, dx, dy, dz, len, gunOf(f.weapon, f.fit).flight!.radius + (f.mega ? POWER.megaRadius : 0))) return true; return false; });
     const eye = this.view.camera.position; this.view.smoke.update(dt, this.remote.serverTick(now), now, eye, this.view.loose.puffs()); this.ui.fumes(this.view.smoke.around(eye), this.alive ? this.gadgets.sick : 0); this.gadgets.draw(self && !outside(this.predict.cur));
     const s = this.predict.cur, show = this.alive && this.predict.active, ads = show ? lerp(this.predict.prev.ads, s.ads, b) : 0;
     this.lens.update(dt, show && !this.away(s) ? this.view.lightHere() : null); this.view.gain = this.lens.gain;
     this.view.render(dt, this.phys, show && !this.away(s) && !this.input.building ? s : null, ads * ads * (3 - 2 * ads), 0);
-    this.ui.overlay(Math.max(this.flashK, this.streaks.flash), this.fallout, show ? s : null); this.ui.scope(show && SCOPED.has(s.weapon) && ads > 0.8); this.ui.prompt(hint); this.energy.update(now, dt, this.alive && this.phase === "live"); this.ui.hud(this, ads);
+    this.ui.overlay(Math.max(this.flashK, this.streaks.flash), this.fallout, show ? s : null); const glass = show && SCOPED.has(s.weapon) && ads > 0.8; this.ui.scope(glass); this.holdover.show(glass ? gunOf(s.weapon, s.fit) : null, this.view.camera.fov); this.ui.prompt(hint); this.energy.update(now, dt, this.alive && this.phase === "live"); this.ui.hud(this, ads);
     this.beep();
   }
   private beep(): void { if (this.phase !== "countdown") return; const c = Math.ceil(this.clock); if (c !== this.countdownBeep && c <= 3 && c > 0) this.audio.play("beep", 0.8); this.countdownBeep = c; }
@@ -503,7 +511,7 @@ export class Game {
   }
   /** Where I am drawn: between two ticks, with what a correction left over. */
   /** The ring where I come down. */
-  private aimLanding(dt: number, self: boolean): void { const s = this.predict.cur, { mx, my } = this.push, sin = Math.sin(this.input.yaw), cos = Math.cos(this.input.yaw), d = this.drop.flight && self && s.mode === MODE.dive ? landingSpot(s, cos * mx - sin * my, -sin * mx - cos * my, this.phys) : null; this.view.target.show(d, this.view.camera.position, dt); }
+  private aimLanding(dt: number, self: boolean): void { const s = this.predict.cur, { mx, my } = this.push, sin = Math.sin(this.input.yaw), cos = Math.cos(this.input.yaw), d = this.drop.flight && self && falling(s) ? landingSpot(s, cos * mx - sin * my, -sin * mx - cos * my, this.phys) : null; this.view.target.show(d, this.view.camera.position, dt); }
   private push = { mx: 0, my: 0 };
   private drawnAt(a: number): Vec3 { const s = this.predict.cur, p = this.predict.prev, e = this.predict.error; return { x: lerp(p.x, s.x, a) + e.x, y: lerp(p.y, s.y, a) + e.y, z: lerp(p.z, s.z, a) + e.z }; }
   /** The trigger was down in the last tick. */ private lastFire = false;
@@ -542,15 +550,20 @@ export class Game {
     for (const id of [...this.view.actors.keys()]) if (id !== this.me && !this.remote.tracks.has(id)) { this.view.removeActor(id); this.strides.delete(id); }
     if (this.alive && this.predict.active && this.away(this.predict.cur)) {
       const s = this.predict.cur, p = this.predict.prev, a = this.view.actor(this.me, s.weapon), { x, y, z } = this.drawnAt(a01); if (s.mode === MODE.dive && Math.random() < -s.vy * dt * 0.5) this.view.effects.vapour(s, s.vy, lookOf(this.row).trail);
-      if (s.ride) { const v = this.view.machines.ride(this.me, s.ride, x, y, z, s.yaw, dt, p.ride === s.ride ? lerpAngle(p.rideYaw, s.rideYaw, a01) : s.rideYaw, { turbo: s.sprint === 2, grounded: !!s.grounded }); if (s.prev & BTN.crouch) this.streaks.honk(this.me, s, true, now); if (s.sprint === 2) this.shake = Math.max(this.shake, 0.12); this.streaks.engine(this.me, s.ride, s, v, true, now); if (s.grounded && Math.abs(s.vx * Math.cos(s.rideYaw) - s.vz * Math.sin(s.rideYaw)) > SKID && Math.random() < dt * 40) this.view.effects.dust(s.x + Math.sin(s.rideYaw), s.y, s.z + Math.cos(s.rideYaw), 2, 0.45); }
-      a.soldier.root.visible = true; this.dressUp(a.soldier, this.me); a.soldier.update({ id: this.me, flags: (s.grounded ? FL.grounded : 0) | (s.shieldT > 0 ? FL.shield : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0) | (s.crouched ? FL.crouch : 0) | rideFlags(s.ride) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : 0), x, y, z, yaw: s.droneT > 0 ? s.yaw : this.gadgets.body.yaw, pitch: s.droneT > 0 ? s.pitch : this.gadgets.body.pitch, eye: s.eye, size: s.size, weapon: s.weapon }, dt); if (s.ride) this.view.machines.carry(this.me, a.soldier.root);
+      if (s.ride) { const v = this.view.machines.ride(this.me, s.ride, x, y, z, s.yaw, dt, p.ride === s.ride ? lerpAngle(p.rideYaw, s.rideYaw, a01) : s.rideYaw, { turbo: s.sprint === 2, grounded: !!s.grounded }); if (s.prev & BTN.crouch) this.streaks.honk(this.me, s, true, now);
+        if (s.sprint === 2) this.shake = Math.max(this.shake, 0.12);
+      this.streaks.engine(this.me, s.ride, s, v, true, now); if (s.grounded && Math.abs(s.vx * Math.cos(s.rideYaw) - s.vz * Math.sin(s.rideYaw)) > SKID && Math.random() < dt * 40) this.view.effects.dust(s.x + Math.sin(s.rideYaw) * 1.3, s.y, s.z + Math.cos(s.rideYaw) * 1.3, 2, 0.45); }
+      a.soldier.root.visible = true; this.dressUp(a.soldier, this.me); const drawn = (e: EntitySample): EntitySample => (s.ride ? driving(e, s.ride, this.view.machines.headingOf(this.me) ?? s.rideYaw) : e); a.soldier.update(drawn({ id: this.me, flags: (s.grounded ? FL.grounded : 0) | (s.shieldT > 0 ? FL.shield : 0) | (s.flashT > 0 ? FL.flash : 0) | (s.megaT > 0 ? FL.mega : 0) | (s.crouched ? FL.crouch : 0) | rideFlags(s.ride) | (s.ride && s.ads > 0.5 ? FL.ads : 0) | (s.juggT > 0 ? FL.juggernaut : 0) | (s.mode === MODE.dive ? FL.dive : s.mode === MODE.chute ? FL.dive | FL.chute : 0), x, y, z, yaw: s.droneT > 0 ? s.yaw : this.gadgets.body.yaw, pitch: s.droneT > 0 ? s.pitch : this.gadgets.body.pitch, eye: s.eye, size: s.size, weapon: s.weapon }), dt); if (s.ride) this.view.machines.carry(this.me, a.soldier.root);
+      if (s.mode === MODE.chute) this.view.chutes.carry(this.me, { x, y, z, yaw: this.gadgets.body.yaw, size: s.size });
     } else if (this.view.actors.has(this.me)) this.view.removeActor(this.me);
     for (const [id, t] of this.remote.tracks) {
       if (!t.shown || id === this.me) continue;
       const a = this.view.actor(id, t.out.weapon), at = this.drop.mate(t.out, FL.dive, dt), e = at ?? t.out, s = a.soldier, visible = !!at && (this.drop.inside || this.view.cull(a, e, this.phys, now));
-      s.root.visible = visible; if (visible) { this.dressUp(s, id); s.update(e, dt, this.drop.carried(t.out, FL.dive), this.phys); if (this.ended && id === this.state?.champion) s.strike(lookOf(this.rowOf(id)).pose, now / 1000); this.tells(e, dt); } const kind = rideOf(e.flags);
+      s.root.visible = visible; if (visible) { this.dressUp(s, id); const sits = rideOf(e.flags); s.update(sits ? driving(e, sits, this.view.machines.headingOf(id) ?? e.head ?? e.yaw) : e, dt, this.drop.carried(t.out, FL.dive), this.phys); if (this.ended && id === this.state?.champion) s.strike(lookOf(this.rowOf(id)).pose, now / 1000);
+        this.tells(e, dt); } const kind = rideOf(e.flags);
       if (kind) { this.streaks.engine(id, kind, e, this.view.machines.ride(id, kind, e.x, e.y, e.z, e.yaw, dt, e.head ?? null, { turbo: (e.flags & FL.sprint) !== 0, grounded: (e.flags & FL.grounded) !== 0 }), false, now); this.view.machines.carry(id, s.root); if (e.flags & FL.horn) this.streaks.honk(id, e, false, now); continue; }
-      if (e.y > SKY) { this.strides.delete(id); if (visible && e.flags & FL.dive && Math.random() < dt * 5) this.view.effects.vapour(e, -30, lookOf(this.rowOf(id)).trail); continue; }
+      if (e.flags & FL.chute && at) this.view.chutes.carry(id, e);
+      if (e.y > SKY) { this.strides.delete(id); if (visible && e.flags & FL.dive && !(e.flags & FL.chute) && Math.random() < dt * 5) this.view.effects.vapour(e, -30, lookOf(this.rowOf(id)).trail); continue; }
       let k = this.strides.get(id); if (!k) this.strides.set(id, (k = { d: 0, x: e.x, z: e.z, g: true }));
       if (e.flags & FL.flash && visible) this.view.effects.streak(e, 0, 0);
       const g = (e.flags & FL.grounded) !== 0, crouch = e.eye < 1.3, sprint = (e.flags & FL.sprint) !== 0; k.d += Math.min(1, Math.hypot(e.x - k.x, e.z - k.z)); k.x = e.x; k.z = e.z;
@@ -572,6 +585,7 @@ export class Game {
   static readonly voiceRange = VOICE.maxDistance;
 
   private eyeA = new THREE.Vector3(); private eyeB = new THREE.Vector3();
+  private holdover = new Holdover();
   /** Where the vehicle pointed in the last frame. */ private heading: number | null = null;
   private camera(dt: number, a: number, b: number, now: number) {
     const cam = this.view.camera, s = this.predict.cur, p = this.predict.prev;
@@ -584,12 +598,13 @@ export class Game {
       const e = this.calls.pilot.eye(a); cam.position.set(e.x, e.y, e.z); cam.rotation.set(this.input.pitch, this.input.yaw, 0); this.view.setFov(settings.fov + DRONE_FOV + this.calls.pilot.speed * 0.4); this.input.zoom = 1;
     } else if (this.alive && this.predict.active && outside(s)) {
       const d = viewDir(this.input.yaw, this.input.pitch), e = this.predict.error; eyePosition(p, this.eyeA); eyePosition(s, this.eyeB); this.eyeB.lerpVectors(this.eyeA, this.eyeB, a); this.eyeB.x += e.x; this.eyeB.y += e.y; this.eyeB.z += e.z;
-      const far = s.mode === MODE.dive ? CHASE.dive : 5.4, r = this.phys.rayDistance(this.eyeB.x, this.eyeB.y, this.eyeB.z, -d.x, -d.y, -d.z, far + 0.2), l = r < 0 ? far : Math.max(0.4, r - 0.25);
+      const up = falling(s), cloth = up ? this.view.chutes.opened(this.me) : 0; if (cloth) viewDir(this.input.yaw, lerp(this.input.pitch, Math.max(this.input.pitch, -CHASE.over), cloth), d);
+      const far = up ? lerp(CHASE.dive, CHASE.chute, cloth) : s.ride ? chassisOf(s.ride).chase : 5.4, r = this.phys.rayDistance(this.eyeB.x, this.eyeB.y, this.eyeB.z, -d.x, -d.y, -d.z, far + 0.2), l = r < 0 ? far : Math.max(0.4, r - 0.25); if (up) this.view.room = l - BODY_ROOM;
       cam.position.set(this.eyeB.x - d.x * l, this.eyeB.y - d.y * l + 0.55, this.eyeB.z - d.z * l);
       cam.rotation.set(this.input.pitch, this.input.yaw, 0); this.view.setFov(settings.fov + (aloft(s) ? rushFov(s) : 6 + Math.hypot(s.vx, s.vz) * 0.5)); this.input.zoom = 1;
     } else if (this.alive && this.predict.active) {
       eyePosition(p, this.eyeA); eyePosition(s, this.eyeB); cam.position.lerpVectors(this.eyeA, this.eyeB, a);
-      const e = this.predict.error; cam.position.x += e.x; cam.position.y += e.y; cam.position.z += e.z;
+      const e = this.predict.error; cam.position.x += e.x; cam.position.y += e.y; cam.position.z += e.z; if (s.mode === MODE.seat) this.view.room = CABIN_ROOM;
       const dip = spring(this.landDip, this.landV, 220, 20, dt); this.landDip = dip.at; this.landV = dip.v; cam.position.y += this.landDip * 0.22 - viewDrop(this.climb, a);
       const ads = lerp(p.ads, s.ads, b), limp = s.leg > 0.2 && s.grounded ? Math.sin(this.stride * 3.4) * 0.012 * s.leg * Math.min(1, Math.hypot(s.vx, s.vz)) : 0;
       // Exactly the direction the simulation fires along: view plus recoil plus sway
@@ -607,7 +622,7 @@ export class Game {
         const d = viewDir(this.input.yaw, this.input.pitch), h = this.eyeA.set(target.x, target.y + target.eye * target.size, target.z);
         const roof = this.phys.rayDistance(h.x, h.y, h.z, 0, 1, 0, 0.2);
         h.y += roof < 0 ? 0.15 : Math.max(0, roof - 0.05);
-        const far = seated(target, FL.dive) ? CHASE.plane : (target.flags & FL.dive ? 5 : 2.8) * target.size, l = chaseLength(this.phys, h, d, this.input.yaw, cam.near, cam.aspect, far);
+        const far = seated(target, FL.dive) ? CHASE.plane : (target.flags & FL.dive ? 5 : 2.8) * target.size, l = chaseLength(this.phys, h, d, this.input.yaw, cam.near, cam.aspect, far); if (target.flags & FL.dive) this.view.room = l - BODY_ROOM * target.size;
         cam.position.set(h.x - d.x * l, h.y - d.y * l, h.z - d.z * l); cam.rotation.set(this.input.pitch, this.input.yaw, 0); this.view.setFov(56);
       } else if (this.deathAt) {
         const t = clamp((now - this.deathAt) / 700, 0, 1), k = t * t * (3 - 2 * t), up = this.phys.rayDistance(this.deathPos.x, this.deathPos.y, this.deathPos.z, 0, 1, 0, 1.4); cam.position.copy(this.deathPos); cam.position.y += (up < 0 ? 0.9 : Math.max(0, up - 0.3)) * k;
@@ -641,14 +656,23 @@ export class Game {
     this.view.loose.update(dt, performance.now(), cam.position, this.phys, () => false);
   }
   /** Markers over people: bots in sight, whoever is talking, and everyone when watching. */
-  *markers(): Generator<{ id: number; x: number; y: number; name: string; dist: number; talking: boolean; /** The colour of a teammate. */ color: string; tag: Exclude<Tag, null> }> {
+  *markers(): Generator<{ id: number; x: number; y: number; name: string; dist: number; talking: boolean; /** The colour of a teammate. */ color: string }> {
     const c = this.view.camera.position, now = performance.now(), fog = this.view.smoke.rows;
     for (const [id, t] of this.remote.tracks) {
-      if (!t.shown || seated(t.out, FL.dive)) continue; const e = t.out, mate = this.friend(id); if (!mate && fog.length && smokeBetween(fog, c.x, c.y, c.z, e.x, e.y + e.eye * e.size, e.z)) continue; const talking = this.voice.speaking(id, now), tag = tagFor({ bot: !!this.rowOf(id)?.bot, inSight: !!this.view.actors.get(id)?.soldier.root.visible, talking, watching: this.watchingOthers, mate }, settings.botTags); if (!tag) continue;
+      if (!t.shown || seated(t.out, FL.dive)) continue; const e = t.out, mate = this.friend(id); if (!mate && fog.length && smokeBetween(fog, c.x, c.y, c.z, e.x, e.y + e.eye * e.size, e.z)) continue; const talking = this.voice.speaking(id, now); if (!named({ talking, watching: this.watchingOthers, mate })) continue;
       const p = this.view.project(e.x, e.y + (e.eye + 0.42) * e.size, e.z); if (!p) continue;
-      yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking, color: mate ? this.colorOf(id) : "", tag };
+      yield { id, x: p.x, y: p.y, name: this.rowOf(id)?.name ?? "", dist: Math.hypot(e.x - c.x, e.z - c.z), talking, color: mate ? this.colorOf(id) : "" };
     }
   }
+  /** What the team points out to each other. */
+  readonly callouts = new Pings({
+    look: (f, w, max) => this.phys.rayDistance(f.x, f.y, f.z, w.x, w.y, w.z, max), eye: () => this.view.camera.position, turned: () => this.input, parked: () => this.streaks.lot, crates: () => this.view.crates.list(),
+    loot: () => this.lootHere(), foes: () => this.foesInSight(),
+  });
+  private *lootHere(): Generator<Vec3> { yield* this.view.loose.drops(); for (const [i, it] of this.map.items.entries()) if (!this.view.loose.taken(i)) yield it; }
+  private *foesInSight(): Generator<Vec3> { for (const [id, t] of this.remote.tracks) if (t.shown && !this.friend(id) && this.view.actors.get(id)?.soldier.root.visible) yield { x: t.out.x, y: t.out.y + 1, z: t.out.z }; }
+  /** The button for pointing at something: shown here at once, and to the team when the server has passed it on. */
+  private point(): void { if (!this.alive || !this.predict.active || aloft(this.predict.cur)) return; const p = this.callouts.press(this.me, performance.now()); if (!p) return; this.audio.play("ui", 0.5, p.kind === PING.enemy ? 0.8 : 1.25); if (this.state?.teams) this.net.send("ping", p); }
   /** The team's money. */ purse: Purse = EMPTY_PURSE;
   get serverTick(): number { return this.remote.serverTick(performance.now()); }
   colorOf(id: number): string { const p = this.rowOf(id); return p ? mateColor(this.state!.players.values(), p) : "#fff"; }
@@ -666,7 +690,7 @@ export class Game {
   }
   useHint(): string {
     if (!this.alive || !this.predict.active) return "";
-    const aloftHint = this.drop.hint(this.predict.cur, this.predict.cur.mode === MODE.dive ? this.heightAbove(this.predict.cur) : 0); if (aloftHint) return aloftHint;
+    const aloftHint = this.drop.hint(this.predict.cur, falling(this.predict.cur) ? this.heightAbove(this.predict.cur) : 0, isTouch ? "Jump" : this.input.usingPad ? "A" : labelFor(boundKey(settings.bindings, "Space"))); if (aloftHint) return aloftHint;
     const me: Taker = { id: this.me, team: this.row?.team ?? 0, health: this.health - this.shield, sim: this.predict.cur }, key = this.input.usingPad ? "D-pad" : labelFor(boundKey(settings.bindings, "KeyE")), drive = this.streaks.hint(this.predict.cur, key, performance.now()); if (drive) return drive;
     const tick = this.remote.serverTick(performance.now()); for (const c of this.view.crates.list()) if (canOpenCrate(me, c, tick)) return c.owner ? `[${key}] Take your class` : c.team ? `[${key}] Bring your team back` : `[${key}] Open crate: ${crateName(c)}`;
     for (const r of this.view.loose.mine()) if (canTakeAxe(me, r)) return `[${key}] Pick up Tomahawk`;

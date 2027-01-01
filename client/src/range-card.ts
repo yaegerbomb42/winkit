@@ -1,4 +1,4 @@
-import { HEALTH, REGION, gunOf, weaponDamage } from "@winkit/shared";
+import { HEALTH, REGION, gunOf, sag, weaponDamage } from "@winkit/shared";
 
 /** Ideal aimed chest hits. Timings are estimates, excluding aim time, spread and server tick rounding. */
 export function rangeEstimate(weapon: number, fit: number, distance: number) {
@@ -27,7 +27,7 @@ export function rangeCard(weapon: number, fit: number): string {
     const time = (r: typeof result) => !r ? "—" : r.shots === 1 && !r.ms ? "1 hit" : r.ms + " ms";
     return `<tr><th scope="row">${d} m</th><td>${result?.damage ?? "—"}</td><td>${result?.shots ?? "—"}</td><td>${time(result)}</td>${fit ? `<td>${time(stock)}</td>` : ""}</tr>`;
   }).join("");
-  const note = g.pellets ? " All pellets hit." : g.blast ? " Includes maximum blast damage." : g.poison ? " Excludes poison." : "";
+  const note = g.pellets ? " All pellets hit." : g.blast ? " Includes maximum blast damage." : g.poison ? " Excludes poison." : g.bullet ? ` Rounds fall ${Math.round(sag(g, 100) * 100)} cm in 100 m and ${Math.round(sag(g, 200) * 100)} cm in 200 m.` : "";
   return `<h3>Range test</h3><table class="gunstats"><thead><tr><th>Range</th><th>Hit</th><th>Shots</th><th>Time</th>${fit ? "<th>Stock</th>" : ""}</tr></thead><tbody>${rows}</tbody></table>
     <p class="sub">Estimated time to eliminate a ${HEALTH} HP target with aimed chest hits. Includes spin-up, travel and reloads.${note}</p>`;
 }

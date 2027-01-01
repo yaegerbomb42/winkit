@@ -5,15 +5,14 @@ A multiplayer first-person shooter that runs in the browser. Thirty-four weapons
 - Battle Royale, up to 50 players, one life each, last one standing. Warheads fall in different places every match and their fallout slowly closes in on one last circle
 - Teams, beside the match everybody plays alone: up to four on a side, twelve teams, the last one standing wins. Friends gather on the start menu with a link or a five-letter code and go in together; other people and bots fill the empty places, unless you switch that off. Teammates see each other's name, health and place, talk over any distance, share a UAV and cannot hurt each other. Whoever is out watches their own team, and the whole team shares its place
 - Buying a team back: eliminations ($300) and power crates ($200) fill a purse the team shares. J spends it on a respawn kit ($600, then $300 more each time) that comes down under a parachute everybody sees. Open it, and all of the team who are out drop in from above with a pistol. No kits once only the last pocket is left
-- Every match opens on an island: fifty people board five planes, ten in each, which cross the map on random courses. You walk about inside in first person and leave by the ramp whenever you like, or slide out at the edge. A ring on the ground shows where you will land. There are no parachutes: you hit the ground, unhurt, and leave a crater
+- Every match opens on an island: fifty people board five planes, ten in each, which cross the map on random courses. You walk about inside in first person and leave by the ramp whenever you like, or slide out at the edge. A ring on the ground shows where you will land. You fall freely until a parachute opens by itself 60 m up, or earlier when you press Jump; under it you glide a long way, and you land unhurt
 - A canyon splits the map in two halves, with a river, trails down its walls and one great suspension bridge across. Its cables and towers can be climbed
 - One large map, Meridian, with furnished houses and ten landmarks to fight through: a museum, a bath house, a pagoda, a cinema, an observatory, a bus terminal, a lodge over the creek, a lighthouse, a windmill and a fire station. Around them: a diner, a glasshouse, a graveyard, a hedge maze and a walkway through the treetops
 - Another sky every match: clear, golden evening, overcast, mist, high noon or blue hour
 - Red fuel drums that blow up and set each other off, a church bell that rings across the map when shot, crows that give away a gunfight
 - Whoever won the last match wears a crown in the next, and every match ends with awards
 - Kill streaks: drones, dogs, vehicles, lightning and heavy armour for staying alive
-- Farwake, a second map for everybody alone: a frozen dam with its turbine hall, a hamlet, a sawmill and a quarry in a snowy valley. 24 play, bots among them until four people are in; from then on there are no bots.
-- Four public matches at a time, up to 50 players each, with a place always kept for every kind that is not running: solo, teams and Farwake. They start for one person too: bots fill every place nobody took. Bots are marked everywhere, with a tag above the head that Settings can switch off, and give up their place when a person joins. Whoever arrives after the start gets the other match, or watches and plays the next one when both are running. A match starts a minute after the first person joins, and the start menu counts down to it. The start menu shows how many people and bots are in each match
+- Three public matches at a time, up to 50 players each, with a place always kept for the kind, solo or teams, that is not running. They start for one person too: bots fill every place nobody took. Bots carry no mark in the match, where it would give their place away; the kill feed, the leaderboard and the lobby say who is one. They give up their place when a person joins. Whoever arrives after the start gets the other match, or watches and plays the next one when both are running. A match starts a minute after the first person joins, and the start menu counts down to it. The start menu shows how many people and bots are in each match
 - Public matchmaking, and private matches without bots with a six-character code or link, solo or with sides to pick
 - Seasons: matches earn stars, and stars unlock uniforms, trails, craters and victory poses that change nothing about a fight. No account: a random secret in the browser stands for the player, and the server keeps only a fingerprint of it
 - Voice chat straight between browsers, off until you switch it on: everyone in the lobby, people within 25 m in a match
@@ -71,6 +70,7 @@ Set `DATA_DIR` to a folder that survives restarts, or season progress is kept in
 | Build, and stop building | Q | D-pad left |
 | While building: choose a piece, place, turn | 1 to 7 or mouse wheel, left click, R or right click | RB / LB, RT, X |
 | Large map | M | |
+| Ping what you look at for your team; twice for an enemy | middle mouse or Y | |
 | Scoreboard | Tab | Back |
 
 Phones and tablets get on-screen controls.
@@ -101,7 +101,7 @@ Kills without dying earn rewards. They wait until you call them in with B, oldes
 | 3 | ATV | A quad bike, delivered under you |
 | 4 | Attack Dog | Hunts the nearest enemy for 45 seconds |
 | 5 | Lightning Strike | A real bolt where you are looking. A roof stops it |
-| 6 | Car | Fast, armoured, and hard on anyone in front of it |
+| 6 | Scout Car | An open four-by-four: quick, and hard on anyone in front of it |
 | 7 | Sentry Gun | Stands where you put it for a minute and fires at anyone it sees |
 | 8 | Strike Drone | You fly it, and fire sets it off. Your body stays behind |
 | 9 | EMP | Everybody else's machines go dead and their rewards stay silent for 15 seconds |
@@ -112,7 +112,7 @@ Kills without dying earn rewards. They wait until you call them in with B, oldes
 
 Whoever a reward is after is told so, and from which side. Everything that stands or flies can be shot down, explosions hurt dogs and machines, and walls you build stop them. A sentry fires at the piece you hid behind, and a car flattens it. In a drone, Space climbs, C sinks, Shift is faster, and E leaves it.
 
-Steer with A and D; the view turns with the vehicle and the mouse looks around. Hold Shift for the turbo. Space hops, and held it slides. C is the horn. Vehicles bounce off walls and hard landings, and turn in the air. They have weight: a car sends an ATV flying, a hit on the tail spins it, and parked ones are knocked into the next. A hard crash hurts, a harder one throws you out, and a drum of fuel in the way goes up. Jump out at speed and yours rolls on without you. Press E to get out. Fourteen stand on the map at the start of a public match, shown on the map, and anyone can take one that is parked.
+Steer with A and D; the view turns with the vehicle and the mouse looks around. Hold Shift for the turbo. Space pulls the handbrake, and the two light ones hop with it. C is the horn. Vehicles bounce off walls and hard landings, and turn in the air. Five kinds stand around: the ATV and the Dirt Bike are quick and leave you in the open, the Scout Car is the all-rounder, the SUV takes more off a bullet, and the Cargo Truck is slow, heavy and the best cover. They have weight: a truck sends an ATV flying, a hit on the tail spins it, and parked ones are knocked into the next. A hard crash hurts, a harder one throws you out, and a drum of fuel in the way goes up. Jump out at speed and yours rolls on without you. Press E to get out. Fourteen stand on the map at the start of a public match, shown on the map, and anyone can take one that is parked.
 
 ## Tests
 

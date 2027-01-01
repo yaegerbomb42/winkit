@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { CRATER_TINTS } from "./looks";
-import { CABIN, DIVE, EV, MODE, PLANES, TICK_RATE, aloft, clamp, flightTime, lerp, planeAt, tipping, type EntitySample, type Flight, type ServerMessages, type SimState, type Vec3 } from "@winkit/shared";
+import { CABIN, CHUTE, DIVE, EV, MODE, PLANES, TICK_RATE, aloft, clamp, flightTime, lerp, planeAt, tipping, type EntitySample, type Flight, type ServerMessages, type SimState, type Vec3 } from "@winkit/shared";
 import type { AudioSystem } from "./audio";
 import { sinceCountdown } from "./boarding";
 import type { MatchState } from "./net";
@@ -14,10 +14,12 @@ const BEYOND = 14, HEARD = 260;
 /** Metres from a crash within which it is drawn at all, drawn in full, and felt. */
 const CRASH = { seen: 260, full: 70, felt: 42 } as const;
 const UP = new THREE.Vector3(0, 1, 0);
+/** Slower than this nobody is shaken: they came down under a parachute. */
+const HARD = 18;
 /** Metres around my own feet that stay clear of dust, or I would see nothing at all. */
 const OWN = 2.2;
 /** How far the camera stays behind a plane I watch, and behind somebody falling. */
-export const CHASE = { plane: 27, dive: 5.6 } as const;
+export const CHASE = { plane: 27, dive: 5.6, chute: 9, /** Under a parachute the camera goes no further over their head than this, in radians, or there would be cloth in the way. */ over: 0.8 } as const;
 /** Sitting in a plane, as far as anybody can tell from outside. */
 export const seated = (e: Pick<EntitySample, "y" | "flags">, dive: number): boolean => e.y > PLANES.low - 3 && !(e.flags & dive);
 
@@ -28,7 +30,7 @@ export class DropShow {
   /** Whoever I saw aboard, and how much of my plane's head start they are still drawn with. */ private mates = new Map<number, number>();
   constructor(private view: View, private audio: AudioSystem) { this.island = new Island(view.scene, view.quality); }
 
-  reset(): void { this.flight = null; this.mine = -1; this.clock.reset(); this.poses = []; this.lean = null; this.mates.clear(); this.island.close(); this.view.craters?.clear(); this.view.planes?.show([], 0); this.quiet(); }
+  reset(): void { this.flight = null; this.mine = -1; this.clock.reset(); this.poses = []; this.lean = null; this.mates.clear(); this.island.close(); this.view.craters?.clear(); this.view.chutes?.clear(); this.view.planes?.show([], 0); this.quiet(); }
   private quiet(): void { this.audio.loop("drone", 0); this.audio.loop("rush", 0); }
   set(f: Flight | null, me: number): void { this.flight = f; this.mine = f ? f.seats.findIndex((l) => l.includes(me)) : -1; this.clock.reset(); }
   /** Planes for the little map. */
@@ -78,7 +80,7 @@ export class DropShow {
   /** The speed of the floor somebody aboard stands on. */
   carried(e: EntitySample, dive: number): { x: number; z: number } | null { const c = this.course; return c && this.inside && seated(e, dive) ? { x: c.dx * PLANES.speed, z: c.dz * PLANES.speed } : null; }
   private sounds(up: SimState | null): void {
-    const c = this.view.camera.position, near = this.poses.reduce((d, p) => Math.min(d, Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z)), HEARD), fall = up?.mode === MODE.dive ? Math.hypot(up.vx, up.vy, up.vz) / DIVE.head : 0;
+    const c = this.view.camera.position, near = this.poses.reduce((d, p) => Math.min(d, Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z)), HEARD), fall = up && up.mode !== MODE.seat ? Math.hypot(up.vx, up.vy, up.vz) / DIVE.head : 0;
     this.audio.loop("drone", 0.42 * (1 - near / HEARD) ** 1.6, up?.mode === MODE.seat ? 1 : 0.9); this.audio.loop("rush", up ? (up.mode === MODE.seat ? 0.12 : 0.14 + 0.66 * fall * fall) : 0, 0.8 + fall * 0.6);
   }
 
@@ -87,19 +89,20 @@ export class DropShow {
   /** What my own body did this tick. Gives back how hard to shake the view, 0 for not at all. */
   events(ev: number, s: SimState, speed: number): number {
     if (ev & EV.bail) { this.audio.play("hatch", 0.8); this.audio.play("jump", 0.7, 0.7); return 0.35; }
-    if (!(ev & EV.crash)) return 0; this.view.effects.crash(s, speed, 1, OWN); this.audio.play("crash", 0.95, 1.02 - speed / 260); this.audio.play("land", 0.8, 0.6); this.audio.deafen(clamp(speed / 60, 0.3, 0.75)); return clamp(speed / 28, 0.7, 1.7);
+    if (ev & EV.chute) { this.audio.play("jump", 1, 0.45); this.audio.play("hatch", 0.3, 1.5); return 0.55; }
+    if (!(ev & EV.crash)) return 0; this.view.effects.crash(s, speed, 1, OWN); this.audio.play("land", 0.9, 0.7); if (speed < HARD) return 0.3; this.audio.play("crash", 0.95, 1.02 - speed / 260); this.audio.deafen(clamp(speed / 60, 0.3, 0.75)); return clamp(speed / 28, 0.7, 1.7);
   }
   /** Somebody hit the ground. Gives back how much of it is felt here. */
   /** `style` is the crater somebody chose, by its number. */
   crater(m: ServerMessages["crater"], me: number, style = 0): number {
     this.view.craters.add(m, m.speed, CRATER_TINTS[style]); if (m.id === me) return 0; const c = this.view.camera.position, d = Math.hypot(m.x - c.x, m.y - c.y, m.z - c.z);
-    if (d < CRASH.seen) this.view.effects.crash(m, m.speed, d < CRASH.full ? 1 : 0.4); this.audio.at("crash", m, 0.85, 170, 0.94 + Math.random() * 0.12); return d < CRASH.felt ? 0.6 * (1 - d / CRASH.felt) : 0;
+    if (d < CRASH.seen) this.view.effects.crash(m, m.speed, d < CRASH.full ? 1 : 0.4); if (m.speed < HARD) { this.audio.at("land", m, 1, 60, 0.7); return 0; } this.audio.at("crash", m, 0.85, 170, 0.94 + Math.random() * 0.12); return d < CRASH.felt ? 0.6 * (1 - d / CRASH.felt) : 0;
   }
   /** What to press, and how much sky is left. */
-  hint(s: SimState, ground: number): string {
+  hint(s: SimState, ground: number, jump: string): string {
     if (s.mode === MODE.seat) return s.modeT < CABIN.tip ? "The pilot has had enough of you" : `Walk off the ramp to jump. Everybody out in ${Math.ceil(s.modeT - CABIN.tip + 1)} s`;
-    if (s.mode !== MODE.dive) return ""; return `${Math.max(0, Math.round(ground))} m. Steer the ring to where you want to land`;
+    if (!aloft(s)) return ""; const up = `${Math.max(0, Math.round(ground))} m. `; return up + (s.mode === MODE.chute ? "Look ahead to glide far, down to land sooner" : `Your parachute opens at ${CHUTE.open} m, or now with ${jump}`);
   }
 }
 /** Degrees added to the view on the way down: the faster, the wider. */
-export const rushFov = (s: SimState): number => s.mode === MODE.dive ? lerp(2, 20, clamp(-s.vy / DIVE.head, 0, 1)) : 0;
+export const rushFov = (s: SimState): number => aloft(s) && s.mode !== MODE.seat ? lerp(2, 20, clamp(-s.vy / DIVE.head, 0, 1)) : 0;

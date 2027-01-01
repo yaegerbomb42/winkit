@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } fr
 import { join, relative, resolve } from "node:path";
 
 const LIMIT = { startMb: 50, mobileMb: 20, files: 1500 }, root = resolve(import.meta.dirname, ".."), out = join(root, "client/dist-portal"), zip = join(root, "portal/winkit-crazygames.zip");
-if (["meridian", "farwake"].some((id) => !existsSync(join(root, `client/public/${id}.light`)))) execFileSync("npm", ["run", "bake"], { cwd: root, stdio: "inherit" });
+if (["meridian"].some((id) => !existsSync(join(root, `client/public/${id}.light`)))) execFileSync("npm", ["run", "bake"], { cwd: root, stdio: "inherit" });
 execFileSync("npm", ["run", "build", "-w", "client", "--", "--outDir", "dist-portal", "--emptyOutDir"], { cwd: root, stdio: "inherit", env: { ...process.env, VITE_PORTAL: "crazygames", BASE_PATH: "./", VITE_SERVER_URL: process.env.VITE_SERVER_URL ?? "https://winkit.live" } });
 
 const files = readdirSync(out, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)), mb = files.reduce((n, f) => n + statSync(f).size, 0) / 1048576;

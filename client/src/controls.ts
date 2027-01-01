@@ -2,7 +2,7 @@
 export const actions: Record<string, string> = {
   KeyW: "Forward", KeyS: "Back", KeyA: "Left", KeyD: "Right", Space: "Jump", KeyC: "Crouch",
   KeyE: "Use", KeyR: "Reload / turn piece", KeyT: "Swap weapon", KeyQ: "Build", KeyI: "Inspect",
-  KeyB: "Streak", KeyH: "Class", KeyJ: "Buy back", KeyN: "Throw camera", KeyK: "View camera", KeyM: "Map", KeyV: "Voice",
+  KeyB: "Streak", KeyH: "Class", KeyJ: "Buy back", KeyN: "Throw camera", KeyK: "View camera", KeyY: "Ping", KeyM: "Map", KeyV: "Voice",
   KeyF: "Power 1", KeyX: "Power 2", KeyZ: "Power 3", KeyG: "Power 4",
 };
 const positions = ["Space", ...Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ", c => "Key" + c)];

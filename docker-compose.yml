@@ -6,17 +6,14 @@ services:
       context: .
       args:
         WINKIT_RELEASE: ${WINKIT_RELEASE:-}
-        VITE_FARWAKE: ${FARWAKE:-0}
     restart: unless-stopped
     init: true
     ports: ["127.0.0.1:${WINKIT_PORT:-2567}:2567"]
     environment:
-      LOBBIES: ${LOBBIES:-4}
+      LOBBIES: ${LOBBIES:-3}
       PRIVATE_ROOMS: ${PRIVATE_ROOMS:-2}
       WORKERS: ${WORKERS:-1}
       METRICS: ${METRICS:-0}
-      # Where /farwake/ is handed to. When nothing answers there, that page says so and everything else goes on
-      FARWAKE_URL: ${FARWAKE_URL:-}
       NTFY_URL: ${NTFY_URL-https://ntfy.sh/winkit}
       # How building plays; empty keeps the defaults
       BUILD_CHARGES: ${BUILD_CHARGES:-}
@@ -33,21 +30,6 @@ services:
       SHOP_COUNTRIES_OFF: ${SHOP_COUNTRIES_OFF:-BE,NL}
     volumes: [progress:/app/data]
     logging: { options: { max-size: 10m, max-file: "3" } }
-  # The other game. It has its own process, files and save, starts last, and gets what Battle Royale leaves over
-  farwake:
-    build: { context: games/farwake }
-    profiles: [farwake]
-    restart: unless-stopped
-    init: true
-    stop_grace_period: 15s
-    cpus: ${FARWAKE_CPUS:-0.8}
-    cpu_shares: 256
-    mem_limit: 640m
-    pids_limit: 128
-    environment:
-      MOST: ${FARWAKE_PLAYERS:-24}
-    volumes: [farwake:/data]
-    logging: { options: { max-size: 10m, max-file: "3" } }
   caddy:
     image: caddy:2-alpine
     profiles: [tls]
@@ -63,6 +45,4 @@ services:
 volumes:
   # Season progress and play counts. Deleting this volume deletes everybody's skins
   progress:
-  # Farwake's world: who built what, and what everybody has learned
-  farwake:
   caddy_data:

@@ -1,4 +1,4 @@
-import { BRIDGE, BTN, CABIN, CANYON, DIVE, MODE, PLANES, aloft, clamp, overGap, viaBridge, wrapAngle, type GameMap, type SimState, type SpawnPoint, type Trail, type Vec3 } from "@winkit/shared";
+import { BRIDGE, BTN, CABIN, CANYON, CHUTE, DIVE, MODE, PLANES, aloft, clamp, overGap, viaBridge, wrapAngle, type GameMap, type SimState, type SpawnPoint, type Trail, type Vec3 } from "@winkit/shared";
 import type { Spot } from "./nav";
 
 /* What a computer opponent knows about the big things on the map: the jump from the plane, the canyon and its bridge. */
@@ -8,10 +8,13 @@ const DEEP = -1.6, AT_BEND = 0.4;
 /** How far ahead of the feet the edge is looked for. */
 const EDGE = 1.3;
 /** Metres over the ground a fall is likely to carry, so nobody picks a place out of reach. */
-const REACH = 95;
+const REACH = 150;
 
 /** How often, each tick, somebody waiting in the plane looks elsewhere, and hops for no reason. */
 const FIDGET = 0.012, HOP = 0.004;
+
+/** Seconds left in the air without diving: first falling, then under the parachute. */
+const airtime = (s: SimState, up: number): number => Math.max(0.5, s.mode === MODE.chute ? up / CHUTE.fall : Math.max(0, up - CHUTE.open) / DIVE.flat + Math.min(up, CHUTE.open) / CHUTE.fall);
 
 /** The jump: when to leave the plane, and where to come down. */
 export class Jump {
@@ -20,8 +23,8 @@ export class Jump {
   /** What to do up there: which way to face, how far down to look, and what to press. Whoever follows somebody leaves right after them and comes down beside them. */
   steer(map: GameMap, s: SimState, after: SimState | null = null): { yaw: number; pitch: number; go: number; buttons: number } {
     if (s.mode === MODE.seat) return this.aboard(s, after);
-    this.at = -1; this.gaze = null; const p = (this.spot ??= this.pick(map, s, after)), dx = p.x - s.x, dz = p.z - s.z, d = Math.hypot(dx, dz), time = Math.max(0.5, (s.y - p.y) / DIVE.flat), near = d < 5;
-    return { yaw: near ? s.yaw : Math.atan2(-dx, -dz), pitch: d / time < DIVE.rush * 0.6 ? -1.1 : -0.25, go: near ? 0 : 1, buttons: 0 };
+    this.at = -1; this.gaze = null; const p = (this.spot ??= this.pick(map, s, after)), dx = p.x - s.x, dz = p.z - s.z, d = Math.hypot(dx, dz), time = airtime(s, s.y - p.y), near = d < 5, slow = s.mode === MODE.chute ? CHUTE.rush : DIVE.rush;
+    return { yaw: near ? s.yaw : Math.atan2(-dx, -dz), pitch: d / time < slow * 0.6 ? -1.1 : -0.25, go: near ? 0 : 1, buttons: 0 };
   }
   /** Looks about, hops now and then, and when the time comes walks to the back and off the ramp. */
   private aboard(s: SimState, after: SimState | null): { yaw: number; pitch: number; go: number; buttons: number } {

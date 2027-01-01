@@ -14,7 +14,7 @@ export const STREAKS: readonly StreakDef[] = [
   { id: "atv", name: "ATV", kills: 3, summary: "A quad bike, right under you." },
   { id: "dog", name: "Attack Dog", kills: 4, summary: "Hunts the nearest enemy." },
   { id: "lightning", name: "Lightning Strike", kills: 5, summary: "Strikes where you look." },
-  { id: "car", name: "Car", kills: 6, summary: "Fast, and hard on people." },
+  { id: "car", name: "Scout Car", kills: 6, summary: "An open 4x4, hard on people." },
   { id: "juggernaut", name: "Juggernaut", kills: 10, summary: "Double health for 3 minutes." },
   { id: "pack", name: "Dog Pack", kills: 11, summary: "Three dogs at once." },
   { id: "storm", name: "Thunderstorm", kills: 13, summary: "Six bolts from the sky." },
@@ -49,16 +49,19 @@ export interface VehicleDef {
   bumper: number; ram: number;
   /** Upward speed of its hop, the share of a hard landing its springs give back, and how fast it spins in the air. STUNT has the ordinary ones. */
   hop?: number; springs?: number; spin?: number;
+  /** How far in front of the middle the driver sits. */
+  sit?: number;
 }
 /** Index is `ride` in the simulation; 0 is on foot. */
 export const VEHICLES: readonly (VehicleDef | null)[] = [
   null,
-  { name: "ATV", top: 20, reverse: 7, accel: 21, brake: 26, coast: 5, circle: 2.9, grip: 19, radius: 0.62, height: 1.6, eye: 1.52, armor: 0, bumper: 1.3, ram: 8 },
-  { name: "Car", top: 29, reverse: 9, accel: 19, brake: 24, coast: 4, circle: 4, grip: 21, radius: 1, height: 1.5, eye: 1.32, armor: 0.4, bumper: 1.9, ram: 9 },
-  { name: "Hot Rod", top: 38, reverse: 10, accel: 30, brake: 26, coast: 4, circle: 4.2, grip: 15, radius: 0.95, height: 1.5, eye: 1.3, armor: 0.25, bumper: 1.9, ram: 9, hop: 6, springs: 0.5, spin: 4.6 },
-  { name: "Monster Truck", top: 27, reverse: 11, accel: 22, brake: 24, coast: 4, circle: 4.4, grip: 24, radius: 1.2, height: 2.3, eye: 2.1, armor: 0.5, bumper: 2.4, ram: 12, hop: 9.5, springs: 0.74, spin: 2.6 },
+  { name: "ATV", top: 21, reverse: 7, accel: 21, brake: 26, coast: 5, circle: 2.9, grip: 19, radius: 0.62, height: 1.6, eye: 1.52, armor: 0, bumper: 1.3, ram: 8, hop: 3.2, springs: 0.2 },
+  { name: "Scout Car", top: 29, reverse: 9, accel: 19, brake: 24, coast: 4, circle: 4, grip: 21, radius: 1, height: 1.7, eye: 1.34, armor: 0.25, bumper: 1.9, ram: 9, hop: 0, springs: 0.22, spin: 1.6 },
+  { name: "SUV", top: 32, reverse: 9, accel: 18, brake: 23, coast: 4, circle: 4.6, grip: 20, radius: 1.05, height: 1.9, eye: 1.46, armor: 0.4, bumper: 2.1, ram: 9, hop: 0, springs: 0.18, spin: 1.3 },
+  { name: "Cargo Truck", top: 24, reverse: 7, accel: 12, brake: 17, coast: 3, circle: 6.6, grip: 17, radius: 1.25, height: 2.7, eye: 2.14, armor: 0.5, bumper: 2.6, ram: 12, hop: 0, springs: 0.1, spin: 0.7, sit: 0.78 },
+  { name: "Dirt Bike", top: 34, reverse: 4, accel: 24, brake: 24, coast: 5, circle: 3.2, grip: 18, radius: 0.48, height: 1.6, eye: 1.56, armor: 0, bumper: 1.1, ram: 6, hop: 4, springs: 0.15, spin: 3 },
 ];
-export const RIDE = { none: 0, atv: 1, car: 2, hotrod: 3, monster: 4, ramSpeed: 6, ramEvery: 0.7, reach: 2.8 } as const;
+export const RIDE = { none: 0, atv: 1, car: 2, suv: 3, truck: 4, bike: 5, ramSpeed: 6, ramEvery: 0.7, reach: 2.8 } as const;
 /** A vehicle nobody is in. */
 export interface Parked { id: number; kind: number; x: number; y: number; z: number; yaw: number }
 /** One that rolls or flies by itself: id, place, heading, and 1 while it is off the ground. */

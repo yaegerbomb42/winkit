@@ -76,7 +76,7 @@ describe("vehicles", () => {
     expect(g.b.health).toBe(HEALTH - Math.round(WEAPONS[WP.rifle]!.damage.chest * (1 - VEHICLES[RIDE.car]!.armor)));
   });
   it("a rivet goes through the bodywork as if it were not there", () => {
-    const g = duel(WP.rivet); g.b.sim.ride = RIDE.monster; g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1);
+    const g = duel(WP.rivet); g.b.sim.ride = RIDE.truck; g.input(g.a, { buttons: BTN.fire, ...g.aim(g.a, g.b) }); g.ticks(1);
     expect(g.b.health).toBe(HEALTH - WEAPONS[WP.rivet]!.damage.chest);
   });
   it("a dead driver leaves the vehicle behind", () => {

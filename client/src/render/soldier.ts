@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { chassisOf } from "./vehicles";
 import { FL, POWER_HEX, WP, WEAPONS, bodyJoints, clamp, lerp, rideOf, wrapAngle, type EntitySample, type Joints, type Ladder, type WorldPhysics } from "@winkit/shared";
 import { ANKLE, B, BONES, FORE, HIP, REST, SHIN, SHOULDER, THIGH, UPPER, VARIANTS, WRIST, buildBody, buildPlates, variantOf } from "./body";
 import { FALL_TIME, fallAt, fallen } from "./fall";
@@ -121,6 +122,16 @@ export class Soldier {
       const fb = this.bones[s < 0 ? B.footL : B.footR]!; fb.position.copy(F); fb.rotation.set(-0.9, 0, 0);
     }
   }
+  /** Hanging under a parachute: hands on the risers, legs loose and trailing a little. `k` is how far they have come upright out of the fall. */ private hung = 0;
+  private dangle(e: EntitySample, J: Joints, k: number): void {
+    const t = performance.now() / 1000 + e.id, swing = Math.sin(t * 1.25) * 0.05, cb = this.bones[B.chest]!, hb = this.bones[B.hips]!, gb = this.bones[B.gun]!;
+    this.root.rotation.x = lerp(this.root.rotation.x, 0.1 + swing, k); cb.rotation.set(0.06, 0, 0); hb.rotation.set(0.1, 0, 0); gb.position.set(0.02, J.chest + 0.02, 0.24); gb.rotation.set(1.25, Math.PI / 2, 0);
+    for (const s of [-1, 1]) {
+      const sh = sv.set(s * SHOULDER[0], SHOULDER[1], 0).applyQuaternion(cb.quaternion).add(cb.position), hand = h1.set(s * 0.24, J.neck + lerp(0.1, 0.36, k), -0.1); this.reach(s, sh, hand, ha.set(-s * 0.2, 0.2, -1), pv.set(s, -0.3, 0.2).normalize());
+      const hip = sv.set(s * HIP[0], HIP[1], 0).applyQuaternion(hb.quaternion).add(hb.position), foot = h1.set(s * 0.13, 0.14 + (s > 0 ? 0.07 : 0), 0.1 + swing * s + (s > 0 ? 0.1 : 0)), F = this.limb(s < 0 ? B.thighL : B.thighR, s < 0 ? B.shinL : B.shinR, hip, foot, THIGH, SHIN, pv.set(s * 0.15, 0, -1).normalize());
+      const fb = this.bones[s < 0 ? B.footL : B.footR]!; fb.position.copy(F); fb.rotation.set(-0.5, 0, 0);
+    }
+  }
 
   /** A point of the world in body space. */
   private local(p: THREE.Vector3, e: EntitySample): THREE.Vector3 { const s = Math.sin(e.yaw), c = Math.cos(e.yaw), x = p.x - e.x, z = p.z - e.z; return p.set(x * c - z * s, p.y - e.y, x * s + z * c).divideScalar(e.size); }
@@ -177,7 +188,7 @@ export class Soldier {
     this.kick *= Math.exp(-18 * dt); this.flinch *= Math.exp(-9 * dt);
     const toward = (n: number, on: boolean | number, r: number) => n + (Number(on) - n) * ease(r);
     this.reload = toward(this.reload, f & FL.reload ? 1 : 0, 9); this.air = toward(this.air, !(f & (FL.grounded | FL.climb | FL.mantle)), 12);
-    this.run = toward(this.run, f & FL.sprint ? 1 : 0, 10); this.aim = toward(this.aim, f & FL.ads ? 1 : 0, 14); this.slide = toward(this.slide, f & FL.slide ? 1 : 0, 14); this.dive = diving ? toward(this.dive, 1, 4) : 0;
+    this.run = toward(this.run, f & FL.sprint ? 1 : 0, 10); this.aim = toward(this.aim, f & FL.ads ? 1 : 0, 14); this.slide = toward(this.slide, f & FL.slide ? 1 : 0, 14); this.dive = diving ? toward(this.dive, 1, 4) : 0; this.hung = f & FL.chute ? toward(this.hung, 1, 6) : 0;
 
     const J = bodyJoints(e, this.j), m = Math.min(1, this.speed / 1.2), limp = f & FL.limp ? 1 : 0;
     const turned = Number.isNaN(this.look) ? 0 : wrapAngle(e.yaw - this.look); this.look = e.yaw; this.t += dt; const now = this.t + e.id * 2.4, seen = this.dead < 0;
@@ -225,6 +236,8 @@ export class Soldier {
     const sR = sv.set(SHOULDER[0], SHOULDER[1], -0.018 * aimed).applyQuaternion(cb.quaternion).add(cb.position), handR = h1.copy(H.grip).applyQuaternion(gb.quaternion).add(gb.position);
     const elbowR = pv.set(0.5, -1, 0.3).normalize(), axisR = ha.set(0, 0.95, -0.3).applyQuaternion(gb.quaternion);
     if (ladder) handR.lerp(this.onLadder(e, ladder, false, 1, h2), grip); if (edge && !this.single) handR.lerp(this.onEdge(e, edge, 1, h2), hang); if (ladder || edge) { elbowR.applyAxisAngle(Y, this.legYaw); axisR.lerp(h2.set(-1, 0, 0).applyAxisAngle(Y, this.legYaw), this.single ? grip : Math.max(grip, hang)); }
+    const wheel = seat > 0 && this.dead < 0 && !(f & FL.ads) ? chassisOf(seat).seat.hand : null; gb.scale.setScalar(wheel ? 0.001 : 1); // Both hands are on the wheel, and the gun is put away, unless they aim
+    if (wheel) { handR.set(wheel[0], wheel[1], wheel[2]); axisR.set(0.2, 1, 0.2).normalize(); }
     this.reach(1, sR, handR, axisR, elbowR);
     const sL = sv.set(-SHOULDER[0], SHOULDER[1], -0.03 * aimed).applyQuaternion(cb.quaternion).add(cb.position), handL = h1.copy(H.guard).applyQuaternion(gb.quaternion).add(gb.position), axisL = (UPRIGHT.has(e.weapon) ? ha.set(0, 0.95, -0.3) : ha.set(0, 0.12, -1)).applyQuaternion(gb.quaternion);
     if (this.reload > 0.02) { // Hand travels magazine well <-> pouch
@@ -233,6 +246,7 @@ export class Soldier {
     if (THROWN.has(e.weapon)) { handL.set(-0.25, J.hip + 0.1 + bob + Math.abs(lead) * 0.05 * m, -0.24 + lead * (0.16 + this.run * 0.12)); axisL.set(0.25, 0.45, -1); } // The free arm swings against the leg
     if (ladder) handL.lerp(this.onLadder(e, ladder, false, -1, h2), grip); if (edge) handL.lerp(this.onEdge(e, edge, -1, h2), hang);
     const elbowL = (THROWN.has(e.weapon) ? pv.set(-0.2, -0.5, 1) : pv.set(-0.5, -1, 0.15)).normalize(); if (ladder || edge) { elbowL.applyAxisAngle(Y, this.legYaw); axisL.lerp(h2.set(1, 0, 0).applyAxisAngle(Y, this.legYaw), Math.max(grip, hang)); }
+    if (wheel) { handL.set(-wheel[0], wheel[1], wheel[2]); axisL.set(-0.2, 1, 0.2).normalize(); }
     this.reach(-1, sL, handL, axisL, elbowL);
 
     // ---- Legs
@@ -248,7 +262,7 @@ export class Soldier {
       if (this.slide > 0.02) foot.lerp(h2.set(side * 0.12, L ? 0.1 : 0.12, L ? -0.95 : -0.35), this.slide);
       if (ladder) foot.lerp(this.onLadder(e, ladder, true, side, h2), grip);
       if (f & FL.mantle) foot.copy(h2.set(side * (this.single ? 0.2 : 0.14), 0.35 + (L ? 0.2 : 0), this.single ? (L ? -0.34 : 0.1) : L ? -0.2 : 0.08).applyAxisAngle(Y, this.legYaw)); // One knee over first
-      if (seat && seen) foot.set(side * (seat === 1 ? 0.36 : 0.16), seat === 1 ? 0.42 : 0.66, seat === 1 ? -0.02 : -0.5);
+      if (seat && seen) { const at = chassisOf(seat).seat.foot; foot.set(side * at[0], at[1], at[2]); }
       const yaw = this.legYaw, h = sv.set(side * HIP[0], HIP[1], 0).applyQuaternion(hb.quaternion).add(hip), aimAt = lerp(yaw, loose ? yaw : yaw + clamp(wrapAngle(toes - yaw), -0.8, 0.8), 0.5);
       const knee = pv.set(side * (0.16 + crouch * 0.12) - Math.sin(aimAt), 0.15 - kneel * 1.1, -Math.cos(aimAt) * (1 - kneel * 0.35));
       const F = this.limb(L ? B.thighL : B.thighR, L ? B.shinL : B.shinR, h, foot, THIGH, SHIN, knee.normalize());
@@ -257,7 +271,7 @@ export class Soldier {
     }
     this.sink = toward(this.sink, Math.max(-0.12, lowest * 0.75), 16);
 
-    if (this.dive > 0.01) this.soar(e, J, this.dive);
+    if (this.dive > 0.01) this.soar(e, J, this.dive * (1 - this.hung)); if (this.hung > 0.01) this.dangle(e, J, this.hung);
     if (this.dead >= 0) this.collapse(dt, J.hip, cosY, sinY);
     this.muzzle.copy(H.muzzle).applyQuaternion(gb.quaternion).add(gb.position).multiplyScalar(big).applyAxisAngle(Y, e.yaw).add(this.root.position);
   }

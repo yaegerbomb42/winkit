@@ -12,9 +12,6 @@ import { profiles } from "./season/routes";
 import { shop } from "./shop/routes";
 import type { ShopSettings } from "./shop/settings";
 import { openStore } from "./season/store";
-import type { Server as Server_ } from "node:http";
-import type { Socket } from "node:net";
-import { neighbourFiles, neighbourSockets, type Neighbour } from "./neighbour";
 import { ticker, traffic } from "./ticker";
 
 export interface AppOptions { port: number; host?: string; staticDir?: string; metrics?: boolean;
@@ -24,8 +21,6 @@ export interface AppOptions { port: number; host?: string; staticDir?: string; m
   worker?: boolean;
   /** Where season progress and play counts are kept, or null for memory only. */
   dataDir?: string | null;
-  /** Where the other game is, if there is one. */
-  neighbour?: Neighbour | null;
   /** What selling skin crates needs, or null to sell nothing. */
   shop?: ShopSettings | null;
 }
@@ -68,13 +63,10 @@ export async function startServer(o: AppOptions) {
         last = { cpu: process.cpuUsage(), at: performance.now(), t };
       });
       if (!o.worker) { app.use(reports({ ntfyUrl: o.ntfyUrl ?? null })); app.use(profiles(store)); app.use(shop(store, o.shop ?? null)); }
-      if (o.neighbour) neighbourFiles(app, o.neighbour); if (o.staticDir) serveStatic(app, o.staticDir);
+      if (o.staticDir) serveStatic(app, o.staticDir);
     },
   });
   server.define("match", MatchRoom).filterBy(["mode"]); server.define(PARTY_ROOM, PartyRoom);
   await server.listen(o.port, o.host);
-  if (o.neighbour) { // The matches' own listeners stay as they are, behind ours
-    const http = (server.transport as unknown as { server: Server_ }).server, theirs = http.listeners("upgrade") as ((...a: unknown[]) => void)[], far = neighbourSockets(o.neighbour); http.removeAllListeners("upgrade"); http.on("upgrade", (q, socket, head) => { if (!far(q, socket as Socket, head)) for (const f of theirs) f.call(http, q, socket, head); });
-  }
   return server;
 }

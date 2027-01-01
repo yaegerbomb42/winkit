@@ -5,11 +5,7 @@
 .choice:hover, .choice:focus-visible { background: rgb(36 41 44 / .94); border-left-color: var(--gold); } .choice:hover > svg, .choice:focus-visible > svg { color: var(--gold); }
 .choice.quit:hover { border-left-color: var(--alert); } .choice.quit:hover > svg { color: var(--alert); }
 .btn.choice.go { min-height: 68px; padding: 0 16px 0 0; border: 0; background: linear-gradient(180deg, #f3b450, #dc9029); color: #17110a; font-size: 32px; } .btn.choice.go > svg { flex-basis: 62px; width: 62px; padding: 18px; color: #17110a; } .btn.choice.go:hover, .btn.choice.go:focus-visible { background: linear-gradient(180deg, #ffcb74, #eba33b); }
-.menu .btn.card, .menu .btn.season, .menu .btn.skins { padding: 12px 14px; border: 0; border-left: 3px solid transparent; border-radius: 0; background: var(--plate); text-align: left; } .menu .btn:is(.card, .season, .skins):hover { background: rgb(36 41 44 / .94); border-left-color: var(--gold); }
 
-.menu { grid-template-columns: minmax(290px, 350px) minmax(0, 1fr) minmax(400px, 500px); gap: 0; padding: 4vh 4vw; background: linear-gradient(90deg, rgb(9 11 12 / .88) 0, rgb(9 11 12 / .62) 27%, transparent 44%, transparent 56%, rgb(9 11 12 / .6) 72%, rgb(9 11 12 / .88) 100%), linear-gradient(0deg, rgb(9 11 12 / .7), transparent 26%); }
-.menu > .arsenal { grid-column: 3; } .menu .word { font-size: clamp(60px, 6.2vw, 88px); color: var(--bone); } .menu .lede { margin: 8px 0 14px; color: var(--gold); }
-.menu .seg button[aria-pressed=true] { background: rgb(233 162 59 / .16); box-shadow: inset 0 -2px var(--gold); } .menu .career { margin: -4px 0 14px; } .menu .field { margin-bottom: 10px; } .menu .stack { gap: 6px; } .menu .row { gap: 6px; } .menu .row .choice { gap: 4px; padding-right: 8px; }
 
 .pick h2 { display: flex; align-items: baseline; gap: 12px; } .pick h2 small { font: 400 15px/1 var(--body); color: var(--dim); } .pick h2 kbd, .belt kbd { padding: 2px 7px; border: 1px solid rgb(232 227 214 / .4); border-radius: 2px; font: 600 14px/1 var(--cond); }
 .art { display: block; width: 100%; aspect-ratio: 8 / 5; background: radial-gradient(ellipse at 50% 42%, #343c41, #1b2023 74%); }
@@ -22,10 +18,10 @@
 .kit { clear: both; } .kit summary { display: inline-block; padding: 9px 14px; background: rgb(232 227 214 / .08); color: var(--gold); font: 600 17px/1 var(--cond); cursor: pointer; list-style: none; } .kit summary::after { content: " +"; } .kit [open] summary { margin-bottom: 12px; } .kit [open] summary::after { content: " −"; } .kit summary:hover { background: rgb(232 227 214 / .14); }
 .invite strong { color: var(--bone); } .panel, .menu { scrollbar-width: thin; scrollbar-color: #4a5258 transparent; }
 
-@media (max-width: 1100px) { .menu { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); gap: 4vw; } .menu > .arsenal { grid-column: 2; } .rail { grid-template-columns: repeat(5, minmax(0, 1fr)); } .spot b { font-size: 27px; } }
-@media (max-width: 860px) { .menu { grid-template-columns: 1fr; gap: 28px; } .menu > .arsenal { grid-column: 1; } .menu .word { font-size: 76px; }
-  /* One column lies right over the soldier: dark enough to read */ .menu { background: linear-gradient(180deg, rgb(9 11 12 / .5), rgb(9 11 12 / .84) 150px); } .spot { grid-template-columns: minmax(0, min(46%, 250px)) 1fr; } }
+@media (max-width: 1100px) { .rail { grid-template-columns: repeat(5, minmax(0, 1fr)); } .spot b { font-size: 27px; } }
+@media (max-width: 860px) {
+ .spot { grid-template-columns: minmax(0, min(46%, 250px)) 1fr; } }
 @media (max-width: 480px) { .belt { grid-template-columns: 1fr; } .spot > div { padding: 8px 12px; } .spot b { font-size: 24px; } .spot p { font-size: 15px; } }
-@media (max-height: 760px) and (min-width: 861px) { .menu { align-items: start; } .choice { min-height: 40px; } .btn.choice.go { min-height: 54px; } .rail { margin-bottom: 14px; } .belt li { padding: 7px 12px; } }
-@media (max-height: 620px) { .menu .choice { min-height: 36px; } .menu .choice.go { min-height: 46px; } }
+@media (max-height: 760px) and (min-width: 861px) { .choice { min-height: 40px; } .btn.choice.go { min-height: 54px; } .rail { margin-bottom: 14px; } .belt li { padding: 7px 12px; } }
+
 @media (prefers-reduced-motion: reduce) { .spot .art, .spot > div { animation: none; } }

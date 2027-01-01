@@ -2,6 +2,7 @@ import { isRude } from "./names";
 import type { ThingRow } from "./things";
 import type { BuildRules, PieceRow, Place, Refusal } from "./building";
 import type { MatchSettings } from "./constants";
+import type { Ping, PingSpot } from "./pings";
 import type { KitState } from "./classes";
 import type { Purse } from "./buyback";
 import type { Crate } from "./crates";
@@ -9,7 +10,7 @@ import type { ChatLine } from "./chat";
 import type { CameraRow, LethalAct } from "./lethals";
 import type { ClassSetup } from "./loadout";
 import type { EntitySample } from "./codec";
-import type { KillClip, PackedClip } from "./killcam";
+import type { PackedClip } from "./killcam";
 import type { Flight } from "./planes";
 import type { Flyer, Resting } from "./projectile";
 import type { Danger, RigRow, Shell, Wreck } from "./callins";
@@ -33,6 +34,8 @@ export interface JoinOptions extends TeamJoin { name?: string; private?: boolean
 export interface ServerMessages {
   welcome: { id: number; /** Furniture that is no longer where the map puts it. */ strays: ThingRow[]; chat: ChatLine[]; cams: CameraRow[]; smoke: SmokeRow[]; tick: number; build: number; axes: Resting[]; /** Items that are taken right now. */ gone: number[]; zone: Zone | null; drops: Drop[]; parked: Parked[]; earned: number[]; crates: Crate[]; /** Fuel drums that are gone. */ burnt: number[]; /** The planes, while they are in the air. */ flight: Flight | null; /** What people have built, the rules of it, and when you have all your charges again. */ pieces: PieceRow[]; rules: BuildRules; full: number };
   spawn: { x: number; y: number; z: number; yaw: number };
+  /** Somebody on your team points at something. */
+  ping: Ping;
   hit: { region: number; damage: number; kill: boolean; victim: number };
   hurt: { from: number; x: number; z: number; damage: number; region: number };
   kill: { killer: number; victim: number; region: number; distance: number; weapon: number; /** Players still standing, and how many sides they are: in teams, teams. */ left: number; sides: number };
@@ -97,7 +100,7 @@ export interface ServerMessages {
   purse: Purse;
   /** A respawn kit was opened: these are in the match again. */
   back: { team: number; by: number; ids: number[] };
-  end: { winner: number; /** The team that won; 0 where everybody is on their own. */ team: number; reason: "time" | "last"; clip: KillClip | null; /** The winner where they stood at the end, then up to three of their team who were still up. */ stage: EntitySample[]; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
+  end: { winner: number; /** The team that won; 0 where everybody is on their own. */ team: number; reason: "time" | "last"; clip: PackedClip | null; /** The winner where they stood at the end, then up to three of their team who were still up. */ stage: EntitySample[]; /** What people were best at. */ awards: { id: number; title: string; detail: string }[] };
   /** What the match brought you, as soon as your place is known. */
   progress: Progress;
   notice: { text: string };
@@ -134,6 +137,8 @@ export interface ClientMessages {
   /** Put this up here. The server finds the exact height and may refuse. */
   build: Place;
   voice: { on: boolean };
+  /** Look at this: for my team. */
+  ping: PingSpot;
   /** Something else was put on: the server looks up what. */
   look: Record<string, never>;
   rtc: { to: number; data: unknown };
@@ -143,7 +148,7 @@ export interface ClientMessages {
   lethal: { act: LethalAct };
 }
 /** Raise this when the map, movement or messages change: a page and a server that disagree refuse to play together. */
-export const PROTOCOL_VERSION = 30;
+export const PROTOCOL_VERSION = 32;
 export interface Drop { id: number; weapon: number; /** What is still on it. */ fit: number; ammo: number; x: number; y: number; z: number; /** Left by somebody who died, not traded in. */ fallen: boolean }
 /** As long as the longest name on CrazyGames. */
 export const NAME_LENGTH = 20;

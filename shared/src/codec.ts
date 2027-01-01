@@ -2,6 +2,7 @@ import { SIM_FIELDS, type Command, type SimState } from "./sim";
 import { clamp, wrapAngle } from "./math";
 import type { Pose } from "./hitboxes";
 import { NOISE_CELL, type Noise } from "./noise";
+import { VEHICLES } from "./streaks";
 
 /** Message ids for the binary channel. Everything low-rate goes through Colyseus state or JSON messages. */
 export const MSG = { command: 1, snapshot: 2 } as const;
@@ -66,13 +67,15 @@ export function readCommand(b: Uint8Array): Command | null {
 export const FL = {
   grounded: 1, slide: 2, mantle: 4, climb: 8, ads: 16, reload: 32, sprint: 64, limp: 128,
   flash: 256, mega: 512, protected: 1024, shield: 2048, crouch: 4096, atv: 8192, car: 16384, juggernaut: 32768,
-  /** Falling from a plane. */ dive: 65536, /** Leaning on it. */ horn: 131072, /** Steps that carry less far. */ quiet: 1 << 22,
+  /** Falling from a plane, and doing so under a parachute. */ dive: 65536, chute: 1 << 19, /** Leaning on it. */ horn: 131072, /** Steps that carry less far. */ quiet: 1 << 22,
   /** Third part of the vehicle's number, see rideFlags. */ truck: 1 << 18,
 } as const;
 export interface EntitySample extends Pose { id: number; flags: number; weapon: number; /** What is on that weapon, packed. */ fit?: number; /** Which way their vehicle points, when they are in one. */ head?: number }
 const RIDING = FL.atv | FL.car | FL.truck;
 /** Which vehicle, spread over three flags: the number of its kind in binary. */
 export const rideFlags = (kind: number): number => (kind & 1 ? FL.atv : 0) | (kind & 2 ? FL.car : 0) | (kind & 4 ? FL.truck : 0);
+/** Is this one of somebody's flags? */
+export const flagged = (flags: number, flag: number): boolean => (flags & flag) !== 0;
 export const rideOf = (flags: number): number => (flags & FL.atv ? 1 : 0) + (flags & FL.car ? 2 : 0) + (flags & FL.truck ? 4 : 0);
 /** Set on the weapon's number when two bytes about its attachments follow. A bare gun costs nothing extra. */
 const FITTED = 128;
@@ -150,3 +153,5 @@ export function writeSnapshotHead(w: Writer, tick: number, ack: number, health: 
   w.reset(); w.u32(tick); w.u32(ack); w.u16(Math.ceil(health)); w.u8(clamp(Math.ceil(shield), 0, 255)); w.u8((alive ? 1 : 0) | (self ? 2 : 0)); w.u8(clamp(Math.round(protectedT * 100), 0, 255));
   if (self) writeSim(w, self);
 }
+/** Moves a pose from the middle of a vehicle to where its driver sits: in a truck that is well in front. */
+export function inSeat(e: EntitySample): EntitySample { const sit = VEHICLES[rideOf(e.flags)]?.sit ?? 0, head = e.head ?? 0; if (sit) { e.x -= Math.sin(head) * sit; e.z -= Math.cos(head) * sit; } return e; }

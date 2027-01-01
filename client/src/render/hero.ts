@@ -5,7 +5,7 @@ import { blob } from "./lobby";
 import { Soldier } from "./soldier";
 
 /** How far the camera stands off, how high, what height it looks at, and how wide it sees. */
-const SHOT = { out: 5.2, y: 1.45, look: 1.02, fov: 32, sway: 0.22 };
+const SHOT = { out: 5.5, y: 1.5, look: 1.19, fov: 32, sway: 0.22 };
 /** Where they stand in the picture: a little left of the middle, as the right column is the wider one. */
 const ASIDE = 0.14;
 

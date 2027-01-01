@@ -28,7 +28,7 @@ export class Input {
   locked = false; scoreboard = false; /** Full map, held open or toggled. */ map = false; /** Push to talk is down. */ talk = false; touching = false;
   usingPad = false;
   onMenu: (act: "up" | "down" | "left" | "right" | "ok" | "back") => void = () => {};
-  /** Call in the next streak reward. */ onStreak: () => void = () => {}; /** Call in the class. */ onClass: () => void = () => {}; /** Buy the team back. */ onBuy: () => void = () => {}; /** Wants to look the weapon over. */ onInspect: () => void = () => {}; /** Wants to write to the others. */ onChat: () => void = () => {}; /** Throw a camera, or look through one. */ onLethal: (act: "throw" | "look") => void = () => {};
+  /** Call in the next streak reward. */ onStreak: () => void = () => {}; /** Call in the class. */ onClass: () => void = () => {}; /** Buy the team back. */ onBuy: () => void = () => {}; /** Wants to look the weapon over. */ onInspect: () => void = () => {}; /** Wants to write to the others. */ onChat: () => void = () => {}; /** Points at something. */ onPing: () => void = () => {}; /** Throw a camera, or look through one. */ onLethal: (act: "throw" | "look") => void = () => {};
   /** Previous or next player, asked for while watching. */ onWatch: (dir: -1 | 1) => void = () => {};
   onBuild: (act: BuildAct, i?: number) => void = () => {};
   /** In build mode: the trigger is down as of the last tick, or went down and up again since somebody asked. */ private placing = false; private placed = false;
@@ -51,7 +51,7 @@ export class Input {
       if (!this.locked || Math.abs(e.movementX) > 600 || Math.abs(e.movementY) > 600) return;
       this.look(e.movementX * 0.0021 * settings.sensitivity, e.movementY * 0.0021 * settings.sensitivity);
     });
-    document.addEventListener("mousedown", (e) => { this.onGesture(); if (!this.locked) return; if (this.watching) { if (e.button === 0) this.onWatch(1); if (e.button === 2) this.onWatch(-1); return; } if (e.button === 0) this.press(BTN.fire, e.timeStamp); if (e.button === 2) { if (this.building) this.onBuild("turn"); else this.pressAds(); } });
+    document.addEventListener("mousedown", (e) => { this.onGesture(); if (!this.locked) return; if (this.watching) { if (e.button === 0) this.onWatch(1); if (e.button === 2) this.onWatch(-1); return; } if (e.button === 0) this.press(BTN.fire, e.timeStamp); if (e.button === 1) { e.preventDefault(); this.onPing(); } if (e.button === 2) { if (this.building) this.onBuild("turn"); else this.pressAds(); } });
     document.addEventListener("mouseup", (e) => { if (e.button === 0) this.held &= ~BTN.fire; if (e.button === 2) this.held &= ~BTN.ads; });
     document.addEventListener("wheel", (e) => { if (!this.captured) return; e.preventDefault(); if (this.watching) return; if (this.building) this.onBuild(e.deltaY < 0 ? "prev" : "next"); else this.tap(BTN.swap, e.timeStamp); }, { passive: false });
     document.addEventListener("contextmenu", (e) => { if (this.active) e.preventDefault(); });
@@ -126,7 +126,7 @@ export class Input {
     }
     if (code === "KeyB") { if (down) this.onStreak(); return; } if (code === "KeyH") { if (down) this.onClass(); return; } if (code === "KeyJ") { if (down) this.onBuy(); return; }
     if (code === "KeyN" || code === "KeyK") { if (down) this.onLethal(code === "KeyN" ? "throw" : "look"); return; }
-    if (code === "KeyI") { if (down) this.onInspect(); return; }
+    if (code === "KeyI") { if (down) this.onInspect(); return; } if (code === "KeyY") { if (down) this.onPing(); return; }
     if (down && this.buildKey(code)) return;
     const b = KEYS[code]; if (!b) return;
     if (b === BTN.crouch && settings.toggleCrouch) { if (down) { this.crouchOn = !this.crouchOn; this.tapped |= this.crouchOn ? b : 0; } return; }
@@ -202,7 +202,7 @@ export class Input {
       this.onGesture(); if (!this.captured) return; knob = root.querySelector<HTMLElement>(".knob")!;
       const w = (e.target as HTMLElement).closest<HTMLElement>("[data-w]"); if (w) { if (this.watching) this.onWatch(w.dataset.w === "1" ? 1 : -1); return; }
       const g = (e.target as HTMLElement).closest<HTMLElement>("[data-g]"); if (g) { const [act, i] = g.dataset.g!.split(":"); this.onBuild(act as BuildAct, i === undefined ? undefined : Number(i)); return; }
-      if ((e.target as HTMLElement).closest("[data-s]")) { this.onStreak(); return; } if ((e.target as HTMLElement).closest("[data-k]")) { this.onClass(); return; } if ((e.target as HTMLElement).closest("[data-j]")) { this.onBuy(); return; } const l = (e.target as HTMLElement).closest<HTMLElement>("[data-l]"); if (l) { this.onLethal(l.dataset.l === "throw" ? "throw" : "look"); return; }
+      if ((e.target as HTMLElement).closest("[data-s]")) { this.onStreak(); return; } if ((e.target as HTMLElement).closest("[data-k]")) { this.onClass(); return; } if ((e.target as HTMLElement).closest("[data-p]")) { this.onPing(); return; } if ((e.target as HTMLElement).closest("[data-m]")) { this.map = !this.map; return; } if ((e.target as HTMLElement).closest("[data-j]")) { this.onBuy(); return; } const l = (e.target as HTMLElement).closest<HTMLElement>("[data-l]"); if (l) { this.onLethal(l.dataset.l === "throw" ? "throw" : "look"); return; }
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-b]");
       if (b && this.building && Number(b.dataset.b) === BTN.ads) { this.onBuild("turn"); return; }
       if (b) { this.touchBtn |= Number(b.dataset.b); this.tapped |= Number(b.dataset.b); this.urgent ||= performance.now(); b.classList.add("on"); if (Number(b.dataset.b) === BTN.fire && look < 0) { look = e.pointerId; px = e.clientX; py = e.clientY; } b.setPointerCapture(e.pointerId); return; }
