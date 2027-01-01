@@ -18,4 +18,4 @@ npm run play        # builds, then http://localhost:2568/farwake/ with the world
 | `npm run test:browser` | two real browsers play the loop. Needs Chrome installed; `CHROME=/path` picks another |
 | `npm run site` | Winkit with its Farwake tab and Farwake beside it, in `client/dist` |
 
-Open a second browser window, or a private one, to be a second person. Read [ARCHITECTURE](docs/ARCHITECTURE.md), [MILESTONES](docs/MILESTONES.md) and [ASSETS](docs/ASSETS.md).
+Open a second browser window, or a private one, to be a second person. Read [ARCHITECTURE](docs/ARCHITECTURE.md), [MILESTONES](docs/MILESTONES.md) [ASSETS](docs/ASSETS.md) and [HANDOFF](docs/HANDOFF.md).

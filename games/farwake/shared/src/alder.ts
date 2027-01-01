@@ -18,7 +18,9 @@ export type Look = "concrete" | "concreteWet" | "plaster" | "brick" | "steel" | 
 export interface Item { s: Solid; look: Look; /** Drawn as steps instead of a slope. */ steps?: number }
 export interface Prop { model: string; x: number; y: number; z: number; yaw: number; s?: number; pitch?: number; roll?: number }
 export interface Cache0 { id: number; x: number; y: number; z: number; yaw: number; kind: "metal" | "timber" | "aggregate" | "field" | "parts" }
-export interface Site { items: Item[]; props: Prop[]; caches: Cache0[]; lights: { x: number; y: number; z: number; c: number; i: number; d: number; powered: boolean }[] }
+/** A window pane that is gone: only pictures need it. */
+export interface Gap { along: "x" | "z"; at: number; u: number; y: number; w: number; h: number; /** Which way the room is, and its floor. */ inward: 1 | -1; floor: number }
+export interface Site { /** Panes that are gone. */ gaps?: Gap[]; items: Item[]; props: Prop[]; caches: Cache0[]; lights: { x: number; y: number; z: number; c: number; i: number; d: number; powered: boolean }[] }
 
 export const SPAWN = { x: -45, z: 15.5, yaw: -1.21 };
 export const STARTER = { x: -15.5, z: -5 };
@@ -29,7 +31,7 @@ export const HALL = { x0: 17, x1: 41, z0: -16, z1: 28, floor: 120, roof: 132 };
 
 
 export function alderReach(terrain: Terrain): Site {
-  const site: Site = { items: [], props: [], caches: [], lights: [] }, { items, props, caches, lights } = site, { b, c, prop, hull, wall, slope } = kit(site);
+  const site: Site = { items: [], props: [], caches: [], lights: [] }, { caches, lights } = site, { b, c, prop, hull, wall, slope } = kit(site);
 
   // ---- Dam
   c("concreteWet", -27, 98, -48, 31, 125.2, -43.6); c("concrete", -27, 125.2, -48, -7, 127, -43.6); c("concrete", 7, 125.2, -48, 31, 127, -43.6);
@@ -67,12 +69,12 @@ export function alderReach(terrain: Terrain): Site {
   wall("plaster", "x", z1 - 0.25, x0 + 0.5, x1 - 0.5, F, R, 0.5, [[25, 32, F, F + 5], [19, 23, 126.8, 130], [26.5, 30.5, 126.8, 130], [34, 38, 126.8, 130]]);
   wall("plaster", "x", z0 + 0.25, x0 + 0.5, x1 - 0.5, F, R, 0.5, [[19, 24, 125.7, 128.4], [27, 32, 125.7, 128.4], [35, 38.5, 125.7, 128.4]]);
   // Steel windows in the tall openings: some panes hold, most are gone
-  const pane = new Rng(77), glaze = (along: "x" | "z", at: number, u0: number, u1: number, y0: number, y1: number): void => {
+  const pane = new Rng(77), glaze = (along: "x" | "z", at: number, u0: number, u1: number, y0: number, y1: number, inward: 1 | -1): void => {
     const n = Math.max(2, Math.round((u1 - u0) / 1.02)), m = Math.max(2, Math.round((y1 - y0) / 1.12)), w = (u1 - u0) / n, h = (y1 - y0) / m, put = (look: Look, a: number, b0: number, y: number, a1: number, b1: number, yy: number): void => { if (along === "x") c(look, a, y, at + b0, a1, yy, at + b1); else c(look, at + b0, y, a, at + b1, yy, a1); };
     put("concrete", u0 - 0.12, -0.36, y0 - 0.12, u1 + 0.12, 0.36, y0 + 0.02); for (let i = 0; i <= n; i++) put("rust", u0 + i * w - 0.03, -0.045, y0 + 0.02, u0 + i * w + 0.03, 0.045, y1); for (let j = 1; j <= m; j++) put("rust", u0, -0.04, y0 + j * h - 0.05, u1, 0.04, y0 + j * h);
-    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) if (pane.next() < 0.36) put("glass", u0 + i * w + 0.03, -0.006, y0 + j * h, u0 + (i + 1) * w - 0.03, 0.006, y0 + (j + 1) * h - 0.05);
+    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) if (pane.next() < 0.36) put("glass", u0 + i * w + 0.03, -0.006, y0 + j * h, u0 + (i + 1) * w - 0.03, 0.006, y0 + (j + 1) * h - 0.05); else (site.gaps ??= []).push({ along, at, u: u0 + i * w + 0.03, y: y0 + j * h + (j ? 0 : 0.02), w: w - 0.06, h: h - 0.05, inward, floor: F });
   };
-  for (const [a, b] of [[1, 5], [8, 12], [20.5, 24.5]] as const) glaze("z", x0 + 0.25, a, b, 123, 129.6); for (const [a, b] of [[-6, -2], [1, 5], [8, 12], [15, 19], [21, 25]] as const) glaze("z", x1 - 0.25, a, b, 127, 130); for (const [a, b] of [[19, 23], [26.5, 30.5], [34, 38]] as const) glaze("x", z1 - 0.25, a, b, 126.8, 130);
+  for (const [a, b] of [[1, 5], [8, 12], [20.5, 24.5]] as const) glaze("z", x0 + 0.25, a, b, 123, 129.6, 1); for (const [a, b] of [[-6, -2], [1, 5], [8, 12], [15, 19], [21, 25]] as const) glaze("z", x1 - 0.25, a, b, 127, 130, -1); for (const [a, b] of [[19, 23], [26.5, 30.5], [34, 38]] as const) glaze("x", z1 - 0.25, a, b, 126.8, 130, -1);
   // Piers, a plinth, a cornice and the pipes that take rain off the roof
   for (const z of [z0 + 0.4, -8, -1, 6.5, 13.2, 18.8, z1 - 0.4]) { if (z === 13.2) continue; c("concrete", x0 - 0.28, F - 0.6, z - 0.5, x0 + 0.02, R - 0.5, z + 0.5); } for (const [a, b] of [[z0, -5.9], [-4.1, 14.3], [17.3, z1]] as const) c("concrete", x0 - 0.14, F - 0.6, a, x0 + 0.02, F + 0.75, b); c("concrete", x0 - 0.4, R - 0.5, z0 - 0.4, x0 + 0.02, R - 0.08, z1 + 0.4); c("concrete", x0 - 0.4, R - 0.5, z1 - 0.02, x1 + 0.4, R - 0.08, z1 + 0.4);
   for (const x of [x0 + 0.5, 24, 33, x1 - 0.5]) c("concrete", x - 0.45, F - 0.6, z1 - 0.02, x + 0.45, R - 0.5, z1 + 0.26); for (const z of [-7.25, 7.2, 19.55]) { c("rust", x0 - 0.22, F + 0.3, z - 0.07, x0 - 0.08, R - 0.4, z + 0.07); for (const y of [122, 125, 128]) c("rust", x0 - 0.25, y, z - 0.1, x0, y + 0.06, z + 0.1); }
@@ -141,7 +143,7 @@ export function alderReach(terrain: Terrain): Site {
   const cache = (kind: Cache0["kind"], x: number, y: number, z: number, yaw = 0): void => { caches.push({ id: caches.length + 1, x, y, z, yaw, kind }); };
   cache("metal", -23.9, 120, -14.9, 0.3); cache("timber", -20.2, 120, 2.6, 1.1); cache("aggregate", -14.4, 120, -12.8, 0.2); cache("field", -99.4, ly, 31, 0);
   cache("metal", 19.3, F, 21.6, 0.2); cache("parts", 30.6, 124.5, -13.2, 0); cache("timber", 35.4, F, -13.4, 0.4); cache("aggregate", 15.4, 120, 33.4, 0.8); cache("field", 14.6, 120, 53.7, 0); cache("metal", 21.3, 120.16, 45.4, -0.1); cache("parts", 52.8, 123.6, -24, 0); cache("field", 12.1, 127, -44.4, 0); cache("timber", 36.6, 120, 50.8, 0.5); cache("parts", 24, F, -14.6, 0);
-  return { items, props, caches, lights };
+  return site;
 }
 const lerpN = (a: number, b: number, t: number): number => a + (b - a) * t;
 

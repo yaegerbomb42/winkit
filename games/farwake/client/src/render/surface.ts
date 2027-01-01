@@ -60,4 +60,3 @@ export function builtMaterial(s: Surfaces, o: { name?: string; ghost?: boolean }
     rough: `roughnessFactor = gRough; metalnessFactor = gMetal;`, normal: `normal = normalize((viewMatrix * vec4(gNorm, 0.)).xyz) * faceDirection;`,
   });
 }
-export function glassMaterial(): THREE.MeshStandardMaterial { return dress(new THREE.MeshStandardMaterial({ color: 0x1b2422, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide }), { name: "glass", color: `{ vec3 P = fwWorld(); vec2 u = vec2(P.x + P.z, P.y); float g = fwFbm(u * 1.3), d = fwFbm(u * vec2(6., .7)); diffuseColor.a = clamp(.2 + g * .5 + d * .28, .15, .85); diffuseColor.rgb = mix(vec3(.02, .028, .026), vec3(.16, .15, .125), g * d * 2.); }`, rough: `roughnessFactor = mix(.06, .6, fwFbm(vec2(fwWorld().x + fwWorld().z, fwWorld().y) * 1.3));` }); }

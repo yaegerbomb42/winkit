@@ -1,8 +1,9 @@
 import * as THREE from "three";
-import type { Item, Look } from "../../../shared/src/alder.ts";
+import type { Gap, Item, Look } from "../../../shared/src/alder.ts";
 import type { Solid } from "../../../shared/src/collide.ts";
 import { hash2 } from "../../../shared/src/rng.ts";
-import { builtMaterial, glassMaterial, LOOKS, type Surfaces } from "./surface.ts";
+import { drawGlass } from "./glass.ts";
+import { builtMaterial, LOOKS, type Surfaces } from "./surface.ts";
 
 /** Collects boxes with worn, slightly rounded edges into one shape. */
 export class Boxes {
@@ -26,14 +27,14 @@ export class Boxes {
 }
 const axesOf = (s: Solid): [number[], number[], number[]] => (s.m ? [[...s.m.slice(0, 3)], [...s.m.slice(3, 6)], [...s.m.slice(6, 9)]] : [[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
 /** Everything solid at a place, drawn. In squares of 24 m, so what is behind you costs nothing. */
-export function drawItems(items: readonly Item[], surfaces: Surfaces): THREE.Group {
-  const g = new THREE.Group(); g.name = "built"; const built = builtMaterial(surfaces), glass = glassMaterial(), cells = new Map<string, Boxes>(), panes = new Boxes();
+export function drawItems(items: readonly Item[], surfaces: Surfaces, gaps: readonly Gap[] = []): THREE.Group {
+  const g = new THREE.Group(); g.name = "built"; const built = builtMaterial(surfaces), cells = new Map<string, Boxes>(), panes: Solid[] = [];
   items.forEach((it, n) => {
-    if (it.look === "none") return; const s = it.s, seed = (hash2(n, 3, 9) % 1000) / 1000; if (it.look === "glass") { panes.add(s, "glass", seed, 0); return; }
+    if (it.look === "none") return; const s = it.s, seed = (hash2(n, 3, 9) % 1000) / 1000; if (it.look === "glass") { panes.push(s); return; }
     const k = `${Math.floor(s.x / 24)},${Math.floor(s.z / 24)}`; let b = cells.get(k); if (!b) cells.set(k, (b = new Boxes()));
     if (it.steps) { const [X, Y, Z] = axesOf(s), run = s.hz * 2, tread = run / it.steps; for (let i = 0; i < it.steps; i++) { const t = -s.hz + (i + 0.5) * tread; b.add({ ...s, m: null, x: s.x + Z[0]! * t + Y[0]! * s.hy, y: s.y + Z[1]! * t + Y[1]! * s.hy - 0.02, z: s.z + Z[2]! * t + Y[2]! * s.hy, hx: s.hx, hy: 0.02, hz: tread * Math.hypot(Z[0]!, Z[2]!) * 0.56 }, "grating", seed, 0.004); } for (const e of [-1, 1]) b.add({ ...s, x: s.x + X[0]! * e * s.hx, y: s.y + X[1]! * e * s.hx - 0.05, z: s.z + X[2]! * e * s.hx, hx: 0.03, hy: 0.13 }, "steelGreen", seed, 0.006); return; }
     b.add(s, it.look, seed, it.look === "corrugated" || it.look === "grating" ? 0 : it.look === "wood" ? 0.006 : it.look === "concrete" || it.look === "concreteWet" ? 0.028 : 0.012);
   });
   for (const b of cells.values()) { const m = new THREE.Mesh(b.geometry(), built); m.castShadow = m.receiveShadow = true; g.add(m); }
-  if (panes.count) { const m = new THREE.Mesh(panes.geometry(), glass); m.renderOrder = 5; g.add(m); } return g;
+  const glass = drawGlass(panes, gaps); if (glass) g.add(glass); return g;
 }

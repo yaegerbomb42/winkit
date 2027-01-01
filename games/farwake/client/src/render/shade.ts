@@ -37,6 +37,8 @@ export function installShade(): void {
 #ifndef FW_NO_FOG
   { vec3 fwEye = cameraPosition, fwP = vFwPos; float m = fwMist(fwEye + fwOrigin, fwP + fwOrigin); vec3 d = normalize(fwP - fwEye); vec3 air = fwAir(vec3(d.x, max(d.y, 0.) * .6 + .015, d.z)); gl_FragColor.rgb = mix(gl_FragColor.rgb, air, m); }
 #endif`;
+  // Rough ground and leaves shade their own glancing shine: without this, grass against the sun turns white
+  C.lights_physical_fragment = `${C.lights_physical_fragment!}\nmaterial.specularF90 *= mix( 1., .1, smoothstep( .3, .8, material.roughness ) );`;
   // The sky lights what can see it. What cannot gets a little back from the surfaces around it.
   C.lights_fragment_maps = C.lights_fragment_maps!
     .replace("irradiance += getIBLIrradiance( geometryNormal );", /* glsl */ `
