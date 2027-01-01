@@ -14,15 +14,19 @@ Evidence is a test, a run of the `farwake` workflow or a picture drawn by the re
 
 ## 3. Visual standard: under way
 - Station, gorge, river, forest, rifle in 33 parts, hands, people with recorded steps, machines.
-- Prototype quality: near spruce sprays read as flat shapes, bracken, the trail's edges, the snow, dead bodies, no falling leaves, little glass in the hall, no first-person healing.
-- Next: better needles close up, then the art review against photographs.
+- Spruce shoots carry needles all the way round, bark has plates and cracks with relief, stems stand on roots, snow lies in the low places and shows the wind.
+- Prototype quality: the trail edges, no falling leaves, little glass in the hall, no first-person healing.
+- Next: the art review against photographs.
 
 ## 4. Expand: started
 - Endless valleys, three kinds of country, streaming and the atlas work.
 - Villages, sawmills, quarries, substations, relays and camps stand in most 384 m squares, on levelled ground, with stores, cover and some workbenches. `tests/finds.test.ts`.
-- Next: more to survive, salvage events away from the station, voice.
+- Cold and wet (`shared/src/climate.ts`): weather, height, wind-free roofs, swimming and fires move a body's warmth. A cold body stops mending, slows, and at nothing left loses health. The Fire shape burns 6 minutes per 5 timber, 20 at most, faster in rain.
+- Sealed crates: every 12 minutes one is called at a place 180 to 1500 m from somebody, under orange smoke that shows across a valley. Opening takes 30 s alone, 60 s in company, and everybody hears it. `tests/cold.test.ts`.
+- Next: voice.
 
-## 5. Harden: not started
+## 5. Harden: started
+- Daily copies of the world and one before each save format, restored in a test (`tests/server.test.ts`).
 - Frame times on the M4 Max, 16 and 32 people, loss and delay, backups restored, save versions.
 
 ## 6. Review: not started

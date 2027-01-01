@@ -10,10 +10,10 @@ export interface Body {
   x: number; y: number; z: number; vx: number; vy: number; vz: number; yaw: number; pitch: number;
   crouch: number; ground: number; /** Steps since the ground was left. */ air: number; slide: number; lean: number; held: number; swim: number;
   /** 0 when not climbing, else how far along. */ mt: number; md: number; mx: number; my: number; mz: number; nx: number; ny: number; nz: number;
-  ads: number; ammo: number; reserve: number; /** 1 with a round in the chamber. */ load: number; magOut: number; wait: number; kp: number; ky: number; shots: number; heal: number; busy: number;
+  ads: number; ammo: number; reserve: number; /** 1 with a round in the chamber. */ load: number; magOut: number; wait: number; kp: number; ky: number; shots: number; heal: number; busy: number; /** 0 to 1: cold makes the legs heavy. */ cold: number;
 }
-export const BODY_KEYS = ["x", "y", "z", "vx", "vy", "vz", "yaw", "pitch", "crouch", "ground", "air", "slide", "lean", "held", "swim", "mt", "md", "mx", "my", "mz", "nx", "ny", "nz", "ads", "ammo", "reserve", "load", "magOut", "wait", "kp", "ky", "shots", "heal", "busy"] as const satisfies readonly (keyof Body)[];
-export const newBody = (x: number, y: number, z: number, yaw = 0): Body => ({ x, y, z, vx: 0, vy: 0, vz: 0, yaw, pitch: 0, crouch: 0, ground: 1, air: 0, slide: 0, lean: 0, held: 0, swim: 0, mt: 0, md: 0, mx: 0, my: 0, mz: 0, nx: 0, ny: 0, nz: 0, ads: 0, ammo: 20, reserve: 80, load: 0, magOut: 0, wait: 0, kp: 0, ky: 0, shots: 0, heal: 0, busy: 0 });
+export const BODY_KEYS = ["x", "y", "z", "vx", "vy", "vz", "yaw", "pitch", "crouch", "ground", "air", "slide", "lean", "held", "swim", "mt", "md", "mx", "my", "mz", "nx", "ny", "nz", "ads", "ammo", "reserve", "load", "magOut", "wait", "kp", "ky", "shots", "heal", "busy", "cold"] as const satisfies readonly (keyof Body)[];
+export const newBody = (x: number, y: number, z: number, yaw = 0): Body => ({ x, y, z, vx: 0, vy: 0, vz: 0, yaw, pitch: 0, crouch: 0, ground: 1, air: 0, slide: 0, lean: 0, held: 0, swim: 0, mt: 0, md: 0, mx: 0, my: 0, mz: 0, nx: 0, ny: 0, nz: 0, ads: 0, ammo: 20, reserve: 80, load: 0, magOut: 0, wait: 0, kp: 0, ky: 0, shots: 0, heal: 0, busy: 0, cold: 0 });
 export interface Shot { x: number; y: number; z: number; dx: number; dy: number; dz: number; n: number }
 export interface StepOut { shots: Shot[]; /** Speed of a hard landing, else 0. */ landed: number; dry: boolean; jumped: boolean; climbed: number; magOut: boolean; magIn: boolean; slid: boolean }
 export const newOut = (): StepOut => ({ shots: [], landed: 0, dry: false, jumped: false, climbed: 0, magOut: false, magIn: false, slid: false });
@@ -46,7 +46,7 @@ export function step(s: Body, c: Command, g: Stats, space: Space, out: StepOut):
 
   // Speed on the ground and in the air
   const run = !!(b & BTN.sprint) && mz > 0.3 && s.ads < 0.3 && s.crouch < 0.4 && s.heal <= 0;
-  let top = s.swim ? 2.1 : s.crouch > 0.5 ? SNEAK : run ? RUN : WALK; top *= paceOf(g) * (1 - s.ads * 0.42) * (s.heal > 0 ? 0.6 : 1); if (deep > 0.35 && !s.swim) top *= 0.68; if (mz < -0.1) top *= 0.86;
+  let top = s.swim ? 2.1 : s.crouch > 0.5 ? SNEAK : run ? RUN : WALK; top *= paceOf(g) * (1 - s.cold * 0.18) * (1 - s.ads * 0.42) * (s.heal > 0 ? 0.6 : 1); if (deep > 0.35 && !s.swim) top *= 0.68; if (mz < -0.1) top *= 0.86;
   if (s.slide > 0) { const f = 1 - DT * 0.85; s.vx *= f; s.vz *= f; if (s.ground) { s.vx += s.nx * DT * 9; s.vz += s.nz * DT * 9; } s.vx += rx * mx * DT * 3; s.vz += rz * mx * DT * 3; }
   else if (s.ground || s.swim) { const a = DT * (moving ? 46 : 38), dx = wx * top - s.vx, dz = wz * top - s.vz, d = Math.sqrt(dx * dx + dz * dz), k = d > a ? a / d : 1; s.vx += dx * k; s.vz += dz * k; }
   else if (moving) { const along = s.vx * wx + s.vz * wz, add = Math.min(DT * 11, Math.max(0, Math.max(top, 3.2) - along)); s.vx += wx * add; s.vz += wz * add; }

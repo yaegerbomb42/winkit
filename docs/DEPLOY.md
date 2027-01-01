@@ -32,6 +32,7 @@ The same `./deploy/vps.sh` also starts Farwake at `/farwake/` and puts a small P
 
 - **It can't take Battle Royale down.** It has its own container with at most 0.8 of a core, 640 MB and 24 players, and comes last when the machine is busy. If it does not build, start or answer, its page says it is resting and nothing else changes.
 - **Its world** is in the Docker volume `winkit_farwake`. A copy: `docker compose --profile farwake exec farwake node --no-warnings -e "new (require('node:sqlite').DatabaseSync)('/data/alder.sqlite').exec(\"VACUUM INTO '/data/copy.sqlite'\")"`, then `docker compose --profile farwake cp farwake:/data/copy.sqlite .`
+- **Copies** are kept by themselves in `/data/copies`: one a day, the last seven, and one from before each change of save format. To go back to one, or to an older Farwake that cannot read the newer save: `docker compose --profile farwake stop farwake`, then `docker compose --profile farwake run --rm --entrypoint sh farwake -c "ls /data/copies; cp /data/copies/NAME.sqlite /data/alder.sqlite && rm -f /data/alder.sqlite-wal /data/alder.sqlite-shm"`, then `./deploy/vps.sh`.
 - **Take it away, button included:** `FARWAKE=0 ./deploy/vps.sh`. The world is kept. `FARWAKE=1 ./deploy/vps.sh` brings it back. The choice is remembered.
 - **Stop it at once, without a release:** `docker compose --profile farwake stop farwake`
 - **Go back to the release before:** `git checkout <commit> && ./deploy/vps.sh`, and `git checkout main` when it is mended. The address `/release` names the commit that is running.

@@ -8,12 +8,12 @@ import type { Person } from "./person.ts";
 import { Region } from "./region.ts";
 import { Store } from "./store.ts";
 
-export interface ServeOptions { port: number; host?: string; data: string | null; site?: string | null; origins?: string[]; most?: number; quiet?: number; log?: boolean }
+export interface ServeOptions { port: number; host?: string; data: string | null; site?: string | null; origins?: string[]; most?: number; quiet?: number; calls?: number; now?: () => number; log?: boolean }
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".webmanifest": "application/manifest+json", ".wasm": "application/wasm", ".glb": "model/gltf-binary", ".webp": "image/webp", ".jpg": "image/jpeg", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ktx2": "image/ktx2", ".bin": "application/octet-stream", ".ogg": "audio/ogg", ".mp3": "audio/mpeg" };
 
 /** Starts one region on its own port. It shares nothing with the Battle Royale server: not a process, not a file, not a socket. */
 export async function serve(o: ServeOptions) {
-  const store = new Store(o.data), region = new Region(store, { ...(o.most ? { most: o.most } : {}), ...(o.quiet !== undefined ? { quiet: o.quiet } : {}) }), say = (s: string): void => { if (o.log) console.log(`${new Date().toISOString()} ${s}`); }; let closing = false;
+  const store = new Store(o.data), region = new Region(store, { ...(o.most ? { most: o.most } : {}), ...(o.quiet !== undefined ? { quiet: o.quiet } : {}), ...(o.calls !== undefined ? { calls: o.calls } : {}), ...(o.now ? { now: o.now } : {}) }), say = (s: string): void => { if (o.log) console.log(`${new Date().toISOString()} ${s}`); }; let closing = false; const keep = (): void => { if (!o.data) return; try { const f = store.copies(o.data, Date.now()); if (f) say(`kept a copy of the world: ${f}`); } catch (e) { console.error(`${new Date().toISOString()} [error] copy`, e); } }; keep(); let kept = performance.now();
   const http = createServer((q, r) => answer(q, r)), wss = new WebSocketServer({ noServer: true, maxPayload: 8192, perMessageDeflate: false });
   const zipped = new Map<string, Buffer>();
   function answer(q: IncomingMessage, r: ServerResponse): void {
@@ -44,7 +44,7 @@ export async function serve(o: ServeOptions) {
   }
   await new Promise<void>((ok, bad) => { http.once("error", bad); http.listen(o.port, o.host ?? "0.0.0.0", ok); });
   // A steady clock that catches up after a stumble, but never tries to win back more than a quarter of a second
-  const every = 1000 / TICK; let next = performance.now(), saved = performance.now(); const loop = (): void => { const t = performance.now(); if (t - next > 250) next = t - every; while (next <= t) { try { region.step(); } catch (e) { console.error(`${new Date().toISOString()} [error] tick`, e); } next += every; } if (t - saved > 3000) { saved = t; try { region.flush(); } catch (e) { console.error(`${new Date().toISOString()} [error] save`, e); } } timer = setTimeout(loop, Math.max(0, next - performance.now())); }; let timer = setTimeout(loop, 0);
+  const every = 1000 / TICK; let next = performance.now(), saved = performance.now(); const loop = (): void => { const t = performance.now(); if (t - next > 250) next = t - every; while (next <= t) { try { region.step(); } catch (e) { console.error(`${new Date().toISOString()} [error] tick`, e); } next += every; } if (t - saved > 3000) { saved = t; try { region.flush(); } catch (e) { console.error(`${new Date().toISOString()} [error] save`, e); } } if (t - kept > 3_600_000) { kept = t; keep(); } timer = setTimeout(loop, Math.max(0, next - performance.now())); }; let timer = setTimeout(loop, 0);
   say(`Farwake region on :${(http.address() as { port: number }).port}, protocol ${PROTOCOL}, ${region.build.parts.size} parts standing, save ${o.data ?? "in memory"}`);
   return { region, store, port: (http.address() as { port: number }).port, stop: async (why = "The world is restarting. You will be back in a moment.") => { closing = true; clearTimeout(timer); for (const p of region.people.values()) region.send(p, { t: "bye", why }); region.flush(); store.compact(); for (const c of wss.clients) c.close(1012); setTimeout(() => { for (const c of wss.clients) c.terminate(); }, 300).unref(); await new Promise<void>((ok) => { http.close(() => ok()); setTimeout(() => { http.closeAllConnections(); ok(); }, 500); }); store.close(); } };
 }

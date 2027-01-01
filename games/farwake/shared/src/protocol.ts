@@ -4,7 +4,7 @@ import { BODY_KEYS, type Body, type Command } from "./sim.ts";
 import type { Anchor, Part, Shape } from "./stitch.ts";
 
 /** Raise with every change to what goes over the wire. A page and a server of different versions part politely. */
-export const PROTOCOL = 1, TICK = 30, STEPS = 2, CELL = 64, SEE = 3; // 60 steps a second, two to a tick; cells of 64 m, three out each way
+export const PROTOCOL = 2, TICK = 30, STEPS = 2, CELL = 64, SEE = 3; // 60 steps a second, two to a tick; cells of 64 m, three out each way
 export const WS_PATH = "/farwake/ws";
 
 export type Where = "frontier" | "wild" | "squad" | "shelter";
@@ -12,7 +12,7 @@ export type ToServer =
   | { t: "hello"; v: number; token: string; name: string; squad?: string }
   | { t: "enter"; where: Where }
   | { t: "stitch"; n: number; a: Anchor; b: Anchor; shape: Shape; yaw: number }
-  | { t: "use"; kind: "cache" | "drop" | "door" | "hoist" | "breaker" | "pattern" | "mend" | "salvage" | "rest"; id: number }
+  | { t: "use"; kind: "cache" | "drop" | "door" | "hoist" | "breaker" | "pattern" | "mend" | "salvage" | "rest" | "feed" | "signal"; id: number }
   | { t: "box"; id: number; put: boolean; good?: string }
   | { t: "fit"; fit: Fit } | { t: "make"; part: string } | { t: "study"; part: string } | { t: "learn" }
   | { t: "saveFit"; name: string; fit: Fit | null }
@@ -26,11 +26,13 @@ export type ToServer =
 export interface Who { id: number; name: string; serial: string; fit: Fit; squad: string }
 export interface Drop { id: number; x: number; y: number; z: number; what: "pack" | "pattern"; from: string; until: number }
 export interface EventState { phase: "quiet" | "called" | "power" | "open"; hoist: number; breaker: number; until: number; held: number; need: number; pattern: boolean; power: boolean; /** The blast door is shut. */ shut: boolean }
+/** A sealed crate somewhere away from the station. Opening it takes a while, and everybody hears where. */
+export interface Signal { id: number; x: number; y: number; z: number; name: string; phase: "called" | "working"; held: number; need: number; until: number }
 export interface Record0 { at: number; kind: string; who: string; x: number; z: number; text: string }
 export interface GunLife { serial: string; name: string; made: number; lives: number; shots: number; downs: number; built: number; cells: number; fits: number; notes: { at: number; text: string }[] }
 export interface Me { known: string[]; deeds: Record<string, number>; saves: { name: string; fit: Fit }[]; gun: GunLife; fit: Fit; pack: Pack; cells: string[] }
 export type ToPage =
-  | { t: "welcome"; v: number; id: number; seed: number; gen: number; tick: number; me: Me; cells: { i: number; j: number; people: number }[]; people: number; event: EventState; code: string; /** Still out there from before. */ alive: boolean; /** Has a bedroll standing somewhere. */ cot: boolean; boot: string }
+  | { t: "welcome"; v: number; id: number; seed: number; gen: number; tick: number; me: Me; cells: { i: number; j: number; people: number }[]; people: number; event: EventState; signal: Signal | null; code: string; /** Still out there from before. */ alive: boolean; /** Has a bedroll standing somewhere. */ cot: boolean; boot: string }
   | { t: "refused"; why: string; code: "version" | "full" | "name" | "bad" }
   | { t: "enter"; body: number[]; hp: number; first: boolean; tick: number }
   | { t: "who"; add: Who[]; gone: number[] }
@@ -45,6 +47,7 @@ export type ToPage =
   | { t: "me"; me: Partial<Me> } | { t: "box"; id: number; pack: Pack }
   | { t: "dead"; by: string; how: string; d: number; kept: string[]; lost: string[]; x: number; y: number; z: number; lived: number; built: number; last: string }
   | { t: "event"; e: EventState } | { t: "say"; kind: "radio" | "note" | "learn" | "warn"; text: string }
+  | { t: "signal"; s: Signal | null } | { t: "warm"; warm: number; wet: number; fire: boolean }
   | { t: "squad"; code: string; mates: { id: number; name: string; hp: number; x: number; y: number; z: number; down: boolean }[] }
   | { t: "ping"; from: string; x: number; y: number; z: number; kind: string } | { t: "story"; group: number; name: string; by: string; parts: number; since: number; records: Record0[] }
   | { t: "records"; list: Record0[]; places: { group: number; name: string; x: number; z: number; by: string }[] }

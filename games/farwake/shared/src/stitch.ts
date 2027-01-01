@@ -6,22 +6,22 @@ import { hash2 } from "./rng.ts";
  * Stitch. Two points in, a list of prefabricated parts out. The page plans to show what would happen, the server plans
  * again from the same two points and decides. Parts hold on to the ground and to each other; `sag` says how hard.
  */
-export const SHAPES = ["auto", "cover", "bridge", "ramp", "wall", "door", "floor", "roof", "post", "box", "bench", "cot"] as const;
+export const SHAPES = ["auto", "cover", "bridge", "ramp", "wall", "door", "floor", "roof", "post", "box", "bench", "cot", "fire"] as const;
 export type Shape = (typeof SHAPES)[number];
-export type Kind = "deck" | "cover" | "ramp" | "wall" | "door" | "floor" | "roof" | "post" | "box" | "bench" | "cot";
-export const KINDS: readonly Kind[] = ["deck", "cover", "ramp", "wall", "door", "floor", "roof", "post", "box", "bench", "cot"];
-export const SHAPE_NAMES: Record<Shape, string> = { auto: "Read the ground", cover: "Cover", bridge: "Crossing", ramp: "Ramp", wall: "Wall", door: "Doorway", floor: "Floor", roof: "Roof", post: "Post", box: "Storage", bench: "Workbench", cot: "Shelter cot" };
+export type Kind = "deck" | "cover" | "ramp" | "wall" | "door" | "floor" | "roof" | "post" | "box" | "bench" | "cot" | "fire";
+export const KINDS: readonly Kind[] = ["deck", "cover", "ramp", "wall", "door", "floor", "roof", "post", "box", "bench", "cot", "fire"];
+export const SHAPE_NAMES: Record<Shape, string> = { auto: "Read the ground", cover: "Cover", bridge: "Crossing", ramp: "Ramp", wall: "Wall", door: "Doorway", floor: "Floor", roof: "Roof", post: "Post", box: "Storage", bench: "Workbench", cot: "Shelter cot", fire: "Fire" };
 export interface Cost { metal: number; timber: number; aggregate: number }
 interface Spec { hp: number; mat: number; load: number; /** How firmly it holds to the next piece and to the ground. */ tie: number; foot: number; cost: Cost }
 const spec = (hp: number, mat: number, load: number, tie: number, foot: number, metal: number, timber: number, aggregate: number): Spec => ({ hp, mat, load, tie, foot, cost: { metal, timber, aggregate } });
 export const SPEC: Record<Kind, Spec> = {
   deck: spec(170, MAT.steel, 1, 1, 1, 4, 2, 0), cover: spec(260, MAT.steel, 0.5, 2, 8, 3, 1, 3), ramp: spec(190, MAT.steel, 1, 1, 1.2, 4, 3, 0), wall: spec(300, MAT.wood, 0.7, 3, 8, 3, 5, 2), door: spec(240, MAT.wood, 0.6, 3, 8, 4, 4, 1),
-  floor: spec(240, MAT.wood, 1.1, 1.4, 6, 2, 5, 0), roof: spec(160, MAT.steel, 0.7, 1.4, 2, 5, 2, 0), post: spec(320, MAT.steel, 0.2, 7, 12, 4, 0, 4), box: spec(180, MAT.wood, 0.3, 1, 8, 2, 6, 0), bench: spec(220, MAT.wood, 0.4, 1, 8, 8, 8, 2), cot: spec(120, MAT.cloth, 0.2, 1, 8, 2, 5, 0),
+  floor: spec(240, MAT.wood, 1.1, 1.4, 6, 2, 5, 0), roof: spec(160, MAT.steel, 0.7, 1.4, 2, 5, 2, 0), post: spec(320, MAT.steel, 0.2, 7, 12, 4, 0, 4), box: spec(180, MAT.wood, 0.3, 1, 8, 2, 6, 0), bench: spec(220, MAT.wood, 0.4, 1, 8, 8, 8, 2), cot: spec(120, MAT.cloth, 0.2, 1, 8, 2, 5, 0), fire: spec(140, MAT.rock, 0.2, 1, 8, 0, 6, 4),
 };
 export const SAG_LIMIT = 5.6, WIDE = 1.7, TILE = 2.4, TALL = 2.7, LOW = 1.25, CELL_LIMIT = 260, OWNER_LIMIT = 700;
 
 export interface Plan0 { kind: Kind; x: number; y: number; z: number; yaw: number; pitch: number; /** Length along the line, height or thickness, and depth. */ sx: number; sy: number; sz: number }
-export interface Part extends Plan0 { id: number; hp: number; max: number; owner: string; name: string; at: number; /** Structure it belongs to. */ group: number; open?: boolean; bond: number }
+export interface Part extends Plan0 { id: number; hp: number; max: number; owner: string; name: string; at: number; /** Structure it belongs to. */ group: number; /** A door that stands open, a fire that burns. */ open?: boolean; /** When a fire goes out. */ until?: number; bond: number }
 export interface Anchor { x: number; y: number; z: number; nx: number; ny: number; nz: number; part: number }
 export interface Plan { shape: Shape; parts: Plan0[]; cost: Cost; ok: boolean; why: string; /** Worst strain, 1 at the limit. */ strain: number; feet: [number, number, number][] }
 
@@ -60,7 +60,7 @@ function lip(space: Space, p: Anchor, q: Anchor, most: number): { x: number; y: 
 export function plan(space: Space, a: Anchor, b: Anchor, want: Shape, facing: number, reach: number, thrift: number, build: Build): Plan {
   const parts: Plan0[] = [], out: Plan = { shape: want, parts, cost: { metal: 0, timber: 0, aggregate: 0 }, ok: false, why: "", strain: 0, feet: [] }, no = (why: string): Plan => { out.why ||= why; return out; };
   const dx = b.x - a.x, dz = b.z - a.z, run = Math.hypot(dx, dz), dy = b.y - a.y; let shape = want;
-  const single = want === "post" || want === "box" || want === "bench" || want === "cot" || want === "door";
+  const single = want === "post" || want === "box" || want === "bench" || want === "cot" || want === "door" || want === "fire";
   if (!single && run < 0.5) return no("Drag to a second point");
   if (run > reach * 1.25) return no("Too far for this head");
   const la = lip(space, a, b, run), lb = lip(space, b, a, run), joined = la.d > run - 0.7 && Math.abs(la.y - b.y) < 0.7;
@@ -87,9 +87,9 @@ export function plan(space: Space, a: Anchor, b: Anchor, want: Shape, facing: nu
     const p = a.part ? build.parts.get(a.part) : undefined, x = p ? p.x : a.x, z = p ? p.z : a.z, top = p && (p.kind === "deck" || p.kind === "floor" || p.kind === "roof" || p.kind === "ramp") ? p.y - p.sy / 2 / Math.cos(p.pitch) - 0.005 : a.y + TALL, from = p ? top - 0.05 : a.y + 0.3;
     if (!space.support(x, z, from, from - 9, H)) return no("The ground is too far below"); const h = top - H.y; if (h < 0.3) return no("No room for a post"); parts.push({ kind: "post", x, y: H.y + h / 2 - 0.02, z, yaw: facing, pitch: 0, sx: 0.26, sy: h + 0.03, sz: 0.26 });
   } else {
-    if (a.ny < 0.8) return no("Needs level ground"); const size: Record<string, [number, number, number]> = { box: [1.15, 0.78, 0.72], bench: [2.1, 0.92, 0.78], cot: [2, 0.42, 0.85], door: [TILE - 0.01, TALL, 0.14] }, [sx, sy, sz] = size[shape]!; parts.push({ kind: shape as Kind, x: a.x, y: a.y + sy / 2 + 0.01, z: a.z, yaw: facing, pitch: 0, sx, sy, sz });
+    if (a.ny < 0.8) return no("Needs level ground"); const size: Record<string, [number, number, number]> = { box: [1.15, 0.78, 0.72], bench: [2.1, 0.92, 0.78], cot: [2, 0.42, 0.85], fire: [1, 0.24, 1], door: [TILE - 0.01, TALL, 0.14] }, [sx, sy, sz] = size[shape]!; parts.push({ kind: shape as Kind, x: a.x, y: a.y + sy / 2 + 0.01, z: a.z, yaw: facing, pitch: 0, sx, sy, sz });
   }
-  for (const p of parts) { const k = SPEC[p.kind].cost, big = p.kind === "post" ? Math.max(0.5, p.sy / 3) : p.sx / (p.kind === "box" || p.kind === "bench" || p.kind === "cot" ? p.sx : 2.3); out.cost.metal += k.metal * big * thrift; out.cost.timber += k.timber * big * thrift; out.cost.aggregate += k.aggregate * big * thrift; }
+  for (const p of parts) { const k = SPEC[p.kind].cost, big = p.kind === "post" ? Math.max(0.5, p.sy / 3) : p.sx / (p.kind === "box" || p.kind === "bench" || p.kind === "cot" || p.kind === "fire" ? p.sx : 2.3); out.cost.metal += k.metal * big * thrift; out.cost.timber += k.timber * big * thrift; out.cost.aggregate += k.aggregate * big * thrift; }
   out.cost = { metal: Math.ceil(out.cost.metal - 0.01), timber: Math.ceil(out.cost.timber - 0.01), aggregate: Math.ceil(out.cost.aggregate - 0.01) };
   const block = blocked(space, parts); if (block) return no(block);
   const fresh = parts.map((p, i) => ({ ...p, id: -1 - i, hp: 1, max: 1, owner: "", name: "", at: 0, group: 0, bond: 1 })), t = build.tryOn(space, fresh); out.strain = t.strain; out.feet = t.feet;

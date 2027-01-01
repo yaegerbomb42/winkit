@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -43,4 +43,12 @@ describe("two people at Alder Reach", () => {
     goto(s, a, 23, 120, -11); await settle(); a.tell({ t: "use", kind: "pattern", id: 0 }); await a.wait("me", (m) => !!m.me.pack?.patterns.length); a.tell({ t: "learn" }); await a.wait("say", (m) => m.kind === "warn"); goto(s, a, -97.6, 151.05, 32.4); await settle(); a.tell({ t: "learn" }); expect((await a.wait("say", (m) => m.kind === "learn")).text).toBe("Twin sear"); expect(body(s, a).doc.known).toContain("a_burst");
   });
   it("turn away a page of another version, a bad pass, and noise", async () => { const s = await start(), a = await new Puppet().join(s.port); await a.enter(); a.ws.send("{"); a.ws.send(JSON.stringify({ t: "stitch", a: null })); a.ws.send(JSON.stringify({ t: "fit", fit: { barrel: "x" } })); a.ws.send(new Uint8Array([1, 9, 9])); await sleep(100); expect(a.closed).toBe(0); expect(s.region.people.size).toBe(1); const p = new Puppet("short"); await expect(p.join(s.port)).rejects.toThrow(); expect(p.find("refused")!.code).toBe("bad"); });
+});
+
+describe("copies of the world", () => {
+  it("keeps one from before a new format and one a day, seven at most, and starts from any of them", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fw-")); dirs.push(dir); const file = join(dir, "a.sqlite"); let s = await start({ data: file }); const a = await new Puppet(undefined, "Ada").join(s.port); await a.enter(); const y = s.region.world.ground.at(-60, 32); goto(s, a, -60, s.region.world.ground.at(-60, 30), 30); await settle(); a.tell({ t: "stitch", n: 1, a: up(-60, y, 32), b: up(-60, y, 32), shape: "fire", yaw: 0 }); await a.wait("part"); s.store.setMeta("format", "1"); await stop(s);
+    s = await start({ data: file }); const list = (): string[] => readdirSync(join(dir, "copies")).sort(); expect(list()).toEqual(["before-format-2.sqlite"]); for (let d = 0; d < 9; d++) s.store.copies(file, Date.UTC(2027, 0, 1 + d)); expect(list().filter((f) => f.startsWith("day-"))).toHaveLength(7); expect(list()[1]).toBe("day-2027-01-03.sqlite"); const n = s.region.build.parts.size; await stop(s);
+    const back = await start({ data: join(dir, "copies", "before-format-2.sqlite") }); expect(back.region.build.parts.size).toBe(n); const w = await new Puppet(a.token, "Ada").join(back.port); expect(w.find("welcome")!.me.gun.serial).toBe(a.find("welcome")!.me.gun.serial);
+  }, 20000);
 });
