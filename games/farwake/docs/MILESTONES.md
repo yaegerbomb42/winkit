@@ -15,7 +15,7 @@ Evidence is a test, a run of the `farwake` workflow or a picture drawn by the re
 ## 3. Visual standard: under way
 - Station, gorge, river, forest, rifle in 33 parts, hands, people with recorded steps, machines.
 - Spruce shoots carry needles all the way round, bark has plates and cracks with relief, stems stand on roots, snow lies in the low places and shows the wind.
-- Prototype quality: the trail edges, no falling leaves, little glass in the hall, no first-person healing.
+- Prototype quality: the trail edges, no falling leaves, little glass in the hall.
 - Next: the art review against photographs.
 
 ## 4. Expand: started
