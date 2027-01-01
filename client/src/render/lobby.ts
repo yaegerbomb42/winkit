@@ -39,7 +39,7 @@ export class LobbyStage {
   private at(side: number, back: number) { const c = Math.cos(this.stage.yaw), s = Math.sin(this.stage.yaw); return { x: this.stage.x + c * side + s * back, z: this.stage.z - s * side + c * back }; }
 
   sync(state: MatchState, me: number, host: number) {
-    const rows = onStage([...state.players.values()], me);
+    const all = [...state.players.values()], rows = onStage(state.isPrivate ? all.filter((p) => !p.bot) : all, me); // The bots of a private warmup leave when it starts: friends see who will really play
     const placed = lobbyLineup(rows).map((q) => ({ p: q.p, side: q.side, ...this.at(q.side, q.back) })); this.half = placed.reduce((h, q) => Math.max(h, Math.abs(q.side) + 1.3), GAP + 1.3);
     const seen = new Set<number>();
     this.marks.length = 0;

@@ -459,7 +459,7 @@ export class Game {
   private frame() {
     this.tellPortal();
     const now = performance.now(), raw = now - this.last, dt = Math.min(0.25, raw / 1000); this.last = now;
-    this.view.things?.update(dt, this.net.connected && this.alive && this.predict.active ? this.predict.cur : null); this.fps += (1000 / Math.max(1, raw) - this.fps) * 0.06; this.view.adapt(raw);
+    this.view.things?.update(dt, this.net.connected && this.alive && this.predict.active ? this.predict.cur : null, this.view.camera.position); this.fps += (1000 / Math.max(1, raw) - this.fps) * 0.06; this.view.adapt(raw);
     this.input.watching = this.net.connected && this.canSwitchWatch;
     if (!this.net.connected) { this.input.sample(dt); this.menuHero(dt); return; } this.hero.clear();
     this.startReplay(now); if (this.killcam.playing) { this.drawFilm(dt, now); return; } if (this.parade.playing) { this.drawParade(dt, now); return; }

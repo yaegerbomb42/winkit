@@ -74,7 +74,7 @@ export class View {
     const { group } = await this.world.load(map, phys); if (!this.still.has(group)) { keepStill(group); this.still.add(group); }
     this.things.remove(); this.things = this.furnish(map); this.drums.remove(); this.birds.remove(); this.drums = new Drums(this.scene, map.fuel); this.birds = new Birds(this.scene, map); this.world.show(this.camera); this.renderer.compile(this.scene, this.camera);
   }
-  private furnish(map: GameMap): ThingView { return new ThingView(this.scene, map.things, this.quality.pbr, () => { this.renderer.shadowMap.needsUpdate = true; }); }
+  private furnish(map: GameMap): ThingView { return new ThingView(this.scene, map.things, this.quality.pbr, this.quality.playerShadows, () => { this.renderer.shadowMap.needsUpdate = true; }); }
   private still = new WeakSet<THREE.Object3D>();
   /** The weather the server chose for this match; 0 behind the menus. */
   setSky(n: number): void { if (n === this.sky) return; this.sky = n; this.world.setSky(n); this.vm.scene.environmentIntensity = this.scene.environmentIntensity; }

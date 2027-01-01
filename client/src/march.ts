@@ -24,7 +24,7 @@ function floorAt(phys: WorldPhysics, p: Vec3): number | null { const r = phys.ra
 /** The way with the most room, and rather the one they already face. */
 export function planMarch(phys: WorldPhysics, at: Vec3, yaw: number): March {
   const most = MARCH.far + MARCH.front, all = Array.from({ length: HEADINGS }, (_, i) => { const y = yaw + (i / HEADINGS) * Math.PI * 2, room = openGround(phys, at, y, most); return { yaw: y, room, score: room + (i ? 0 : BIAS) }; });
-  const best = all.reduce((a, b) => (b.score > a.score ? b : a)); return { yaw: best.yaw, length: clamp(best.room - MARCH.front, 0, MARCH.far) };
+  const best = all.reduce((a, b) => (b.score > a.score ? b : a), all[0]!); return { yaw: best.yaw, length: clamp(best.room - MARCH.front, 0, MARCH.far) };
 }
 /** Where the winner is `t` seconds in. */
 export function marchAt(phys: WorldPhysics, at: Vec3, m: March, t: number): Vec3 {

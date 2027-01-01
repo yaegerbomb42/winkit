@@ -19,7 +19,7 @@ const FLIGHTS = [{ from: -7.3, to: -2.3, z0: 4.5, z1: 6 }, { from: -2.3, to: -7.
 function frame(b: MapBuilder, x: number, z: number): void {
   b.span(x - HX - 0.3, x + HX + 0.3, 0, 0.03, z - HZ - 0.3, z + HZ + 0.3, "concrete", { move: false, tint: GREY });
   for (let k = 0; k < FLOORS; k++) {
-    const y = (k + 1) * F, q = FLIGHTS[k % 2]!, x0 = x + Math.min(q.from, q.to), x1 = x + Math.max(q.from, q.to), lift = y === TOP ? hatch(x + 5.9, z, 1, 0) : ([x + 5.2, x + 7.6, z - 1.2, z + 1.2] as const);
+    const y = (k + 1) * F, q = FLIGHTS[k % 2]!, x0 = x + Math.min(q.from, q.to), x1 = x + Math.max(q.from, q.to), lift = k === FLOORS - 1 ? hatch(x + 5.9, z, 1, 0) : ([x + 5.2, x + 7.6, z - 1.2, z + 1.2] as const);
     floor(b, [x - HX, x + 3.5, z - HZ, z + HZ], y, [x0, x1, z + q.z0, z + q.z1], "concrete", GREY); floor(b, [x + 3.5, x + HX, z - HZ, z + HZ], y, lift, "concrete", GREY);
     b.stairsX(x + q.from, x + q.to, z + q.z0, z + q.z1, k * F, F, "concrete", 0x9f9c90); railing(b, x0, z + q.z0 - 0.05, x1, z + q.z0 - 0.05, y, YELLOW);
     for (const cx of [-8.2, -3, 2.6, 8.2]) for (const cz of [-6.2, 0, 6.25]) if (!(cx === -3 && cz > 0)) b.box(x + cx, k * F, z + cz, 0.42, F - 0.22, 0.42, "concrete", { tint: 0xa5a398 });

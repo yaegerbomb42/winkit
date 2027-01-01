@@ -26,7 +26,7 @@ function tower(b: MapBuilder, x: number, z: number): void {
   for (const s of [-1, 1]) b.wallZ(z + T, z + Z0, x + s * (TX - T / 2), 0, TOP, T, "concrete", [slit(z + 2.4), arch(z + 2.4)], S);
   b.wallX(x - TX, x + TX, z + Z0 + T / 2, H, TOP - H, T, "concrete", [{ at: x, w: 1.2, y: WALK - H, h: 2.2 }, { at: x, w: 1.5, y: BELL + 0.9 - H, h: 2.1 }], S);
   for (const s of [-1, 1]) for (const k of [0.3, Z0 - 0.3]) { b.box(x + s * (TX + 0.2), 0, z + k, 0.5, 9, 0.7, "concrete", { tint: DARK }); b.box(x + s * (TX + 0.1), 9, z + k, 0.3, 3, 0.5, "concrete", { tint: DARK }); }
-  for (const y of [LOFT, WALK, BELL]) for (const k of [-0.06, Z0 + 0.06]) if (y === BELL || k < 0) b.box(x, y - 0.25, z + k, 2 * TX + 0.24, 0.22, 0.14, "concrete", { ...NOT, tint: DARK });
+  for (const [y, open] of [[LOFT, false], [WALK, false], [BELL, true]] as const) for (const k of [-0.06, Z0 + 0.06]) if (open || k < 0) b.box(x, y - 0.25, z + k, 2 * TX + 0.24, 0.22, 0.14, "concrete", { ...NOT, tint: DARK });
   // Steps, double doors standing open, a lantern
   b.box(x, 0, z - 0.5, 3.6, 0.12, 1, "concrete", { tint: DARK }); for (const s of [-1, 1]) { b.box(x + s * 0.95, 0.12, z - 0.42, 0.08, 2.5, 0.84, "wood", { tint: OAK }); for (const y of [0.6, 1.9]) b.box(x + s * 0.9, y, z - 0.42, 0.03, 0.08, 0.7, "metal", { ...NOT, tint: 0x2b2d2e }); } b.lamp(x, 3.3, z + 2.3);
   const r = [x - TX + T, x + TX - T, z + T, z + Z0 + T] as const; cover(b, [r[0], r[1], z, z + Z0 + T], 0, null, "marble", 0xb5ab98);
