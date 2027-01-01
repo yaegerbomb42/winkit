@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { AIR, chill, DAY_MIN, skyNow, stiff } from "../shared/src/climate.ts";
-import type { Anchor } from "../shared/src/stitch.ts";
+import { Build, plan, type Anchor } from "../shared/src/stitch.ts";
+import { makeWorld } from "../shared/src/world.ts";
 import { serve } from "../server/src/main.ts";
 import { place, Puppet, sleep } from "./helpers.ts";
 
@@ -24,3 +25,9 @@ it("a sealed crate is called near somebody, takes a while to open, and pays once
   const s = await serve({ port: 0, host: "127.0.0.1", data: null, calls: 1 }); open.push(s); const a = await new Puppet(undefined, "Ada").join(s.port); await a.enter(); const g = (await a.wait("signal", (m) => !!m.s, 6000)).s!, p = s.region.people.get(a.id)!; expect(Math.hypot(g.x - p.body.x, g.z - p.body.z)).toBeLessThan(1700);
   place(p.body, g.x + 1.2, g.y + 0.05, g.z); await sleep(1300); place(p.body, g.x + 1.2, g.y + 0.05, g.z); a.tell({ t: "use", kind: "cache", id: g.id }); await a.wait("signal", (m) => m.s?.phase === "working"); expect(s.region.drops.size).toBe(0); s.region.signal!.held = s.region.signal!.need - 1; await a.wait("drop", () => true, 6000); expect(s.region.drops.size).toBe(1); const d = [...s.region.drops.values()][0]!; expect(d.pack.pieces.length).toBe(1); expect(d.pack.goods.fittings).toBe(8); expect(s.region.spent.has(g.id)).toBe(true);
 }, 20000);
+
+it("nobody lights a fire in the river", () => {
+  const w = makeWorld(), b = new Build(w.space), ask = (x: number, z: number) => plan(w.space, up(x, w.ground.at(x, z), z), up(x, w.ground.at(x, z), z), "fire", 0, 8, 1, b); let x = 0, z = 0;
+  const depth = (x: number, z: number): number => w.terrain.water(x, z) - w.ground.at(x, z); find: for (x = -300; x < 300; x += 4) for (z = -300; z < 300; z += 4) { const d = depth(x, z); if (d > 0.3 && d < 1.1 && Math.abs(w.ground.at(x + 1, z) - w.ground.at(x - 1, z)) < 0.3 && Math.abs(w.ground.at(x, z + 1) - w.ground.at(x, z - 1)) < 0.3) break find; }
+  expect(depth(x, z)).toBeGreaterThan(0.3); expect(ask(x, z).why).toBe("Too wet for a fire"); expect(ask(-60, 32).ok).toBe(true);
+});
