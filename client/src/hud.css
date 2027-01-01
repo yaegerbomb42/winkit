@@ -60,7 +60,7 @@
 
 /* ---- In the world: names, and what the team points at */
 .mark { left: 0; top: 0; position: absolute; will-change: transform; font-size: 15px; text-align: center; white-space: nowrap; } .mark span { position: absolute; bottom: 4px; transform: translateX(-50%); } .mark.friend::before { content: ""; position: absolute; left: -4px; top: -4px; border: 4px solid transparent; border-top: 6px solid currentColor; }
- .mark.bot.friend::after { top: 20px; }
+
 .pingmark { position: absolute; left: 0; top: 0; color: var(--mate); text-align: center; white-space: nowrap; font-size: 15px; line-height: 1.05; will-change: transform; } .pingmark i { position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; rotate: 45deg; background: var(--mate); box-shadow: 0 0 0 2px rgb(10 12 13 / .75); animation: ping-in .25s cubic-bezier(.2, .9, .3, 1); } .pingmark b { position: absolute; bottom: 14px; transform: translateX(-50%); font-weight: 600; } .pingmark small { position: absolute; top: 13px; transform: translateX(-50%); font-size: 14px; color: var(--white); } .pingmark.k1 { color: var(--hot); } .pingmark.k1 i { background: var(--hot); }
 @keyframes ping-in { from { scale: 2.6; opacity: 0; } }
 
