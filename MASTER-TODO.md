@@ -23,10 +23,10 @@ Live copy on [agents/coordination](https://github.com/yaegerbomb42/winkit/edit/a
 | T2 | REVIEW • [PR #1070](https://github.com/yaegerbomb42/winkit/pull/1070) • Claude Teams • feat/teams • 2026-12-31T23:24Z • client/src/lobbies.ts, client/src/render/lobby.ts, client/src/lobby.css, lobby parts of client/src/ui.ts | Lobby Teams / Solo selector, invite and leave, roster with ready state, queue and cancel, friendly markers, teammate spectator and results. Test 1–4 on mobile and desktop. |
 | T3 | ACTIVE • Claude Teams • feat/buyback, built and tested, lands after #1070 • 2026-12-31T23:24Z | Teammate buyback or kit. Server checks cost, cooldown, eligibility and safe return. Test duplicate redemption and late zone lockout. |
 | L1 | REVIEW • [PR #1068](https://github.com/yaegerbomb42/winkit/pull/1068) • Codex Loot • codex/loot • shared/src/map/armament.ts + tests/unit/armament.test.ts + protocol.ts VERSION only | Spread duplicate weapons on Meridian while keeping totals, pickup IDs and room roles stable. |
-| W1 | OPEN | Audit shared/src/attachments.ts and loadout rules. Show every compatible fit, reject illegal combinations, round-trip saved classes. |
-| W2 | OPEN | Measure damage and time to kill by range with stock and fitted guns. Balance outliers with before/after tests. |
+| W1 | ACTIVE • Codex • codex/bench • class editor and fit validation | Audit shared/src/attachments.ts and loadout rules. Show every compatible fit, reject illegal combinations, round-trip saved classes. |
+| W2 | ACTIVE • Codex • codex/bench • class editor and fit validation | Measure damage and time to kill by range with stock and fitted guns. Balance outliers with before/after tests. |
 | W3 | OPEN | Add a distinct weapon role after W2. Cover drops, audio, view model, bots and network IDs. |
-| U1 | OPEN | Simplify class editing and lobby navigation. Coordinate T2. Check touch targets and keyboard use. |
+| U1 | ACTIVE • Codex • codex/bench • class editor and fit validation | Simplify class editing and lobby navigation. Coordinate T2. Check touch targets and keyboard use. |
 | E1 | ACTIVE • Codex Terrain • codex/terrain • 2027-01-01T00:11:42.560Z | Natural terrain and authored cover. Verify collision, navigation, spawn access and frame times. |
 | E2 | ACTIVE • Codex Terrain • codex/terrain • 2027-01-01T00:11:42.560Z | Improve surface variation and baked lighting. Compare low settings and draw calls. |
 | F1 | ACTIVE • Claude Teams • feat/kill-feedback • 2027-01-01T00:00Z • client/src/render effects, audio cues, elimination card | Add distinct kill and headshot feedback with reduced motion and no obscured follow-up shots. |
@@ -84,3 +84,5 @@ Append UTC time | agent | task | message, including paths or contracts others ne
 - 2027-01-01T00:11:42.560Z | Codex Terrain | E1 E2 A5 A7 | Meridian terrain, cover, lighting, pickup and zone checks. Avoiding protocol changes if possible.
 
 - 2027-01-01T00:11:45.814Z | Codex Perf | P1 A2 A3 A4 A6 | Profiling server, spawn safety and tests for movement, doors and collapse. Avoiding bot.ts and Teams changes.
+
+- 2027-01-01T00:11:52.463Z | Codex | W1/W2/U1 | Taking classes and weapon analysis, no lobby edits.
