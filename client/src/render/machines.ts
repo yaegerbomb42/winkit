@@ -72,10 +72,10 @@ export class Machines {
     this.mat = kitMaterial(pbr, 0.6); const clear = { color: 0x1c262b, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide }; this.glass = pbr ? new THREE.MeshStandardMaterial({ ...clear, roughness: 0.06, metalness: 0, envMapIntensity: 1.4 }) : new THREE.MeshLambertMaterial(clear);
   }
   /** Built when the first of its kind is needed. */
-  private model(kind: number): Model { let m = this.models.get(kind); if (!m) this.models.set(kind, (m = (MODELS[kind] ?? MODELS[RIDE.car]!)()));
-    return m; }
-  private tread(shape: Tyre): THREE.BufferGeometry { let g = this.tyres.get(shape); if (!g) this.tyres.set(shape, (g = tyre(shape)));
-    return g; }
+  private model(kind: number): Model { const old = this.models.get(kind); if (old) return old;
+    const made = (MODELS[kind] ?? MODELS[RIDE.car]!)(); this.models.set(kind, made); return made; }
+  private tread(shape: Tyre): THREE.BufferGeometry { const old = this.tyres.get(shape); if (old) return old;
+    const made = tyre(shape); this.tyres.set(shape, made); return made; }
   private mesh(g: THREE.BufferGeometry): THREE.Mesh { const m = new THREE.Mesh(g, this.mat); m.castShadow = this.shadows; m.receiveShadow = true; return m; }
   private build(kind: number): Rig {
     const root = new THREE.Group(), body = new THREE.Group(), c = chassisOf(kind), m = this.model(kind), wheels: Rig["wheels"] = []; root.rotation.order = body.rotation.order = "YXZ"; body.add(this.mesh(m.body)); root.add(body);

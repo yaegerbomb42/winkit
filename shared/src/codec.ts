@@ -74,6 +74,8 @@ export interface EntitySample extends Pose { id: number; flags: number; weapon: 
 const RIDING = FL.atv | FL.car | FL.truck;
 /** Which vehicle, spread over three flags: the number of its kind in binary. */
 export const rideFlags = (kind: number): number => (kind & 1 ? FL.atv : 0) | (kind & 2 ? FL.car : 0) | (kind & 4 ? FL.truck : 0);
+/** Is this one of somebody's flags? */
+export const flagged = (flags: number, flag: number): boolean => (flags & flag) !== 0;
 export const rideOf = (flags: number): number => (flags & FL.atv ? 1 : 0) + (flags & FL.car ? 2 : 0) + (flags & FL.truck ? 4 : 0);
 /** Set on the weapon's number when two bytes about its attachments follow. A bare gun costs nothing extra. */
 const FITTED = 128;
