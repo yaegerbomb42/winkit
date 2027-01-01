@@ -3,10 +3,11 @@ import { boundKey, labelFor } from "./controls";
 import { ChatBox } from "./chat";
 import { ClassCall } from "./class-call";
 import { flung } from "./render/fling";
+import { Pings } from "./pings";
 import { chassisOf, driving } from "./render/vehicles";
 import * as THREE from "three";
 import {
-  BELL, BTN, CAUSE, inSeat, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, cleanMapId, mapById, type MapId, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
+  BELL, BTN, CAUSE, PING, inSeat, EMPTY_PURSE, KIT_HEX, VEHICLES, rideFlags, rideOf, DT, FUEL, EV, FL, ITEMS, MODE, NOISE, NOISE_CELL, NOISE_RANGE, POWER, POWER_HEX, POWERS, PROTOCOL_VERSION, RULES, PW, SCOPED, SOUND, RIDE, aloft, DOOR, doorFor, middleOf, nearestOn, solidOf, SURFACE_BODY, SURFACE_NONE, TICK_RATE, VOICE, WEAPONS, WP, WorldPhysics, blastRadius, canOpenCrate, canTakeAxe, canTakeDrop, canTakeItem, clamp, crateName, eyePosition, horizSpeed, isWeaponItem, landingSpot, lerp, lerpAngle, cleanMapId, mapById, type MapId, pelletDirection, rayBody, readSnapshot, smokeBetween, strideLength, shownName, spring, viewDir, zoneMargin, ST, packPerks, tuningOf, gunOf,
   unpackClip, type MateRow, type Solid, type Crate, type EntitySample, type KillClip, type Purse, type ServerMessages, type SimState, type Snapshot, type Taker, type Vec3, type Zone, type Noise,
 } from "@winkit/shared";
 import { whyNot } from "./build-bar";
@@ -95,7 +96,7 @@ export class Game {
     this.gadgets = new Gadgets({ scene: this.view.scene, pbr: this.view.quality.pbr, audio: this.audio, phys: () => this.phys, me: () => this.me, ask: (act) => this.net.send("lethal", { act }), look: this.input, explosion: (p, r) => this.explosion(p, r), notice: (t) => ui.notice(t) });
     this.chat = new ChatBox({ send: (text, team) => this.net.send("chat", { text, team }), team: () => !!this.state?.teams, me: () => this.me, muted: (id) => this.voice.muted.has(id), typing: () => this.input.letGo(), on: () => settings.chat }, document.body);
     this.input.onChat = () => { if (this.net.connected) this.chat.open(); }; this.input.onLethal = (act) => this.lethal(act);
-    this.input.onInspect = () => this.view.vm?.inspect();
+    this.input.onInspect = () => this.view.vm?.inspect(); this.input.onPing = () => this.point();
     this.input.onBuild = (act, i) => this.onBuild(act, i);
     this.input.onWatch = (dir) => this.cycleWatch(dir);
     this.net = new Net(this.handlers());
@@ -134,7 +135,7 @@ export class Game {
   private resetSession() {
     this.watch = this.killer = 0; this.spectating = false;
     this.season.latest = null; this.mates.clear(); this.sides = 0;
-    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.parade.drop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.clutter.lay(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.calls.reset(); this.classCall.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.chat.stop(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
+    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.parade.drop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.callouts.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.clutter.lay(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.calls.reset(); this.classCall.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.chat.stop(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
   /** The maps as they were built: each is needed again and again. */
   private worlds = new Map<MapId, WorldPhysics>([["meridian", this.phys.shared]]); private road: Promise<void> = Promise.resolve();
@@ -186,6 +187,7 @@ export class Game {
       wreck: (m) => this.calls.wreck(m),
       danger: (m) => this.calls.danger(m),
       shell: (m) => this.calls.shell(m, performance.now()), kit: (m) => this.classCall.tell(m),
+      ping: (m) => { if (this.voice.muted.has(m.from) || !this.friend(m.from)) return; this.callouts.add(m, performance.now()); this.audio.play("ui", 0.5, m.kind === PING.enemy ? 0.8 : 1.25); },
       chat: (m) => { if (this.chat.add(m) && m.id !== this.me) this.audio.play("ui", 0.35, 1.3); },
       lethal: (m) => { this.gadgets.pocket = m; },
       cam: (m) => this.gadgets.put(m),
@@ -650,6 +652,15 @@ export class Game {
       yield { id, x: p.x, y: p.y, name: this.nameOf(id, ""), dist: Math.hypot(e.x - c.x, e.z - c.z), talking, color: mate ? this.colorOf(id) : "", tag };
     }
   }
+  /** What the team points out to each other. */
+  readonly callouts = new Pings({
+    look: (f, w, max) => this.phys.rayDistance(f.x, f.y, f.z, w.x, w.y, w.z, max), eye: () => this.view.camera.position, turned: () => this.input, parked: () => this.streaks.lot, crates: () => this.view.crates.list(),
+    loot: () => this.lootHere(), foes: () => this.foesInSight(),
+  });
+  private *lootHere(): Generator<Vec3> { yield* this.view.loose.drops(); for (const [i, it] of this.map.items.entries()) if (!this.view.loose.taken(i)) yield it; }
+  private *foesInSight(): Generator<Vec3> { for (const [id, t] of this.remote.tracks) if (t.shown && !this.friend(id) && this.view.actors.get(id)?.soldier.root.visible) yield { x: t.out.x, y: t.out.y + 1, z: t.out.z }; }
+  /** The button for pointing at something: shown here at once, and to the team when the server has passed it on. */
+  private point(): void { if (!this.alive || !this.predict.active || aloft(this.predict.cur)) return; const p = this.callouts.press(this.me, performance.now()); if (!p) return; this.audio.play("ui", 0.5, p.kind === PING.enemy ? 0.8 : 1.25); if (this.state?.teams) this.net.send("ping", p); }
   /** The team's money. */ purse: Purse = EMPTY_PURSE;
   get serverTick(): number { return this.remote.serverTick(performance.now()); }
   colorOf(id: number): string { const p = this.rowOf(id); return p ? mateColor(this.state!.players.values(), p) : "#fff"; }

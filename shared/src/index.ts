@@ -48,3 +48,4 @@ export { landingSpot } from "./fall";
 export * from "./stunts";
 export * from "./crash";
 export * from "./smoke";
+export * from "./pings";

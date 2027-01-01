@@ -3,7 +3,7 @@ import { randomInt } from "node:crypto";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { MapSchema, schema, t, type SchemaType } from "@colyseus/schema";
 import {
-  MAP_IDS, MAX_PLAYERS, cleanMode, headcount, mapById, mapIdOf, mayOpen, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isPass, packLook, readCommand,
+  MAP_IDS, MAX_PLAYERS, cleanMode, headcount, mapById, mapIdOf, mayOpen, MSG, NET, PROTOCOL_VERSION, WorldPhysics, cleanName, isPass, packLook, readCommand, PingGate, readPing,
   type ClientMessages, type JoinOptions, type LobbyInfo, type MapId, type MatchFacts, type Mode, type ServerMessages,
 } from "@winkit/shared";
 import { logFault } from "./faults";
@@ -111,6 +111,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
     on("build", (id, msg) => { this.match.building.ask(id, msg); });
     on<ClientMessages["lethal"]>("lethal", (id, m) => { this.match.gadgets.act(id, m.act); });
     on<ClientMessages["chat"]>("chat", (id, m) => { this.say(id, m.text, m.team === true); });
+    on<ClientMessages["ping"]>("ping", (id, m) => { this.point(id, m); });
     on("look", (id) => { this.dress(id); });
     on("streak", (id) => { this.match.streaks.callIn(id); });
     on("class", (id, msg) => { this.match.classes.choose(id, msg); }); on("callClass", (id) => { this.match.classes.callIn(id); }); on("buyBack", (id) => { this.match.buyback.callIn(id); });
@@ -142,6 +143,12 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   private recognise(id: number, pass: unknown): void {
     if (!isPass(pass)) return; const key = keyOf(pass); if ([...this.known.values()].some((k) => k.key === key)) return;
     this.known.set(id, { key, since: Date.now() }); attempt("A visit was not counted", () => saved().join(key)); this.dress(id);
+  }
+  private readonly pings = new PingGate();
+  /** To the others on their side. Whoever pointed has already seen it. */
+  private point(id: number, m: unknown): void {
+    const p = this.match.players.get(id), at = p && p.alive && p.team > 0 ? readPing(m, p.sim) : null; if (!at || !this.pings.pass(id, Date.now() / 1000)) return;
+    for (const q of this.match.squads?.members(p!.team) ?? []) if (q.id !== id) this.byId.get(q.id)?.send("ping", { ...at, from: id } satisfies ServerMessages["ping"]);
   }
   /** Everybody in the room reads it, the dead and those who only watch as well. */
   private say(id: number, text: unknown, team = false): void {
@@ -192,7 +199,7 @@ export class MatchRoom extends Room<{ state: RoomState }> {
   onLeave(client: Client) {
     const id = this.ids.get(client.sessionId);
     this.ids.delete(client.sessionId);
-    if (id) { this.byId.delete(id); this.chat.forget(id); this.forget(id); this.match.leave(id); this.restaff(); this.sync(); }
+    if (id) { this.byId.delete(id); this.chat.forget(id); this.pings.forget(id); this.forget(id); this.match.leave(id); this.restaff(); this.sync(); }
   }
   onDispose() { this.close(); }
   private close(): void { this.stop?.(); this.match.things.free(); lobbies.delete(this); sideRooms.delete(this); }
