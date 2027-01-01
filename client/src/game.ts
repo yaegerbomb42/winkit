@@ -15,6 +15,7 @@ import { Energy } from "./energy";
 import { afterShot, flashColor, flashSize, isMuffled, reloadCues, shakeOf, spitsFire, throwsBrass, type Cue } from "./gunfire";
 import { cutFor } from "./film";
 import { Gadgets } from "./gadgets";
+import { finishOf } from "./finish";
 import { Input, type BuildAct } from "./input";
 import { KillCam } from "./killcam";
 import { quip } from "./quips";
@@ -38,6 +39,8 @@ import { CallIns } from "./callins";
 import { StreakBoard } from "./streaks";
 import type { UI } from "./ui";
 import { Voice } from "./voice";
+/** Less motion asked for, in the system's own settings. */
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** How loud the things heard most are, 0 to 1. Your own feet stay well under everybody else's: those are the ones worth hearing. */
 const LOUD = { ownCrouch: 0.03, ownWalk: 0.08, ownSprint: 0.13, walk: 0.5, sprint: 0.68, siren: 0.09, nuke: 0.2, nukeFar: 0.07, blast: 0.75, falling: 0.34 } as const;
@@ -216,7 +219,7 @@ export class Game {
       const tier = won.medals.reduce((q, w) => Math.max(q, w.tier), 0); this.ui.elimination(this.nameOf(m.victim, ""), m, won.xp, won.medals, won.chain); this.punch = 1 + tier * 0.6; this.shake = Math.max(this.shake, 0.25 + tier * 0.2);
       this.audio.reward(won.chain, tier, m.region === 0); if (won.line) this.audio.say(won.line, 0.12);
       if (live) this.energy.kill(m, tier, won.xp, t ? this.view.project(t.out.x, t.out.y + 1.2 * t.out.size, t.out.z) : null, performance.now());
-      if (t) this.view.effects.killBurst({ x: t.out.x, y: t.out.y + 1.2 * t.out.size, z: t.out.z }, dx / l, dz / l, tier, m.region === 0);
+      if (t) { const at = { x: t.out.x, y: t.out.y + 1.2 * t.out.size, z: t.out.z }; this.view.effects.killBurst(at, dx / l, dz / l, tier, m.region === 0); this.view.effects.finish(at, dx / l, dz / l, finishOf(m, won.chain, tier, calm)); }
     }
     if (live && m.sides !== this.sides) { if (m.sides === 2) this.audio.say("final", 0.8); this.ui.left(m.sides, !!this.state?.teams); this.sides = m.sides; }
     if (m.victim === this.me) { this.energy.died(); this.gadgets.leave(false); this.alive = false; this.deathAt = performance.now(); if (this.calls.flying(this.predict.cur)) eyePosition(this.predict.cur, this.deathPos); else this.deathPos.copy(this.view.camera.position); this.killer = m.killer; this.watch = m.killer || this.watch; this.predict.reset(); this.ui.died(this.nameOf(m.killer, ""), m, live); return; }
