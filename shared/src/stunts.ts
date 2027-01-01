@@ -21,7 +21,8 @@ export function turbo(s: SimState, btn: number, my: number, was: number): boolea
 /** The vehicle as it is with the turbo lit. */
 export const tuned = (v: VehicleDef, on: boolean): VehicleDef => on ? { ...v, top: v.top * STUNT.turboTop, accel: v.accel * STUNT.turboPull } : v;
 /** Off the ground on purpose. */
-export function hop(s: SimState, pressed: number, up: number = STUNT.hop): boolean { if (!up || !s.grounded || !(pressed & BTN.jump)) return false; s.vy = up; s.grounded = 0; return true; }
+export function hop(s: SimState, pressed: number, up: number = STUNT.hop): boolean { if (!up || !s.grounded || !(pressed & BTN.jump)) return false;
+  s.vy = up; s.grounded = 0; return true; }
 /** The wheel turns the vehicle in the air, whichever way it flies. */
 export function twirl(s: SimState, spin: number = STUNT.spin): void { const a = s.rideYaw - s.wheel * spin * DT; s.rideYaw = Math.atan2(Math.sin(a), Math.cos(a)); }
 /** After moving: springs that give back a hard landing, and a wall met at (vx, vz) that gives back a crash. True for a crash. */

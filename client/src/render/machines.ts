@@ -72,8 +72,10 @@ export class Machines {
     this.mat = kitMaterial(pbr, 0.6); const clear = { color: 0x1c262b, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide }; this.glass = pbr ? new THREE.MeshStandardMaterial({ ...clear, roughness: 0.06, metalness: 0, envMapIntensity: 1.4 }) : new THREE.MeshLambertMaterial(clear);
   }
   /** Built when the first of its kind is needed. */
-  private model(kind: number): Model { let m = this.models.get(kind); if (!m) this.models.set(kind, (m = (MODELS[kind] ?? MODELS[RIDE.car]!)())); return m; }
-  private tread(shape: Tyre): THREE.BufferGeometry { let g = this.tyres.get(shape); if (!g) this.tyres.set(shape, (g = tyre(shape))); return g; }
+  private model(kind: number): Model { let m = this.models.get(kind); if (!m) this.models.set(kind, (m = (MODELS[kind] ?? MODELS[RIDE.car]!)()));
+    return m; }
+  private tread(shape: Tyre): THREE.BufferGeometry { let g = this.tyres.get(shape); if (!g) this.tyres.set(shape, (g = tyre(shape)));
+    return g; }
   private mesh(g: THREE.BufferGeometry): THREE.Mesh { const m = new THREE.Mesh(g, this.mat); m.castShadow = this.shadows; m.receiveShadow = true; return m; }
   private build(kind: number): Rig {
     const root = new THREE.Group(), body = new THREE.Group(), c = chassisOf(kind), m = this.model(kind), wheels: Rig["wheels"] = []; root.rotation.order = body.rotation.order = "YXZ"; body.add(this.mesh(m.body)); root.add(body);
@@ -115,7 +117,8 @@ export class Machines {
     if (heading !== null) r.yaw = heading; else if (moved > 0.01 * Math.max(1, dt * 60)) { const way = Math.atan2(-dx, -dz), back = Math.cos(way - r.yaw) < 0; r.yaw = lerpAngle(r.yaw, back ? way + Math.PI : way, 1 - Math.exp(-12 * dt)); }
     const root = r.rig.root, along = -(dx * Math.sin(r.yaw) + dz * Math.cos(r.yaw)), turn = Math.atan2(Math.sin(r.yaw - before), Math.cos(r.yaw - before)) / Math.max(dt, 1e-3), steer = Math.max(-0.5, Math.min(0.5, turn * 0.22)) * (along < 0 ? -1 : 1), speed = moved / Math.max(dt, 1e-3);
     const soft = 1 - Math.exp(-8 * dt), step = Math.max(dt, 1e-3), vy = climb / step, v = along / step, c = chassisOf(kind), { body } = r.rig;
-    if (vy - r.vy > 3) r.bounce += (vy - r.vy) * BODY.hit; const jerk = Math.max(-30, Math.min(30, (v - r.v) / step)), slowing = (Math.abs(v) - Math.abs(r.v)) * 8; r.vy = vy; r.v += (v - r.v) * soft;
+    if (vy - r.vy > 3) r.bounce += (vy - r.vy) * BODY.hit;
+    const jerk = Math.max(-30, Math.min(30, (v - r.v) / step)), slowing = (Math.abs(v) - Math.abs(r.v)) * 8; r.vy = vy; r.v += (v - r.v) * soft;
     for (let left = Math.min(dt, 0.1); left > 0; left -= 1 / 120) { const h = Math.min(left, 1 / 120); r.bounce += (-BODY.stiff * r.squash - BODY.damp * r.bounce) * h; r.squash = Math.max(-BODY.most, Math.min(BODY.most, r.squash + r.bounce * h)); }
     root.position.set(x, y, z); const rough = Math.min(1, speed / 25) * (how.grounded ? 0.007 : 0); body.position.y = -r.squash + Math.sin(this.t * 31 + id) * 0.0025 + Math.sin(this.t * 23 + id) * rough; r.rig.brakes.visible = slowing < BODY.braking && speed > 1;
     // The wheels follow the road, whose slope only shows while it moves; the body above them dips, lifts and leans on its springs

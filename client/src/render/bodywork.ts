@@ -25,8 +25,10 @@ export function shell(cuts: readonly Cut[], edge?: number): THREE.BufferGeometry
 }
 /** The places along a body where it has to be cut so that the wheel openings come out round, and how low the side reaches at each. */
 export function sill(from: number, to: number, low: (z: number) => number, arches: readonly Arch[], more: readonly number[] = [], step = 0.25): { z: number; y: number }[] {
-  const zs = new Set<number>(more); for (let z = from; z < to; z += step) zs.add(z); zs.add(to);
-  for (const a of arches) for (let i = 0; i <= 12; i++) zs.add(a.z - Math.cos((i / 12) * Math.PI) * a.r); for (const a of arches) { zs.add(a.z - a.r - 0.002); zs.add(a.z + a.r + 0.002); }
+  const zs = new Set<number>(more); for (let z = from; z < to; z += step) zs.add(z);
+  zs.add(to);
+  for (const a of arches) for (let i = 0; i <= 12; i++) zs.add(a.z - Math.cos((i / 12) * Math.PI) * a.r);
+  for (const a of arches) { zs.add(a.z - a.r - 0.002); zs.add(a.z + a.r + 0.002); }
   return [...zs].filter((z) => z >= from - 1e-6 && z <= to + 1e-6).sort((a, b) => a - b).map((z) => { const a = arches.find((q) => Math.abs(q.z - z) <= q.r + 1e-6); return { z, y: a ? Math.max(low(z), a.y + Math.sqrt(Math.max(0, a.r ** 2 - (z - a.z) ** 2))) : low(z) }; });
 }
 /** How far out a side is at a height. */
@@ -38,7 +40,8 @@ export function flank(outline: readonly P2[], holes: readonly (readonly P2[])[],
   return [1, -1].map((side) => {
     const g = thick ? new THREE.ExtrudeGeometry(s, { depth: thick, bevelEnabled: false }) : new THREE.ShapeGeometry(s), p = g.attributes.position!;
     for (let i = 0; i < p.count; i++) { const z = p.getX(i), y = p.getY(i), d = p.getZ(i); p.setXYZ(i, side * (out(y, z) - d), y, z); }
-    const flat = g.index ? g.toNonIndexed() : g; if (side > 0) turn(flat); return finish(flat, edge);
+    const flat = g.index ? g.toNonIndexed() : g; if (side > 0) turn(flat);
+    return finish(flat, edge);
   });
 }
 /** Swaps two corners of every triangle, so that it faces the other way. */
