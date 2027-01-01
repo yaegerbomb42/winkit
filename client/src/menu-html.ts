@@ -1,5 +1,5 @@
-import { LADDER, POWERS, POWER_COLOR } from "@winkit/shared";
-import { streakArt, STREAK_COLOR } from "./streak-art";
+import { LADDER, POWERS, type StreakId } from "@winkit/shared";
+import { streakArt } from "./streak-art";
 
 /** Boost Jump, Adrenaline, Heavy Rounds, Shield. */
 const POWER_ICONS = [
@@ -17,7 +17,18 @@ export type Choice = keyof typeof CHOICES;
 /** A button that is one of the choices: its picture, its name, and a few words where the name is not enough. */
 export const choice = (what: Choice, name: string, more = "", css = ""): string => `<button class="btn choice ${what}${css ? ` ${css}` : ""}">${svg(CHOICES[what])}<span>${name}${more ? `<small>${more}</small>` : ""}</span></button>`;
 
-const POWER_TILES = `<div class="tiles powers4">${POWERS.map((p, i) => `<div style="--c:${POWER_COLOR[i]}">${icon(i)}<b>${p.name}</b><kbd>${p.key}</kbd><small>${p.summary}</small></div>`).join("")}</div>`;
-const STREAK_TILES = `<div class="tiles streaks13">${LADDER.map((s) => `<div style="--c:${STREAK_COLOR[s.id]}">${streakArt(s.id)}<i aria-label="${s.kills} ${s.kills === 1 ? "kill" : "kills"}">${s.kills}</i><b>${s.name}</b><small>${s.summary}</small></div>`).join("")}</div>`;
-/** What falls from the sky and what kills earn, in pictures. */
-export const GUIDE = `<section class="pick"><h2>Powers <small>Found in crates</small></h2>${POWER_TILES}<h2>Kill streaks <small>Kills in one life. Press <kbd>B</kbd></small></h2>${STREAK_TILES}</section>`;
+/** One streak on show: what the rail below it is pointing at. */
+export const spotHtml = (id: StreakId): string => { const s = LADDER.find((q) => q.id === id) ?? LADDER[0]!; return `${streakArt(s.id)}<div><b>${s.name}</b><em>${s.kills} ${s.kills === 1 ? "kill" : "kills"}</em><p>${s.summary}</p></div>`; };
+const RAIL = LADDER.map((s, i) => `<button type="button" data-streak="${s.id}" aria-pressed="${i === 0}" aria-label="${s.name}, ${s.kills} ${s.kills === 1 ? "kill" : "kills"}. ${s.summary}">${streakArt(s.id)}<i>${s.kills}</i></button>`).join("");
+const BELT = POWERS.map((p, i) => `<li>${icon(i)}<div><b>${p.name}</b><small>${p.summary}</small></div><kbd>${p.key}</kbd></li>`).join("");
+/** What kills earn and what falls from the sky. */
+export const GUIDE = `<section class="pick arsenal"><h2>Kill streaks <small>In one life. Press <kbd>B</kbd> to call one in</small></h2><div class="spot" aria-live="polite">${spotHtml(LADDER[0]!.id)}</div><div class="rail">${RAIL}</div><h2>Powers <small>From crates</small></h2><ul class="belt">${BELT}</ul></section>`;
+/** Pointing at a streak, or tabbing to it, puts it on show. */
+export function wireGuide(root: HTMLElement): void {
+  const spot = root.querySelector<HTMLElement>(".spot")!, all = [...root.querySelectorAll<HTMLElement>("[data-streak]")];
+  const show = (e: Event): void => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-streak]"); if (!b || b.getAttribute("aria-pressed") === "true") return;
+    for (const o of all) o.setAttribute("aria-pressed", String(o === b)); spot.innerHTML = spotHtml(b.dataset.streak as StreakId);
+  };
+  for (const on of ["pointerover", "focusin", "click"]) root.addEventListener(on, show);
+}

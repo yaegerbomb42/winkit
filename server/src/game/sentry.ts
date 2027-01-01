@@ -38,7 +38,8 @@ export function sentry(m: StreakHost, rigs: Rigs, owner: Player, at: { x: number
   /** One round: into whoever it looks at, or into what somebody put up in between. */
   const fire = (r: Plan & { shot: number }, q: Player | undefined): void => {
     const y0 = eyeY(r), dx = mark.x - r.x, dy = mark.y - y0, dz = mark.z - r.z, d = Math.hypot(dx, dy, dz) || 1, wall = m.phys.castShot(r.x, y0, r.z, dx / d, dy / d, dz / d, d), piece = wall?.piece ?? 0;
-    if (wall && !piece) return; fired = m.tickNo; r.shot = wall ? wall.distance : d;
+    if (wall && !piece && !wall.thing) return; fired = m.tickNo; r.shot = wall ? wall.distance : d;
+    if (wall?.thing) { m.things.struck(wall.thing, r.x + dx / d * wall.distance, y0 + dy / d * wall.distance, r.z + dz / d * wall.distance, { dx: dx / d, dy: dy / d, dz: dz / d }, SENTRY.damage); return; }
     if (piece) { m.building.hurt([[piece, SENTRY.damage]]); return; }
     if (!q?.alive || m.tickNo < q.protectedUntil || !sees(r, q)) return;
     if (rnd() < Math.max(WORST, 1 - Math.hypot(q.sim.vx, q.sim.vz) * DODGE)) m.harm(owner, q, CAUSE.sentry, lerp(SENTRY.damage, SENTRY.far, clamp(d / SENTRY.range, 0, 1)), d);

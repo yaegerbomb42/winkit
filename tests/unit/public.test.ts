@@ -1,3 +1,4 @@
+import { WARMUP } from "../../server/src/game/warmup";
 import { afterAll, beforeAll, afterEach, describe, expect, it } from "vitest";
 import { PUBLIC_SIZE, RULES } from "@winkit/shared";
 import type { MatchRoom } from "../../server/src/room";
@@ -26,7 +27,7 @@ async function end(r: MatchRoom) { hurry(r); await until(() => r.match.phase ===
 describe("bots in public matches", () => {
   it("gives one person alone a full match", async () => {
     const a = await net.quick({ name: "Ada" }), r = roomOf(a), m = r.match;
-    await until(() => m.phaseEnd); expect(m.phaseEnd - m.tickNo).toBeGreaterThan(60 * 20); expect(count(r)).toEqual({ total: 1, bots: 0, people: 1 });
+    await until(() => m.phaseEnd); expect(m.phaseEnd - m.tickNo).toBeGreaterThan(60 * 20); await until(() => count(r).total > 1); expect(count(r)).toEqual({ total: 1 + WARMUP.bots, bots: WARMUP.bots, people: 1 }); // Company for the warm-up
     await live(r); expect(count(r)).toEqual({ total: PUBLIC_SIZE, bots: PUBLIC_SIZE - 1, people: 1 }); expect(m.hostId).toBe(a.id);
     const bot = [...m.players.values()].find((p) => p.bot)!, from = { x: bot.sim.x, z: bot.sim.z };
     await until(() => Math.hypot(bot.sim.x - from.x, bot.sim.z - from.z) > 2); // They really play

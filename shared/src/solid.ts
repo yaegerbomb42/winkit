@@ -5,6 +5,8 @@ export interface Solid {
   x: number; y: number; z: number; hx: number; hy: number; hz: number; m: Float64Array; upright: boolean; yMin: number; yMax: number; stamp: number;
   /** It stood in one match only and has been taken away. Whoever still remembers it must not believe in it. */
   gone: boolean;
+  /** Only its top meets people. */
+  top: boolean;
 }
 /** How far a solid reaches from its middle along X and Z. */
 export interface Reach { ex: number; ez: number }
@@ -12,9 +14,9 @@ export interface Reach { ex: number; ez: number }
 /** Turning about Y by `yaw`, then about the box's own X by `pitch`. Rows are its axes in the world. */
 export function solidOf(b: MapBox): Solid & Reach {
   const cy = Math.cos(b.yaw), sy = Math.sin(b.yaw), cp = Math.cos(b.pitch), sp = Math.sin(b.pitch);
-  const m = Float64Array.of(cy, 0, -sy, sy * sp, cp, cy * sp, sy * cp, -sp, cy * cp), hx = b.sx / 2, hy = b.sy / 2, hz = b.sz / 2;
+  const m = b.turn ?? Float64Array.of(cy, 0, -sy, sy * sp, cp, cy * sp, sy * cp, -sp, cy * cp), hx = b.sx / 2, hy = b.sy / 2, hz = b.sz / 2;
   const reach = (i: number): number => Math.abs(m[i]!) * hx + Math.abs(m[3 + i]!) * hy + Math.abs(m[6 + i]!) * hz, ey = reach(1);
-  return { x: b.x, y: b.y, z: b.z, hx, hy, hz, m, upright: b.pitch === 0, yMin: b.y - ey, yMax: b.y + ey, stamp: 0, gone: false, ex: reach(0), ez: reach(2) };
+  return { x: b.x, y: b.y, z: b.z, hx, hy, hz, m, upright: b.turn ? b.top === true : b.pitch === 0, yMin: b.y - ey, yMax: b.y + ey, stamp: 0, gone: false, top: b.top === true, ex: reach(0), ez: reach(2) };
 }
 
 /** Where a line enters a solid. `axis` is the side it comes in by, or -1 when it starts inside. */

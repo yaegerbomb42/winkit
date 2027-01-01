@@ -92,7 +92,7 @@ export async function player(name, { preset = "low", w = 480, h = 270, hash = ""
 export async function privateMatch(host, guests) {
   await host.click(".create"); const code = await until(() => host.g((g) => g.state?.code), "invite code");
   for (const b of guests) { if (await b.page.isVisible(".joinb")) await b.click(".joinb"); await b.page.fill(".code", code); await b.page.press(".code", "Enter"); await until(() => b.g((g) => g.me), `${b.name} joined`); }
-  await until(() => host.g((g, n) => g.state.players.size === n, guests.length + 1), "everyone in the room"); return { code, m: matchOf(code) };
+  await until(() => host.g((g, n) => [...g.state.players.values()].filter((p) => !p.bot).length === n, guests.length + 1), "everyone in the room"); return { code, m: matchOf(code) };
 }
 /** Starts the match. The warheads wait unless the test is about them. */
 export async function goLive(host, all, m, { fallout = false } = {}) { await host.click(".btn.go:not(.resume)"); await until(() => m.phase === "live", "live"); if (!fallout) m.zone.start = m.tickNo + 1e7; for (const p of all) { await p.enter(); await until(() => p.g((g) => g.phase === "live" && g.alive && g.predict.active), `${p.name} live`); } }

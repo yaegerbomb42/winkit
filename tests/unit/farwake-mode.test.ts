@@ -34,5 +34,6 @@ describe("public Farwake matches", () => {
     const a = await quick(); await quick(); await quick(); await phase(a, "countdown"); expect(bots(a)).toBe(size - 3); const d = await quick(); expect(d.room.roomId).toBe(a.room.roomId); expect([bots(a), match(a).players.size]).toEqual([0, 4]);
     await d.room.leave(); await until(() => match(a).players.size === size); expect(bots(a)).toBe(size - 3); await quick(); await phase(a, "live"); expect([bots(a), match(a).players.size]).toEqual([0, 4]);
   });
-  it("private ones have the map and no bots", async () => { const a = await net.guest((c) => c.create("match", { private: true, mode: "farwake" })); expect(match(a).phys.map.id).toBe("farwake"); expect(bots(a)).toBe(0); });
+  it("private ones have the map, and bots only until they start", async () => { const a = await net.guest((c) => c.create("match", { private: true, mode: "farwake" })); expect(match(a).phys.map.id).toBe("farwake"); await until(() => bots(a) > 0);
+    const b = await net.guest((c) => c.joinById(a.room.roomId, {})); a.room.send("start", {}); await phase(a, "countdown"); expect([bots(a), match(a).people.length]).toEqual([0, 2]); await b.room.leave(); });
 });

@@ -13,11 +13,11 @@ async function boot() {
   let game: Game;
   try { game = new Game(document.getElementById("view") as HTMLCanvasElement, ui); } catch (e) { console.error(e); reportError(e); ui.fatal("Winkit needs WebGL 2. Turn on hardware acceleration or try another browser."); return; }
   ui.bind(game);
-  await game.view.load((f) => ui.loading(0.1 + f * 0.8), game.phys); ui.loading(1);
+  await game.view.load((f) => ui.loading(0.1 + f * 0.8), game.phys);
   // Test hook, only present when asked for.
   if (new URLSearchParams(location.search).has("debug")) (window as unknown as { winkit: Game }).winkit = game;
   if (import.meta.env.VITE_WINKIT_RELEASE) watchRelease(game, import.meta.env.VITE_WINKIT_RELEASE);
-  game.start(); ui.ready(); portal.loaded(); portal.onMute((m) => game.audio.hush(m)); portal.onJoin((code) => { game.leave(); ui.joinMatch(code); });
+  await game.start(); ui.loading(1); ui.ready(); portal.loaded(); portal.onMute((m) => game.audio.hush(m)); portal.onJoin((code) => { game.leave(); ui.joinMatch(code); });
   // An invite link pasted into a tab that is on the start menu already: the page itself does not load again
   addEventListener("hashchange", () => { if (location.hash.length > 1 && !game.net.connected && document.querySelector(".screen.menu")) ui.showMenu(); });
   void ui.party.resume();

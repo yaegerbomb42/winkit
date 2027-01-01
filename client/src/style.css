@@ -1,5 +1,5 @@
 :root {
-  --ink: #14171a; --panel: rgb(18 21 23 / .86); --line: rgb(232 227 214 / .16); --bone: #e8e3d6; --dim: #a9a698; --alert: #d8553f;
+  --ink: #14171a; --panel: rgb(18 21 23 / .86); --line: rgb(232 227 214 / .16); --bone: #e8e3d6; --dim: #a9a698; --alert: #d8553f; --gold: #e9a23b; --plate: rgb(14 17 19 / .78);
   --cond: "Barlow Condensed", "Arial Narrow", sans-serif; --body: "Barlow", system-ui, sans-serif;
 }
 * { box-sizing: border-box; margin: 0; }

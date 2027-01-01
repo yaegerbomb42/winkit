@@ -46,6 +46,15 @@ export function rungs(b: MapBuilder, x: number, z: number, y0: number, y1: numbe
   for (const s of [-0.28, 0.28]) b.box(x + px * s, y0, z + pz * s, 0.06, y1 - y0 + 0.8, 0.06, "metal", { move: false, tint: 0x8c9296 }); for (let y = y0 + 0.3; y < y1 + 0.6; y += 0.4) b.box(x, y, z, px ? 0.56 : 0.05, 0.04, pz ? 0.56 : 0.05, "metal", D);
   b.ladder(x + (nx ? Math.min(0, nx * 0.85) : -0.5), x + (nx ? Math.max(0, nx * 0.85) : 0.5), z + (nz ? Math.min(0, nz * 0.85) : -0.5), z + (nz ? Math.max(0, nz * 0.85) : 0.5), y0, y1 + 0.1, nx, nz);
 }
+/** Rungs up through a hole in a floor, with a board behind them: whoever climbs steps straight off onto the floor at `y1`. The hole is `hatch`. */
+export function hatchway(b: MapBuilder, x: number, z: number, y0: number, y1: number, nx: number, nz: number): void {
+  rungs(b, x, z, y0, y1, nx, nz); b.box(x - nx * 0.07, y0, z - nz * 0.07, nx ? 0.05 : 0.7, y1 - y0 - SLAB - 0.02, nz ? 0.05 : 0.7, "wood", { tint: 0x6d563a });
+}
+export const hatch = (x: number, z: number, nx: number, nz: number): Rect => [nx ? Math.min(x, x + nx) : x - 0.55, nx ? Math.max(x, x + nx) : x + 0.55, nz ? Math.min(z, z + nz) : z - 0.55, nz ? Math.max(z, z + nz) : z + 0.55];
+/** The pointed end of a wall under a pitched roof, in courses; `gap` leaves the middle open that far to each side. */
+export function gable(b: MapBuilder, x: number, z: number, half: number, y: number, rise: number, t: number, mat: Material, tint: number, gap = 0): void {
+  const n = Math.ceil(rise / 0.4); for (let i = 0; i < n; i++) { const w = half * (1 - (i + 0.5) / n), y0 = y + (rise * i) / n, y1 = y + (rise * (i + 1)) / n; if (!gap) b.span(x - w, x + w, y0, y1, z - t / 2, z + t / 2, mat, { tint }); else if (w > gap) for (const s of [-1, 1]) b.span(Math.min(x + s * gap, x + s * w), Math.max(x + s * gap, x + s * w), y0, y1, z - t / 2, z + t / 2, mat, { tint }); }
+}
 /** A waist-high rail from one point to another along X or Z. Bullets pass. */
 export function railing(b: MapBuilder, x0: number, z0: number, x1: number, z1: number, y: number, tint = 0x4a5052): void {
   const lx = Math.abs(x1 - x0), lz = Math.abs(z1 - z0), l = Math.max(lx, lz), n = Math.max(1, Math.round(l / 1.6)), D = { move: false, shot: false, tint }, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;

@@ -29,7 +29,7 @@ function portico(b: MapBuilder, x: number, z: number): void {
   for (const k of [-7, -4.4, -1.9, 1.9, 4.4, 7]) column(b, x + k, c, P, H, 0.42, STONE);
   b.span(x - half, x + half, P + H, P + H + 0.9, c - 0.6, f, "marble", o); b.span(x - half - 0.2, x + half + 0.2, P + H + 0.9, P + H + 1.1, c - 0.8, f, "marble", { ...o, move: false }); b.sign("museum", x, P + H + 0.45, c - 0.62, 6.6, 0.8, N);
   const y = P + H + 1.1, rise = 2.1, n = 7, ang = Math.atan2(rise, half + 0.2); for (let i = 0; i < n; i++) { const w = half * (1 - (i + 0.5) / n); b.span(x - w, x + w, y + (rise * i) / n, y + (rise * (i + 1)) / n, c - 0.35, c - 0.05, "marble", o); }
-  for (const s of [-1, 1]) b.box(x + s * (half + 0.2) / 2, y + rise / 2 - 0.02, (c + f) / 2 - 0.3, 3.8, 0.2, Math.hypot(rise, half + 0.2) + 0.1, "marble", { ...o, yaw: Math.PI / 2, pitch: -s * ang });
+  for (const s of [-1, 1]) b.box(x + s * (half + 0.2) / 2, y + rise / 2 - 0.02, (c + f) / 2 - 0.3, 3.8, 0.2, Math.hypot(rise, half + 0.2) + 0.1, "marble", { ...o, yaw: Math.PI / 2, pitch: s * ang });
   b.cyl(x, y + 0.75, c - 0.38, 0.5, 0.1, "z", "metal", 0x8a6a3c); for (const k of [-3.2, 3.2]) b.lamp(x + k, P + H, c + 1.2);
   for (const s of [-1, 1]) { b.box(x + s * 9.2, 0, f - 2.4, 1.5, 1.3, 2.2, "marble", o); b.box(x + s * 9.2, 1.3, f - 2.2, 0.8, 0.7, 1.6, "marble", { tint: 0xb9b3a2 }); b.box(x + s * 9.2, 1.75, f - 3, 0.62, 0.72, 0.6, "marble", { tint: 0xb9b3a2, yaw: 0.05 }); b.box(x + s * 9.2, 1.3, f - 3.2, 0.66, 0.2, 0.7, "marble", { tint: 0xb9b3a2 }); } // Lions, worn by weather
 }

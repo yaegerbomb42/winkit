@@ -69,6 +69,7 @@ export class Player {
   hurt(amount: number): void { this.shield = Math.max(0, this.shield - amount); this.health -= amount; }
   raiseShield(amount: number): void { this.dropShield(); this.shield = amount; this.health += amount; }
   dropShield(): void { this.health -= this.shield; this.shield = 0; }
+  /** Only here for the warm-up: counts towards no match and is on no side. */ company = false;
   constructor(readonly id: number, public name: string, public weapon: number = WP.pistol, /** Played by the computer. */ readonly bot = false) {
     this.sim = createSim(weapon);
     for (let i = 0; i < NET.historyTicks; i++) this.ring.push({ id, flags: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eye: 1.6, weapon: 0, size: 1 });

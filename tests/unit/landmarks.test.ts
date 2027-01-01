@@ -27,13 +27,20 @@ const AREAS: (Area & { ladder?: number; few?: boolean })[] = ([
   { name: "treetop walk", x0: -78, x1: -6, z0: -143, z1: -136, from: [-77, -139] },
   { name: "museum", x0: -104, x1: -76, z0: -45, z1: -19, from: [-90, -44.5] }, { name: "baths", x0: 74, x1: 92, z0: -42, z1: -8, from: [75, -36.6] },
   { name: "pagoda", x0: -99.5, x1: -76.5, z0: 29, z1: 45.5, from: [-92, 45.2] },
-  { name: "church", x0: -132, x1: -112, z0: -7, z1: 22, from: [-122, -6], few: true },
+  { name: "church", x0: -130, x1: -114, z0: -7, z1: 26, from: [-122, -5], ladder: 6 },
+  { name: "school", x0: -107, x1: -79, z0: -84, z1: -54, from: [-94.4, -55], ladder: 6.5 },
+  { name: "building site", x0: 10, x1: 31, z0: -113, z1: -71, from: [14, -92], ladder: 10.5 },
+  { name: "park", x0: 1, x1: 53, z0: -146.6, z1: -129.2, from: [20, -130], ladder: 2 },
 ] as (Area & { ladder?: number; few?: boolean })[]).map((a) => ({ ...a, x0: apart(a.x0), x1: apart(a.x1), from: [apart(a.from[0]), a.from[1]] }));
 
 describe("landmarks", () => {
   for (const a of AREAS) it(`every room of the ${a.name} can be walked to from the street`, () => {
     const places = walk(a), items = map.items.filter((i) => i.x > a.x0 && i.x < a.x1 && i.z > a.z0 && i.z < a.z1 && i.y < (a.ladder ?? Infinity)); expect(items.length).toBeGreaterThan(a.few ? 0 : 3);
     const lost = items.filter((i) => !places.some((p) => Math.hypot(p.x - i.x, p.z - i.z) < NEAR && Math.abs(p.y - i.y) < 0.6)); expect(lost).toEqual([]);
+  });
+  it("pitched roofs are highest in the middle", () => {
+    const top = (x: number, z: number) => 40 - w.rayDistance(x, 40, z, 0, -1, 0, 45);
+    for (const [name, x, z, out] of [["barn", -176, 92, 5], ["second barn", -136, 112, 5], ["tent", -44, 82, 1.6], ["museum front", -90, -41.3, 5], ["church", -122, 16, 5]] as const) for (const s of [-1, 1]) expect(top(apart(x) + s * 0.5, z + 0.3), name).toBeGreaterThan(top(apart(x) + s * out, z + 0.3) + 0.5);
   });
   it("a door under a window stays open", () => {
     const b = new MapBuilder("Wall", "wall", 10, 10); b.wallX(-3, 3, 0, 0, 6, 0.3, "brick", [{ at: 0, w: 1.4, h: 2.3 }, { at: 0.3, w: 1.6, y: 3.5, h: 1.2 }]); const solid = (x: number, y: number) => b.map.boxes.some((q) => Math.abs(x - q.x) < q.sx / 2 && Math.abs(y - q.y) < q.sy / 2);

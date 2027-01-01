@@ -1,5 +1,5 @@
 import {
-  ARMOR_MAX, CAUSE, DIVE, DT, FILM, FUEL, MODE, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, QUIET, POWER, PW,
+  ARMOR_MAX, BODY, CAUSE, FL, DIVE, DT, FILM, FUEL, MODE, SKIES, ENDED_TIMEOUT, EV, HEALTH, ITEMS, LATE_JOIN_WAIT, NET, QUIET, POWER, PW,
   REGION, REPLAY, RESPAWN_TIME, RULES, SURFACE_BODY, SURFACE_NONE, SNAPSHOT_EVERY, TEAM, SPAWN_PROTECTION, TICK_RATE, VEHICLES, WEAPONS, WP, Writer, canTakeAxe, canTakeDrop, canTakeItem, clamp, copySim, createSim, gunOf, packClip,
   BUYBACK, MODE_DIVE, allied, cleanWish, createFlight, createStepOut, placeAmongPeople, sidesOf, createZone, aloft, board, flightTime, defaultBuildRules, defaultSettings, dist3, flightAdvance, flightStep, horizSpeed, isLeg, mulberry, pelletDirection, rayBody, sanitizeSettings, scoreKill, selectClip, shownName, tuningOf,
   stepPlayer, swapHands, weaponDamage, weaponOfItem, woundLeg, writeEntity, writeShot, writeSnapshotHead, zoneDamage, zoneMargin,
@@ -16,9 +16,11 @@ import { Noises } from "./noises";
 import { Player } from "./player";
 import { Scenery } from "./scenery";
 import { MUFFLED_SHOWS, POWER_SHOWS, SHOT_SHOWS, Sight } from "./sight";
+import { equip, joinsIn, musterOf, type Muster } from "./warmup";
 import { pickSpawn } from "./spawns";
 import { Squads } from "./squads";
 import { Streaks } from "./streaks";
+import { Things } from "./things";
 
 export interface MatchSink {
   /** Send to one player, or to everyone in the room when `to` is null. */
@@ -32,6 +34,8 @@ export interface MatchOptions {
   turn?: number;
   /** Called right before every match starts, to take in or send away bots. With it, one person is enough to start. */
   staff?: () => void;
+  /** A private match begins: whoever only kept people company in the warm-up goes. */
+  clear?: () => void;
   /** Whether a match opens with a jump from the planes. Without it everybody starts where they stand. */
   drop?: boolean;
   /** How building works here. */
@@ -91,6 +95,8 @@ export class Match {
   readonly gadgets = new Gadgets(this);
   /** Drums of fuel and the church bell. */
   readonly scenery = new Scenery(this);
+  /** Furniture and clutter that can be knocked about. */
+  readonly things: Things;
   /** What people have put up. */
   readonly building: Building;
   /** Who belongs together, in a teams match. */
@@ -117,17 +123,18 @@ export class Match {
   readonly phys: WorldPhysics;
 
   constructor(readonly opts: MatchOptions, world: WorldPhysics, readonly sink: MatchSink) {
-    this.phys = world.fork(); this.tickNo = opts.turn ?? 0; this.sight = new Sight(this.phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0); this.crates = new Crates(this, () => this.rnd()); this.building = new Building(this, opts.build ?? defaultBuildRules()); this.squads = opts.mode === "teams" ? new Squads(this.players, opts.isPrivate) : null;
+    this.phys = world.fork(); this.tickNo = opts.turn ?? 0; this.things = new Things(this); this.sight = new Sight(this.phys); this.rnd = mulberry(opts.seed ?? (Math.random() * 2 ** 32) >>> 0); this.crates = new Crates(this, () => this.rnd()); this.building = new Building(this, opts.build ?? defaultBuildRules()); this.squads = opts.mode === "teams" ? new Squads(this.players, opts.isPrivate) : null;
   }
 
   // ---- People
 
-  join(id: number, name: string, bot = false, how?: TeamJoin): Player {
+  join(id: number, name: string, bot = false, how?: TeamJoin, company = false): Player {
     const p = new Player(id, name, undefined, bot);
-    this.squads?.place(p, cleanWish(how), this.tickNo); this.players.set(id, p);
+    p.company = company; if (!company) this.squads?.place(p, cleanWish(how), this.tickNo); // Company in a warm-up is on nobody's side
+    this.players.set(id, p);
     if (!this.hostId && !bot) this.hostId = id;
     if (this.phase === "live") { p.place = this.players.size; p.late = true; this.lendEyes(p); } // Too late for this one: watch, then play the next
-    else if (this.phase === "countdown" || (this.phase === "waiting" && !bot)) this.spawn(p); // Bots have no use for a warm-up
+    else if (this.phase === "countdown" || (this.phase === "waiting" && (!bot || company))) this.spawn(p);
     if (!bot && this.phase === "waiting" && this.phaseEnd) this.phaseEnd = Math.max(this.phaseEnd, this.tickNo + secs(LATE_JOIN_WAIT));
     return p;
   }
@@ -181,7 +188,7 @@ export class Match {
   mates(p: Player): Player[] { return p.team ? [...this.players.values()].filter((q) => q.alive && allied(p, q)) : []; }
   /** Everybody who is not a bot, in the order they came. Only they host, vote and keep a match going. */
   get people(): Player[] { return [...this.players.values()].filter((p) => !p.bot); }
-  private canStart(): boolean { return this.opts.staff ? this.people.length > 0 : sidesOf(this.players.values()) >= RULES.minPlayers; }
+  private canStart(): boolean { return this.opts.staff ? this.people.length > 0 : sidesOf([...this.players.values()].filter((p) => !p.company)) >= RULES.minPlayers; }
 
   /** Whole seconds until people can fight for real; 0 when nobody is counting. */
   get startsIn(): number {
@@ -193,14 +200,14 @@ export class Match {
 
   /** Puts the map back the way it was: items out, nothing in the air. */
   private reset() {
-    this.flyers = []; this.deaths = []; this.zone = this.flight = null; this.clearAxes(); this.clearDrops(); this.streaks.clear(); this.crates.clear(); this.scenery.clear(); this.building.clear(); this.gadgets.smoke = []; for (const p of this.players.values()) this.gadgets.forget(p);
+    this.flyers = []; this.deaths = []; this.zone = this.flight = null; this.clearAxes(); this.clearDrops(); this.streaks.clear(); this.crates.clear(); this.scenery.clear(); this.things.clear(); this.building.clear(); this.gadgets.smoke = []; for (const p of this.players.values()) this.gadgets.forget(p);
     this.taken.forEach((t, i) => { if (t) this.sink.send(null, "item", { i, on: true, by: 0 }); }); this.taken = [];
   }
   private clearAxes(owner = 0) {
     for (let i = this.axes.length - 1; i >= 0; i--) if (!owner || this.axes[i]!.owner === owner) { this.sink.send(null, "axe", { id: this.axes[i]!.id, by: 0 }); this.axes.splice(i, 1); }
   }
   private beginCountdown() {
-    this.waited = 0; this.squads?.merge(); this.opts.staff?.();
+    this.waited = 0; this.opts.clear?.(); this.squads?.merge(); this.opts.staff?.();
     this.phase = "countdown"; this.phaseEnd = this.tickNo + secs(RULES.countdown);
     this.bestClip = this.winningClip = null; this.reset(); this.sky = (this.sky + 1 + Math.floor(this.rnd() * (SKIES - 1))) % SKIES; // Never the same twice running
     for (const p of this.players.values()) {
@@ -274,7 +281,16 @@ export class Match {
   private close(reason: ServerMessages["end"]["reason"], winner: number, team: number): void {
     this.phase = "ended"; this.phaseEnd = this.tickNo + secs(ENDED_TIMEOUT);
     this.flyers = [];
-    this.sink.send(null, "end", { winner, team, reason, clip: selectClip(reason === "last" ? this.winningClip : null, this.bestClip), awards: awardsOf([...this.players.values()].filter((p) => p.place > 0 && !p.late)) });
+    this.sink.send(null, "end", { winner, team, reason, clip: selectClip(reason === "last" ? this.winningClip : null, this.bestClip), stage: this.podium(winner), awards: awardsOf([...this.players.values()].filter((p) => p.place > 0 && !p.late)) });
+  }
+
+  /** Whoever won, on their feet on solid ground, and those of their team still up. */
+  private podium(winner: number): EntitySample[] {
+    const w = this.players.get(winner); if (!w) return [];
+    return [w, ...this.mates(w)].slice(0, 4).flatMap((p) => {
+      const e = p.poseAt(this.tickNo, sample()); if (!e) return []; const down = this.phys.rayDistance(e.x, e.y + 0.5, e.z, 0, -1, 0, DEEP);
+      return [{ ...e, y: down < 0 ? e.y : e.y + 0.5 - down, flags: FL.grounded, eye: BODY.standEye, pitch: 0, size: 1 }];
+    });
   }
 
   // ---- Spawning
@@ -285,7 +301,7 @@ export class Match {
   }
   private spawn(p: Player) {
     this.streaks.forget(p); this.gadgets.forget(p);
-    const s = pickSpawn(this.phys.map, this.phys, p, this.players.values(), this.deaths, this.rnd);
+    const s = pickSpawn(this.muster ? { ...this.phys.map, spawns: [...this.muster.spawns] } : this.phys.map, this.phys, p, this.players.values(), this.deaths, this.rnd);
     copySim(createSim(WP.pistol), p.sim); this.clearAxes(p.id);
     p.sim.holster = WP.knife; p.sim.holsterAmmo = WEAPONS[WP.knife]!.magazine; p.weapon = WP.pistol;
     p.sim.x = s.x; p.sim.y = s.y; p.sim.z = s.z; p.sim.yaw = s.yaw; p.sim.grounded = 1;
@@ -294,7 +310,10 @@ export class Match {
     p.loudUntil = -1; Object.assign(p.gait, { x: s.x, z: s.z, walked: 0, grounded: true });
     p.queue.length = 0; p.clearUse(); p.clearHistory(); p.record(this.tickNo);
     this.sink.send(p.id, "spawn", { x: s.x, y: s.y, z: s.z, yaw: s.yaw }); this.classes.spawned(p);
+    if (this.muster) { equip(p); if (!p.bot) p.protectedUntil = Infinity; }
   }
+  /** Where everybody warms up, while they do. Practice rooms have the whole map. */
+  get muster(): Muster | null { return this.phase === "waiting" && this.opts.drop ? musterOf(this.phys.map, this.phys) : null; }
 
   /** Out, and back again: in the air over `at`, a pistol in hand, and safe until the feet touch the ground. */
   bringBack(p: Player, at: { x: number; y: number; z: number }, seat: number): void {
@@ -331,7 +350,7 @@ export class Match {
       this.runCommands(p); if (this.over) return;
     }
     this.stepFlyers(); if (this.over) return;
-    this.scenery.step(); if (this.over) return;
+    this.scenery.step(); if (this.over) return; this.things.step();
     this.streaks.step(); if (this.over) return;
     this.gadgets.step(); if (this.over) return;
     for (const p of this.players.values()) if (p.alive) { this.sustain(p); if (this.over) return; if (this.phase === "live" && !p.sim.ride && !aloft(p.sim)) p.tally.ran += horizSpeed(p.sim) * DT; p.record(this.tickNo); this.noises.step(p); }
@@ -384,6 +403,7 @@ export class Match {
 
   /** One command of movement, and what follows when it ends a fall from a plane. */
   private advance(p: Player, c: Command) {
+    if (p.protectedUntil === Infinity && this.phase === "waiting" && joinsIn(c)) p.protectedUntil = this.tickNo + secs(SPAWN_PROTECTION);
     const up = aloft(p.sim); if (p.sim.droneT > 0) this.streaks.drones.fly(p, c); stepPlayer(p.sim, c, this.phys, this.env, this.out); if (up && !aloft(p.sim)) this.landed(p, this.out.landSpeed);
   }
 
@@ -438,7 +458,7 @@ export class Match {
       if (q === from) { this.singe(q, amount * SELF_BLAST); if (!s.ride) { const l = Math.hypot(s.x - x, s.z - z) || 1; s.vx += (s.x - x) / l * BLAST_PUSH * k; s.vz += (s.z - z) / l * BLAST_PUSH * k; s.vy = Math.max(s.vy, 0) + BLAST_PUSH * k; s.grounded = 0; } continue; }
       hits.set(q, { amount: amount + (q === direct?.who ? weaponDamage(b.weapon, direct.region, 0, b.fit) : 0), region: q === direct?.who && direct.region === REGION.head ? REGION.head : REGION.chest, distance: Math.hypot(s.x - o[0], s.y - o[1], s.z - o[2]) });
     }
-    this.building.blast(x, y, z, b.radius, b.damage); // Whoever was behind a wall when it went off was still behind it
+    this.things.blast(x, y, z, b.radius); this.building.blast(x, y, z, b.radius, b.damage); // Whoever was behind a wall when it went off was still behind it
     this.out.dy = 0; this.settle(from, hits, b.lag, b.weapon);
   }
   /** Damage you do to yourself never finishes you. */
@@ -470,7 +490,8 @@ export class Match {
       }
       if (hit) { if (t >= hit.who.protectedUntil) this.damage(p, hit.who, hit.region, gone + d, t - seen, weapon, hurts(hit.region, gone + d)); return; }
       if (door && range < BLADE && this.building.kick(p, piece)) return;
-      if (piece) this.building.hurt([[piece, hurts(REGION.chest, gone + d) * breach]]);
+      if (wall?.thing) this.things.struck(wall.thing, ev.x, ev.y, ev.z, { dx, dy, dz }, hurts(REGION.chest, gone + d));
+      else if (piece) this.building.hurt([[piece, hurts(REGION.chest, gone + d) * breach]]);
       else if (wall) this.scenery.struck(p, ev.x, ev.y, ev.z);
       if (!wall || !mega || leg >= POWER.bounces) return;
       gone += d; const k = 2 * (dx * ev.nx + dy * ev.ny + dz * ev.nz); dx -= k * ev.nx; dy -= k * ev.ny; dz -= k * ev.nz; ox = ev.x + ev.nx * 0.02; oy = ev.y + ev.ny * 0.02; oz = ev.z + ev.nz * 0.02;
@@ -508,8 +529,8 @@ export class Match {
         continue;
       }
       if (!flightAdvance(f, st)) { if (this.tickNo - f.from > secs(6)) this.flyers.splice(i, 1); continue; }
-      this.flyers.splice(i, 1); if (st.hit && !st.piece) this.scenery.struck(p, f.x, f.y, f.z);
-      this.sink.send(null, "land", { id: f.id, weapon: f.weapon, x: f.x, y: f.y, z: f.z, nx: st.nx, ny: st.ny, nz: st.nz, surface: st.hit ? st.material : SURFACE_NONE, rest: f.weapon === WP.tomahawk && st.hit ? this.stick(f, f.x, f.y, f.z, st.nx, st.ny, st.nz) : null });
+      this.flyers.splice(i, 1); if (st.thing) this.things.struck(st.thing, f.x, f.y, f.z, st, weaponDamage(f.weapon, REGION.chest, 0)); else if (st.hit && !st.piece) this.scenery.struck(p, f.x, f.y, f.z);
+      this.sink.send(null, "land", { id: f.id, weapon: f.weapon, x: f.x, y: f.y, z: f.z, nx: st.nx, ny: st.ny, nz: st.nz, surface: st.hit ? st.material : SURFACE_NONE, rest: f.weapon === WP.tomahawk && st.hit ? st.thing ? this.dropBelow(f) : this.stick(f, f.x, f.y, f.z, st.nx, st.ny, st.nz) : null });
       if (g.smoke && st.hit) this.gadgets.puff(f.x, f.y, f.z, g.smoke);
       if (g.blast) { this.explode(f, f.x + st.nx * 0.1, f.y + st.ny * 0.1, f.z + st.nz * 0.1, null); if (this.over) return; }
       else if (st.piece) this.building.hurt([[st.piece, weaponDamage(f.weapon, REGION.chest, Math.hypot(f.x - f.o[0], f.y - f.o[1], f.z - f.o[2]), f.fit) * strength]]);
@@ -522,6 +543,8 @@ export class Match {
     this.sink.send(null, "land", { id: f.id, weapon: f.weapon, x, y, z, nx: -d.dx, ny: -d.dy, nz: -d.dz, surface: SURFACE_BODY, rest });
     if (WEAPONS[f.weapon]!.blast) this.explode(f, x - d.dx * 0.1, y - d.dy * 0.1, z - d.dz * 0.1, null);
   }
+  /** What it struck may be knocked away: the axe ends on the floor under it. */
+  private dropBelow(f: Flyer): Resting | null { const down = this.phys.rayDistance(f.x, f.y, f.z, 0, -1, 0, DEEP); return down >= 0 ? this.stick(f, f.x, f.y - down, f.z, 0, 1, 0) : null; }
   private stick(f: Flyer, x: number, y: number, z: number, nx: number, ny: number, nz: number): Resting {
     const r = (n: number) => Math.round(n * 1000) / 1000, a = { id: f.id, owner: f.owner, x: r(x), y: r(y), z: r(z), nx: r(nx), ny: r(ny), nz: r(nz) }; this.axes.push(a); return a;
   }

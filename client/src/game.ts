@@ -11,6 +11,8 @@ import {
 import { whyNot } from "./build-bar";
 import { BuildMode } from "./build-mode";
 import { Built } from "./built";
+import { Breather, drawn, settled } from "./breather";
+import { Clutter } from "./clutter";
 import { AudioSystem, footSurface, impactSound, soundDelay } from "./audio";
 import { CHASE, DropShow, rushFov, seated } from "./drop";
 import { Energy } from "./energy";
@@ -19,6 +21,7 @@ import { cutFor } from "./film";
 import { Gadgets } from "./gadgets";
 import { finishOf } from "./finish";
 import { Input, type BuildAct } from "./input";
+import { Parade } from "./parade";
 import { KillCam } from "./killcam";
 import { quip } from "./quips";
 import { ordinal } from "./text";
@@ -30,6 +33,7 @@ import { portal } from "./portal";
 import { Predictor } from "./predict";
 import { LEVEL, climb, viewDrop } from "./steps";
 import { RemoteWorld } from "./remote";
+import { Hero } from "./render/hero";
 import { LobbyStage } from "./render/lobby";
 import { View } from "./render/view";
 import type { Soldier } from "./render/soldier";
@@ -51,6 +55,8 @@ const WHISTLE = { before: 6, range: 620, height: 60 } as const;
 /** Metres between footfalls. Sound, camera and weapon all step to this. */
 const stepLength = (s: { crouched: number; sprint: number; size: number; flashT: number }) => (s.crouched ? 1.5 : s.flashT > 0 ? 2.8 : s.sprint ? 2.5 : 1.85) * s.size ** 0.8;
 /** Sideways speed (m/s) at which tyres throw up dust. */
+/** Before the bridge, with its towers behind whoever stands there. */
+const BRIDGE_HEAD = { x: -58, z: 0, yaw: Math.PI / 2 };
 const SKID = 2;
 /** How far soft soles are heard, next to others. */
 const QUIET = tuningOf(packPerks([0, 0, 1])).steps;
@@ -62,13 +68,16 @@ const outside = (s: SimState) => s.ride > 0 || s.mode === MODE.dive || s.droneT 
 const REPLAY_AFTER = 1100, SKIP_AFTER = 0.35;
 
 /** Glues input, prediction, remote players, rendering, sound and HUD into one frame. */
+/** Seconds a film or the walk of the winner may jump between two pictures. */
+const MOST_FILM_STEP = 2;
 export class Game {
   readonly phys = new WorldPhysics(mapById("meridian")).fork(); private built = new Built(this.phys);
+  private clutter = new Clutter(this.phys, { view: () => this.view.things, unmark: (s) => this.unmark(s), knock: (wood, at, heavy) => this.audio.at(wood ? "hit_wood" : "thunk", at, 0.35 + heavy * 0.5, 32, 1.15 - heavy * 0.35 + Math.random() * 0.1) });
   readonly building = new BuildMode(this.phys, this.built, { ask: (p) => this.net.send("build", p), refused: (why) => { this.ui.notice(whyNot(why)); this.audio.play("dry", 0.5); } });
   get map() { return this.phys.map; }
   readonly audio = new AudioSystem(() => this.phys);
-  readonly input: Input; readonly view: View; readonly net: Net; readonly predict: Predictor; readonly remote = new RemoteWorld(); readonly killcam: KillCam; readonly voice: Voice; readonly streaks: StreakBoard; readonly drop: DropShow; readonly calls: CallIns; readonly classCall: ClassCall; readonly gadgets: Gadgets; readonly chat: ChatBox;
-  readonly rewards = new Rewards(); readonly season = new SeasonState(); readonly energy = new Energy(this.audio, this.rewards); readonly lobby: LobbyStage; private punch = 0;
+  readonly input: Input; readonly view: View; readonly net: Net; readonly predict: Predictor; readonly remote = new RemoteWorld(); readonly killcam: KillCam; readonly parade: Parade; readonly voice: Voice; readonly streaks: StreakBoard; readonly drop: DropShow; readonly calls: CallIns; readonly classCall: ClassCall; readonly gadgets: Gadgets; readonly chat: ChatBox;
+  readonly rewards = new Rewards(); readonly season = new SeasonState(); readonly energy = new Energy(this.audio, this.rewards); readonly lobby: LobbyStage; private readonly hero: Hero; private readonly breather = new Breather(); private punch = 0;
   state: MatchState | null = null;
   me = 0; health = 100; /** What of it is a Shield. */ shield = 0; alive = false; protectedT = 0;
   private acc = 0; private last = performance.now(); private menuT = 0; private climb = LEVEL; private landDip = 0; private landV = 0; private stride = 0; private strides = new Map<number, { d: number; x: number; z: number; g: boolean; fell?: boolean }>();
@@ -77,7 +86,7 @@ export class Game {
   fps = 0; /** Milliseconds from the last press to the simulation answering it. */ answered = 0;
 
   constructor(canvas: HTMLCanvasElement, private ui: UI) {
-    this.view = new View(canvas); this.lobby = new LobbyStage(this.view.scene, this.view.quality); this.input = new Input(canvas); this.predict = new Predictor(this.phys); this.killcam = new KillCam(this.view, this.phys, this.audio); this.audio.volume = settings.volume;
+    this.view = new View(canvas); this.lobby = new LobbyStage(this.view.scene, this.view.quality); this.hero = new Hero(this.view.scene, this.view.quality); this.input = new Input(canvas); this.predict = new Predictor(this.phys); this.killcam = new KillCam(this.view, this.phys, this.audio); this.parade = new Parade(this.view, this.phys, this.audio); this.audio.volume = settings.volume;
     this.input.onGesture = () => this.audio.unlock(); this.input.onLook = (dx, dy) => this.view.vm?.look(dx, dy);
     this.drop = new DropShow(this.view, this.audio); this.streaks = new StreakBoard(this.view, this.audio, ui); this.input.onStreak = () => { if (this.alive && this.streaks.list.length) this.net.send("streak", {}); };
     this.calls = new CallIns({ view: this.view, audio: this.audio, phys: () => this.phys, me: () => this.me, friend: (id) => this.friend(id), look: () => this.input, body: () => this.predict.cur, explosion: (p, r) => this.explosion(p, r), alert: (t, near) => ui.alert(t, near), notice: (t) => ui.notice(t) });
@@ -124,7 +133,7 @@ export class Game {
   private resetSession() {
     this.watch = this.killer = 0; this.spectating = false;
     this.season.latest = null; this.mates.clear(); this.sides = 0;
-    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.calls.reset(); this.classCall.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.chat.stop(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
+    this.state = null; this.me = 0; this.alive = false; this.ended = false; this.seenPhase = ""; this.replay = null; this.killcam.stop(); this.parade.drop(); this.queued = null; this.predict.resetSession(); this.remote.reset(); this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.strides.clear(); this.early = []; this.voices.clear(); this.flashK = this.shake = 0; this.setZone(null); this.built.clear(); this.clutter.lay(); this.building.reset(); this.view.loose.clear(); this.view.crates.clear(); this.view.drums.reset(); this.view.setSky(0); this.streaks.reset(); this.calls.reset(); this.classCall.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.chat.stop(); this.drop.reset(); this.voice.leave(); this.pings.clear(); this.deathAt = 0;
   }
   /** The maps as they were built: each is needed again and again. */
   private worlds = new Map<MapId, WorldPhysics>([["meridian", this.phys.shared]]); private road: Promise<void> = Promise.resolve();
@@ -136,7 +145,7 @@ export class Game {
     }));
   }
   /** What is laid out after the map. */
-  private settle(): void { this.lobby.stage = this.map.stage; this.view.loose.setMap(this.map, []); this.strides.clear(); }
+  private settle(): void { this.lobby.stage = this.map.stage; this.view.loose.setMap(this.map, []); this.clutter.lay(); this.strides.clear(); }
   leave() { this.net.leave(); this.input.active = false; this.input.unlock(); this.resetSession(); this.ui.showMenu(); }
 
   private handlers(): Handlers {
@@ -144,7 +153,7 @@ export class Game {
       snapshot: (b) => this.onSnapshot(readSnapshot(b)),
       arrive: (map) => this.travel(map),
       state: (s) => { this.state = s; this.onState(s); this.ui.roster(); },
-      welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : portal.outdated); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = this.drop.me = m.id; this.drop.set(m.flight, m.id); void this.voice.apply(); this.built.set(m.pieces); this.building.welcome(m.rules, m.full); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.gadgets.reset(m.cams); this.view.smoke.set(m.smoke); this.chat.start(m.chat); this.ui.roster(); },
+      welcome: (m) => { if (m.build !== PROTOCOL_VERSION) { this.leave(); this.ui.showMenu(m.build < PROTOCOL_VERSION ? "The match server is running an older version of the game and needs an update." : portal.outdated); return; } this.me = m.id; this.spectating = m.id === 0; this.voice.me = this.view.loose.me = this.drop.me = m.id; this.drop.set(m.flight, m.id); void this.voice.apply(); this.built.set(m.pieces); this.clutter.lay(m.strays); this.building.welcome(m.rules, m.full); this.view.loose.setGone(m.gone); this.view.drums.reset(m.burnt); this.view.loose.adopt(m.axes); this.view.loose.setDrops(m.drops ?? []); this.view.crates.set(m.crates); this.streaks.welcome(m.parked, m.earned); this.setZone(m.zone); this.gadgets.reset(m.cams); this.view.smoke.set(m.smoke); this.chat.start(m.chat); this.ui.roster(); },
       purse: (m) => { this.purse = m; }, back: (m) => this.cameBack(m),
       squad: (m) => { this.mates.clear(); for (const r of m) this.mates.set(r.id, r); },
       spawn: (m) => { this.gadgets.leave(false); this.predict.reset(); this.building.reset(); this.input.yaw = m.yaw; this.input.pitch = 0; this.input.reset(); this.view.vm.spawned(); this.climb = LEVEL; this.killer = 0; this.skipReplay(); },
@@ -192,6 +201,7 @@ export class Game {
       crater: (m) => { this.shake = Math.max(this.shake, this.drop.crater(m, this.me, lookOf(this.rowOf(m.id)).crater)); },
       progress: (m) => { for (const name of this.season.got(m)) this.ui.notice(`Unlocked: ${name}`); this.ui.progress(); },
       piece: (m) => { this.built.put(m); this.building.arrived(m); const p = this.built.at(m[0]); if (p) this.audio.at("hit_wood", { ...middleOf(p), y: p.h / 100 + 1 }, 0.9, 38, 0.72 + Math.random() * 0.1); },
+      things: (m) => this.clutter.moved(m, performance.now()),
       gone: (m) => this.torn(m),
       door: (m) => this.swung(m.id, m.door, m.kicked),
       crack: (m) => { this.built.crack(m); const p = this.built.at(m[0]); if (p) this.audio.at("hit_wood", { ...middleOf(p), y: p.h / 100 + 1 }, 0.9, 38, 0.6); },
@@ -207,7 +217,7 @@ export class Game {
     this.view.setSky(s.sky);
     if (s.phase === this.seenPhase) return;
     const was = this.seenPhase; this.seenPhase = s.phase;
-    if (s.phase === "countdown" || (s.phase === "waiting" && was === "ended")) { this.season.latest = null; this.replay = null; this.killcam.stop(); this.queued = null; this.ended = false; this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.countdownBeep = -1; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.streaks.reset(); this.calls.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.drop.reset(); this.pings.clear(); this.deathAt = 0; this.ui.hideEnd(); }
+    if (s.phase === "countdown" || (s.phase === "waiting" && was === "ended")) { this.season.latest = null; this.replay = null; this.killcam.stop(); this.parade.drop(); this.queued = null; this.ended = false; this.view.clearPeople(); this.lobby.clear(); this.view.effects.reset(); this.countdownBeep = -1; this.setZone(null); this.view.loose.clear(); this.view.crates.clear(); this.streaks.reset(); this.calls.reset(); this.gadgets.reset(); this.view.smoke.set([]); this.drop.reset(); this.pings.clear(); this.deathAt = 0; this.ui.hideEnd(); }
     if (s.phase === "countdown") { this.sides = 0; this.rewards.reset(); this.energy.reset(); if (s.champion && s.champion === this.me) this.ui.notice("You won the last one, so you wear the crown. Everybody can see it."); }
     if (s.phase === "live") { this.audio.play("go", 0.8); this.audio.say("fight"); this.ui.banner("Pick your moment. No parachutes", "Winkit", 2.2); }
     this.ui.phase(s.phase);
@@ -356,12 +366,20 @@ export class Game {
   private onEnd(m: ServerMessages["end"]) {
     this.skipReplay(); this.ended = true; this.alive = false; const row = this.row, won = m.team ? m.team === row?.team : m.winner === this.me && m.winner !== 0, place = row?.place ?? 0;
     const title = m.team && won ? "Your team wins" : m.winner ? `${this.nameOf(m.winner, "Unknown")}${m.team ? "'s team" : ""} wins` : "Draw";
-    this.input.unlock(); this.ui.banner(this.spectating ? "" : won ? "Victory" : m.winner ? "Defeat" : "Time", m.reason === "last" && !won && place ? `${title}. ${m.team ? "Your team" : "You"} came ${ordinal(place)}` : title, 2.4); if (!this.spectating) { this.rewards.bank(won); this.audio.play(won ? "victory" : "defeat", 0.9); this.audio.say(won ? "win" : "lose", 0.5); if (won) { this.ui.confetti(); portal.won(); } }
+    this.input.unlock(); this.ui.banner(this.spectating ? "" : won ? "Victory" : m.winner ? "Defeat" : "Time", m.reason === "last" && !won && place ? `${title}. ${m.team ? "Your team" : "You"} came ${ordinal(place)}` : title, 2.4); if (!this.spectating) { this.rewards.bank(won, { place, final: m.reason === "last" && m.clip?.killer === this.me }); this.audio.play(won ? "victory" : "defeat", 0.9); this.audio.say(won ? "win" : "lose", 0.5); if (won) { this.ui.confetti(); portal.won(); } }
     const board = () => { if (this.ended) this.ui.showEnd(title, m.awards); };
-    const clip = m.clip;
-    if (!clip || !KillCam.shows(clip)) { setTimeout(board, 2400); return; }
-    this.queued = () => { this.killcam.play(clip, () => { this.ui.letterbox(null); board(); }); this.ui.letterbox({ title: clip.reason === "winning" ? "Winning kill" : "Best kill", killer: clip.killerName, victim: clip.victimName, detail: this.killcam.caption }); };
+    const clip = m.clip, walk = (): void => this.walkOut(m, won, board);
+    if (!clip || !KillCam.shows(clip)) { setTimeout(() => { if (this.ended) walk(); }, 2400); return; }
+    this.queued = () => { this.ui.close(); this.killcam.play(clip, () => { this.ui.letterbox(null); if (this.ended) walk(); }); this.ui.letterbox({ title: clip.reason === "winning" ? "Winning kill" : "Best kill", killer: clip.killerName, victim: clip.victimName, detail: this.killcam.caption }); };
     setTimeout(() => { const q = this.queued; this.queued = null; if (this.ended) q?.(); }, 2300);
+  }
+
+  /** The winner parades wherever they are, in front of everybody who stayed. */
+  private walkOut(m: ServerMessages["end"], won: boolean, then: () => void): void {
+    const w = this.rowOf(m.winner), r = this.rewards.summary; if (!m.stage.length || !w) { then(); return; }
+    this.parade.play({ stage: m.stage, dress: (s, id) => this.dressUp(s, id), pose: (id) => lookOf(this.rowOf(id)).pose, calm }, () => { this.ui.victory(null); then(); });
+    this.ui.victory({ title: m.team ? "Winning team" : won ? "Victory" : "Winner", name: shownName(w), facts: [`${w.kills} ${w.kills === 1 ? "kill" : "kills"}`, ...(w.wins ? [`${w.wins} ${w.wins === 1 ? "win" : "wins"}`] : [])], mine: won, lines: this.spectating ? [] : r.lines, medals: this.spectating ? [] : r.medals, skip: isTouch ? "Tap to skip" : "Space to skip" });
+    this.audio.play("crowd", won ? 0.8 : 0.5); if (won) this.ui.confetti();
   }
 
   // ---- My own death, filmed. Only for whoever is out: a full screen film would get a living killer killed.
@@ -380,9 +398,13 @@ export class Game {
     this.ui.letterbox({ title: quip(r.clip), killer: r.clip.killerName, victim: "you", detail: `${this.killcam.caption} · ${skip}` });
   }
   /** One frame of a film, mine or the one at the end. */
-  private drawFilm(dt: number, now: number): void {
+  private drawFilm(dt: number, now: number, clock: number): void {
     const jump = this.input.sample(dt).buttons & BTN.jump; if (!jump) this.skipReady = true; else if (this.skipReady) this.pressSkip();
-    this.dim(dt); this.killcam.update(dt); this.talk(now); this.handsFree(); const h = this.killcam.hands; this.view.render(dt, this.phys, h?.sim ?? null, h?.ads ?? 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(h?.scoped ?? false); this.ui.prompt(""); this.ui.hud(this, 0);
+    this.dim(dt); this.killcam.update(dt, clock); this.talk(now); this.handsFree(); const h = this.killcam.hands; this.view.render(dt, this.phys, h?.sim ?? null, h?.ads ?? 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(h?.scoped ?? false); this.ui.prompt(""); this.ui.hud(this, 0);
+  }
+
+  private drawParade(dt: number, now: number, clock: number): void {
+    this.input.sample(dt); this.dim(dt); this.parade.update(dt, clock); this.talk(now); this.handsFree(); this.view.render(dt, this.phys, null, 0, 0); this.ui.overlay(0, 0, null); this.ui.scope(false); this.ui.prompt(""); this.ui.lobbyHud(true);
   }
 
   // ---- Own shots: everything the shooter sees and hears happens on the tick the trigger is pulled
@@ -421,6 +443,7 @@ export class Game {
     if (ev & EV.land) { const v = this.predict.out.landSpeed; if (v > 13) { this.shake = Math.max(this.shake, 0.4); this.view.effects.slam(s, 1); } this.landV -= clamp(v * 0.05, 0, 0.5); this.view.vm.land(v); this.audio.play("land", clamp(v / 12, 0.15, 0.8)); if (v > 7) this.view.effects.dust(s.x, s.y, s.z, 4); }
     if (ev & EV.slide) { this.audio.play("slide", 0.6); this.view.effects.dust(s.x, s.y, s.z, 8, 0.28); this.fovKick += 4; const under = this.phys.castShot(s.x, s.y + 0.3, s.z, 0, -1, 0, 0.8); if (under && footSurface(under.material) !== "step_dirt") this.view.effects.sparks(s, s.vx, s.vz, 14); }
     if (ev & EV.mantle) this.audio.play("mantle", 0.6);
+    if (ev & EV.kick) { this.audio.play("mantle", 0.8, 1.2); this.view.effects.dust(s.x - s.kickX * 0.35, s.y + 0.5, s.z - s.kickZ * 0.35, 6); this.fovKick += 2; }
     if (ev & EV.pounce) { this.audio.play("pounce", 1.05); this.view.effects.slam(s, 0.7); this.view.effects.burst(s, POWER_HEX[PW.pounce]!); this.fovKick += 8; this.landV -= 0.5; this.punch = 1.1; this.ui.used(PW.pounce); }
     if (ev & EV.flash) { this.audio.play("flash", 1); this.view.effects.burst(s, POWER_HEX[PW.flash]!); this.fovKick += 10; this.punch = 0.9; this.ui.used(PW.flash); }
     if (ev & EV.mega) { this.audio.play("mega", 1); this.view.effects.burst(s, POWER_HEX[PW.mega]!); this.punch = 1; this.ui.used(PW.mega); }
@@ -432,17 +455,21 @@ export class Game {
 
   // ---- Frame
 
-  start() { this.settle(); this.last = performance.now(); const loop = () => { requestAnimationFrame(loop); this.frame(); }; requestAnimationFrame(loop); }
+  /** Done once the first picture is on the screen: until then a slow machine would show buttons that do not answer. */
+  async start(): Promise<void> {
+    this.settle(); this.menuHero(0); await settled(this.fence()); this.last = performance.now(); const loop = () => { requestAnimationFrame(loop); this.frame(); }; requestAnimationFrame(loop);
+  }
+  private fence(): () => boolean { return drawn(this.view.renderer.getContext() as WebGL2RenderingContext); }
 
   /** What a games portal around us wants to know. */
   private tellPortal(): void { const s = this.state; portal.playing(this.phase === "live" && !this.ended && (this.alive || aloft(this.predict.cur)) && this.input.captured); portal.room(s?.code ?? null, !!s && !s.practice && this.phase === "waiting"); }
   private frame() {
     this.tellPortal();
     const now = performance.now(), raw = now - this.last, dt = Math.min(0.25, raw / 1000); this.last = now;
-    this.fps += (1000 / Math.max(1, raw) - this.fps) * 0.06; this.view.adapt(raw);
+    this.view.things?.update(dt, this.net.connected && this.alive && this.predict.active ? this.predict.cur : null, this.view.camera.position); this.fps += (1000 / Math.max(1, raw) - this.fps) * 0.06; this.view.adapt(raw);
     this.input.watching = this.net.connected && this.canSwitchWatch;
-    if (!this.net.connected) { this.input.sample(dt); this.menuCamera(dt); return; }
-    this.startReplay(now); if (this.killcam.playing) { this.drawFilm(dt, now); return; }
+    if (!this.net.connected) { this.input.sample(dt); const s = this.breather.next(raw); if (s !== null) { this.menuHero(s); this.breather.drew(this.fence()); } return; } this.hero.clear();
+    this.startReplay(now); const clock = Math.min(MOST_FILM_STEP, raw / 1000); if (this.killcam.playing) { this.drawFilm(dt, now, clock); return; } if (this.parade.playing) { this.drawParade(dt, now, clock); return; }
 
     // Simulation: fixed 60 Hz, however fast or slow frames arrive
     this.acc += dt; this.remote.update(now, dt);
@@ -501,7 +528,7 @@ export class Game {
   }
 
   /** Waiting, mouse free: standing lineup instead of first person. Warm-up still uses the match camera. */
-  lobbyShowing() { return this.phase === "waiting" && !this.input.captured && !this.ended && !this.killcam.playing; }
+  lobbyShowing() { return this.phase === "waiting" && !this.input.captured && !this.ended && !this.killcam.playing && !this.parade.playing; }
   private drawLobby(dt: number, now: number) {
     if (this.lobby.active === false) this.view.clearPeople();
     if (this.state) this.lobby.sync(this.state, this.me, this.state.host);
@@ -586,7 +613,7 @@ export class Game {
         const t = clamp((now - this.deathAt) / 700, 0, 1), k = t * t * (3 - 2 * t), up = this.phys.rayDistance(this.deathPos.x, this.deathPos.y, this.deathPos.z, 0, 1, 0, 1.4); cam.position.copy(this.deathPos); cam.position.y += (up < 0 ? 0.9 : Math.max(0, up - 0.3)) * k;
         if (target) { const yaw = Math.atan2(-(target.x - cam.position.x), -(target.z - cam.position.z)), dp = Math.atan2(target.y + 1.2 - cam.position.y, Math.hypot(target.x - cam.position.x, target.z - cam.position.z)); const w = Math.atan2(Math.sin(yaw - cam.rotation.y), Math.cos(yaw - cam.rotation.y)), q = 1 - Math.exp(-5 * dt); cam.rotation.set(lerp(cam.rotation.x, dp, q), cam.rotation.y + w * q, lerp(cam.rotation.z, 0, q)); }
         this.view.setFov(settings.fov);
-      } else { this.menuCamera(dt, false); return; }
+      } else { this.menuCamera(dt); return; }
     }
     this.shake *= Math.exp(-5.5 * dt); if (this.shake > 0.01) { const k = this.shake * 0.014 * (0.3 + 0.7 * settings.motion); cam.rotation.x += Math.sin(now * 0.071) * k; cam.rotation.y += Math.sin(now * 0.053 + 1) * k; cam.rotation.z += Math.sin(now * 0.061 + 2) * k * 1.4; }
     this.drop.tilt(cam); cam.updateMatrixWorld(); this.audio.listener(cam.position, cam.rotation.y, cam.rotation.x); this.audio.surroundings(this.view.indoors, this.alive ? this.health : 100, now);
@@ -602,11 +629,16 @@ export class Game {
   /** Name of the person being watched, if there is one. */
   get watching() { return this.canSwitchWatch && this.canWatch(this.watch) ? this.nameOf(this.watch, "") : ""; }
 
-  /** Slow pass round the middle of the map behind the menus. */
-  private menuCamera(dt: number, draw = true) {
+  /** What the soldier on the start menu holds. */ menuGun = 0;
+  /** The start menu: my soldier, where a lobby would stand. */
+  private menuHero(dt: number): void {
+    this.hero.update(dt, this.map.canyon ? BRIDGE_HEAD : this.map.stage, this.view.camera, this.menuGun, settings.motion); this.view.setFov(this.hero.fov); this.handsFree(); this.view.render(dt, this.phys, null, 0, 0); this.ui.scope(false);
+  }
+  /** Slow pass round the middle of the map, until the match has told us where we are. */
+  private menuCamera(dt: number) {
     this.menuT += dt; const t = this.menuT * 0.035 + 0.55, cam = this.view.camera;
     cam.position.set(Math.cos(t) * 66, (this.map.canyon ? 27 : 36) + Math.sin(t * 1.7) * 3, Math.sin(t) * 74); cam.up.set(0, 1, 0); cam.lookAt(0, 3, 0); cam.updateMatrixWorld(); this.view.setFov(66);
-    this.view.loose.update(dt, performance.now(), cam.position, this.phys, () => false); if (draw) { this.handsFree(); this.view.render(dt, this.phys, null, 0, 0); this.ui.scope(false); }
+    this.view.loose.update(dt, performance.now(), cam.position, this.phys, () => false);
   }
   /** Markers over people: bots in sight, whoever is talking, and everyone when watching. */
   *markers(): Generator<{ id: number; x: number; y: number; name: string; dist: number; talking: boolean; /** The colour of a teammate. */ color: string; tag: Exclude<Tag, null> }> {

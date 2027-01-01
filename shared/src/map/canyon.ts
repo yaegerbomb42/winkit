@@ -92,14 +92,14 @@ function parted(b: MapBox, gap: number): MapBox[] {
 export function rift(map: GameMap, gap: number): GameMap {
   const by = (x: number): number => (x < 0 ? -gap : gap), each = <T extends { x: number }>(l: readonly T[]): T[] => l.map((q) => ({ ...q, x: q.x + by(q.x) }));
   return {
-    ...map, bounds: { x: map.bounds.x + gap, z: map.bounds.z }, boxes: map.boxes.flatMap((b) => parted(b, gap)), cylinders: each(map.cylinders), items: each(map.items), props: each(map.props), fuel: each(map.fuel),
+    ...map, bounds: { x: map.bounds.x + gap, z: map.bounds.z }, boxes: map.boxes.flatMap((b) => parted(b, gap)), cylinders: each(map.cylinders), items: each(map.items), things: each(map.things), props: each(map.props), fuel: each(map.fuel),
     spawns: each(map.spawns), lamps: each(map.lamps), signs: each(map.signs), bell: map.bell && each([map.bell])[0]!, stage: each([map.stage])[0]!,
     ladders: map.ladders.map((l) => { const d = by(l.x0 + l.x1); return { ...l, x0: l.x0 + d, x1: l.x1 + d }; }),
   };
 }
 /** Two maps on the same ground, as one. The first gives the name and the bounds. */
 export function joined(a: GameMap, b: GameMap): GameMap {
-  return { ...a, canyon: b.canyon ?? a.canyon, boxes: [...a.boxes, ...b.boxes], cylinders: [...a.cylinders, ...b.cylinders], ladders: [...a.ladders, ...b.ladders], items: [...a.items, ...b.items], props: [...a.props, ...b.props], fuel: [...a.fuel, ...b.fuel], spawns: [...a.spawns, ...b.spawns], lamps: [...a.lamps, ...b.lamps], signs: [...a.signs, ...b.signs] };
+  return { ...a, canyon: b.canyon ?? a.canyon, boxes: [...a.boxes, ...b.boxes], cylinders: [...a.cylinders, ...b.cylinders], ladders: [...a.ladders, ...b.ladders], items: [...a.items, ...b.items], things: [...a.things, ...b.things], props: [...a.props, ...b.props], fuel: [...a.fuel, ...b.fuel], spawns: [...a.spawns, ...b.spawns], lamps: [...a.lamps, ...b.lamps], signs: [...a.signs, ...b.signs] };
 }
 
 // ---- Rock

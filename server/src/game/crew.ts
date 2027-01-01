@@ -1,4 +1,4 @@
-import { STARTING_CLASSES, mulberry } from "@winkit/shared";
+import { MAX_PLAYERS, STARTING_CLASSES, mulberry } from "@winkit/shared";
 import { Bot } from "./bot";
 import type { Match } from "./match";
 import { Nav } from "./nav";
@@ -28,10 +28,10 @@ export class Crew {
   has(id: number) { return this.bots.some((b) => b.id === id); }
 
   /** Adds one opponent for each id, from gentle to good. */
-  fill(ids: readonly number[]) {
+  fill(ids: readonly number[], company = false) {
     const taken = new Set([...this.m.players.values()].map((p) => p.name)), free = NAMES.map((n) => [this.rnd(), n] as const).sort((a, b) => a[0] - b[0]).map(([, n]) => n).filter((n) => !taken.has(n));
     const added = ids.map((id, i) => {
-      const p = this.m.join(id, free[i] ?? `Recruit ${id}`, true); if (id % CLASS_EVERY === 0) p.setup = STARTING_CLASSES[(id / CLASS_EVERY) % STARTING_CLASSES.length]!;
+      const p = this.m.join(id, free[i] ?? `Recruit ${id}`, true, undefined, company); if (id % CLASS_EVERY === 0) p.setup = STARTING_CLASSES[(id / CLASS_EVERY) % STARTING_CLASSES.length]!;
       return new Bot(id, EASIEST + (HARDEST - EASIEST) * ((i + this.rnd()) / ids.length), Math.floor(this.rnd() * 2 ** 32), this.nav, (target) => this.after(target));
     });
     this.bots = [...this.bots, ...added];
@@ -42,6 +42,12 @@ export class Crew {
     else while (this.m.players.size > total && this.dismiss());
     const free = Array.from({ length: total }, (_, i) => i + 1).filter((id) => !this.m.players.has(id));
     this.fill(free.slice(0, Math.max(0, total - this.m.players.size)));
+  }
+  /** Company for a warm-up: this many bots, no more and no fewer. */
+  warm(bots: number): void {
+    while (this.bots.length > bots) this.dismiss();
+    const missing = bots - this.bots.length; if (!missing) return;
+    const free = Array.from({ length: MAX_PLAYERS }, (_, i) => MAX_PLAYERS - i).filter((id) => !this.m.players.has(id)); this.fill(free.slice(0, missing), true); // From the top: people take the low numbers
   }
   /** Takes one out: this one, or preferring somebody already out of the match. Gives back its id, or 0. */
   dismiss(id = 0): number {

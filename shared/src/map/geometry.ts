@@ -98,8 +98,8 @@ export function buildMapMeshes(map: GameMap): MapMesh[] {
     if (b.mat === "sandbag" && !b.shot && !b.fine && b.sx > 0.3) { bags(b, id, mat); return; }
     const aligned = b.pitch === 0 && Math.abs(Math.sin(b.yaw)) < 1e-6;
     const flat = b.sy <= 0.35 && b.sx > 5 && b.sz > 5;
-    const strip = !b.move && !b.shot && [b.sx, b.sy, b.sz].filter((n) => n < 0.5).length > 1; // Light hardly changes along a cornice or a pipe
-    const cell = b.sx > 60 ? 5 : strip ? 6 : flat ? 3 : 2.8;
+    const strip = [b.sx, b.sy, b.sz].filter((n) => n < 0.5).length > 1; // Light hardly changes along a cornice, a post or a beam
+    const cell = b.sx > 60 || b.mat === "grass" ? 5 : strip ? 6 : flat ? 3 : 2.8;
     const face = (ax: number[], bx: number[], nx: number[], la: number, lb: number, ln: number) => {
       const n = nx;
       if (b.fine && n[1]! < -0.99 && b.sy > 0.02) return; // A ceiling is as thin as paint, and is all underside

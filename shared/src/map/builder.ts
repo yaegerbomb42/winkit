@@ -2,6 +2,7 @@ import type { Vec3 } from "../math";
 import type { ItemKind } from "../constants";
 import { FUEL } from "../scenery";
 import type { Canyon } from "./canyon";
+import type { ThingSpot } from "../things";
 
 /** Surface materials. The order is part of the wire format (impact events). */
 export const MATERIALS = ["concrete", "plaster", "asphalt", "dirt", "wood", "metal", "sandbag", "lamp", "brick", "grass", "rock", "marble", "tile", "shingle", "tatami", "shoji"] as const;
@@ -19,6 +20,10 @@ export interface MapBox {
   fine: boolean;
   /** A door that is shut: it stops everything, but whoever wants through can open it. */
   shut?: boolean;
+  /** Its axes in the world, for what has tumbled any way round; `yaw` and `pitch` count for nothing then. */
+  turn?: Float64Array;
+  /** Stops nobody from the side, but holds whoever comes down on top. */
+  top?: boolean;
 }
 export interface MapCylinder {
   x: number; y: number; z: number; r: number; h: number; axis: "x" | "y" | "z"; mat: Material; tint: number;
@@ -36,6 +41,8 @@ export interface GameMap {
   items: ItemSpot[]; props: Prop[];
   /** Where drums that go off when shot stand, and the church bell, if there is one. */
   fuel: Vec3[]; bell: Vec3 | null;
+  /** Furniture and clutter that gives way when it is shot or run into. */
+  things: ThingSpot[];
   /** Where the squad stands while a lobby waits, and which way it faces. */
   stage: { x: number; z: number; yaw: number };
   bounds: { x: number; z: number };
@@ -53,7 +60,7 @@ export class MapBuilder {
   readonly map: GameMap;
   private flip = false;
   constructor(name: string, id: string, bx: number, bz: number) {
-    this.map = { name, id, items: [], props: [], fuel: [], bell: null, stage: { x: 0, z: 0, yaw: 0 }, bounds: { x: bx, z: bz }, canyon: null, boxes: [], cylinders: [], ladders: [], spawns: [], lamps: [], signs: [] };
+    this.map = { name, id, items: [], things: [], props: [], fuel: [], bell: null, stage: { x: 0, z: 0, yaw: 0 }, bounds: { x: bx, z: bz }, canyon: null, boxes: [], cylinders: [], ladders: [], spawns: [], lamps: [], signs: [] };
   }
   both(fn: () => void) { fn(); this.flip = true; fn(); this.flip = false; }
 
@@ -147,6 +154,8 @@ export class MapBuilder {
     this.box(x, y - 0.06, z, long === "x" ? 1.2 : 0.16, 0.06, long === "x" ? 0.16 : 1.2, "lamp", { move: false, shot: false });
     this.map.lamps.push({ x: x * f, y: y - 0.12, z: z * f });
   }
+  /** Something that can be knocked about, standing on `y`. Sitters look along -Z at yaw 0. */
+  thing(kind: number, x: number, z: number, y = 0, yaw = 0) { const f = this.flip; this.map.things.push({ kind, x: f ? -x : x, y, z: f ? -z : z, yaw: f ? yaw + Math.PI : yaw }); }
   item(kind: ItemKind, x: number, z: number, y = 0) { const f = this.flip ? -1 : 1; this.map.items.push({ kind, x: x * f, y, z: z * f }); }
   /** Walls from the ground up and a lid: whatever a player can do, they stay inside. Bullets pass. */
   enclose(ground: number, top: number, floor = -14) {

@@ -18,6 +18,8 @@ export * from "./map/farwake/farwake";
 export * from "./map/atlas";
 export * from "./solid";
 export * from "./building";
+export * from "./things";
+export * from "./tumble";
 export * from "./structure";
 export * from "./site";
 export * from "./doors";
