@@ -101,7 +101,7 @@ Kills without dying earn rewards. They wait until you call them in with B, oldes
 | 3 | ATV | A quad bike, delivered under you |
 | 4 | Attack Dog | Hunts the nearest enemy for 45 seconds |
 | 5 | Lightning Strike | A real bolt where you are looking. A roof stops it |
-| 6 | Car | Fast, armoured, and hard on anyone in front of it |
+| 6 | Scout Car | An open four-by-four: quick, and hard on anyone in front of it |
 | 7 | Sentry Gun | Stands where you put it for a minute and fires at anyone it sees |
 | 8 | Strike Drone | You fly it, and fire sets it off. Your body stays behind |
 | 9 | EMP | Everybody else's machines go dead and their rewards stay silent for 15 seconds |
@@ -112,7 +112,7 @@ Kills without dying earn rewards. They wait until you call them in with B, oldes
 
 Whoever a reward is after is told so, and from which side. Everything that stands or flies can be shot down, explosions hurt dogs and machines, and walls you build stop them. A sentry fires at the piece you hid behind, and a car flattens it. In a drone, Space climbs, C sinks, Shift is faster, and E leaves it.
 
-Steer with A and D; the view turns with the vehicle and the mouse looks around. Hold Shift for the turbo. Space hops, and held it slides. C is the horn. Vehicles bounce off walls and hard landings, and turn in the air. They have weight: a car sends an ATV flying, a hit on the tail spins it, and parked ones are knocked into the next. A hard crash hurts, a harder one throws you out, and a drum of fuel in the way goes up. Jump out at speed and yours rolls on without you. Press E to get out. Fourteen stand on the map at the start of a public match, shown on the map, and anyone can take one that is parked.
+Steer with A and D; the view turns with the vehicle and the mouse looks around. Hold Shift for the turbo. Space pulls the handbrake, and the two light ones hop with it. C is the horn. Vehicles bounce off walls and hard landings, and turn in the air. Five kinds stand around: the ATV and the Dirt Bike are quick and leave you in the open, the Scout Car is the all-rounder, the SUV takes more off a bullet, and the Cargo Truck is slow, heavy and the best cover. They have weight: a truck sends an ATV flying, a hit on the tail spins it, and parked ones are knocked into the next. A hard crash hurts, a harder one throws you out, and a drum of fuel in the way goes up. Jump out at speed and yours rolls on without you. Press E to get out. Fourteen stand on the map at the start of a public match, shown on the map, and anyone can take one that is parked.
 
 ## Tests
 
