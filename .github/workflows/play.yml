@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenarios: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["asked"]') || fromJSON('["lobby reports practice classes season shop", "matchmaking standings loot presets pilottouch", "teams"]') }}
+        scenarios: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["asked"]') || fromJSON('["lobby reports practice classes season shop", "matchmaking standings loot presets pilottouch finishes", "teams"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
